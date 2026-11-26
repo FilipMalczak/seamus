@@ -323,6 +323,16 @@ Requirements, rationale, provenance, and stable IDs.
 - **Provenance**: [0071-paginated-chat-scroll-and-memory-limits.md](../decisions/0071-paginated-chat-scroll-and-memory-limits.md), `src/seamus/config/settings.py`, `src/seamus/harness/messages.py`, `src/seamus/server/routes/sessions.py`, `src/seamus/server/routes/threads.py`, `ui/src/hooks/useThreadStream.ts`, `ui/src/components/ChatArea.tsx`, `ui/src/components/SettingsModal.tsx`, `tests/test_settings.py`, `tests/test_message_aggregation.py`, `tests/test_session_messages_api.py`, `tests/e2e/test_pagination_and_virtualization.py`, `ui/tests/paginationVirtualization.test.mjs`.
 - **Linked Invariants**: [INV-066](./invariants.md#inv-066-batch-size-ordering-and-chat-bubble-virtualization).
 
+### REQ-055: Zero-Data-Loss Atomic Persistence & Multi-Container Restart Continuity
+- **Description**: The harness and all companion services (`postgres`, `gitea`, `openbao`, `opensandbox`, `ollama`, `backend`, `frontend`, and individual sandbox containers) must preserve agent deliverables, conversation histories, LangGraph checkpoints, external repository snapshots, and secrets across arbitrary single-container or full-stack restarts, prolonged downtime, and out-of-order piece-by-piece wakeups:
+  1. All JSON and text metadata writes on workspace volumes (`checkpoints.json`, `events.json`, `messages.json`, `config.json`, `external_checkpoints.json`, `todos.json`, `retained_skills.json`, `pending_wait.json`, and artifact files) must be crash-atomic (`write -> flush -> fsync -> os.replace`).
+  2. `events.json` must be flushed incrementally alongside checkpoint commits and structural event boundaries, and missing or truncated `events.json` streams must be automatically reconstructed from `checkpoints.json` (decoding LangGraph `_DeltaSnapshot` channels) during hydration.
+  3. Server hydration must reconcile stale Gitea `repository.is_empty = true` database flags, fall back across local workspace clones, Gitea REST `/raw/`, and Git Smart HTTP, never synthesize duplicate phantom default sessions when `session-*` repositories already exist, sync unpushed local commits once Gitea becomes reachable, and automatically resume interrupted mid-turn `ACTIVE` sessions on startup.
+  4. Container restarts must self-heal: OpenBao must auto-unseal on every container restart without external intervention, Nginx must dynamically re-resolve `backend` DNS IPs, and `SeamusOpenSandboxBackend` must transparently recreate dead or pruned sandbox containers (`404/409/410` and `502/503/504` dead-`execd` errors).
+- **Rationale**: Long-horizon autonomous sessions represent hours of reasoning, deliverables, and user review; no component crash, billing pause, or host reboot may corrupt files, hide sessions, spawn duplicate repositories, or strand execution.
+- **Provenance**: [0073-restartability-and-container-resilience.md](../decisions/0073-restartability-and-container-resilience.md), `src/seamus/persistence/atomic.py`, `src/seamus/persistence/checkpointer.py`, `src/seamus/persistence/workspace.py`, `src/seamus/persistence/client.py`, `src/seamus/persistence/external_repo.py`, `src/seamus/harness/store.py`, `src/seamus/harness/runner.py`, `src/seamus/harness/sandbox.py`, `src/seamus/server/app.py`, `openbao/entrypoint.sh`, `ui/nginx.conf`, `docker-compose.yml`, `tests/test_restartability.py`, `tests/e2e/test_restartability_e2e.py`, `tests/restart/run_restart_suite.sh`, `tests/restart/driver.py`.
+- **Linked Invariants**: [INV-067](./invariants.md#inv-067-crash-safe-atomic-state-persistence-and-checkpoint-event-self-healing), [INV-068](./invariants.md#inv-068-multi-container-restart-continuity-self-unsealing-and-no-phantom-session-invariant).
+
 ## Cross-References
 - [backlog.md](./backlog.md)
 - [invariants.md](./invariants.md)
@@ -375,4 +385,6 @@ Requirements, rationale, provenance, and stable IDs.
 - [0057-e2e-test-suite.md](../decisions/0057-e2e-test-suite.md)
 - [0070-autocontinue-daemon.md](../decisions/0070-autocontinue-daemon.md)
 - [0071-paginated-chat-scroll-and-memory-limits.md](../decisions/0071-paginated-chat-scroll-and-memory-limits.md)
+- [0072-steerable-model-error-fixtures.md](../decisions/0072-steerable-model-error-fixtures.md)
+- [0073-restartability-and-container-resilience.md](../decisions/0073-restartability-and-container-resilience.md)
 - [persistence.md](./persistence.md)

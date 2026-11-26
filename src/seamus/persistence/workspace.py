@@ -15,6 +15,7 @@ from ag_ui.core.events import Event
 from pydantic import TypeAdapter
 
 from seamus.domain.entities import Agent, Session
+from seamus.persistence.atomic import atomic_write_json, atomic_write_text
 from seamus.persistence.client import GiteaClient
 from seamus.persistence.config import PersistenceSettings, get_persistence_settings
 from seamus.persistence.git_lock import (
@@ -93,10 +94,13 @@ node_modules/
 dist/
 build/
 *.egg-info/
+.lake/
+.elan/
 
 # Ephemeral runtime data and logs
 *.log
 .DS_Store
+*.seamus-tmp.*
 """
 
 
@@ -204,6 +208,196 @@ class GitWorkspaceManager:
         self._run_git(repo_dir, ["config", "user.name", "Seamus Agent"])
         self._run_git(repo_dir, ["config", "user.email", "agent@seamus.local"])
 
+    @staticmethod
+    def _is_transient_remote_error(message: str) -> bool:
+        """Return True when a git push/fetch failure stems from an unreachable remote service."""
+        lower = message.lower()
+        markers = (
+            "could not resolve host",
+            "failed to connect",
+            "connection refused",
+            "connection reset",
+            "recv failure",
+            "empty reply from server",
+            "the requested url returned error: 50",
+            "timed out",
+            "unable to access",
+        )
+        return any(marker in lower for marker in markers)
+
+    def _push_branch_best_effort(
+        self,
+        repo_dir: Path,
+        branch_name: str,
+        *,
+        set_upstream: bool = False,
+    ) -> bool:
+        """Push branch_name to origin, rebasing on divergence and deferring if remote is offline."""
+        push_args = (
+            ["push", "-u", "origin", branch_name]
+            if set_upstream
+            else ["push", "origin", branch_name]
+        )
+        try:
+            self._run_git(repo_dir, push_args)
+            return True
+        except GitWorkspaceError as exc:
+            err_text = str(exc)
+            if self._is_transient_remote_error(err_text):
+                logger.warning(
+                    "Remote Gitea unavailable while pushing %s (%s); local commit preserved",
+                    repo_dir,
+                    branch_name,
+                )
+                return False
+            try:
+                self._run_git(repo_dir, ["pull", "--rebase", "--autostash", "origin", branch_name])
+                self._run_git(repo_dir, push_args)
+                return True
+            except GitWorkspaceError as retry_exc:
+                if self._is_transient_remote_error(str(retry_exc)):
+                    logger.warning(
+                        "Remote Gitea unavailable on retry push for %s (%s); "
+                        "local commit preserved",
+                        repo_dir,
+                        branch_name,
+                    )
+                    return False
+                raise
+
+    def _collect_nested_git_exclusions(self, repo_dir: Path, data_rel: str = "data") -> list[str]:
+        """Identify broken or unborn nested .git directories under data/ to exclude from git add."""
+        data_root = repo_dir / data_rel
+        if not data_root.is_dir():
+            return []
+
+        exclusions: list[str] = []
+        try:
+            for nested_git in data_root.rglob(".git"):
+                sub_dir = nested_git.parent
+                if sub_dir == repo_dir:
+                    continue
+                valid_head = False
+                try:
+                    probe = subprocess.run(
+                        ["git", "rev-parse", "--verify", "HEAD"],
+                        cwd=sub_dir,
+                        check=False,
+                        text=True,
+                        capture_output=True,
+                    )
+                    valid_head = probe.returncode == 0 and bool(probe.stdout.strip())
+                except OSError:
+                    valid_head = False
+                if not valid_head:
+                    rel = sub_dir.relative_to(repo_dir).as_posix()
+                    spec = f":(exclude){rel}"
+                    if spec not in exclusions:
+                        exclusions.append(spec)
+        except Exception as exc:
+            logger.debug("Failed scanning nested .git directories in %s: %s", data_root, exc)
+        return exclusions
+
+    def ensure_local_repo_clone(
+        self,
+        owner: str,
+        repo_name: str,
+        target_dir: Path,
+        branch: str = "main",
+    ) -> Path | None:
+        """Ensure target_dir has a local git clone of owner/repo_name via Git Smart HTTP."""
+        if not self.settings.enabled:
+            return target_dir if (target_dir / ".git").exists() else None
+
+        clone_url = self.client.get_authenticated_clone_url(repo_name, owner=owner)
+        if (target_dir / ".git").exists():
+            clean_stale_locks(target_dir)
+            try:
+                self._configure_git_identity(target_dir)
+                self._run_git(target_dir, ["remote", "set-url", "origin", clone_url], check=False)
+                self._run_git(target_dir, ["fetch", "origin", branch], check=False)
+            except Exception:
+                logger.debug("Best-effort fetch skipped for existing clone %s", target_dir)
+            return target_dir
+
+        try:
+            target_dir.parent.mkdir(parents=True, exist_ok=True)
+            if target_dir.exists() and not any(target_dir.iterdir()):
+                target_dir.rmdir()
+            if not target_dir.exists():
+                self._run_git(target_dir.parent, ["clone", clone_url, target_dir.name])
+                if (target_dir / ".git").exists():
+                    self._configure_git_identity(target_dir)
+                    has_head = (
+                        self._run_git(
+                            target_dir, ["rev-parse", "--verify", "HEAD"], check=False
+                        ).returncode
+                        == 0
+                    )
+                    if has_head:
+                        return target_dir
+        except Exception as exc:
+            logger.debug("Unable to clone %s/%s into %s: %s", owner, repo_name, target_dir, exc)
+        return target_dir if (target_dir / ".git").exists() else None
+
+    def sync_unpushed_local_commits(self) -> int:
+        """Push any local workspace commits ahead of origin after a Gitea outage."""
+        if not self.settings.enabled or not self.workspace_root.exists():
+            return 0
+        if not self.client.is_healthy():
+            return 0
+
+        synced = 0
+        for git_dir in self.workspace_root.glob("**/.git"):
+            if not git_dir.is_dir():
+                continue
+            repo_dir = git_dir.parent
+            # Only manage top-level system, _agent, and session repos (depth <= 2)
+            try:
+                rel_parts = repo_dir.relative_to(self.workspace_root).parts
+            except ValueError:
+                continue
+            if len(rel_parts) > 2:
+                continue
+
+            clean_stale_locks(repo_dir)
+            try:
+                remotes = self._run_git(repo_dir, ["remote"], check=False).stdout.split()
+                if "origin" not in remotes:
+                    continue
+                head_res = self._run_git(repo_dir, ["rev-parse", "--verify", "HEAD"], check=False)
+                if head_res.returncode != 0:
+                    continue
+                branch_name = (
+                    self._run_git(
+                        repo_dir, ["rev-parse", "--abbrev-ref", "HEAD"], check=False
+                    ).stdout.strip()
+                    or "main"
+                )
+                if branch_name == "HEAD":
+                    branch_name = "main"
+                self._run_git(repo_dir, ["fetch", "origin", branch_name], check=False)
+                remote_res = self._run_git(
+                    repo_dir, ["rev-parse", "--verify", f"origin/{branch_name}"], check=False
+                )
+                needs_push = remote_res.returncode != 0
+                if not needs_push:
+                    ahead = self._run_git(
+                        repo_dir,
+                        ["rev-list", "--count", f"origin/{branch_name}..HEAD"],
+                        check=False,
+                    ).stdout.strip()
+                    needs_push = ahead.isdigit() and int(ahead) > 0
+                if needs_push and self._push_branch_best_effort(
+                    repo_dir, branch_name, set_upstream=True
+                ):
+                    synced += 1
+            except Exception:
+                logger.debug("Skipping unpushed-commit sync for %s", repo_dir, exc_info=True)
+        if synced > 0:
+            logger.info("Synchronized unpushed commits for %d workspace repositories", synced)
+        return synced
+
     def get_agent_org_name(self, agent_id: UUID) -> str:
         """Return standardized Gitea organization name for an agent."""
         return f"agent-{agent_id.hex}"
@@ -303,7 +497,7 @@ class GitWorkspaceManager:
             # Seed default .gitignore
             gitignore_file = agent_dir / ".gitignore"
             if not gitignore_file.exists():
-                gitignore_file.write_text(DEFAULT_WORKSPACE_GITIGNORE, encoding="utf-8")
+                atomic_write_text(gitignore_file, DEFAULT_WORKSPACE_GITIGNORE)
 
             # Write initial config
             config_payload = {
@@ -312,16 +506,14 @@ class GitWorkspaceManager:
                 "created_at": agent.created_at.isoformat(),
                 "config": agent.config.model_dump(),
             }
-            (config_dir / "config.json").write_text(
-                json.dumps(config_payload, indent=2), encoding="utf-8"
-            )
+            atomic_write_json(config_dir / "config.json", config_payload)
 
             self._run_git(agent_dir, ["add", "-A"])
             self._run_git(
                 agent_dir,
                 ["commit", "-m", f"config: initialize agent [agent={agent.id}]"],
             )
-            self._run_git(agent_dir, ["push", "-u", "origin", "main"])
+            self._push_branch_best_effort(agent_dir, "main", set_upstream=True)
         else:
             self._configure_git_identity(agent_dir)
 
@@ -338,28 +530,27 @@ class GitWorkspaceManager:
         else:
             clean_stale_locks(agent_dir)
 
-        config_dir = agent_dir / "agent" / "config"
-        config_dir.mkdir(parents=True, exist_ok=True)
-        config_payload = {
-            "id": str(agent.id),
-            "name": agent.name,
-            "custom_name": agent.custom_name,
-            "generated_name": agent.generated_name,
-            "created_at": agent.created_at.isoformat(),
-            "config": agent.config.model_dump(),
-        }
-        (config_dir / "config.json").write_text(
-            json.dumps(config_payload, indent=2), encoding="utf-8"
-        )
+        with get_repo_lock(agent_dir):
+            config_dir = agent_dir / "agent" / "config"
+            config_dir.mkdir(parents=True, exist_ok=True)
+            config_payload = {
+                "id": str(agent.id),
+                "name": agent.name,
+                "custom_name": agent.custom_name,
+                "generated_name": agent.generated_name,
+                "created_at": agent.created_at.isoformat(),
+                "config": agent.config.model_dump(),
+            }
+            atomic_write_json(config_dir / "config.json", config_payload)
 
-        status = self._run_git(agent_dir, ["status", "--porcelain", "agent/config/"])
-        if status.stdout.strip():
-            self._run_git(agent_dir, ["add", "-A", "agent/config/"])
-            self._run_git(
-                agent_dir,
-                ["commit", "-m", f"config: update agent config [agent={agent.id}]"],
-            )
-            self._run_git(agent_dir, ["push", "origin", "main"])
+            status = self._run_git(agent_dir, ["status", "--porcelain", "agent/config/"])
+            if status.stdout.strip():
+                self._run_git(agent_dir, ["add", "-A", "agent/config/"])
+                self._run_git(
+                    agent_dir,
+                    ["commit", "-m", f"config: update agent config [agent={agent.id}]"],
+                )
+                self._push_branch_best_effort(agent_dir, "main")
 
     def initialize_system_repo(
         self,
@@ -373,19 +564,12 @@ class GitWorkspaceManager:
             settings_file = system_dir / "settings.json"
             template_file = system_dir / "config-template.json"
             if not settings_file.exists():
-                settings_file.write_text(
-                    json.dumps(
-                        default_settings
-                        or {"skill_directories": ["~/.seamus/skills", "~/.skills"]},
-                        indent=2,
-                    ),
-                    encoding="utf-8",
+                atomic_write_json(
+                    settings_file,
+                    default_settings or {"skill_directories": ["~/.seamus/skills", "~/.skills"]},
                 )
             if not template_file.exists() and default_config_template is not None:
-                template_file.write_text(
-                    json.dumps(default_config_template, indent=2),
-                    encoding="utf-8",
-                )
+                atomic_write_json(template_file, default_config_template)
             return system_dir
 
         repo_name = self.get_system_repo_name()
@@ -412,20 +596,13 @@ class GitWorkspaceManager:
             template_file = system_dir / "config-template.json"
             needs_commit = False
             if not settings_file.exists():
-                settings_file.write_text(
-                    json.dumps(
-                        default_settings
-                        or {"skill_directories": ["~/.seamus/skills", "~/.skills"]},
-                        indent=2,
-                    ),
-                    encoding="utf-8",
+                atomic_write_json(
+                    settings_file,
+                    default_settings or {"skill_directories": ["~/.seamus/skills", "~/.skills"]},
                 )
                 needs_commit = True
             if not template_file.exists() and default_config_template is not None:
-                template_file.write_text(
-                    json.dumps(default_config_template, indent=2),
-                    encoding="utf-8",
-                )
+                atomic_write_json(template_file, default_config_template)
                 needs_commit = True
 
             if needs_commit:
@@ -434,7 +611,7 @@ class GitWorkspaceManager:
                     system_dir,
                     ["commit", "-m", "system: initialize settings and configuration template"],
                 )
-                self._run_git(system_dir, ["push", "-u", "origin", "main"])
+                self._push_branch_best_effort(system_dir, "main", set_upstream=True)
         else:
             self._configure_git_identity(system_dir)
 
@@ -466,16 +643,17 @@ class GitWorkspaceManager:
         else:
             system_dir.mkdir(parents=True, exist_ok=True)
 
-        settings_file = system_dir / "settings.json"
-        settings_file.write_text(json.dumps(settings_dict, indent=2), encoding="utf-8")
+        with get_repo_lock(system_dir):
+            settings_file = system_dir / "settings.json"
+            atomic_write_json(settings_file, settings_dict)
 
-        if self.settings.enabled and (system_dir / ".git").exists():
-            clean_stale_locks(system_dir)
-            status = self._run_git(system_dir, ["status", "--porcelain", "settings.json"])
-            if status.stdout.strip():
-                self._run_git(system_dir, ["add", "settings.json"])
-                self._run_git(system_dir, ["commit", "-m", "settings: update system settings"])
-                self._run_git(system_dir, ["push", "origin", "main"])
+            if self.settings.enabled and (system_dir / ".git").exists():
+                clean_stale_locks(system_dir)
+                status = self._run_git(system_dir, ["status", "--porcelain", "settings.json"])
+                if status.stdout.strip():
+                    self._run_git(system_dir, ["add", "settings.json"])
+                    self._run_git(system_dir, ["commit", "-m", "settings: update system settings"])
+                    self._push_branch_best_effort(system_dir, "main")
 
     def read_system_config_template(self) -> dict[str, Any] | None:
         """Read and deserialize agent config template from the system repository."""
@@ -503,16 +681,19 @@ class GitWorkspaceManager:
         else:
             system_dir.mkdir(parents=True, exist_ok=True)
 
-        template_file = system_dir / "config-template.json"
-        template_file.write_text(json.dumps(template_dict, indent=2), encoding="utf-8")
+        with get_repo_lock(system_dir):
+            template_file = system_dir / "config-template.json"
+            atomic_write_json(template_file, template_dict)
 
-        if self.settings.enabled and (system_dir / ".git").exists():
-            clean_stale_locks(system_dir)
-            status = self._run_git(system_dir, ["status", "--porcelain", "config-template.json"])
-            if status.stdout.strip():
-                self._run_git(system_dir, ["add", "config-template.json"])
-                self._run_git(system_dir, ["commit", "-m", "config: update template"])
-                self._run_git(system_dir, ["push", "origin", "main"])
+            if self.settings.enabled and (system_dir / ".git").exists():
+                clean_stale_locks(system_dir)
+                status = self._run_git(
+                    system_dir, ["status", "--porcelain", "config-template.json"]
+                )
+                if status.stdout.strip():
+                    self._run_git(system_dir, ["add", "config-template.json"])
+                    self._run_git(system_dir, ["commit", "-m", "config: update template"])
+                    self._push_branch_best_effort(system_dir, "main")
 
     def create_session_workspace(
         self,
@@ -739,7 +920,8 @@ class GitWorkspaceManager:
             ],
         }
         config_file = config_dir / "config.json"
-        config_file.write_text(json.dumps(config_payload, indent=2), encoding="utf-8")
+        with get_repo_lock(session_dir):
+            atomic_write_json(config_file, config_payload)
         return config_file
 
     def commit_session_config(
@@ -756,28 +938,29 @@ class GitWorkspaceManager:
         if not (session_dir / ".git").exists():
             return
 
-        clean_stale_locks(session_dir)
+        with get_repo_lock(session_dir):
+            clean_stale_locks(session_dir)
 
-        self.write_session_config_file(
-            session, config_dict=config_dict, secret_versions=secret_versions
-        )
+            self.write_session_config_file(
+                session, config_dict=config_dict, secret_versions=secret_versions
+            )
 
-        status = self._run_git(session_dir, ["status", "--porcelain", "agent/config/"])
-        if status.stdout.strip():
-            active_branch = (
+            status = self._run_git(session_dir, ["status", "--porcelain", "agent/config/"])
+            if status.stdout.strip():
+                active_branch = (
+                    self._run_git(
+                        session_dir, ["rev-parse", "--abbrev-ref", "HEAD"], check=False
+                    ).stdout.strip()
+                    or "main"
+                )
+                if not active_branch or active_branch == "HEAD":
+                    active_branch = "main"
+                self._run_git(session_dir, ["add", "-A", "agent/config/"])
                 self._run_git(
-                    session_dir, ["rev-parse", "--abbrev-ref", "HEAD"], check=False
-                ).stdout.strip()
-                or "main"
-            )
-            if not active_branch or active_branch == "HEAD":
-                active_branch = "main"
-            self._run_git(session_dir, ["add", "-A", "agent/config/"])
-            self._run_git(
-                session_dir,
-                ["commit", "-m", f"config: update session config [session={session.id}]"],
-            )
-            self._run_git(session_dir, ["push", "-u", "origin", active_branch])
+                    session_dir,
+                    ["commit", "-m", f"config: update session config [session={session.id}]"],
+                )
+                self._push_branch_best_effort(session_dir, active_branch, set_upstream=True)
 
     def get_active_sync_pr(self, session: Session, agent: Agent) -> dict[str, Any] | None:
         """Find the active open cross-fork Sync PR from session repo to agent repo."""
@@ -922,10 +1105,13 @@ class GitWorkspaceManager:
                         self._run_git(agent_dir, ["clean", "-fd", internal_dir])
 
                 # Stage only data/ deliverables
+                exclusions = self._collect_nested_git_exclusions(agent_dir, "data")
                 if (agent_dir / "data").exists():
-                    self._run_git(agent_dir, ["add", "-A", "data/"])
+                    self._run_git(agent_dir, ["add", "-A", "--", "data", *exclusions])
 
-                status = self._run_git(agent_dir, ["status", "--porcelain"])
+                status = self._run_git(
+                    agent_dir, ["status", "--porcelain", "--", "data", *exclusions]
+                )
                 if status.stdout.strip():
                     commit_msg = f"sync: session/{session.name or session.id} (data/ deliverables)"
                     self._run_git(agent_dir, ["commit", "-m", commit_msg])
@@ -1041,12 +1227,12 @@ class GitWorkspaceManager:
         events: list[Any],
     ) -> Path:
         """Serialize and save thread AG-UI events to agent/state/threads/{thread_id}/events.json."""
+        session_dir = self.get_session_workspace_path(agent_id, session_id)
         thread_dir = self.get_thread_state_dir(agent_id, session_id, thread_id)
-        thread_dir.mkdir(parents=True, exist_ok=True)
         events_file = thread_dir / "events.json"
 
         serialized: list[Any] = []
-        for ev in events:
+        for ev in list(events):
             if hasattr(ev, "model_dump"):
                 serialized.append(ev.model_dump(mode="json", by_alias=True))
             elif isinstance(ev, dict):
@@ -1054,7 +1240,9 @@ class GitWorkspaceManager:
             else:
                 serialized.append({"type": "RAW", "data": str(ev)})
 
-        events_file.write_text(json.dumps(serialized, indent=2), encoding="utf-8")
+        with get_repo_lock(session_dir):
+            thread_dir.mkdir(parents=True, exist_ok=True)
+            atomic_write_json(events_file, serialized)
         return events_file
 
     def load_thread_events(
@@ -1086,10 +1274,12 @@ class GitWorkspaceManager:
         checkpoint_data: dict[str, Any],
     ) -> Path:
         """Save serialized LangGraph checkpoint data to the thread state directory."""
+        session_dir = self.get_session_workspace_path(agent_id, session_id)
         thread_dir = self.get_thread_state_dir(agent_id, session_id, thread_id)
-        thread_dir.mkdir(parents=True, exist_ok=True)
         cp_file = thread_dir / "checkpoints.json"
-        cp_file.write_text(json.dumps(checkpoint_data, indent=2), encoding="utf-8")
+        with get_repo_lock(session_dir):
+            thread_dir.mkdir(parents=True, exist_ok=True)
+            atomic_write_json(cp_file, checkpoint_data)
         return cp_file
 
     def load_thread_checkpoints(
@@ -1140,10 +1330,12 @@ class GitWorkspaceManager:
         messages: list[dict[str, Any]],
     ) -> Path:
         """Save human-readable conversation messages to the thread state directory."""
+        session_dir = self.get_session_workspace_path(agent_id, session_id)
         thread_dir = self.get_thread_state_dir(agent_id, session_id, thread_id)
-        thread_dir.mkdir(parents=True, exist_ok=True)
         msgs_file = thread_dir / "messages.json"
-        msgs_file.write_text(json.dumps(messages, indent=2), encoding="utf-8")
+        with get_repo_lock(session_dir):
+            thread_dir.mkdir(parents=True, exist_ok=True)
+            atomic_write_json(msgs_file, messages)
         return msgs_file
 
     def load_thread_messages(
@@ -1172,10 +1364,12 @@ class GitWorkspaceManager:
         todos: list[dict[str, Any]],
     ) -> Path:
         """Save task todos to the thread state directory."""
+        session_dir = self.get_session_workspace_path(agent_id, session_id)
         thread_dir = self.get_thread_state_dir(agent_id, session_id, thread_id)
-        thread_dir.mkdir(parents=True, exist_ok=True)
         todos_file = thread_dir / "todos.json"
-        todos_file.write_text(json.dumps(todos, indent=2), encoding="utf-8")
+        with get_repo_lock(session_dir):
+            thread_dir.mkdir(parents=True, exist_ok=True)
+            atomic_write_json(todos_file, todos)
         return todos_file
 
     def load_thread_todos(
@@ -1204,10 +1398,12 @@ class GitWorkspaceManager:
         manifest_data: dict[str, Any],
     ) -> Path:
         """Save mounted repository checkpoint metadata to thread state directory."""
+        session_dir = self.get_session_workspace_path(agent_id, session_id)
         thread_dir = self.get_thread_state_dir(agent_id, session_id, thread_id)
-        thread_dir.mkdir(parents=True, exist_ok=True)
         ext_cp_file = thread_dir / "external_checkpoints.json"
-        ext_cp_file.write_text(json.dumps(manifest_data, indent=2), encoding="utf-8")
+        with get_repo_lock(session_dir):
+            thread_dir.mkdir(parents=True, exist_ok=True)
+            atomic_write_json(ext_cp_file, manifest_data)
         return ext_cp_file
 
     def load_thread_external_checkpoints(
@@ -1273,47 +1469,76 @@ class GitWorkspaceManager:
         if not (session_dir / ".git").exists():
             return False
 
-        clean_stale_locks(session_dir)
+        with get_repo_lock(session_dir):
+            clean_stale_locks(session_dir)
 
-        paths_to_check = [
-            p
-            for p in ["data", "agent/state", "agent/config", "artifacts", "notes"]
-            if (session_dir / p).exists()
-        ]
-        if not paths_to_check:
-            return False
+            paths_to_check = [
+                p
+                for p in ["data", "agent/state", "agent/config", "artifacts", "notes"]
+                if (session_dir / p).exists()
+            ]
+            if not paths_to_check:
+                return False
 
-        status = self._run_git(session_dir, ["status", "--porcelain", "--", *paths_to_check])
-        if not status.stdout.strip():
-            return False
-
-        branch_name = (
-            self._run_git(
-                session_dir, ["rev-parse", "--abbrev-ref", "HEAD"], check=False
-            ).stdout.strip()
-            or "main"
-        )
-        cp_ident = checkpoint_id or "none"
-        commit_msg = f"checkpoint: [session={session_id} thread={thread_id} checkpoint={cp_ident}]"
-
-        self._run_git(session_dir, ["add", "-A", "--", *paths_to_check])
-        self._run_git(session_dir, ["commit", "-m", commit_msg])
-        try:
-            self._run_git(session_dir, ["push", "origin", branch_name])
-        except Exception:
-            logger.info(
-                "Remote contains external changes; rebasing session %s before retry push",
-                session_id,
+            exclusions = (
+                self._collect_nested_git_exclusions(session_dir, "data")
+                if "data" in paths_to_check
+                else []
             )
-            self._run_git(session_dir, ["pull", "--rebase", "--autostash", "origin", branch_name])
-            self._run_git(session_dir, ["push", "origin", branch_name])
-        logger.info(
-            "Committed checkpoint changes for session %s thread %s (checkpoint %s)",
-            session_id,
-            thread_id,
-            cp_ident,
-        )
-        return True
+            status = self._run_git(
+                session_dir, ["status", "--porcelain", "--", *paths_to_check, *exclusions]
+            )
+            if not status.stdout.strip():
+                return False
+
+            branch_name = (
+                self._run_git(
+                    session_dir, ["rev-parse", "--abbrev-ref", "HEAD"], check=False
+                ).stdout.strip()
+                or "main"
+            )
+            if branch_name == "HEAD":
+                branch_name = "main"
+            cp_ident = checkpoint_id or "none"
+            commit_msg = (
+                f"checkpoint: [session={session_id} thread={thread_id} checkpoint={cp_ident}]"
+            )
+
+            try:
+                self._run_git(session_dir, ["add", "-A", "--", *paths_to_check, *exclusions])
+            except GitWorkspaceError:
+                # Re-scan nested .git exclusions in case a sandbox tool created one mid-step
+                exclusions = (
+                    self._collect_nested_git_exclusions(session_dir, "data")
+                    if "data" in paths_to_check
+                    else []
+                )
+                try:
+                    self._run_git(session_dir, ["add", "-A", "--", *paths_to_check, *exclusions])
+                except GitWorkspaceError:
+                    non_data_paths = [p for p in paths_to_check if p != "data"]
+                    if not non_data_paths:
+                        raise
+                    logger.warning(
+                        "Skipping obstructed data/ directory during checkpoint commit "
+                        "for session %s; staging state/config/artifacts cleanly",
+                        session_id,
+                    )
+                    self._run_git(session_dir, ["add", "-A", "--", *non_data_paths])
+
+            staged_status = self._run_git(session_dir, ["diff", "--cached", "--name-only"])
+            if not staged_status.stdout.strip():
+                return False
+
+            self._run_git(session_dir, ["commit", "-m", commit_msg])
+            self._push_branch_best_effort(session_dir, branch_name)
+            logger.info(
+                "Committed checkpoint changes for session %s thread %s (checkpoint %s)",
+                session_id,
+                thread_id,
+                cp_ident,
+            )
+            return True
 
     def commit_data_changes(
         self,
@@ -1347,27 +1572,31 @@ class GitWorkspaceManager:
         if not (session_dir / "agent" / "state").exists():
             return False
 
-        status = self._run_git(session_dir, ["status", "--porcelain", "--", "agent/state"])
-        if not status.stdout.strip():
-            return False
+        with get_repo_lock(session_dir):
+            clean_stale_locks(session_dir)
+            status = self._run_git(session_dir, ["status", "--porcelain", "--", "agent/state"])
+            if not status.stdout.strip():
+                return False
 
-        branch_name = (
-            self._run_git(
-                session_dir, ["rev-parse", "--abbrev-ref", "HEAD"], check=False
-            ).stdout.strip()
-            or "main"
-        )
-        commit_msg = f"state: update thread events [session={session_id} thread={thread_id}]"
+            branch_name = (
+                self._run_git(
+                    session_dir, ["rev-parse", "--abbrev-ref", "HEAD"], check=False
+                ).stdout.strip()
+                or "main"
+            )
+            if branch_name == "HEAD":
+                branch_name = "main"
+            commit_msg = f"state: update thread events [session={session_id} thread={thread_id}]"
 
-        self._run_git(session_dir, ["add", "-A", "--", "agent/state"])
-        self._run_git(session_dir, ["commit", "-m", commit_msg])
-        self._run_git(session_dir, ["push", "origin", branch_name])
-        logger.info(
-            "Committed state changes for session %s thread %s",
-            session_id,
-            thread_id,
-        )
-        return True
+            self._run_git(session_dir, ["add", "-A", "--", "agent/state"])
+            self._run_git(session_dir, ["commit", "-m", commit_msg])
+            self._push_branch_best_effort(session_dir, branch_name)
+            logger.info(
+                "Committed state changes for session %s thread %s",
+                session_id,
+                thread_id,
+            )
+            return True
 
 
 _GLOBAL_WORKSPACE_MANAGER: GitWorkspaceManager | None = None

@@ -258,8 +258,8 @@ The issues are not catastrophic yet, but they might escalate soon. We should get
   2. Branching during active stream generation and mid-turn execution, verifying cancellation, thread status resolution (`AWAITING_USER` vs `AWAITING_LLM`), and sandbox consistency.
   3. Git workspace and Gitea PR synchronization across branched sessions with dirty working directories, external repository mounts, and custom commit topologies.
   4. End-to-end UI component testing for `MessageItem`, `ChatArea`, and `BubbleBranchActions` covering braced tool groups, odd/even call distributions, indicator line placements, and sequence index recalculations.
-- **Current State**: Items 1 and 4 are addressed by [0057-e2e-test-suite.md](../decisions/0057-e2e-test-suite.md): `tests/e2e/test_session_lifecycle.py` covers multi-level lineage chains and mode/phase continuity across branches, and `ui/tests/messageItem.test.mjs` covers `BubbleBranchActions`, `BranchProvenanceSeparator`, `ToolGroupProvenanceIndicator`, and `SyntheticMessageBlock` rendering. Items 2 and 3 remain open — branching during active stream generation and Git/Gitea synchronisation across branched sessions with dirty working directories and external repository mounts are still untested end to end.
-- **Provenance**: [0054-granular-bidirectional-session-branching.md](../decisions/0054-granular-bidirectional-session-branching.md), [0057-e2e-test-suite.md](../decisions/0057-e2e-test-suite.md), `src/seamus/harness/store.py`, `ui/src/components/MessageItem.tsx`, `ui/src/components/ChatArea.tsx`.
+- **Current State**: Items 1 and 4 are addressed by [0057-e2e-test-suite.md](../decisions/0057-e2e-test-suite.md): `tests/e2e/test_session_lifecycle.py` covers multi-level lineage chains and mode/phase continuity across branches, and `ui/tests/messageItem.test.mjs` covers `BubbleBranchActions`, `BranchProvenanceSeparator`, `ToolGroupProvenanceIndicator`, and `SyntheticMessageBlock` rendering. Item 3 is substantially covered by [0073-restartability-and-container-resilience.md](../decisions/0073-restartability-and-container-resilience.md) (`tests/restart/driver.py` and `tests/e2e/test_restartability_e2e.py` verify branching across server restarts with Gitea forks and mounted external `master` repositories). Item 2 (branching concurrently during active stream generation) remains open.
+- **Provenance**: [0054-granular-bidirectional-session-branching.md](../decisions/0054-granular-bidirectional-session-branching.md), [0057-e2e-test-suite.md](../decisions/0057-e2e-test-suite.md), [0073-restartability-and-container-resilience.md](../decisions/0073-restartability-and-container-resilience.md), `src/seamus/harness/store.py`, `ui/src/components/MessageItem.tsx`, `ui/src/components/ChatArea.tsx`.
 
 ### Review and Rethink Error Reporting Architecture and Semantics
 - **Current Problem**: Error reporting across the harness stack is unclear and fragmented. Errors originating from tool execution (e.g. argument validation or duplicate question IDs in `ask`), sandbox execution, runner loops, and SSE event streaming (`RUN_ERROR` vs `TOOL_CALL_RESULT` with `is_error=True`) lack a clear taxonomy, consistent propagation rules, and transparent visibility in both agent reasoning context and frontend user feedback.
@@ -304,9 +304,9 @@ The issues are not catastrophic yet, but they might escalate soon. We should get
 - **Provenance**: [0068-organization-and-session-gitea-layers.md](../decisions/0068-organization-and-session-gitea-layers.md), `src/seamus/persistence/client.py`, `src/seamus/persistence/workspace.py`.
 
 ### End-to-End Coverage of Real Sandbox Container Provisioning
-- **Description**: The e2e suite substitutes an in-process stub for the OpenSandbox container, so real container provisioning, the `/workspace` ↔ `data/` mount, and the read-only `plan/make` mount policy are never exercised against a live container. Add a container-backed e2e job (or an opt-in test tier) that provisions a real sandbox and asserts the mount layout and write rejection.
-- **Rationale**: The stub enforces the read-only rule but does not prove the production backend does. `tests/test_sandbox.py` covers the backend against a mocked OpenSandbox API, which leaves the seam between the backend and a real container untested.
-- **Provenance**: [test_coverage.md](./test_coverage.md), [REQ-017](./requirements.md#req-017-containerized-opensandbox-execution--operational-directory-mount), [INV-041](./invariants.md#inv-041-operational-mode-mount-policy-non-blocking-tabbed-plans-and-recursion-limit), `src/seamus/harness/sandbox.py`.
+- **Description**: The in-process `tests/e2e/` suite substitutes a host-filesystem stub for the OpenSandbox container. While [0073-restartability-and-container-resilience.md](../decisions/0073-restartability-and-container-resilience.md) added `./test.sh --restart` (`tests/restart/driver.py`), which provisions real OpenSandbox containers, mounts `/workspace` and `/projects/{name}`, and verifies container prune recovery end to end in CI, the read-only `plan/make` mount write-rejection policy is still asserted only against `StubSandboxBackend` and mocked unit tests. Extend container-backed testing to assert read-only `plan/make` mount rejection inside a live OpenSandbox container.
+- **Rationale**: Proves that the live Docker bind-mount flags (`readOnly=True`) reject writes inside `seamus-sandbox` during `plan/make`, matching the stub's enforcement.
+- **Provenance**: [0073-restartability-and-container-resilience.md](../decisions/0073-restartability-and-container-resilience.md), [test_coverage.md](./test_coverage.md), [REQ-017](./requirements.md#req-017-containerized-opensandbox-execution--operational-directory-mount), [INV-041](./invariants.md#inv-041-operational-mode-mount-policy-non-blocking-tabbed-plans-and-recursion-limit), `src/seamus/harness/sandbox.py`.
 
 ### Extract Pure Event Reducer from `useThreadStream` for Direct Unit Testing
 - **Description**: `ui/tests/chatArea.test.mjs` exercises `useThreadStream` indirectly through `ChatArea` and a scripted SSE `fetch` stub. Extract a pure state-reduction function for AG-UI event sequences (streaming deltas, tool calls, reasoning chunks, `RUN_ERROR`, reconnects, and malformed frames) out of `ui/src/hooks/useThreadStream.ts` and cover every transition directly in `ui/tests/`.
@@ -363,11 +363,6 @@ The issues are not catastrophic yet, but they might escalate soon. We should get
 - **Provenance**: [0010-opensandbox-filesystem-sandboxing.md](../decisions/0010-opensandbox-filesystem-sandboxing.md#5-containerized-local-opensandbox-server-opensandbox-docker-composeyml-runsh), [architecture.md](./architecture.md#component-boundaries).
 
 
-### Automated Integration Tests for Gitea Docker Compose Stack
-- **Description**: Existing test suites verify unit logic and persistence mechanics using mock clients and temporary Git directories. Add automated end-to-end integration tests that run against the live `docker-compose` environment (`backend`, `frontend`, `gitea`, `postgres`).
-- **Rationale**: Validates actual HTTP interactions, Gitea API responses, and container volume persistence in CI/CD pipelines.
-- **Provenance**: [0008-git-persistence.md](../decisions/0008-git-persistence.md), [conventions.md](./conventions.md#container-orchestration--launch-conventions).
-
 ### Robust Testing and Usability Hardening for Ollama Integration
 - **Description**: Conduct comprehensive automated and manual testing of Ollama integration across realistic workloads, focusing on both edge-case reliability and developer usability:
   1. **Usability & UX**:
@@ -381,11 +376,6 @@ The issues are not catastrophic yet, but they might escalate soon. We should get
      - Test concurrent sessions/threads hitting the local Ollama instance simultaneously and verify request queuing and CPU contention.
 - **Rationale**: While baseline containerized execution, candidate endpoint probing, model pre-loading, and auto-pull work correctly, local inference introduces unique latencies and resource constraints. Usability enhancements and thorough test coverage will ensure seamless day-to-day developer workflows.
 - **Provenance**: [0045-ollama-local-model-provider.md](../decisions/0045-ollama-local-model-provider.md), `src/seamus/harness/runner.py`, `ui/src/components/ConfigModal.tsx`.
-
-### Full Auto-Restart and Execution Recovery on System Startup
-- **Description**: Automatically detect in-flight or interrupted agent sessions upon harness server restart/startup, recovering execution from the latest checkpoint and auto-resuming the agent's run loop.
-- **Rationale**: If the host or server container is restarted or killed mid-turn, active runs currently stall without resuming, requiring manual user intervention.
-- **Provenance**: `src/seamus/harness/store.py`, `src/seamus/harness/runner.py`, `src/seamus/server/app.py`.
 
 ### Steerable Wait Timeout Editing in the Inspector
 - **Description**: Expose the per-instance steerable `wait_timeout` in the Agent Inspector's "Steerable" section, next to the empty-queue strategy selector and the default-response field. The `PATCH .../strategy` route already accepts `wait_timeout`, and the API client already forwards it; only the Inspector control is missing, so the timeout is currently configuration-only.

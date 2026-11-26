@@ -1,7 +1,7 @@
 #!/bin/sh
 set -e
 
-export BAO_ADDR="http://openbao:8200"
+export BAO_ADDR="${BAO_ADDR:-http://openbao:8200}"
 AUTH_DIR="/var/run/seamus-openbao"
 UNSEAL_KEY_FILE="$AUTH_DIR/unseal_key"
 ROOT_TOKEN_FILE="$AUTH_DIR/root_token"
@@ -32,9 +32,11 @@ if [ "$status" -eq 2 ]; then
     exit 1
   fi
 
-  echo "$UNSEAL_KEY" > "$UNSEAL_KEY_FILE"
-  echo "$ROOT_TOKEN" > "$ROOT_TOKEN_FILE"
-  chmod 644 "$UNSEAL_KEY_FILE" "$ROOT_TOKEN_FILE"
+  echo "$UNSEAL_KEY" > "${UNSEAL_KEY_FILE}.tmp.$$"
+  echo "$ROOT_TOKEN" > "${ROOT_TOKEN_FILE}.tmp.$$"
+  chmod 644 "${UNSEAL_KEY_FILE}.tmp.$$" "${ROOT_TOKEN_FILE}.tmp.$$"
+  mv "${UNSEAL_KEY_FILE}.tmp.$$" "$UNSEAL_KEY_FILE"
+  mv "${ROOT_TOKEN_FILE}.tmp.$$" "$ROOT_TOKEN_FILE"
 
   echo "[openbao-init] Unsealing OpenBao..."
   bao operator unseal "$UNSEAL_KEY"
@@ -64,4 +66,3 @@ else
     echo "[openbao-init] OpenBao is already unsealed and active."
   fi
 fi
-

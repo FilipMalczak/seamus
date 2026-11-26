@@ -1,0 +1,40 @@
+services:
+  gitea:
+    ports: !override
+      - "${GITEA_PORT}:3000"
+    environment:
+      - GITEA__migrations__ALLOW_LOCALNETWORKS=true
+
+  openbao:
+    ports: !override
+      - "${OPENBAO_PORT}:8200"
+
+  ollama:
+    image: alpine:3.20
+    command: [ "sh", "-c", "sleep infinity" ]
+    healthcheck:
+      test: [ "CMD", "true" ]
+      interval: 5s
+      timeout: 2s
+      retries: 2
+      start_period: 1s
+
+  sandbox-image:
+    image: ${OPENSANDBOX_IMAGE:-seamus-sandbox-restart-test:latest}
+
+  backend:
+    env_file: !reset []
+    ports: !override
+      - "${BACKEND_PORT}:8000"
+    environment:
+      - LOGFIRE_SEND_TO_LOGFIRE=false
+      - OPENSANDBOX_IMAGE=${OPENSANDBOX_IMAGE:-seamus-sandbox-restart-test:latest}
+      - OPENSANDBOX_WORKSPACE_VOLUME=${SEAMUS_WORKSPACES_VOLUME}
+
+  frontend:
+    ports: !override
+      - "${FRONTEND_PORT}:3000"
+
+volumes:
+  backend-workspaces:
+    name: ${SEAMUS_WORKSPACES_VOLUME}

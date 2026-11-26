@@ -1,6 +1,10 @@
 """OpenBao REST API client for secrets management."""
 
+from __future__ import annotations
+
+import asyncio
 import logging
+import time
 from typing import Any, cast
 from urllib.parse import quote
 
@@ -16,6 +20,8 @@ from seamus.vault.models import (
 
 logger = logging.getLogger(__name__)
 
+_TRANSIENT_VAULT_STATUS_CODES = frozenset({502, 503, 504})
+
 
 class VaultClient:
     """Async and sync client for OpenBao / Vault KV v2 secrets engine."""
@@ -25,16 +31,24 @@ class VaultClient:
         settings: VaultSettings | None = None,
         client: httpx.AsyncClient | None = None,
         sync_client: httpx.Client | None = None,
+        *,
+        max_retries: int | None = None,
+        retry_backoff: float = 0.25,
     ) -> None:
         self.settings = settings or VaultSettings.from_env()
         self._external_client = client
         self._client: httpx.AsyncClient | None = client
         self._sync_client = sync_client
+        has_injected_transport = client is not None or sync_client is not None
+        self.max_retries = (
+            max_retries if max_retries is not None else (1 if has_injected_transport else 4)
+        )
+        self.retry_backoff = 0.02 if has_injected_transport else retry_backoff
 
     async def _get_client(self) -> httpx.AsyncClient:
+        token = self.settings.resolve_token()
         if self._client is None or self._client.is_closed:
             headers = {"Content-Type": "application/json"}
-            token = self.settings.resolve_token()
             if token:
                 headers["X-Vault-Token"] = token
                 headers["X-OpenBao-Token"] = token
@@ -44,6 +58,9 @@ class VaultClient:
                 headers=headers,
                 timeout=10.0,
             )
+        elif self._external_client is None and token:
+            self._client.headers["X-Vault-Token"] = token
+            self._client.headers["X-OpenBao-Token"] = token
         return self._client
 
     def _get_sync_headers(self) -> dict[str, str]:
@@ -53,6 +70,65 @@ class VaultClient:
             headers["X-Vault-Token"] = token
             headers["X-OpenBao-Token"] = token
         return headers
+
+    async def _request_async(
+        self,
+        method: str,
+        url: str,
+        *,
+        context_label: str,
+        **kwargs: Any,
+    ) -> httpx.Response:
+        last_exc: httpx.HTTPError | None = None
+        for attempt in range(self.max_retries + 1):
+            client = await self._get_client()
+            try:
+                resp = await client.request(method, url, **kwargs)
+                if resp.status_code in _TRANSIENT_VAULT_STATUS_CODES and attempt < self.max_retries:
+                    await asyncio.sleep(self.retry_backoff * (2**attempt))
+                    continue
+                return resp
+            except httpx.HTTPError as exc:
+                last_exc = exc
+                if attempt < self.max_retries:
+                    await asyncio.sleep(self.retry_backoff * (2**attempt))
+                    continue
+                msg = f"Vault connection failed {context_label}: {exc}"
+                raise VaultConnectionError(msg) from exc
+        assert last_exc is not None
+        msg = f"Vault connection failed {context_label}: {last_exc}"
+        raise VaultConnectionError(msg) from last_exc
+
+    def _request_sync(
+        self,
+        method: str,
+        url: str,
+        *,
+        context_label: str,
+        **kwargs: Any,
+    ) -> httpx.Response:
+        last_exc: httpx.HTTPError | None = None
+        for attempt in range(self.max_retries + 1):
+            try:
+                if self._sync_client:
+                    resp = self._sync_client.request(method, url, **kwargs)
+                else:
+                    with httpx.Client(headers=self._get_sync_headers(), timeout=10.0) as client:
+                        resp = client.request(method, url, **kwargs)
+                if resp.status_code in _TRANSIENT_VAULT_STATUS_CODES and attempt < self.max_retries:
+                    time.sleep(self.retry_backoff * (2**attempt))
+                    continue
+                return resp
+            except httpx.HTTPError as exc:
+                last_exc = exc
+                if attempt < self.max_retries:
+                    time.sleep(self.retry_backoff * (2**attempt))
+                    continue
+                msg = f"Vault connection failed {context_label}: {exc}"
+                raise VaultConnectionError(msg) from exc
+        assert last_exc is not None
+        msg = f"Vault connection failed {context_label}: {last_exc}"
+        raise VaultConnectionError(msg) from last_exc
 
     async def close(self) -> None:
         """Close the underlying HTTP client if managed internally."""
@@ -64,7 +140,7 @@ class VaultClient:
             await self._client.aclose()
             self._client = None
 
-    async def __aenter__(self) -> "VaultClient":
+    async def __aenter__(self) -> VaultClient:
         return self
 
     async def __aexit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
@@ -90,18 +166,18 @@ class VaultClient:
         version: int | None = None,
     ) -> tuple[dict[str, Any], int]:
         """Fetch secret data document and its version at the given path in KV v2."""
-        client = await self._get_client()
         formatted_path = self._format_path(path)
         url = f"/v1/{self.settings.mount}/data/{formatted_path}"
         params: dict[str, Any] = {}
         if version is not None:
             params["version"] = version
 
-        try:
-            resp = await client.get(url, params=params)
-        except httpx.HTTPError as exc:
-            msg = f"Vault connection failed when reading {path!r}: {exc}"
-            raise VaultConnectionError(msg) from exc
+        resp = await self._request_async(
+            "GET",
+            url,
+            context_label=f"when reading {path!r}",
+            params=params,
+        )
 
         if resp.status_code == 404:
             msg = f"Secret not found at path {path!r} (version={version})"
@@ -177,15 +253,12 @@ class VaultClient:
         if version is not None:
             params["version"] = version
 
-        try:
-            if self._sync_client:
-                resp = self._sync_client.get(url, params=params)
-            else:
-                with httpx.Client(headers=self._get_sync_headers(), timeout=10.0) as client:
-                    resp = client.get(url, params=params)
-        except httpx.HTTPError as exc:
-            msg = f"Vault connection failed when reading {path!r}: {exc}"
-            raise VaultConnectionError(msg) from exc
+        resp = self._request_sync(
+            "GET",
+            url,
+            context_label=f"when reading {path!r}",
+            params=params,
+        )
 
         if resp.status_code == 404:
             msg = f"Secret not found at path {path!r} (version={version})"
@@ -255,15 +328,15 @@ class VaultClient:
         data: dict[str, Any],
     ) -> dict[str, Any]:
         """Store or update a secret document at the given path in KV v2."""
-        client = await self._get_client()
         formatted_path = self._format_path(path)
         url = f"/v1/{self.settings.mount}/data/{formatted_path}"
 
-        try:
-            resp = await client.post(url, json={"data": data})
-        except httpx.HTTPError as exc:
-            msg = f"Vault connection failed when writing {path!r}: {exc}"
-            raise VaultConnectionError(msg) from exc
+        resp = await self._request_async(
+            "POST",
+            url,
+            context_label=f"when writing {path!r}",
+            json={"data": data},
+        )
 
         if not resp.is_success:
             msg = f"Vault returned HTTP {resp.status_code} writing {path!r}: {resp.text}"
@@ -274,18 +347,18 @@ class VaultClient:
 
     async def list_secrets(self, path: str = "", recursive: bool = True) -> list[str]:
         """List secret paths under a prefix, optionally recursing into subfolders."""
-        client = await self._get_client()
         formatted_path = self._format_path(path)
         if formatted_path:
             url = f"/v1/{self.settings.mount}/metadata/{formatted_path}"
         else:
             url = f"/v1/{self.settings.mount}/metadata"
 
-        try:
-            resp = await client.get(url, params={"list": "true"})
-        except httpx.HTTPError as exc:
-            msg = f"Vault connection failed listing {path!r}: {exc}"
-            raise VaultConnectionError(msg) from exc
+        resp = await self._request_async(
+            "GET",
+            url,
+            context_label=f"listing {path!r}",
+            params={"list": "true"},
+        )
 
         if resp.status_code == 404:
             return []
@@ -311,15 +384,14 @@ class VaultClient:
 
     async def get_secret_metadata(self, path: str) -> dict[str, Any]:
         """Get secret metadata (versions, created times, deletion status)."""
-        client = await self._get_client()
         formatted_path = self._format_path(path)
         url = f"/v1/{self.settings.mount}/metadata/{formatted_path}"
 
-        try:
-            resp = await client.get(url)
-        except httpx.HTTPError as exc:
-            msg = f"Vault connection failed fetching metadata for {path!r}: {exc}"
-            raise VaultConnectionError(msg) from exc
+        resp = await self._request_async(
+            "GET",
+            url,
+            context_label=f"fetching metadata for {path!r}",
+        )
 
         if resp.status_code == 404:
             msg = f"Secret metadata not found at path {path!r}"
@@ -340,15 +412,11 @@ class VaultClient:
             f"{self.settings.mount}/metadata/{formatted_path}"
         )
 
-        try:
-            if self._sync_client:
-                resp = self._sync_client.get(url)
-            else:
-                with httpx.Client(headers=self._get_sync_headers(), timeout=10.0) as client:
-                    resp = client.get(url)
-        except httpx.HTTPError as exc:
-            msg = f"Vault connection failed fetching metadata for {path!r}: {exc}"
-            raise VaultConnectionError(msg) from exc
+        resp = self._request_sync(
+            "GET",
+            url,
+            context_label=f"fetching metadata for {path!r}",
+        )
 
         if resp.status_code == 404:
             msg = f"Secret metadata not found at path {path!r}"

@@ -5,6 +5,7 @@ import logging
 import os
 import secrets
 import shutil
+import time
 from collections.abc import Callable
 from datetime import timedelta
 from functools import lru_cache
@@ -12,6 +13,7 @@ from pathlib import Path
 from typing import Any, TypeVar, cast
 from uuid import UUID
 
+import httpx
 from deepagents.backends.protocol import (
     ExecuteResponse,
     FileDownloadResponse,
@@ -27,10 +29,26 @@ from pydantic import BaseModel, Field
 from seamus.config.models import ArtifactsImplementation, ExternalRepositoryConfig
 from seamus.config.settings import resolve_skill_path
 from seamus.harness.prompt import build_scaffold_prompt
+from seamus.persistence.atomic import atomic_write_text
 from seamus.persistence.external_repo import calculate_mount_paths
 
 logger = logging.getLogger(__name__)
 _T = TypeVar("_T")
+
+_DEAD_SANDBOX_MARKERS = (
+    "sandbox_not_found",
+    "container_not_found",
+    "no such container",
+    "is not running",
+    "not_running",
+    "sandbox_expired",
+    "sandbox_stopped",
+    "sandbox_terminated",
+    "connection refused",
+    "connect error",
+    "failed to proxy",
+    "execd",
+)
 
 
 def is_sandbox_not_found(exc: BaseException) -> bool:
@@ -43,6 +61,20 @@ def is_sandbox_not_found(exc: BaseException) -> bool:
     if "SANDBOX_NOT_FOUND" in err_code:
         return True
     return "SANDBOX_NOT_FOUND" in str(exc)
+
+
+def is_recoverable_sandbox_error(exc: BaseException) -> bool:
+    """Return True when exc stems from a missing, stopped, or stale sandbox container."""
+    if is_sandbox_not_found(exc):
+        return True
+    if isinstance(exc, SandboxApiException):
+        if exc.status_code in (409, 410, 502, 503, 504):
+            return True
+        err_code = (getattr(exc.error, "code", None) or "").lower()
+        err_msg = f"{getattr(exc.error, 'message', '')} {exc}".lower()
+        combined = f"{err_code} {err_msg}"
+        return any(marker in combined for marker in _DEAD_SANDBOX_MARKERS)
+    return isinstance(exc, (httpx.HTTPError, ConnectionError, TimeoutError))
 
 
 DEFAULT_OPERATIONAL_DIR = "/workspace"
@@ -116,9 +148,8 @@ def get_or_create_sandbox_api_key(settings: SandboxSettings | None = None) -> st
         if existing:
             return existing
 
-    key_path.parent.mkdir(parents=True, exist_ok=True)
     generated = secrets.token_urlsafe(32)
-    key_path.write_text(f"{generated}\n", encoding="utf-8")
+    atomic_write_text(key_path, f"{generated}\n")
     with contextlib.suppress(OSError):
         key_path.chmod(0o600)
     return generated
@@ -467,37 +498,56 @@ class SeamusOpenSandboxBackend(OpenSandboxBackend):  # type: ignore[misc]
                 len(repository_volumes),
                 self.session_id,
             )
-            self._active_sandbox = SandboxSync.create(
-                self.settings.image,
-                connection_config=connection_config,
-                volumes=all_volumes,
-                timeout=timedelta(seconds=self.settings.sandbox_timeout),
-                metadata={
-                    "seamus.agent_id": str(self.agent_id),
-                    "seamus.session_id": str(self.session_id),
-                },
-            )
+            last_create_exc: Exception | None = None
+            for attempt in range(4):
+                try:
+                    self._active_sandbox = SandboxSync.create(
+                        self.settings.image,
+                        connection_config=connection_config,
+                        volumes=all_volumes,
+                        timeout=timedelta(seconds=self.settings.sandbox_timeout),
+                        metadata={
+                            "seamus.agent_id": str(self.agent_id),
+                            "seamus.session_id": str(self.session_id),
+                        },
+                    )
+                    break
+                except (SandboxApiException, httpx.HTTPError, ConnectionError) as exc:
+                    last_create_exc = exc
+                    is_transient_daemon = isinstance(exc, (httpx.HTTPError, ConnectionError)) or (
+                        isinstance(exc, SandboxApiException) and exc.status_code in (502, 503, 504)
+                    )
+                    if is_transient_daemon and attempt < 3:
+                        time.sleep(0.4 * (2**attempt))
+                        continue
+                    raise
+            if self._active_sandbox is None and last_create_exc is not None:
+                raise last_create_exc
+        assert self._active_sandbox is not None
         return self._active_sandbox
 
-    def _reset_stale_sandbox(self) -> None:
-        """Close local transport for a vanished sandbox and clear the cached reference."""
+    def _reset_stale_sandbox(self, *, destroy_zombie: bool = False) -> None:
+        """Close local transport (and destroy zombie record if needed) and clear cached sandbox."""
         stale_id = self._active_sandbox.id if self._active_sandbox is not None else None
         logger.warning(
-            "OpenSandbox %s not found for session %s; resetting to provision a fresh container",
+            "OpenSandbox %s unavailable for session %s; resetting to provision a fresh container",
             stale_id,
             self.session_id,
         )
+        if destroy_zombie and self._active_sandbox is not None:
+            with contextlib.suppress(Exception):
+                self._active_sandbox.destroy()
         self.close()
         self._active_sandbox = None
 
     def run_with_recovery(self, fn: Callable[[], _T]) -> _T:
-        """Execute fn, recreating the sandbox once if the remote container was not found."""
+        """Execute fn, recreating the sandbox once if the remote container vanished or stopped."""
         try:
             return fn()
-        except SandboxApiException as exc:
-            if not is_sandbox_not_found(exc):
+        except Exception as exc:
+            if not is_recoverable_sandbox_error(exc):
                 raise
-            self._reset_stale_sandbox()
+            self._reset_stale_sandbox(destroy_zombie=not is_sandbox_not_found(exc))
             return fn()
 
     def execute(

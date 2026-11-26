@@ -43,6 +43,7 @@ class MockLangGraphAgent:
 @pytest.fixture
 def logfire_test_exporter() -> TestExporter:
     """Configure Logfire with a TestExporter for inspecting captured spans."""
+    setup_telemetry(send_to_logfire=False)
     exporter = TestExporter()
     logfire.configure(
         send_to_logfire=False,

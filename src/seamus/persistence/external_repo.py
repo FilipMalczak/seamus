@@ -19,6 +19,7 @@ from uuid import UUID
 
 from seamus.config.models import ExternalRepositoryConfig
 from seamus.domain.repositories import MountedRepositoryCheckpointRecord
+from seamus.persistence.atomic import atomic_write_text
 from seamus.persistence.config import PersistenceSettings
 
 if TYPE_CHECKING:
@@ -418,12 +419,16 @@ class ExternalRepositoryManager:
             fork_name,
             session_id,
         )
-        self.client.fork_repo(
-            source_owner=source_owner,
-            source_repo=source_repo,
-            target_org=agent_org,
-            fork_name=fork_name,
-        )
+        fork_kwargs: dict[str, Any] = {
+            "source_owner": source_owner,
+            "source_repo": source_repo,
+            "target_org": agent_org,
+            "fork_name": fork_name,
+        }
+        effective_branch = repo_config.branch or "main"
+        if effective_branch != "main":
+            fork_kwargs["default_branch"] = effective_branch
+        self.client.fork_repo(**fork_kwargs)
         return fork_name
 
     def ensure_project_repo_in_gitea(
@@ -553,8 +558,39 @@ class ExternalRepositoryManager:
                 source_url = self.client.get_authenticated_clone_url(
                     source_repo, owner=source_owner
                 )
-                self._run_git(working_copy, ["pull", source_url, target_branch or "main"])
-                self._run_git(working_copy, ["push", "-u", "origin", target_branch or "main"])
+                eff_branch = target_branch or "main"
+                self._run_git(
+                    working_copy,
+                    [
+                        "fetch",
+                        source_url,
+                        "+refs/heads/*:refs/remotes/source/*",
+                        "+refs/seamus/*:refs/seamus/*",
+                    ],
+                )
+                remote_branch_ref = f"refs/remotes/source/{eff_branch}"
+                has_remote_branch = (
+                    self._run_git(
+                        working_copy,
+                        ["rev-parse", "--verify", remote_branch_ref],
+                        check=False,
+                    ).returncode
+                    == 0
+                )
+                checkout_ref = remote_branch_ref if has_remote_branch else "FETCH_HEAD"
+                self._run_git(working_copy, ["checkout", "-B", eff_branch, checkout_ref])
+                self._run_git(working_copy, ["push", "-u", "origin", eff_branch])
+                seamus_refs = self._run_git(
+                    working_copy,
+                    ["for-each-ref", "--format=%(refname)", "refs/seamus/"],
+                    check=False,
+                ).stdout.strip()
+                if seamus_refs:
+                    self._run_git(
+                        working_copy,
+                        ["push", "origin", "+refs/seamus/*:refs/seamus/*"],
+                        check=False,
+                    )
 
             if start_commit:
                 self._run_git(working_copy, ["checkout", "-B", target_branch, start_commit])
@@ -604,8 +640,7 @@ class ExternalRepositoryManager:
         if not head_sha:
             return None
         base_file = self._get_base_commit_file(agent_id, session_id, repo_config.id)
-        base_file.parent.mkdir(parents=True, exist_ok=True)
-        base_file.write_text(head_sha, encoding="utf-8")
+        atomic_write_text(base_file, head_sha)
         return head_sha
 
     def _resolve_base_commit(
@@ -921,6 +956,7 @@ class ExternalRepositoryManager:
         agent_id: UUID,
         session_id: UUID,
         record: MountedRepositoryCheckpointRecord,
+        parent_session_id: UUID | None = None,
     ) -> Path:
         """Restore working copy to exact historical state: semantic HEAD, index, and files."""
         working_copy = self.get_working_copy_path(agent_id, session_id, record.mount_name)
@@ -936,6 +972,7 @@ class ExternalRepositoryManager:
                 repo_config,
                 record.mount_name,
                 start_commit=record.semantic_head,
+                parent_session_id=parent_session_id,
             )
 
         # Fetch custom checkpoint refs if on Gitea

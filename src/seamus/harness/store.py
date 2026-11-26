@@ -3,13 +3,16 @@
 import json
 import logging
 import shutil
+import threading
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any, Literal
 from uuid import UUID
 
 import logfire
 from ag_ui.core.types import TextInputContent, UserMessage
+from langgraph.checkpoint.memory import MemorySaver
 
 from seamus.config.models import AgentConfig
 from seamus.domain.artifacts import SYNTHETIC_MESSAGE_INDICATOR
@@ -31,10 +34,15 @@ from seamus.domain.resolution import (
 )
 from seamus.harness.artifacts import ArtifactResolver, PlanBuilder
 from seamus.persistence import (
+    atomic_write_json,
     calculate_mount_paths,
+    format_readable_messages,
     get_external_repo_manager,
+    get_head_checkpoint_error,
     get_workspace_manager,
     parse_stored_event,
+    reconstruct_agui_events_from_messages,
+    resolve_checkpoint_messages,
 )
 
 logger = logging.getLogger(__name__)
@@ -71,6 +79,19 @@ class HarnessStore:
 
     def __init__(self) -> None:
         self._agents: dict[UUID, Agent] = {}
+        self._hydrated: bool = False
+        self._hydration_lock = threading.RLock()
+        self._interrupted_resumptions: list[tuple[UUID, UUID, UUID]] = []
+
+    def ensure_hydrated(self) -> bool:
+        """Hydrate store from Gitea if not yet hydrated, retrying once Gitea becomes reachable."""
+        if self._hydrated:
+            return True
+        with self._hydration_lock:
+            if self._hydrated:
+                return True
+            self.hydrate_from_gitea()
+            return self._hydrated
 
     def list_agents(self) -> list[Agent]:
         """Return a list of all registered agents sorted by creation time."""
@@ -500,6 +521,23 @@ class HarnessStore:
         events = thread.events
         if not events:
             return None
+
+        # Resolve synthetic ChatMessageResponse wrapper IDs (e.g. "asst-3" from messages.py)
+        # to the concrete first/last part ID of that assistant message before matching.
+        if target_id.startswith("asst-") and not is_legacy_call and not retry_inference:
+            from seamus.harness.messages import aggregate_events_to_chat_messages
+
+            chat_msgs = aggregate_events_to_chat_messages(events)
+            matched_msg = next(
+                (m for m in chat_msgs if m.id == target_id and m.role == "assistant"),
+                None,
+            )
+            if matched_msg is not None and matched_msg.parts:
+                chosen_part = (
+                    matched_msg.parts[0] if position == "before" else matched_msg.parts[-1]
+                )
+                if chosen_part.id:
+                    target_id = chosen_part.id
 
         # 0. Legacy Retry Inference or Legacy Message-ID Call
         if retry_inference or is_legacy_call:
@@ -1066,8 +1104,8 @@ class HarnessStore:
                 if 0 <= idx < len(turns):
                     return get_turn_result(turns[idx])
 
-        # 3. Handle asst-<timestamp_ms> (e.g. from frontend Date.now())
-        if message_id.startswith("asst-"):
+        # 3. Handle asst-<timestamp_ms> (e.g. from frontend Date.now(), >= 10 digits)
+        if message_id.startswith("asst-") and len(message_id[5:]) >= 10:
             suffix = message_id[5:]
             try:
                 ts_val = float(suffix)
@@ -1243,7 +1281,7 @@ class HarnessStore:
                 operation="branch",
             ):
                 try:
-                    branch_from = branch_commit or f"origin/session/{parent_session.id}"
+                    branch_from = branch_commit or "origin/main"
                     ws_mgr.create_session_workspace(new_session, agent, branch_from=branch_from)
                     ws_mgr.save_thread_events(
                         agent.id, new_session.id, new_thread.id, new_thread.events
@@ -1255,17 +1293,24 @@ class HarnessStore:
                         ext_mgr = get_external_repo_manager()
                         ext_cp = ws_mgr.load_thread_external_checkpoints(
                             agent.id, new_session.id, target_thread.id
+                        ) or ws_mgr.load_thread_external_checkpoints(
+                            agent.id, parent_session.id, target_thread.id
                         )
                         mount_paths = calculate_mount_paths(new_session.config.repositories)
                         for repo_cfg in new_session.config.repositories:
                             mount_name = mount_paths.get(repo_cfg.id, "repo")
                             rec_data = (
-                                ext_cp.get("repositories", {}).get(repo_cfg.id) if ext_cp else None
+                                ext_cp.get("repositories", {}).get(repo_cfg.id)
+                                if isinstance(ext_cp, dict)
+                                else None
                             )
                             if rec_data:
                                 record = MountedRepositoryCheckpointRecord.model_validate(rec_data)
                                 ext_mgr.restore_working_copy_checkpoint(
-                                    agent.id, new_session.id, record
+                                    agent.id,
+                                    new_session.id,
+                                    record,
+                                    parent_session_id=parent_session.id,
                                 )
                             else:
                                 ext_mgr.provision_session_working_copy(
@@ -1281,29 +1326,65 @@ class HarnessStore:
                         new_session.id,
                     )
 
+                import asyncio
+
+                from seamus.harness.runner import get_runner_registry
+
+                registry = get_runner_registry()
+                parent_runner = registry._runners.get(str(parent_session.id))
+                runner = registry.get_runner(new_session, agent=agent)
+
+                if runner.checkpointer is not None:
+                    if parent_runner and parent_runner.checkpointer is not None:
+                        for k_s, v_s in parent_runner.checkpointer.storage.items():
+                            if k_s not in runner.checkpointer.storage:
+                                runner.checkpointer.storage[k_s] = v_s
+                        for k_w, v_w in parent_runner.checkpointer.writes.items():
+                            if k_w not in runner.checkpointer.writes:
+                                runner.checkpointer.writes[k_w] = v_w
+                        for k_b, v_b in parent_runner.checkpointer.blobs.items():
+                            if k_b not in runner.checkpointer.blobs:
+                                runner.checkpointer.blobs[k_b] = v_b
+
+                    # Ensure parent thread checkpoints are loaded from disk even after a restart
+                    parent_keys = {str(target_thread.id), target_thread.id.hex}
+                    if not (parent_keys & set(runner.checkpointer.storage.keys())):
+                        try:
+                            parent_dumps = ws_mgr.load_all_thread_checkpoints(
+                                agent.id, parent_session.id
+                            )
+                            if isinstance(parent_dumps, list):
+                                for dump in parent_dumps:
+                                    if isinstance(dump, dict):
+                                        runner.checkpointer.load_state(dump)
+                        except Exception:
+                            logger.debug(
+                                "Unable to load parent checkpoints from disk for %s",
+                                parent_session.id,
+                                exc_info=True,
+                            )
+
+                    runner.checkpointer.copy_thread(str(target_thread.id), str(new_thread.id))
+                    exclude_uid = (
+                        branch_res.user_message_to_dispatch.id
+                        if branch_res.user_message_to_dispatch is not None
+                        else None
+                    )
+                    runner.checkpointer.rewind_thread_to_events(
+                        str(new_thread.id),
+                        sliced_events,
+                        exclude_user_message_id=exclude_uid,
+                    )
+                    try:
+                        ws_mgr.commit_checkpoint_changes(agent.id, new_session.id, new_thread.id)
+                    except Exception:
+                        logger.debug(
+                            "Deferred git commit of branched checkpoints for %s",
+                            new_session.id,
+                            exc_info=True,
+                        )
+
                 if branch_res.should_resume:
-                    import asyncio
-
-                    from seamus.harness.runner import get_runner_registry
-
-                    registry = get_runner_registry()
-                    parent_runner = registry._runners.get(str(parent_session.id))
-                    runner = registry.get_runner(new_session, agent=agent)
-
-                    if runner.checkpointer is not None:
-                        if parent_runner and parent_runner.checkpointer is not None:
-                            for k_s, v_s in parent_runner.checkpointer.storage.items():
-                                if k_s not in runner.checkpointer.storage:
-                                    runner.checkpointer.storage[k_s] = v_s
-                            for k_w, v_w in parent_runner.checkpointer.writes.items():
-                                if k_w not in runner.checkpointer.writes:
-                                    runner.checkpointer.writes[k_w] = v_w
-                            for k_b, v_b in parent_runner.checkpointer.blobs.items():
-                                if k_b not in runner.checkpointer.blobs:
-                                    runner.checkpointer.blobs[k_b] = v_b
-
-                        runner.checkpointer.copy_thread(str(target_thread.id), str(new_thread.id))
-
                     try:
                         loop = asyncio.get_running_loop()
                         loop.create_task(
@@ -1558,10 +1639,7 @@ class HarnessStore:
             for art in resolver.list_artifacts():
                 if not art.is_closed:
                     del_file = artifacts_dir / art.kind / art.name / "closed.json"
-                    del_file.write_text(
-                        json.dumps({"closed": True}, indent=2),
-                        encoding="utf-8",
-                    )
+                    atomic_write_json(del_file, {"closed": True})
                     if runner is not None:
                         runner.broadcaster.broadcast_sync(
                             {
@@ -1600,137 +1678,208 @@ class HarnessStore:
 
         return session
 
+    @staticmethod
+    def _read_local_json_text(repo_dir: Any, *rel_paths: str) -> str | None:
+        """Read the first existing valid JSON file from a local workspace Path."""
+        if not isinstance(repo_dir, Path) or not repo_dir.is_dir():
+            return None
+        for rel in rel_paths:
+            candidate = repo_dir / rel
+            if candidate.is_file():
+                try:
+                    raw = candidate.read_text(encoding="utf-8")
+                    json.loads(raw)
+                    return raw
+                except Exception:
+                    continue
+        return None
+
     def hydrate_from_gitea(self) -> None:
         """Discover existing agent organizations from Gitea and reconstruct domain entities."""
         ws_mgr = get_workspace_manager()
         client = ws_mgr.client
-        if not ws_mgr.settings.enabled or not client.is_healthy():
+        if not ws_mgr.settings.enabled:
+            self._hydrated = True
+            return
+        if not client.is_healthy():
             return
 
-        try:
-            orgs = client.list_orgs()
-            for org in orgs:
-                org_name = org.get("name") or org.get("username") or ""
-                # Filter for agent-<uuid> and strictly exclude prefixed orgs
-                # (e.g. archived-agent-...)
-                if not org_name.startswith("agent-"):
-                    continue
-                agent_id_str = org_name[len("agent-") :]
-                agent_id = parse_uuid(agent_id_str)
-                if agent_id is None or agent_id in self._agents:
-                    continue
+        with self._hydration_lock:
+            try:
+                sync_fn = getattr(ws_mgr, "sync_unpushed_local_commits", None)
+                if callable(sync_fn):
+                    with logfire.span("sync unpushed local workspace commits"):
+                        sync_fn()
+            except Exception:
+                logger.debug("Best-effort sync of unpushed commits skipped", exc_info=True)
 
-                main_raw = client.get_file_content(
-                    "agent", "main", "agent/config/config.json", owner=org_name
-                ) or client.get_file_content("agent", "main", "config/config.json", owner=org_name)
-                if not main_raw:
-                    continue
-                try:
-                    from seamus.vault.interpolator import strip_secret_versions
-
-                    agent_payload = json.loads(main_raw)
-                    agent_config = AgentConfig.model_validate(
-                        strip_secret_versions(agent_payload.get("config", {}))
-                    )
-                    created_at_str = agent_payload.get("created_at")
-                    agent_created_at = (
-                        datetime.fromisoformat(created_at_str)
-                        if created_at_str
-                        else datetime.now(UTC)
-                    )
-                    agent = Agent(
-                        id=agent_id,
-                        custom_name=agent_payload.get("custom_name") or agent_payload.get("name"),
-                        generated_name=agent_payload.get("generated_name"),
-                        config=agent_config,
-                        created_at=agent_created_at,
-                    )
-                except Exception:
-                    logger.exception("Failed to reconstruct agent from org %s agent repo", org_name)
-                    continue
-
-                org_repos = client.list_org_repos(org_name)
-                for repo in org_repos:
-                    if repo.get("archived") is True:
+            try:
+                orgs = client.list_orgs()
+                for org in orgs:
+                    org_name = org.get("name") or org.get("username") or ""
+                    # Filter for agent-<uuid> and strictly exclude prefixed orgs
+                    # (e.g. archived-agent-...)
+                    if not org_name.startswith("agent-"):
                         continue
-                    repo_name = repo.get("name", "")
-                    if not repo_name.startswith("session-"):
-                        continue
-                    session_id_str = repo_name[len("session-") :]
-                    session_id = parse_uuid(session_id_str)
-                    if session_id is None:
+                    agent_id_str = org_name[len("agent-") :]
+                    agent_id = parse_uuid(agent_id_str)
+                    if agent_id is None or agent_id in self._agents:
                         continue
 
-                    session_raw = client.get_file_content(
-                        repo_name, "main", "agent/config/config.json", owner=org_name
-                    ) or client.get_file_content(
-                        repo_name, "main", "config/config.json", owner=org_name
+                    agent_dir = ws_mgr.get_agent_workspace_path(agent_id)
+                    main_raw = (
+                        self._read_local_json_text(
+                            agent_dir, "agent/config/config.json", "config/config.json"
+                        )
+                        or client.get_file_content(
+                            "agent", "main", "agent/config/config.json", owner=org_name
+                        )
+                        or client.get_file_content(
+                            "agent", "main", "config/config.json", owner=org_name
+                        )
                     )
-                    if not session_raw:
+                    if not main_raw and isinstance(agent_dir, Path):
+                        cloned_agent_dir = ws_mgr.ensure_local_repo_clone(
+                            org_name, "agent", agent_dir
+                        )
+                        main_raw = self._read_local_json_text(
+                            cloned_agent_dir, "agent/config/config.json", "config/config.json"
+                        )
+                    if not main_raw:
                         continue
                     try:
-                        session_payload = json.loads(session_raw)
-                        persisted_config = session_payload.get("config", {})
-                        from seamus.vault.parser import find_secret_references
+                        from seamus.vault.interpolator import strip_secret_versions
 
-                        loaded_secret_versions: dict[str, int] = {}
-                        for _, ref in find_secret_references(
-                            json.dumps(persisted_config), allow_version=True
-                        ):
-                            if ref.version is not None:
-                                loaded_secret_versions[f"{ref.normalized_path}:{ref.field}"] = (
-                                    ref.version
-                                )
-                        session_config = AgentConfig.model_validate(
-                            strip_secret_versions(persisted_config)
+                        agent_payload = json.loads(main_raw)
+                        agent_config = AgentConfig.model_validate(
+                            strip_secret_versions(agent_payload.get("config", {}))
                         )
-                        session_created_at_str = session_payload.get("created_at")
-                        session_created_at = (
-                            datetime.fromisoformat(session_created_at_str)
-                            if session_created_at_str
+                        created_at_str = agent_payload.get("created_at")
+                        agent_created_at = (
+                            datetime.fromisoformat(created_at_str)
+                            if created_at_str
                             else datetime.now(UTC)
                         )
-                        status_val = session_payload.get("status", "ACTIVE")
-                        session_status = (
-                            SessionStatus(status_val)
-                            if status_val in SessionStatus.__members__
-                            else SessionStatus.ACTIVE
-                        )
-                        provenance_data = session_payload.get("provenance")
-                        provenance = (
-                            SessionBranchProvenance.model_validate(provenance_data)
-                            if provenance_data
-                            else None
-                        )
-                        lineage_data = session_payload.get("lineage")
-                        lineage = (
-                            [
-                                SessionBranchProvenance.model_validate(entry)
-                                for entry in lineage_data
-                            ]
-                            if isinstance(lineage_data, list)
-                            else ([provenance] if provenance else [])
-                        )
-                        session = Session(
-                            id=session_id,
-                            agent_id=agent.id,
+                        agent = Agent(
+                            id=agent_id,
                             custom_name=(
-                                session_payload.get("custom_name") or session_payload.get("name")
+                                agent_payload.get("custom_name") or agent_payload.get("name")
                             ),
-                            daemon_name=session_payload.get("daemon_name"),
-                            config=session_config,
-                            status=session_status,
-                            active_plan_id=session_payload.get("active_plan_id"),
-                            secret_versions=loaded_secret_versions,
-                            provenance=provenance,
-                            lineage=lineage,
-                            created_at=session_created_at,
+                            generated_name=agent_payload.get("generated_name"),
+                            config=agent_config,
+                            created_at=agent_created_at,
                         )
+                    except Exception:
+                        logger.exception(
+                            "Failed to reconstruct agent from org %s agent repo", org_name
+                        )
+                        continue
 
-                        threads_data = session_payload.get("threads", [])
-                        for t_data in threads_data:
-                            t_id = parse_uuid(t_data.get("id"))
-                            if t_id is not None:
+                    org_repos = client.list_org_repos(org_name)
+                    has_unarchived_session_repos = False
+                    for repo in org_repos:
+                        if repo.get("archived") is True:
+                            continue
+                        repo_name = repo.get("name", "")
+                        if not repo_name.startswith("session-"):
+                            continue
+                        session_id_str = repo_name[len("session-") :]
+                        session_id = parse_uuid(session_id_str)
+                        if session_id is None:
+                            continue
+                        has_unarchived_session_repos = True
+
+                        session_dir = ws_mgr.get_session_workspace_path(agent_id, session_id)
+                        local_session_raw = self._read_local_json_text(
+                            session_dir, "agent/config/config.json", "config/config.json"
+                        )
+                        gitea_session_raw = client.get_file_content(
+                            repo_name, "main", "agent/config/config.json", owner=org_name
+                        ) or client.get_file_content(
+                            repo_name, "main", "config/config.json", owner=org_name
+                        )
+                        session_raw = local_session_raw or gitea_session_raw
+                        if not session_raw and isinstance(session_dir, Path):
+                            cloned_dir = ws_mgr.ensure_local_repo_clone(
+                                org_name, repo_name, session_dir
+                            )
+                            session_raw = self._read_local_json_text(
+                                cloned_dir, "agent/config/config.json", "config/config.json"
+                            )
+                        if not session_raw:
+                            logger.warning(
+                                "Skipping unhydratable session repository %s/%s "
+                                "without fabricating replacement",
+                                org_name,
+                                repo_name,
+                            )
+                            continue
+                        try:
+                            session_payload = json.loads(session_raw)
+                            persisted_config = session_payload.get("config", {})
+                            from seamus.vault.parser import find_secret_references
+
+                            loaded_secret_versions: dict[str, int] = {}
+                            for _, ref in find_secret_references(
+                                json.dumps(persisted_config), allow_version=True
+                            ):
+                                if ref.version is not None:
+                                    loaded_secret_versions[f"{ref.normalized_path}:{ref.field}"] = (
+                                        ref.version
+                                    )
+                            session_config = AgentConfig.model_validate(
+                                strip_secret_versions(persisted_config)
+                            )
+                            session_created_at_str = session_payload.get("created_at")
+                            session_created_at = (
+                                datetime.fromisoformat(session_created_at_str)
+                                if session_created_at_str
+                                else datetime.now(UTC)
+                            )
+                            status_val = session_payload.get("status", "ACTIVE")
+                            session_status = (
+                                SessionStatus(status_val)
+                                if status_val in SessionStatus.__members__
+                                else SessionStatus.ACTIVE
+                            )
+                            provenance_data = session_payload.get("provenance")
+                            provenance = (
+                                SessionBranchProvenance.model_validate(provenance_data)
+                                if provenance_data
+                                else None
+                            )
+                            lineage_data = session_payload.get("lineage")
+                            lineage = (
+                                [
+                                    SessionBranchProvenance.model_validate(entry)
+                                    for entry in lineage_data
+                                ]
+                                if isinstance(lineage_data, list)
+                                else ([provenance] if provenance else [])
+                            )
+                            session = Session(
+                                id=session_id,
+                                agent_id=agent.id,
+                                custom_name=(
+                                    session_payload.get("custom_name")
+                                    or session_payload.get("name")
+                                ),
+                                daemon_name=session_payload.get("daemon_name"),
+                                config=session_config,
+                                status=session_status,
+                                active_plan_id=session_payload.get("active_plan_id"),
+                                secret_versions=loaded_secret_versions,
+                                provenance=provenance,
+                                lineage=lineage,
+                                created_at=session_created_at,
+                            )
+
+                            session_repaired = False
+                            threads_data = session_payload.get("threads", [])
+                            for t_data in threads_data:
+                                t_id = parse_uuid(t_data.get("id"))
+                                if t_id is None:
+                                    continue
                                 t_created_at_str = t_data.get("created_at")
                                 t_created_at = (
                                     datetime.fromisoformat(t_created_at_str)
@@ -1759,7 +1908,9 @@ class HarnessStore:
                                     created_at=t_created_at,
                                 )
 
-                                # Hydrate thread events from Gitea or local workspace
+                                # Hydrate thread events from both Gitea and local workspace,
+                                # preferring whichever captured more turn progress before restart.
+                                gitea_events: list[Any] = []
                                 events_raw = client.get_file_content(
                                     repo_name,
                                     "main",
@@ -1770,7 +1921,7 @@ class HarnessStore:
                                     try:
                                         events_data = json.loads(events_raw)
                                         if isinstance(events_data, list):
-                                            thread.events = [
+                                            gitea_events = [
                                                 parse_stored_event(ev) for ev in events_data
                                             ]
                                     except Exception:
@@ -1779,52 +1930,314 @@ class HarnessStore:
                                             thread.id,
                                             repo_name,
                                         )
-                                else:
-                                    try:
-                                        local_events = ws_mgr.load_thread_events(
-                                            agent.id, session.id, thread.id
+
+                                local_events: list[Any] = []
+                                try:
+                                    loaded_local = ws_mgr.load_thread_events(
+                                        agent.id, session.id, thread.id
+                                    )
+                                    if isinstance(loaded_local, list):
+                                        local_events = loaded_local
+                                except Exception:
+                                    pass
+
+                                thread.events = (
+                                    local_events
+                                    if len(local_events) >= len(gitea_events) and local_events
+                                    else gitea_events
+                                )
+
+                                # Self-heal missing AG-UI events from LangGraph checkpoints.json
+                                cp_err: str | None = None
+                                try:
+                                    if (
+                                        isinstance(session_dir, Path)
+                                        and not (session_dir / ".git").exists()
+                                    ):
+                                        ws_mgr.ensure_local_repo_clone(
+                                            org_name, repo_name, session_dir
                                         )
-                                        if local_events:
-                                            thread.events = local_events
-                                    except Exception:
-                                        pass
+                                    cp_dump = ws_mgr.load_thread_checkpoints(
+                                        agent.id, session.id, thread.id
+                                    )
+                                    if not isinstance(cp_dump, dict):
+                                        cp_raw = client.get_file_content(
+                                            repo_name,
+                                            "main",
+                                            f"agent/state/threads/{thread.id}/checkpoints.json",
+                                            owner=org_name,
+                                        )
+                                        if cp_raw:
+                                            parsed_cp = json.loads(cp_raw)
+                                            if isinstance(parsed_cp, dict):
+                                                cp_dump = parsed_cp
+                                    if isinstance(cp_dump, dict) and cp_dump.get("storage"):
+                                        temp_saver = MemorySaver()
+                                        from seamus.persistence.checkpointer import (
+                                            GitCheckpointSaver,
+                                        )
+
+                                        GitCheckpointSaver.load_state(
+                                            temp_saver,  # type: ignore[arg-type]
+                                            cp_dump,
+                                        )
+                                        cp_msgs = resolve_checkpoint_messages(
+                                            temp_saver, str(thread.id)
+                                        )
+                                        cp_err = get_head_checkpoint_error(
+                                            temp_saver, str(thread.id)
+                                        )
+                                        reconciled, ev_changed = (
+                                            reconstruct_agui_events_from_messages(
+                                                cp_msgs,
+                                                thread.events,
+                                                thread_id=thread.id.hex,
+                                                error_message=cp_err,
+                                            )
+                                        )
+                                        if ev_changed:
+                                            thread.events = [
+                                                parse_stored_event(ev) for ev in reconciled
+                                            ]
+                                            session_repaired = True
+                                            if (
+                                                isinstance(session_dir, Path)
+                                                and (session_dir / ".git").exists()
+                                            ):
+                                                ws_mgr.save_thread_events(
+                                                    agent.id,
+                                                    session.id,
+                                                    thread.id,
+                                                    thread.events,
+                                                )
+                                                ws_mgr.save_thread_messages(
+                                                    agent.id,
+                                                    session.id,
+                                                    thread.id,
+                                                    format_readable_messages(cp_msgs),
+                                                )
+                                except Exception:
+                                    logger.debug(
+                                        "Checkpoint-to-events reconciliation skipped for %s",
+                                        thread.id,
+                                        exc_info=True,
+                                    )
+
+                                # Reconcile thread & session status across abrupt restarts
+                                if thread.is_open:
+                                    has_terminal_err = bool(cp_err) or any(
+                                        str(
+                                            getattr(ev, "type", None)
+                                            or (ev.get("type") if isinstance(ev, dict) else "")
+                                        ).upper()
+                                        in ("RUN_ERROR", "EVENTTYPE.RUN_ERROR")
+                                        for ev in thread.events[-2:]
+                                    )
+                                    thread_state_dir = ws_mgr.get_thread_state_dir(
+                                        agent.id, session.id, thread.id
+                                    )
+                                    has_pending_wait = (
+                                        isinstance(thread_state_dir, Path)
+                                        and (thread_state_dir / "pending_wait.json").is_file()
+                                    )
+
+                                    if has_terminal_err or session.status == SessionStatus.FAILED:
+                                        if thread.status != AgentStatus.ERROR:
+                                            thread.status = AgentStatus.ERROR
+                                            session_repaired = True
+                                        if session.status == SessionStatus.ACTIVE:
+                                            session.status = SessionStatus.FAILED
+                                            session_repaired = True
+                                    elif has_pending_wait:
+                                        if thread.status != AgentStatus.AWAITING_USER:
+                                            thread.status = AgentStatus.AWAITING_USER
+                                            session_repaired = True
+                                    elif thread.status in (
+                                        AgentStatus.AWAITING_LLM,
+                                        AgentStatus.EXECUTING_TOOL,
+                                    ):
+                                        if session.status == SessionStatus.ACTIVE:
+                                            item = (agent.id, session.id, thread.id)
+                                            if item not in self._interrupted_resumptions:
+                                                self._interrupted_resumptions.append(item)
+                                        else:
+                                            thread.status = AgentStatus.AWAITING_USER
+                                            session_repaired = True
 
                                 session.threads[thread.id] = thread
 
-                        session.get_open_thread()
-                        agent.sessions[session.id] = session
-                    except Exception:
-                        logger.exception("Failed to reconstruct session from repo %s", repo_name)
-                        continue
+                            open_thread = session.get_open_thread()
+                            if (
+                                session_repaired
+                                and isinstance(session_dir, Path)
+                                and (session_dir / ".git").exists()
+                            ):
+                                try:
+                                    ws_mgr.write_session_config_file(session)
+                                    ws_mgr.commit_checkpoint_changes(
+                                        agent.id, session.id, open_thread.id
+                                    )
+                                except Exception:
+                                    logger.debug(
+                                        "Deferred git commit of repaired state for %s",
+                                        session.id,
+                                        exc_info=True,
+                                    )
+                            agent.sessions[session.id] = session
+                        except Exception:
+                            logger.exception(
+                                "Failed to reconstruct session from repo %s", repo_name
+                            )
+                            continue
 
-                if not agent.sessions:
-                    agent.create_session(name=None)
+                    if not agent.sessions and not has_unarchived_session_repos:
+                        agent.create_session(name=None)
 
-                self._agents[agent.id] = agent
-                logger.info(
-                    "Hydrated agent %s with %d sessions from Gitea org %s",
-                    agent.id,
-                    len(agent.sessions),
-                    org_name,
+                    self._agents[agent.id] = agent
+                    logger.info(
+                        "Hydrated agent %s with %d sessions from Gitea org %s",
+                        agent.id,
+                        len(agent.sessions),
+                        org_name,
+                    )
+                self._hydrated = True
+            except Exception:
+                logger.exception("Failed during Gitea store hydration")
+
+    async def resume_interrupted_sessions(self) -> int:
+        """Resume any ACTIVE sessions hydrated mid-turn after an abrupt container restart."""
+        if not self._interrupted_resumptions:
+            return 0
+
+        from seamus.harness.messages import aggregate_events_to_chat_messages
+        from seamus.harness.runner import get_runner_registry
+
+        pending = list(self._interrupted_resumptions)
+        self._interrupted_resumptions.clear()
+        resumed = 0
+        ws_mgr = get_workspace_manager()
+        registry = get_runner_registry()
+
+        for agent_id, session_id, thread_id in pending:
+            agent = self._agents.get(agent_id)
+            if agent is None:
+                continue
+            session = agent.sessions.get(session_id)
+            if session is None or not session.is_active:
+                continue
+            thread = session.threads.get(thread_id)
+            if (
+                thread is None
+                or not thread.is_open
+                or thread.status not in (AgentStatus.AWAITING_LLM, AgentStatus.EXECUTING_TOOL)
+            ):
+                continue
+
+            try:
+                runner = registry.get_runner(session, agent=agent)
+                if runner._active_task is not None and not runner._active_task.done():
+                    continue
+
+                state = runner._agent.graph.get_state(
+                    {"configurable": {"thread_id": thread.id.hex}}
                 )
-        except Exception:
-            logger.exception("Failed during Gitea store hydration")
+                has_next = bool(state and getattr(state, "next", None))
+                if has_next:
+                    logger.info(
+                        "Resuming interrupted session %s thread %s at pending nodes %s",
+                        session.id,
+                        thread.id,
+                        state.next,
+                    )
+                    await runner.resume_turn(thread, user_message=None)
+                    resumed += 1
+                    continue
+
+                chat_msgs = aggregate_events_to_chat_messages(thread.events)
+                cp_msgs = state.values.get("messages", []) if state and state.values else []
+                cp_ids = {
+                    str(getattr(m, "id", "")) for m in cp_msgs if getattr(m, "id", None) is not None
+                }
+                last_u = next((m for m in reversed(chat_msgs) if m.role == "user"), None)
+                tail_msg = chat_msgs[-1] if chat_msgs else None
+                tail_incomplete_asst = bool(
+                    tail_msg is not None
+                    and tail_msg.role == "assistant"
+                    and (
+                        any(tc.status != "done" for tc in (tail_msg.toolCalls or []))
+                        or not (tail_msg.text or "").strip()
+                    )
+                )
+                needs_user_replay = last_u is not None and (
+                    (tail_msg is not None and tail_msg.role == "user")
+                    or last_u.id not in cp_ids
+                    or tail_incomplete_asst
+                )
+                if needs_user_replay and last_u is not None:
+                    # Trim any uncheckpointed partial assistant events emitted after last_u
+                    last_u_end_idx: int | None = None
+                    for ev_i, ev in enumerate(thread.events):
+                        mid = getattr(ev, "message_id", None) or (
+                            ev.get("message_id") if isinstance(ev, dict) else None
+                        )
+                        eid = getattr(ev, "id", None) or (
+                            ev.get("id") if isinstance(ev, dict) else None
+                        )
+                        if str(mid or "") == last_u.id or str(eid or "") == last_u.id:
+                            last_u_end_idx = ev_i
+                    if last_u_end_idx is not None and last_u_end_idx + 1 < len(thread.events):
+                        thread.events = list(thread.events[: last_u_end_idx + 1])
+                        ws_mgr.save_thread_events(agent.id, session.id, thread.id, thread.events)
+                        if runner.checkpointer is not None:
+                            runner.checkpointer.rewind_thread_to_events(
+                                thread.id.hex, thread.events
+                            )
+
+                    user_msg = UserMessage(
+                        id=last_u.id,
+                        role="user",
+                        content=[TextInputContent(text=last_u.text or "")],
+                    )
+                    logger.info(
+                        "Resuming interrupted session %s thread %s from user message %s",
+                        session.id,
+                        thread.id,
+                        last_u.id,
+                    )
+                    await runner.resume_turn(thread, user_message=user_msg)
+                    resumed += 1
+                else:
+                    # Checkpoint already completed the final assistant message prior to crash
+                    thread.status = AgentStatus.AWAITING_USER
+                    thread.touch()
+                    session.touch()
+                    ws_mgr.commit_session_config(session)
+            except Exception:
+                logger.exception(
+                    "Failed to resume interrupted session %s thread %s",
+                    session_id,
+                    thread_id,
+                )
+        return resumed
 
 
 _GLOBAL_STORE: HarnessStore | None = None
 
 
 def get_harness_store() -> HarnessStore:
-    """Return the singleton instance of HarnessStore."""
+    """Return the singleton instance of HarnessStore, hydrating when Gitea is ready."""
     global _GLOBAL_STORE
     if _GLOBAL_STORE is None:
         _GLOBAL_STORE = HarnessStore()
-        _GLOBAL_STORE.hydrate_from_gitea()
+    if not _GLOBAL_STORE._hydrated:
+        _GLOBAL_STORE.ensure_hydrated()
     return _GLOBAL_STORE
 
 
 def reset_harness_store(store: HarnessStore | None = None) -> HarnessStore:
     """Reset the global singleton store (useful in tests)."""
     global _GLOBAL_STORE
+    if store is not None:
+        store._hydrated = True
     _GLOBAL_STORE = store
     return get_harness_store()

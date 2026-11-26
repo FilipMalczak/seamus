@@ -7,14 +7,16 @@ cd "$SCRIPT_DIR"
 RUN_UI=false
 RUN_BACKEND=false
 RUN_E2E=false
+RUN_RESTART=false
 ANY_SELECTED=false
 PERSISTENCE_MODE=""
+PERSISTENCE_EXPLICIT=false
 PARALLEL="true"
 PARALLEL_EXPLICIT=false
 
 usage() {
   cat <<EOF
-Usage: $0 [[--ui] [--backend] [--e2e] | --all] [--docker | --in-memory] [--parallel true|false|N]
+Usage: $0 [[--ui] [--backend] [--e2e] [--restart] | --all] [--docker | --in-memory] [--parallel true|false|N]
 
 Run Seamus test suites. With no suite flags, defaults to --backend.
 With no persistence flag, defaults to --docker.
@@ -24,16 +26,19 @@ Options:
   --ui                    Run frontend React tests (cd ui && npm test)
   --backend               Run backend unit and integration tests (uv run pytest)
   --e2e                   Run end-to-end tests only (uv run pytest tests/e2e --e2e)
-  --all                   Run --backend, --e2e, and --ui
+  --restart               Run isolated Docker Compose container-lifecycle & restartability suite
+  --all                   Run --backend, --e2e, --ui, and (when not --in-memory) --restart
   --docker                Run Python tests against ephemeral Docker Gitea persistence (default)
   --in-memory             Run Python tests in-memory with Docker persistence disabled
                           (with --e2e, deselects @pytest.mark.gitea tests)
   --parallel true|false|N Control parallel execution for Python tests (default: true).
                           true maps to -n auto, false runs sequentially, N sets worker count.
-                          Ignored with a warning if used without Python suites (e.g. only --ui).
+                          Ignored with a warning if used without Python suites (--backend / --e2e).
   -h, --help              Show this help message and exit
 EOF
 }
+
+RUN_ALL_REQUESTED=false
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -52,10 +57,16 @@ while [ "$#" -gt 0 ]; do
       ANY_SELECTED=true
       shift
       ;;
+    --restart)
+      RUN_RESTART=true
+      ANY_SELECTED=true
+      shift
+      ;;
     --all)
       RUN_UI=true
       RUN_BACKEND=true
       RUN_E2E=true
+      RUN_ALL_REQUESTED=true
       ANY_SELECTED=true
       shift
       ;;
@@ -65,6 +76,7 @@ while [ "$#" -gt 0 ]; do
         exit 1
       fi
       PERSISTENCE_MODE="docker"
+      PERSISTENCE_EXPLICIT=true
       shift
       ;;
     --in-memory)
@@ -73,6 +85,7 @@ while [ "$#" -gt 0 ]; do
         exit 1
       fi
       PERSISTENCE_MODE="in-memory"
+      PERSISTENCE_EXPLICIT=true
       shift
       ;;
     --parallel)
@@ -109,6 +122,19 @@ if [ -z "$PERSISTENCE_MODE" ]; then
   PERSISTENCE_MODE="docker"
 fi
 
+if [ "$RUN_ALL_REQUESTED" = true ] && [ "$PERSISTENCE_MODE" != "in-memory" ]; then
+  if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+    RUN_RESTART=true
+  fi
+fi
+
+if [ "$RUN_RESTART" = true ] && [ "$PERSISTENCE_MODE" = "in-memory" ] && [ "$PERSISTENCE_EXPLICIT" = true ]; then
+  if [ "$RUN_BACKEND" = false ] && [ "$RUN_E2E" = false ]; then
+    echo "Cannot combine --restart with --in-memory (container restart suite requires Docker)" >&2
+    exit 1
+  fi
+fi
+
 if [ "$PERSISTENCE_MODE" = "in-memory" ]; then
   export SEAMUS_TEST_IN_MEMORY="true"
 else
@@ -136,7 +162,7 @@ case "$PARALLEL" in
 esac
 
 if [ "$PARALLEL_EXPLICIT" = true ] && [ "$RUN_BACKEND" = false ] && [ "$RUN_E2E" = false ]; then
-  echo "Warning: --parallel has no effect because no Python test suites (--backend, --e2e, or --all) were selected (UI tests do not run in parallel)." >&2
+  echo "Warning: --parallel has no effect because no pytest suites (--backend, --e2e, or --all) were selected." >&2
 fi
 
 if [ "$RUN_BACKEND" = true ]; then
@@ -158,5 +184,9 @@ if [ "$RUN_UI" = true ]; then
   (cd ui && npm test)
 fi
 
-echo "==> All selected test suites passed successfully!"
+if [ "$RUN_RESTART" = true ]; then
+  echo "==> Running container-lifecycle restartability suite..."
+  ./tests/restart/run_restart_suite.sh
+fi
 
+echo "==> All selected test suites passed successfully!"

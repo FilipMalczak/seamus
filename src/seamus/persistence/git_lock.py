@@ -7,6 +7,8 @@ import threading
 import time
 from pathlib import Path
 
+from seamus.persistence.atomic import sweep_temp_files
+
 logger = logging.getLogger(__name__)
 
 # Mutex protecting the registry of repository-specific re-entrant locks
@@ -200,4 +202,5 @@ def sweep_workspace_stale_locks(root_dir: Path) -> int:
     if total_removed > 0:
         logger.info("Swept and removed %d stale git lock files across %s", total_removed, root_dir)
 
+    sweep_temp_files(root_dir)
     return total_removed

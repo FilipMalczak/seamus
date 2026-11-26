@@ -140,6 +140,10 @@ Seamus eliminates complex relational databases for harness state. Gitea is the s
 
 - **Dedicated Agent Organizations**: Each agent owns a dedicated Gitea organization (`agent-{agent_id.hex}`) hosting a baseline repository (`agent`) and session repositories (`session-{session_id}`) executing on `main`.
 - **Stateless Harness Hydration**: On server startup, Seamus queries Gitea's API and reconstructs all in-memory agents, sessions, and threads directly from organizations matching `agent-*` (ignoring prefixed/archived entities). No SQL database migrations or lost state.
+- **Zero-Data-Loss Crash Recovery & Multi-Container Continuity**:
+  - *Crash-Safe Atomic Persistence*: All state, configuration, and artifact writes use `write -> flush -> fsync -> os.replace` sibling temp files, preventing 0-byte truncation or half-written JSON on `SIGKILL` or power loss.
+  - *Self-Healing Hydration & Staggered Wakeups*: Hydrates cleanly across local workspace clones, Gitea REST `/raw/` (auto-reconciling stale `repository.is_empty = true` database flags), and Git Smart HTTP, reconstructs missing `events.json` streams from LangGraph `_DeltaSnapshot` checkpoints, syncs unpushed local commits once Gitea returns online, retries hydration in the background if infrastructure wakes up out of order, and automatically resumes mid-turn interrupted `ACTIVE` sessions on startup.
+  - *Self-Unsealing Vault, Dynamic Upstream DNS & Sandbox Recreation*: `openbao` automatically unseals itself on every container restart without manual intervention, `frontend` Nginx dynamically re-resolves `backend` container IPs (`resolver 127.0.0.11 valid=5s`), and `SeamusOpenSandboxBackend` transparently re-provisions dead or pruned sandbox containers (`404/409/410` and `502/503/504` dead-`execd` errors) against intact `/workspace` and `/projects/*` mounts.
 - **Cross-Fork Sync Pull Requests**: Upon session creation, an automated cross-fork Sync PR is opened from `session-{session_id}:main` targeting `agent:main` within the agent organization. The PR status and live deliverable diff are tracked in real-time.
 - **Atomic Thread Acceptance**: Clicking "Accept" in the top bar merges the session's deliverables into `agent:main`, closes the active thread, spawns a fresh thread, and opens a renewed cross-fork Sync PR.
 - **Deliverable Isolation**: Git commits strictly distinguish between agent state metadata (`agent/config/`, `agent/state/`) and actual code deliverables (`data/`). Sync PR merges exclusively target `data/`.
@@ -363,6 +367,8 @@ The `./run.sh` script is the primary entrypoint for managing the Seamus containe
 | `--restart` | `-r` | `false` | Rebuilds and recreates only application containers owned by Seamus (`backend`, `frontend`, `opensandbox`) via `docker compose up -d --build opensandbox backend frontend`. Preserves all persistent database volumes (`gitea-data`, `postgres-data`, `openbao-auth`). |
 | `--clean` | `-c` | `false` | **Full stack reset.** Stops all containers, wipes Docker volumes (`seamus-workspaces`, `gitea-data`, `opensandbox-data`, `opensandbox-auth`), drops PostgreSQL tables (except OpenBao secrets vault tables `vault_kv_store` and `vault_ha_locks`), removes local workspace clones (`.seamus/workspaces`), and rebuilds everything from scratch. |
 | *(None)* | - | - | **Default behavior.** Checks if services are running; if already healthy, immediately launches your browser; if not running or degraded, starts all containers via `docker compose up -d --build`, waits for health checks, provisions the default Gitea admin user, and opens the UI. |
+
+> **Test Suite Entrypoint (`./test.sh`)**: Run `./test.sh` with `--backend`, `--e2e`, `--ui`, `--restart` (isolated full-stack Docker Compose container-chaos & restartability suite), or `--all` across `--docker` / `--in-memory` and `--parallel true|false|N`.
 
 #### Script Environment Variable Overrides
 

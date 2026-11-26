@@ -7,7 +7,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query, Request, status
 from fastapi.responses import StreamingResponse
 
-from seamus.config.models import SteerableEmptyQueueStrategy
+from seamus.config.models import InferenceFormat, SteerableEmptyQueueStrategy
 from seamus.config.settings import get_system_settings_store
 from seamus.domain.resolution import EntityNotFoundError, resolve_session
 from seamus.harness.inspector import (
@@ -489,6 +489,15 @@ def _steerable_to_inspect(instance: Any) -> SteerableInspectInfo:
     )
 
 
+def _ensure_steerable_runner_initialized(agent: Any, session: Any) -> None:
+    """Ensure the SessionAgentRunner is constructed so hydrated steerable instances exist."""
+    if session.config.inference.format == InferenceFormat.STEERABLE:
+        try:
+            get_runner_registry().get_runner(session, agent=agent)
+        except Exception:
+            logger.debug("Lazy steerable runner initialization skipped", exc_info=True)
+
+
 @router.get("/{session_identifier}/steerable", response_model=list[SteerableInspectInfo])
 async def list_steerable_models(
     agent_identifier: str,
@@ -502,6 +511,7 @@ async def list_steerable_models(
     except EntityNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
+    _ensure_steerable_runner_initialized(agent, session)
     return [
         _steerable_to_inspect(instance)
         for instance in get_steerable_registry().list_for_session(session.id)
@@ -522,10 +532,11 @@ async def append_steerable_response(
     store = get_harness_store()
     try:
         agent = store.resolve_agent(agent_identifier)
-        resolve_session(agent, session_identifier)
+        session = resolve_session(agent, session_identifier)
     except EntityNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
+    _ensure_steerable_runner_initialized(agent, session)
     instance = _resolve_steerable_instance(session_identifier, instance_id)
     for response in payload.responses:
         instance.push(response)
@@ -550,10 +561,11 @@ async def replace_steerable_responses(
     store = get_harness_store()
     try:
         agent = store.resolve_agent(agent_identifier)
-        resolve_session(agent, session_identifier)
+        session = resolve_session(agent, session_identifier)
     except EntityNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
+    _ensure_steerable_runner_initialized(agent, session)
     instance = _resolve_steerable_instance(session_identifier, instance_id)
     instance.replace(payload.responses)
     return _steerable_to_inspect(instance)
@@ -573,10 +585,11 @@ async def update_steerable_strategy(
     store = get_harness_store()
     try:
         agent = store.resolve_agent(agent_identifier)
-        resolve_session(agent, session_identifier)
+        session = resolve_session(agent, session_identifier)
     except EntityNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
+    _ensure_steerable_runner_initialized(agent, session)
     instance = _resolve_steerable_instance(session_identifier, instance_id)
     instance.strategy = SteerableEmptyQueueStrategy(payload.strategy)
     if payload.default_response is not None:
