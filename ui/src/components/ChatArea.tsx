@@ -418,22 +418,25 @@ export function ChatArea({
       lastContent !== prevLastMessageContentRef.current;
 
     if (hasNewContent) {
+      const wasEmpty = prevMessagesCountRef.current === 0;
       prevMessagesCountRef.current = messages.length;
       prevLastMessageContentRef.current = lastContent;
 
       if (isAtBottomRef.current) {
-        scrollToBottom("smooth");
+        scrollToBottom(wasEmpty ? "auto" : "smooth");
       }
     }
   }, [messages, scrollToBottom]);
 
-  // When active thread changes, reset scroll pin to bottom
+  // When active agent, session, or thread changes, reset scroll pin to bottom
   useEffect(() => {
     isAtBottomRef.current = true;
-    isAtBottomRef.current = true;
     setIsAtBottom(true);
+    setAnchorBubbleId(null);
+    prevMessagesCountRef.current = 0;
+    prevLastMessageContentRef.current = "";
     scrollToBottom("auto");
-  }, [thread?.id, scrollToBottom]);
+  }, [agentId, sessionId, thread?.id, scrollToBottom]);
 
   // Auto-focus the message composer whenever active thread changes, opens, or finishes processing
   useEffect(() => {

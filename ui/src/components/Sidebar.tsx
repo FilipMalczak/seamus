@@ -645,11 +645,21 @@ export function Sidebar({
                                             ? "selected-thread"
                                             : ""
                                         }`}
+                                        onClick={() => {
+                                          if (!isEditingThread) {
+                                            onSelectThread(
+                                              agent.id,
+                                              session.id,
+                                              thread.id
+                                            );
+                                          }
+                                        }}
                                       >
                                         <button
                                           type="button"
                                           className="thread-left-btn"
-                                          onClick={() => {
+                                          onClick={(e) => {
+                                            e.stopPropagation();
                                             if (!isEditingThread) {
                                               onSelectThread(
                                                 agent.id,
