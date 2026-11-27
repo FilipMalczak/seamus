@@ -26,6 +26,7 @@ UI_DIST_DIR = REPO_ROOT / "ui" / "dist"
 async def _background_hydration_and_recovery() -> None:
     """Retry Gitea hydration during staggered container wakeup and resume interrupted turns."""
     from seamus.harness.store import get_harness_store
+    from seamus.persistence.backfill import backfill_store_to_sql
     from seamus.persistence.workspace import get_workspace_manager
 
     while True:
@@ -35,6 +36,7 @@ async def _background_hydration_and_recovery() -> None:
             hydrated = await asyncio.to_thread(store.ensure_hydrated)
             if hydrated:
                 await asyncio.to_thread(ws_mgr.sync_unpushed_local_commits)
+                await backfill_store_to_sql(store)
                 await store.resume_interrupted_sessions()
                 return
         except asyncio.CancelledError:
@@ -62,7 +64,10 @@ async def _app_lifespan(_app: FastAPI) -> AsyncIterator[None]:
         await asyncio.to_thread(sweep_workspace_stale_locks, ws_mgr.workspace_root)
         store = get_harness_store()
         if store._hydrated:
+            from seamus.persistence.backfill import backfill_store_to_sql
+
             await asyncio.to_thread(ws_mgr.sync_unpushed_local_commits)
+            await backfill_store_to_sql(store)
             await store.resume_interrupted_sessions()
         else:
             recovery_task = asyncio.create_task(_background_hydration_and_recovery())

@@ -103,4 +103,3 @@ def reset_db_manager(manager: DatabaseManager | None = None) -> None:
     """Reset or override the global DatabaseManager singleton."""
     global _GLOBAL_DB_MANAGER
     _GLOBAL_DB_MANAGER = manager
-

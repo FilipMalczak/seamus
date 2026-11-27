@@ -265,3 +265,60 @@ async def test_unpushed_bundle_wal_recovery_and_reconciler(
     assert (
         await reconciler.reconcile_session_if_diverged(session_id=sid, repo_dir=work_dir) is False
     )
+
+
+async def test_crash_safe_backfill_recovers_after_mid_indexing_outage(
+    sql_repo: SqlPersistenceRepository,
+) -> None:
+    from seamus.config.models import AgentConfig, InferenceConfig, InferenceFormat
+    from seamus.harness.store import HarnessStore
+    from seamus.persistence.backfill import BACKFILL_STATE_KEY, backfill_store_to_sql
+
+    store = HarnessStore()
+    cfg = AgentConfig(
+        inference=InferenceConfig(format=InferenceFormat.STEERABLE, base_url="http://steerable"),
+        model_name="test-model",
+    )
+    a1 = store.create_agent(cfg, name="agent-one")
+    a2 = store.create_agent(cfg, name="agent-two")
+    s2 = next(iter(a2.sessions.values()))
+    t2 = next(iter(s2.threads.values()))
+    assert t2 is not None
+    t2.append_event({"type": "RUN_STARTED", "threadId": t2.id.hex})
+
+    # Simulate an outage mid-indexing after a1 was written: completed=False in system_state.
+    now = datetime.now(UTC)
+    async with sql_repo.db.transaction() as conn:
+        await sql_repo.upsert_agent(
+            conn,
+            agent_id=a1.id,
+            custom_name=a1.custom_name,
+            generated_name=a1.generated_name,
+            config_json=a1.config.model_dump(mode="json"),
+            archived=False,
+            created_at=now,
+            updated_at=now,
+        )
+        await sql_repo.set_system_value(
+            conn,
+            BACKFILL_STATE_KEY,
+            {"completed": False, "started_at": now.isoformat()},
+        )
+
+    # Next startup sees completed=False and catches up on a2, s2, t2, and its events.
+    ran = await backfill_store_to_sql(store, repo=sql_repo)
+    assert ran is True
+
+    agents_rows, sessions_rows, threads_rows = await sql_repo.load_all_active_entities()
+    assert {r["id"] for r in agents_rows} == {a1.id, a2.id}
+    assert len(sessions_rows) == 2
+    assert len(threads_rows) == 2
+    events = await sql_repo.get_thread_events(t2.id)
+    assert len(events) == 1
+    assert events[0]["event_type"] == "RUN_STARTED"
+
+    status = await sql_repo.get_system_value(BACKFILL_STATE_KEY)
+    assert status is not None and status["completed"] is True
+
+    # Subsequent startup is a fast no-op once completed=True.
+    assert await backfill_store_to_sql(store, repo=sql_repo) is False
