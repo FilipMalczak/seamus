@@ -1,5 +1,6 @@
 """In-memory repository store for agents, sessions, and threads with Gitea Git persistence."""
 
+import asyncio
 import json
 import logging
 import shutil
@@ -270,6 +271,35 @@ class HarnessStore:
 
         self._agents.pop(agent.id, None)
 
+    async def delete_agent_async(self, agent_identifier: str) -> None:
+        """Kill active runners, delete agent from SQL & memory, and enqueue Gitea/disk cleanup."""
+        agent = self.resolve_agent(agent_identifier)
+
+        from seamus.harness.runner import get_runner_registry
+
+        registry = get_runner_registry()
+        for session in list(agent.sessions.values()):
+            runner = registry._runners.get(str(session.id))
+            if runner is not None:
+                await asyncio.to_thread(runner.kill)
+
+        self._agents.pop(agent.id, None)
+
+        from seamus.persistence.db.repository import SqlPersistenceRepository
+        from seamus.persistence.outbox import OutboxOpType, get_outbox_worker
+
+        sql_repo = SqlPersistenceRepository()
+        async with sql_repo.db.transaction() as conn:
+            await sql_repo.delete_agent(conn, agent.id)
+            await sql_repo.enqueue_outbox_job(
+                conn,
+                repo_key=f"agent:{agent.id}",
+                op_type=OutboxOpType.DELETE_AGENT_GITEA,
+                idempotency_key=f"delete-agent:{agent.id}",
+                payload_json={"agent_id": str(agent.id)},
+            )
+        get_outbox_worker().notify()
+
     def create_session(
         self,
         agent_identifier: str,
@@ -499,6 +529,43 @@ class HarnessStore:
             shutil.rmtree(ws_path, ignore_errors=True)
 
         agent.sessions.pop(session.id, None)
+
+    async def delete_session_async(
+        self,
+        agent_identifier: str,
+        session_identifier: str,
+    ) -> None:
+        """Kill active runner, delete session from SQL & memory, and enqueue Gitea/disk cleanup."""
+        agent = self.resolve_agent(agent_identifier)
+        session = resolve_session(agent, session_identifier)
+
+        from seamus.harness.runner import get_runner_registry
+
+        registry = get_runner_registry()
+        runner = registry._runners.get(str(session.id))
+        if runner is not None:
+            await asyncio.to_thread(runner.kill)
+
+        agent.sessions.pop(session.id, None)
+
+        from seamus.persistence.db.repository import SqlPersistenceRepository
+        from seamus.persistence.outbox import OutboxOpType, get_outbox_worker
+
+        sql_repo = SqlPersistenceRepository()
+        async with sql_repo.db.transaction() as conn:
+            await sql_repo.delete_session(conn, session.id)
+            await sql_repo.enqueue_outbox_job(
+                conn,
+                repo_key=f"session:{session.id}",
+                session_id=session.id,
+                op_type=OutboxOpType.DELETE_SESSION_GITEA,
+                idempotency_key=f"delete-session:{session.id}",
+                payload_json={
+                    "agent_id": str(agent.id),
+                    "session_id": str(session.id),
+                },
+            )
+        get_outbox_worker().notify()
 
     @staticmethod
     def _find_branch_slice_point(

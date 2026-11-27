@@ -142,9 +142,9 @@ async def archive_agent(agent_identifier: str) -> None:
 
 @router.delete("/agent/{agent_identifier}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_agent(agent_identifier: str) -> None:
-    """Permanently delete an agent, its repositories, and its Gitea organization."""
+    """Permanently delete an agent, enqueueing Gitea and disk cleanup in the WAL outbox."""
     store = get_harness_store()
     try:
-        await asyncio.to_thread(store.delete_agent, agent_identifier=agent_identifier)
+        await store.delete_agent_async(agent_identifier=agent_identifier)
     except EntityNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc

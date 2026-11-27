@@ -322,3 +322,54 @@ async def test_crash_safe_backfill_recovers_after_mid_indexing_outage(
 
     # Subsequent startup is a fast no-op once completed=True.
     assert await backfill_store_to_sql(store, repo=sql_repo) is False
+
+
+async def test_async_hard_delete_enqueues_gitea_cleanup_and_returns_immediately(
+    sql_repo: SqlPersistenceRepository,
+) -> None:
+    from unittest.mock import MagicMock
+
+    from seamus.config.models import AgentConfig, InferenceConfig, InferenceFormat
+    from seamus.harness.store import HarnessStore
+    from seamus.persistence.db.engine import reset_db_manager
+    from seamus.persistence.outbox import default_outbox_executor
+
+    reset_db_manager(sql_repo.db)
+    store = HarnessStore()
+    cfg = AgentConfig(
+        inference=InferenceConfig(format=InferenceFormat.STEERABLE, base_url="http://steerable"),
+        model_name="test-model",
+    )
+    agent = store.create_agent(cfg, name="del-agent")
+    s1 = store.create_session(str(agent.id), name="del-sess")
+
+    await store.delete_session_async(str(agent.id), str(s1.id))
+    assert s1.id not in agent.sessions
+
+    due_after_sess = await sql_repo.fetch_due_outbox_jobs()
+    assert len(due_after_sess) == 1
+    assert due_after_sess[0]["op_type"] == OutboxOpType.DELETE_SESSION_GITEA
+
+    await store.delete_agent_async(str(agent.id))
+    assert agent.id not in store._agents
+
+    due_after_agent = await sql_repo.fetch_due_outbox_jobs()
+    assert len(due_after_agent) == 2
+    assert due_after_agent[1]["op_type"] == OutboxOpType.DELETE_AGENT_GITEA
+
+    # Drain outbox with mocked Gitea client to verify both cleanup jobs execute cleanly.
+    mock_ws = MagicMock()
+    mock_ws.settings.enabled = True
+    mock_ws.client.is_healthy.return_value = True
+    mock_ws.client.list_org_repos.return_value = [{"name": "agent"}, {"name": f"session-{s1.id}"}]
+    mock_ws.get_agent_org_name.return_value = f"agent-{agent.id.hex}"
+    mock_ws.get_session_repo_name.return_value = f"session-{s1.id}"
+
+    from unittest.mock import patch
+
+    with patch("seamus.persistence.workspace.get_workspace_manager", return_value=mock_ws):
+        worker = GitOutboxWorker(sql_repo, default_outbox_executor)
+        assert await worker.drain_once() == 2
+
+    assert mock_ws.client.delete_repo.call_count >= 2
+    mock_ws.client.delete_org.assert_called_once_with(f"agent-{agent.id.hex}")

@@ -282,11 +282,10 @@ async def delete_session(
     agent_identifier: str,
     session_identifier: str,
 ) -> None:
-    """Hard delete a session: remove session repo & mount forks from Gitea and purge local clone."""
+    """Hard delete a session, enqueueing Gitea and disk cleanup in the WAL outbox."""
     store = get_harness_store()
     try:
-        await asyncio.to_thread(
-            store.delete_session,
+        await store.delete_session_async(
             agent_identifier=agent_identifier,
             session_identifier=session_identifier,
         )
