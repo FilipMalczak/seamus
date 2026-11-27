@@ -16,6 +16,7 @@ four verification tiers are used:
 
 | Tier | Definition |
 | --- | --- |
+| **Restart** | Asserted against an isolated live multi-container Docker Compose stack (`tests/restart/`, `./test.sh --restart`) driving real `postgres`, `gitea`, `openbao`, `opensandbox`, `backend`, and `frontend` containers across `SIGKILL` restarts, DB corruption, live sandbox pruning, and staggered out-of-order wakeups. |
 | **E2E** | Asserted through the public HTTP surface of the running harness (`tests/e2e/`). Only the inference provider (`steerable`) and container runtime (in-process stub sandbox) are substituted. |
 | **Frontend** | Asserted in Node (`ui/tests/`) by rendering real production components and hooks from `ui/src/` to DOM markup or executing real TypeScript utility modules. |
 | **Unit** | Asserted at a module boundary (`tests/test_*.py`, `tests/vault/`) with focused fixtures or mocks. |
@@ -33,14 +34,15 @@ and `node --test` under `ui/tests/`) and verified against the test bodies.
 
 | Suite | Location | Files | Count | Notes |
 | --- | --- | ---: | ---: | --- |
-| End-to-end | `tests/e2e/` | 23 | 176 | All 176 pass (non-Gitea tests run in-memory; `test_sync_pr_lifecycle.py` opts into the shared Gitea container via `gitea_enabled`) |
-| Unit & Integration | `tests/` | 36 | 447 | 447 pass (includes launch automation and `test.sh` test runner tests) |
-| **Total (Python)** | `tests/` | **59** | **623** | **623 pass, 0 `xfail`** |
+| Restart (Container Chaos) | `tests/restart/` | 3 | 6 | All 6 live-Compose chaos scenarios pass (`./test.sh --restart`) |
+| End-to-end | `tests/e2e/` | 25 | 179 | All 179 pass (`test_sync_pr_lifecycle.py` and `test_restartability_e2e.py` opt into the shared Gitea container via `gitea_enabled`) |
+| Unit & Integration | `tests/` | 37 | 455 | 455 pass (includes `test_restartability.py`, launch automation, and `test.sh` runner tests) |
+| **Total (Python)** | `tests/` | **62** | **634** | **634 pass, 0 `xfail`** |
 | **Frontend** | `ui/tests/` | **18** | **275** | Node-native suite; 275 pass, 0 failed |
 
 ## Running Tests (`./test.sh`)
 
-The unified test runner script `./test.sh` automates running backend, end-to-end, and frontend test suites across different persistence configurations and concurrency options:
+The unified test runner script `./test.sh` automates running backend, end-to-end, frontend, and container-lifecycle restartability test suites across different persistence configurations and concurrency options:
 
 ```bash
 # Default: runs backend tests with ephemeral Docker Gitea persistence and parallel execution (-n auto)
@@ -50,7 +52,8 @@ The unified test runner script `./test.sh` automates running backend, end-to-end
 ./test.sh --backend              # Backend unit and integration tests
 ./test.sh --e2e                  # End-to-end tests only (tests/e2e/)
 ./test.sh --ui                   # Frontend tests (cd ui && npm test)
-./test.sh --all                  # All three suites sequentially
+./test.sh --restart              # Isolated full-stack Docker Compose container-chaos & restart suite
+./test.sh --all                  # All four suites sequentially (skips --restart when --in-memory)
 
 # Parallelism control (--parallel true|false|N, default: true)
 ./test.sh --parallel true        # Default: parallel execution (pytest-xdist -n auto)
@@ -207,6 +210,7 @@ All 50 requirements from [`requirements.md`](./requirements.md) (`REQ-001`–`RE
 | `REQ-052` Deterministic End-to-End Test Coverage of Features, Requirements, and Invariants | **E2E** (E2E + Config) | `tests/e2e/` (158 deterministic tests), `e2e/test_steerable_conversation.py::test_repeated_scripted_scenarios_are_deterministic`, `tests/test_launch_automation.py::test_ci_workflow_runs_the_end_to_end_suite` |
 | `REQ-053` Autonomous Autocontinue Daemon & Branching Recovery | **E2E** (E2E + Unit) | `tests/e2e/test_autocontinue_daemon.py`, `tests/test_daemons.py` |
 | `REQ-054` Paginated Chat Scroll, Bubble Virtualization & Memory Limits | **E2E** (E2E + Unit + Integration + Frontend) | `tests/e2e/test_pagination_and_virtualization.py`, `tests/test_settings.py`, `tests/test_message_aggregation.py`, `tests/test_session_messages_api.py`, `ui/tests/settingsModal.test.mjs`, `ui/tests/paginationVirtualization.test.mjs`, `ui/tests/messagePagingAndMerge.test.mjs` |
+| `REQ-055` Zero-Data-Loss Atomic Persistence & Multi-Container Restart Continuity | **Restart** (Restart + E2E + Unit + Config) | `tests/restart/driver.py` (6 scenarios), `tests/e2e/test_restartability_e2e.py` (3), `tests/test_restartability.py` (8), `tests/test_launch_automation.py` |
 
 ## Invariant → Test Mapping
 
@@ -278,6 +282,8 @@ All 61 invariants from [`invariants.md`](./invariants.md) (`INV-001`–`INV-063`
 | `INV-064` Resilient Stale Git Lock Recovery and Workspace Concurrency Serialization | **Unit** (Unit + Integration) | `tests/test_git_lock_recovery.py` (unit and concurrent stress tests) |
 | `INV-065` Autocontinue Failure Evaluation and Bubble Branching | **E2E** (E2E + Unit) | `tests/e2e/test_autocontinue_daemon.py`, `tests/test_daemons.py` |
 | `INV-066` Batch Size Ordering and Chat Bubble Virtualization | **E2E** (E2E + Unit + Integration + Frontend) | `tests/e2e/test_pagination_and_virtualization.py`, `tests/test_settings.py`, `tests/test_message_aggregation.py`, `tests/test_session_messages_api.py`, `ui/tests/settingsModal.test.mjs`, `ui/tests/paginationVirtualization.test.mjs`, `ui/tests/messagePagingAndMerge.test.mjs` |
+| `INV-067` Crash-Safe Atomic State Persistence and Checkpoint-Event Self-Healing | **Restart** (Restart + E2E + Unit) | `tests/restart/driver.py`, `tests/e2e/test_restartability_e2e.py`, `tests/test_restartability.py` |
+| `INV-068` Multi-Container Restart Continuity, Self-Unsealing, and No-Phantom-Session Invariant | **Restart** (Restart + E2E + Unit + Config) | `tests/restart/driver.py` (Scenarios 1–6), `tests/e2e/test_restartability_e2e.py`, `tests/test_restartability.py`, `tests/test_launch_automation.py` |
 
 ## Coverage Summary
 
@@ -325,6 +331,7 @@ unimplemented or broken in production code and are cross-linked in [`backlog.md`
 - [0058-coverage-baseline-and-tiering.md](../decisions/0058-coverage-baseline-and-tiering.md) — tier definitions, zero-uncovered & ≥60% E2E floors, and `xfail` policy
 - [0057-e2e-test-suite.md](../decisions/0057-e2e-test-suite.md) — creation of the deterministic end-to-end suite
 - [0071-paginated-chat-scroll-and-memory-limits.md](../decisions/0071-paginated-chat-scroll-and-memory-limits.md) — paginated chat scroll, bubble virtualization, and memory limits
+- [0073-restartability-and-container-resilience.md](../decisions/0073-restartability-and-container-resilience.md) — atomic persistence, `_DeltaSnapshot` checkpoint reconstruction, multi-container restart resilience, and `./test.sh --restart`
 - [requirements.md](./requirements.md) — `REQ-052` defines end-to-end coverage requirements
 - [invariants.md](./invariants.md) — `INV-063` defines deterministic E2E isolation
 - [backlog.md](./backlog.md) — open work items and `xfail`-tracked implementation gaps

@@ -109,6 +109,8 @@ Only the `data/` subdirectory is mounted into the OpenSandbox container at `/wor
   3. Commits to the session branch with prefix `checkpoint: [turn={turn_id} run={run_id}]`.
   4. Pushes the session branch to Gitea.
 - The session working copy is persisted on a host-managed volume (`seamus-workspaces`), surviving container restarts and crashes.
+- **Crash-Safe Atomic File Writes (`seamus.persistence.atomic`)**: Every JSON and text file written inside a workspace (`checkpoints.json`, `events.json`, `messages.json`, `config.json`, `external_checkpoints.json`, `todos.json`, `retained_skills.json`, `pending_wait.json`, and artifact files) is written via `atomic_write_text` / `atomic_write_json` (`write -> flush -> os.fsync -> os.replace` using sibling `.seamus-tmp.*` files). Orphaned `.seamus-tmp.*` files are swept on server startup alongside stale `.git/*.lock` files, and nested broken `.git` directories inside `data/` (such as Lean `.lake/packages/*/.git`) are automatically excluded during commits so deliverable/state commits never stall.
+- **`_DeltaSnapshot` Decoding & Event Stream Self-Healing**: `GitCheckpointSaver` flushes `events.json` incrementally alongside `checkpoints.json` on every checkpoint commit, decodes LangGraph `_DeltaSnapshot` channels via `resolve_checkpoint_messages`, and prunes post-slice checkpoints and head `writes` on branch rewind (`rewind_thread_to_events`). If `events.json` is ever missing or empty after an abrupt crash, `HarnessStore.hydrate_from_gitea` reconstructs AG-UI events directly from `checkpoints.json` (`reconstruct_agui_events_from_messages`), reconciles stale Gitea `repository.is_empty = true` database flags via `GiteaClient.touch_repo_home` + local workspace / Git Smart HTTP fallbacks, and syncs any unpushed local commits (`sync_unpushed_local_commits`) once Gitea returns online.
 
 ### Sync PRs and Atomic Thread Acceptance
 
@@ -324,10 +326,13 @@ Configuration persistence must guarantee that historical replays run with identi
 
 - [architecture.md](./architecture.md) — System components, dependencies, and execution lifecycles.
 - [abstractions.md](./abstractions.md) — Protocols, managers, and service contracts (`GitWorkspaceManager`, `ExternalRepositoryManager`).
-- [invariants.md](./invariants.md) — Core invariants (`INV-007`, `INV-012`, `INV-036`, `INV-042`, `INV-043`, `INV-044`, `INV-045`).
-- [requirements.md](./requirements.md) — Stable requirements (`REQ-008`, `REQ-012`, `REQ-035`, `REQ-036`).
+- [invariants.md](./invariants.md) — Core invariants (`INV-007`, `INV-012`, `INV-036`, `INV-042`, `INV-043`, `INV-044`, `INV-045`, `INV-064`, `INV-067`, `INV-068`).
+- [requirements.md](./requirements.md) — Stable requirements (`REQ-008`, `REQ-012`, `REQ-035`, `REQ-036`, `REQ-055`).
 - [vocabulary.md](./vocabulary.md) — Canonical terminology (Agent Repository, Dual-Index Checkpoint, Exploded Secret Reference).
 - [0008-git-persistence.md](../decisions/0008-git-persistence.md) — Foundational Gitea persistence and Sync PR architecture.
 - [0012-sync-prs-and-thread-accept.md](../decisions/0012-sync-prs-and-thread-accept.md) — Atomic thread acceptance and deliverable merge lifecycle.
 - [0041-openbao-secrets-vault-integration.md](../decisions/0041-openbao-secrets-vault-integration.md) — OpenBao secrets vault, version explosion, and secret interpolation.
 - [0042-mount-external-git-repositories.md](../decisions/0042-mount-external-git-repositories.md) — Architectural decision for mounting external Git repositories with dual-index persistence.
+- [0067-stale-git-lock-recovery.md](../decisions/0067-stale-git-lock-recovery.md) — Stale `.git/*.lock` recovery and per-repository concurrency serialization.
+- [0068-organization-and-session-gitea-layers.md](../decisions/0068-organization-and-session-gitea-layers.md) — Agent organizations, session repositories, and external mirror/fork layers.
+- [0073-restartability-and-container-resilience.md](../decisions/0073-restartability-and-container-resilience.md) — Crash-safe atomic writes, `_DeltaSnapshot` checkpoint reconstruction, multi-source hydration, and multi-container restart resilience.

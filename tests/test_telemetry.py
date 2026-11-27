@@ -43,6 +43,7 @@ class MockLangGraphAgent:
 @pytest.fixture
 def logfire_test_exporter() -> TestExporter:
     """Configure Logfire with a TestExporter for inspecting captured spans."""
+    setup_telemetry(send_to_logfire=False, force_reconfigure=True)
     exporter = TestExporter()
     logfire.configure(
         send_to_logfire=False,
@@ -103,7 +104,7 @@ def test_is_logfire_enabled_and_service_name(monkeypatch: pytest.MonkeyPatch) ->
     # Via LOGFIRE_SEND_TO_LOGFIRE=if-token-present without token
     monkeypatch.setenv("LOGFIRE_TOKEN", "")
     logfire.DEFAULT_LOGFIRE_INSTANCE.config.token = None
-    setup_telemetry(force_reconfigure=True)
+    setup_telemetry(send_to_logfire=False, force_reconfigure=True)
     assert not is_logfire_enabled()
 
 
@@ -247,8 +248,6 @@ async def test_langgraph_multi_turn_no_duplicate_user_message(
 
     from seamus.harness.runner import SeamusLangGraphAgent
 
-    setup_telemetry(send_to_logfire=False)
-
     async def call_model(state: MessagesState) -> dict[str, Any]:
         turn = len(state["messages"])
         return {"messages": [AIMessage(id=f"ai-{turn}", content=f"Reply {turn}")]}
@@ -309,13 +308,16 @@ def test_logfire_org_and_dashboard_url(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("LOGFIRE_TOKEN", "mock-token-for-test")
     monkeypatch.setenv("LOGFIRE_SEND_TO_LOGFIRE", "true")
     setup_telemetry(send_to_logfire=True, force_reconfigure=True)
-    monkeypatch.setenv("LOGFIRE_ORG", "acme-corp")
-    monkeypatch.setenv("LOGFIRE_BASE_URL", "https://logfire.pydantic.dev/")
-    monkeypatch.setenv("LOGFIRE_SERVICE_NAME", "my-agent")
+    try:
+        monkeypatch.setenv("LOGFIRE_ORG", "acme-corp")
+        monkeypatch.setenv("LOGFIRE_BASE_URL", "https://logfire.pydantic.dev/")
+        monkeypatch.setenv("LOGFIRE_SERVICE_NAME", "my-agent")
 
-    assert get_logfire_org() == "acme-corp"
-    assert get_logfire_base_url() == "https://logfire.pydantic.dev"
-    assert get_logfire_dashboard_url() == "https://logfire.pydantic.dev/acme-corp/my-agent"
+        assert get_logfire_org() == "acme-corp"
+        assert get_logfire_base_url() == "https://logfire.pydantic.dev"
+        assert get_logfire_dashboard_url() == "https://logfire.pydantic.dev/acme-corp/my-agent"
+    finally:
+        setup_telemetry(send_to_logfire=False, force_reconfigure=True)
 
 
 def test_logfire_prompt_scrubbing_author_exemption(logfire_test_exporter: TestExporter) -> None:

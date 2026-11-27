@@ -1,12 +1,31 @@
 """LangGraph checkpointer that serializes checkpoints to disk and commits to Git."""
 
+from __future__ import annotations
+
 import asyncio
 import base64
+import json
 import logging
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
+from ag_ui.core import (
+    EventType,
+    ReasoningMessageContentEvent,
+    ReasoningMessageEndEvent,
+    ReasoningMessageStartEvent,
+    RunErrorEvent,
+    RunFinishedEvent,
+    RunStartedEvent,
+    TextMessageContentEvent,
+    TextMessageEndEvent,
+    TextMessageStartEvent,
+    ToolCallArgsEvent,
+    ToolCallEndEvent,
+    ToolCallResultEvent,
+    ToolCallStartEvent,
+)
 from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.base import (
     BaseCheckpointSaver,
@@ -16,6 +35,8 @@ from langgraph.checkpoint.base import (
     CheckpointTuple,
 )
 from langgraph.checkpoint.memory import MemorySaver
+from langgraph.checkpoint.serde.types import _DeltaSnapshot
+from langgraph.graph.message import add_messages
 
 from seamus.domain.entities import Session
 from seamus.domain.repositories import MountedRepositoryCheckpointRecord
@@ -25,36 +46,144 @@ from seamus.persistence.external_repo import (
     calculate_mount_paths,
     get_external_repo_manager,
 )
+from seamus.persistence.git_lock import get_repo_lock
 from seamus.persistence.workspace import GitWorkspaceManager, get_workspace_manager
 from seamus.vault.interpolator import explode_secret_references
 
 logger = logging.getLogger(__name__)
 
 
-def extract_readable_messages(checkpoint: Checkpoint) -> list[dict[str, Any]]:
-    """Extract a human-readable list of messages from checkpoint channel values."""
-    values = checkpoint.get("channel_values", {}) if isinstance(checkpoint, dict) else {}
-    raw_msgs = values.get("messages", []) if isinstance(values, dict) else []
+def _unwrap_message_list(raw_msgs: Any) -> list[Any]:
+    """Unwrap plain message lists and LangGraph _DeltaSnapshot wrappers."""
+    if isinstance(raw_msgs, _DeltaSnapshot):
+        inner = raw_msgs.value
+        return list(inner) if isinstance(inner, list) else []
+    if isinstance(raw_msgs, list):
+        return list(raw_msgs)
+    return []
+
+
+def _extract_text_content(content: Any) -> str:
+    """Convert string or structured content blocks into display text."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for item in content:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, Mapping):
+                block_type = str(item.get("type") or "")
+                if block_type in ("text", "input_text", "output_text", "") and item.get("text"):
+                    parts.append(str(item["text"]))
+        return "".join(parts)
+    if content is None:
+        return ""
+    return str(content)
+
+
+def _message_role(msg: Any) -> str:
+    """Return normalized role string ('human', 'ai', 'tool', 'system', or 'unknown')."""
+    if isinstance(msg, Mapping):
+        raw = str(msg.get("role") or msg.get("type") or "unknown").lower()
+    else:
+        raw = str(getattr(msg, "type", None) or getattr(msg, "role", "unknown")).lower()
+    if raw in ("user", "human"):
+        return "human"
+    if raw in ("assistant", "ai", "aimessage", "aimessagechunk"):
+        return "ai"
+    if raw in ("tool", "toolmessage"):
+        return "tool"
+    if raw in ("system", "systemmessage", "developer"):
+        return "system"
+    return raw
+
+
+def _resolve_thread_storage_key(saver: MemorySaver, thread_id: str) -> str:
+    """Resolve the key under which thread_id is stored in saver.storage."""
+    candidates = [thread_id]
+    parsed = parse_uuid(thread_id)
+    if parsed is not None:
+        candidates.extend([str(parsed), parsed.hex])
+    for candidate in candidates:
+        if candidate in saver.storage:
+            return candidate
+    return thread_id
+
+
+def resolve_checkpoint_messages(
+    saver: MemorySaver,
+    thread_id: str,
+    checkpoint_id: str | None = None,
+) -> list[Any]:
+    """Reconstruct the full ordered LangChain message list at a checkpoint (including deltas)."""
+    resolved_key = _resolve_thread_storage_key(saver, thread_id)
+    cfg: dict[str, Any] = {"thread_id": resolved_key, "checkpoint_ns": ""}
+    if checkpoint_id:
+        cfg["checkpoint_id"] = checkpoint_id
+    config: RunnableConfig = {"configurable": cfg}
+
+    cp_tuple = saver.get_tuple(config)
+    if cp_tuple is None:
+        return []
+
+    cp = cp_tuple.checkpoint
+    values = cp.get("channel_values", {}) if isinstance(cp, Mapping) else {}
+    if isinstance(values, Mapping) and "messages" in values:
+        return _unwrap_message_list(values.get("messages"))
+
+    if hasattr(saver, "get_delta_channel_history"):
+        hist_map = saver.get_delta_channel_history(config=cp_tuple.config, channels=["messages"])
+        hist: Mapping[str, Any] = hist_map.get("messages") or {}
+        msgs: list[Any] = _unwrap_message_list(hist.get("seed", []))
+        for _tid, _ch, val in hist.get("writes", []):
+            merged = add_messages(msgs, val)
+            msgs = list(merged) if isinstance(merged, list) else [merged]
+        return msgs
+
+    return []
+
+
+def get_head_checkpoint_error(saver: MemorySaver, thread_id: str) -> str | None:
+    """Return error string if the head checkpoint has a pending __error__ write."""
+    resolved_key = _resolve_thread_storage_key(saver, thread_id)
+    cp_tuple = saver.get_tuple({"configurable": {"thread_id": resolved_key, "checkpoint_ns": ""}})
+    if cp_tuple is None or not cp_tuple.pending_writes:
+        return None
+    for _tid, channel, value in cp_tuple.pending_writes:
+        if channel == "__error__":
+            if isinstance(value, Sequence) and not isinstance(value, (str, bytes)) and value:
+                return ": ".join(str(part) for part in value if part)
+            return str(value)
+    return None
+
+
+def format_readable_messages(raw_msgs: Sequence[Any]) -> list[dict[str, Any]]:
+    """Format LangChain or dict messages into JSON-serializable inspection records."""
     result: list[dict[str, Any]] = []
     for msg in raw_msgs:
-        if isinstance(msg, dict):
-            role = msg.get("role") or msg.get("type") or "unknown"
+        if isinstance(msg, Mapping):
+            role = str(msg.get("role") or msg.get("type") or "unknown")
             content = msg.get("content", "")
             id_val = msg.get("id")
             tool_calls = msg.get("tool_calls")
             tool_call_id = msg.get("tool_call_id")
+            add_kwargs = msg.get("additional_kwargs")
         else:
-            role = getattr(msg, "type", None) or getattr(msg, "role", "unknown")
+            role = str(getattr(msg, "type", None) or getattr(msg, "role", "unknown"))
             content = getattr(msg, "content", "")
             id_val = getattr(msg, "id", None)
             tool_calls = getattr(msg, "tool_calls", None)
             tool_call_id = getattr(msg, "tool_call_id", None)
+            add_kwargs = getattr(msg, "additional_kwargs", None)
 
         item: dict[str, Any] = {
             "id": id_val,
             "role": role,
-            "content": content,
+            "content": _extract_text_content(content),
         }
+        if isinstance(add_kwargs, Mapping) and add_kwargs.get("reasoning_content"):
+            item["reasoning"] = str(add_kwargs["reasoning_content"])
         if tool_calls:
             item["tool_calls"] = tool_calls
         if tool_call_id:
@@ -63,10 +192,34 @@ def extract_readable_messages(checkpoint: Checkpoint) -> list[dict[str, Any]]:
     return result
 
 
+def extract_readable_messages(
+    checkpoint: Checkpoint,
+    *,
+    saver: MemorySaver | None = None,
+    config: RunnableConfig | None = None,
+) -> list[dict[str, Any]]:
+    """Extract a human-readable list of messages from checkpoint channel values or delta history."""
+    values = checkpoint.get("channel_values", {}) if isinstance(checkpoint, dict) else {}
+    raw_msgs = _unwrap_message_list(values.get("messages") if isinstance(values, dict) else None)
+
+    if not raw_msgs and saver is not None and isinstance(config, Mapping):
+        configurable = config.get("configurable", {})
+        if isinstance(configurable, Mapping) and configurable.get("thread_id"):
+            raw_msgs = resolve_checkpoint_messages(
+                saver,
+                str(configurable["thread_id"]),
+                str(configurable["checkpoint_id"]) if configurable.get("checkpoint_id") else None,
+            )
+
+    return format_readable_messages(raw_msgs)
+
+
 def extract_readable_todos(checkpoint: Checkpoint) -> list[dict[str, Any]]:
     """Extract a list of todo items from checkpoint channel values."""
     values = checkpoint.get("channel_values", {}) if isinstance(checkpoint, dict) else {}
     raw_todos = values.get("todos", []) if isinstance(values, dict) else []
+    if isinstance(raw_todos, _DeltaSnapshot):
+        raw_todos = raw_todos.value
     result: list[dict[str, Any]] = []
     if isinstance(raw_todos, list):
         for item in raw_todos:
@@ -75,6 +228,392 @@ def extract_readable_todos(checkpoint: Checkpoint) -> list[dict[str, Any]]:
                 status = str(item.get("status", "pending"))
                 result.append({"content": content, "status": status})
     return result
+
+
+def _ev_field(ev: Any, *names: str) -> Any:
+    """Read the first present field from a Pydantic event model or raw dict."""
+    for name in names:
+        val = getattr(ev, name, None)
+        if val is None and isinstance(ev, Mapping):
+            val = ev.get(name)
+        if val is not None:
+            if hasattr(val, "value"):
+                return val.value
+            return val
+    return None
+
+
+def sanitize_dangling_stream_events(events: Sequence[Any]) -> tuple[list[Any], bool]:
+    """Close any unclosed streaming start events left behind by an abrupt crash."""
+    cleaned = list(events)
+    open_text_id: str | None = None
+    open_reasoning_id: str | None = None
+    open_tool_id: str | None = None
+
+    for ev in cleaned:
+        ev_type = str(_ev_field(ev, "type", "event") or "").upper()
+        if ev_type.startswith("EVENTTYPE."):
+            ev_type = ev_type[len("EVENTTYPE.") :]
+
+        if ev_type == "TEXT_MESSAGE_START":
+            open_text_id = str(_ev_field(ev, "message_id", "messageId") or "")
+        elif ev_type == "TEXT_MESSAGE_END":
+            open_text_id = None
+        elif ev_type in ("REASONING_START", "REASONING_MESSAGE_START"):
+            open_reasoning_id = str(_ev_field(ev, "message_id", "messageId") or "")
+        elif ev_type in ("REASONING_END", "REASONING_MESSAGE_END"):
+            open_reasoning_id = None
+        elif ev_type == "TOOL_CALL_START":
+            open_tool_id = str(_ev_field(ev, "tool_call_id", "toolCallId") or "")
+        elif ev_type in ("TOOL_CALL_END", "TOOL_CALL_RESULT"):
+            if str(_ev_field(ev, "tool_call_id", "toolCallId") or "") == open_tool_id:
+                open_tool_id = None
+
+    changed = False
+    if open_reasoning_id:
+        cleaned.append(
+            ReasoningMessageEndEvent(
+                type=EventType.REASONING_MESSAGE_END,
+                message_id=open_reasoning_id,
+            )
+        )
+        changed = True
+    if open_text_id:
+        cleaned.append(
+            TextMessageEndEvent(
+                type=EventType.TEXT_MESSAGE_END,
+                message_id=open_text_id,
+            )
+        )
+        changed = True
+    if open_tool_id:
+        cleaned.append(
+            ToolCallEndEvent(
+                type=EventType.TOOL_CALL_END,
+                tool_call_id=open_tool_id,
+            )
+        )
+        changed = True
+    return cleaned, changed
+
+
+def reconstruct_agui_events_from_messages(
+    messages: Sequence[Any],
+    existing_events: Sequence[Any] | None = None,
+    *,
+    thread_id: str = "",
+    error_message: str | None = None,
+) -> tuple[list[Any], bool]:
+    """Reconcile existing AG-UI events with LangGraph checkpoint messages.
+
+    Preserves all existing events (including rich harness events such as artifacts and
+    thread transitions) and appends canonical AG-UI events for any checkpointed messages,
+    tool calls, tool results, or terminal errors missing from ``existing_events``.
+    """
+    events, changed = sanitize_dangling_stream_events(existing_events or [])
+
+    seen_msg_ids: set[str] = set()
+    seen_user_texts: list[str] = []
+    seen_tool_starts: set[str] = set()
+    seen_tool_results: set[str] = set()
+    has_run_error = False
+
+    active_user_id: str | None = None
+    active_user_buf: list[str] = []
+
+    for ev in events:
+        ev_type = str(_ev_field(ev, "type", "event") or "").upper()
+        if ev_type.startswith("EVENTTYPE."):
+            ev_type = ev_type[len("EVENTTYPE.") :]
+        role = str(_ev_field(ev, "role") or "").lower()
+
+        for id_attr in ("id", "message_id", "messageId", "parent_message_id", "parentMessageId"):
+            raw_id = _ev_field(ev, id_attr)
+            if raw_id:
+                s_id = str(raw_id)
+                seen_msg_ids.add(s_id)
+                if s_id.startswith("reasoning-"):
+                    seen_msg_ids.add(s_id[len("reasoning-") :])
+
+        if ev_type == "USER_MESSAGE":
+            txt = _extract_text_content(_ev_field(ev, "content", "text"))
+            if txt:
+                seen_user_texts.append(txt.strip())
+        elif ev_type == "TEXT_MESSAGE_START" and role == "user":
+            if active_user_id is not None and active_user_buf:
+                seen_user_texts.append("".join(active_user_buf).strip())
+            active_user_id = str(_ev_field(ev, "message_id", "messageId") or "")
+            active_user_buf = []
+        elif (
+            ev_type in ("TEXT_MESSAGE_CONTENT", "TEXT_MESSAGE_CHUNK") and active_user_id is not None
+        ):
+            mid = str(_ev_field(ev, "message_id", "messageId") or "")
+            if not mid or mid == active_user_id:
+                delta = str(_ev_field(ev, "delta", "content", "text") or "")
+                if delta:
+                    active_user_buf.append(delta)
+        elif ev_type == "TEXT_MESSAGE_END" and active_user_id is not None:
+            seen_user_texts.append("".join(active_user_buf).strip())
+            active_user_id = None
+            active_user_buf = []
+        elif ev_type == "TOOL_CALL_START":
+            tc_id = _ev_field(ev, "tool_call_id", "toolCallId")
+            if tc_id:
+                seen_tool_starts.add(str(tc_id))
+        elif ev_type == "TOOL_CALL_RESULT":
+            tc_id = _ev_field(ev, "tool_call_id", "toolCallId")
+            if tc_id:
+                seen_tool_results.add(str(tc_id))
+        elif ev_type == "RUN_ERROR":
+            has_run_error = True
+
+    if active_user_id is not None and active_user_buf:
+        seen_user_texts.append("".join(active_user_buf).strip())
+
+    unmatched_user_texts = list(seen_user_texts)
+    open_run_id: str | None = None
+    effective_thread_id = thread_id or str(uuid4())
+
+    def ensure_run_open() -> str:
+        nonlocal open_run_id, changed
+        if open_run_id is None:
+            open_run_id = str(uuid4())
+            events.append(
+                RunStartedEvent(
+                    type=EventType.RUN_STARTED,
+                    thread_id=effective_thread_id,
+                    run_id=open_run_id,
+                )
+            )
+            changed = True
+        return open_run_id
+
+    def close_run_if_open() -> None:
+        nonlocal open_run_id, changed
+        if open_run_id is not None:
+            events.append(
+                RunFinishedEvent(
+                    type=EventType.RUN_FINISHED,
+                    thread_id=effective_thread_id,
+                    run_id=open_run_id,
+                )
+            )
+            open_run_id = None
+            changed = True
+
+    for idx, msg in enumerate(messages):
+        role = _message_role(msg)
+        if role == "system":
+            continue
+
+        msg_id_raw = msg.get("id") if isinstance(msg, Mapping) else getattr(msg, "id", None)
+        content_raw = (
+            msg.get("content", "") if isinstance(msg, Mapping) else getattr(msg, "content", "")
+        )
+        text = _extract_text_content(content_raw)
+
+        if role == "human":
+            msg_id = str(msg_id_raw or f"recon-user-{idx}")
+            already_seen = msg_id in seen_msg_ids
+            if not already_seen and text.strip() and text.strip() in unmatched_user_texts:
+                unmatched_user_texts.remove(text.strip())
+                already_seen = True
+            elif already_seen and text.strip() in unmatched_user_texts:
+                unmatched_user_texts.remove(text.strip())
+
+            if not already_seen:
+                close_run_if_open()
+                events.append(
+                    TextMessageStartEvent(
+                        type=EventType.TEXT_MESSAGE_START,
+                        message_id=msg_id,
+                        role="user",
+                    )
+                )
+                if text:
+                    events.append(
+                        TextMessageContentEvent(
+                            type=EventType.TEXT_MESSAGE_CONTENT,
+                            message_id=msg_id,
+                            delta=text,
+                        )
+                    )
+                events.append(
+                    TextMessageEndEvent(
+                        type=EventType.TEXT_MESSAGE_END,
+                        message_id=msg_id,
+                    )
+                )
+                seen_msg_ids.add(msg_id)
+                changed = True
+            continue
+
+        if role == "ai":
+            msg_id = str(msg_id_raw or f"recon-ai-{idx}")
+            add_kwargs = (
+                msg.get("additional_kwargs")
+                if isinstance(msg, Mapping)
+                else getattr(msg, "additional_kwargs", None)
+            )
+            reasoning = (
+                str(add_kwargs.get("reasoning_content") or "")
+                if isinstance(add_kwargs, Mapping)
+                else ""
+            )
+            tool_calls = (
+                msg.get("tool_calls")
+                if isinstance(msg, Mapping)
+                else getattr(msg, "tool_calls", None)
+            ) or []
+
+            msg_already_seen = msg_id in seen_msg_ids
+            missing_tcs = [
+                tc
+                for tc in tool_calls
+                if isinstance(tc, Mapping) and str(tc.get("id") or "") not in seen_tool_starts
+            ]
+
+            if not msg_already_seen or missing_tcs:
+                ensure_run_open()
+
+                if reasoning and not msg_already_seen:
+                    r_id = f"reasoning-{msg_id}"
+                    events.append(
+                        ReasoningMessageStartEvent(
+                            type=EventType.REASONING_MESSAGE_START,
+                            message_id=r_id,
+                            role="reasoning",
+                        )
+                    )
+                    events.append(
+                        ReasoningMessageContentEvent(
+                            type=EventType.REASONING_MESSAGE_CONTENT,
+                            message_id=r_id,
+                            delta=reasoning,
+                        )
+                    )
+                    events.append(
+                        ReasoningMessageEndEvent(
+                            type=EventType.REASONING_MESSAGE_END,
+                            message_id=r_id,
+                        )
+                    )
+                    changed = True
+
+                if text and not msg_already_seen:
+                    events.append(
+                        TextMessageStartEvent(
+                            type=EventType.TEXT_MESSAGE_START,
+                            message_id=msg_id,
+                            role="assistant",
+                        )
+                    )
+                    events.append(
+                        TextMessageContentEvent(
+                            type=EventType.TEXT_MESSAGE_CONTENT,
+                            message_id=msg_id,
+                            delta=text,
+                        )
+                    )
+                    events.append(
+                        TextMessageEndEvent(
+                            type=EventType.TEXT_MESSAGE_END,
+                            message_id=msg_id,
+                        )
+                    )
+                    changed = True
+
+                for tc_idx, tc in enumerate(tool_calls):
+                    if not isinstance(tc, Mapping):
+                        continue
+                    tc_id = str(tc.get("id") or f"call-{msg_id}-{tc_idx}")
+                    if tc_id in seen_tool_starts:
+                        continue
+                    tc_name = str(tc.get("name") or "tool")
+                    tc_args = tc.get("args")
+                    args_str = (
+                        json.dumps(tc_args)
+                        if isinstance(tc_args, (Mapping, list))
+                        else str(tc_args or "{}")
+                    )
+                    events.append(
+                        ToolCallStartEvent(
+                            type=EventType.TOOL_CALL_START,
+                            tool_call_id=tc_id,
+                            tool_call_name=tc_name,
+                            parent_message_id=msg_id,
+                        )
+                    )
+                    events.append(
+                        ToolCallArgsEvent(
+                            type=EventType.TOOL_CALL_ARGS,
+                            tool_call_id=tc_id,
+                            delta=args_str,
+                        )
+                    )
+                    events.append(
+                        ToolCallEndEvent(
+                            type=EventType.TOOL_CALL_END,
+                            tool_call_id=tc_id,
+                        )
+                    )
+                    seen_tool_starts.add(tc_id)
+                    changed = True
+
+                seen_msg_ids.add(msg_id)
+            continue
+
+        if role == "tool":
+            tc_id_raw = (
+                msg.get("tool_call_id")
+                if isinstance(msg, Mapping)
+                else getattr(msg, "tool_call_id", None)
+            )
+            tc_id = str(tc_id_raw or "")
+            if tc_id and tc_id not in seen_tool_results:
+                ensure_run_open()
+                res_msg_id = str(msg_id_raw or f"tool-res-{tc_id}")
+                events.append(
+                    ToolCallResultEvent(
+                        type=EventType.TOOL_CALL_RESULT,
+                        message_id=res_msg_id,
+                        tool_call_id=tc_id,
+                        content=text,
+                        role="tool",
+                    )
+                )
+                seen_tool_results.add(tc_id)
+                seen_msg_ids.add(res_msg_id)
+                changed = True
+
+    if error_message and not has_run_error:
+        ensure_run_open()
+        events.append(
+            RunErrorEvent(
+                type=EventType.RUN_ERROR,
+                message=error_message,
+            )
+        )
+        open_run_id = None
+        changed = True
+    elif open_run_id is not None:
+        # Close synthesized run if the final message completed without pending tool calls
+        non_sys = [m for m in messages if _message_role(m) != "system"]
+        last_msg = non_sys[-1] if non_sys else None
+        last_role = _message_role(last_msg) if last_msg is not None else ""
+        last_tcs = (
+            (
+                last_msg.get("tool_calls")
+                if isinstance(last_msg, Mapping)
+                else getattr(last_msg, "tool_calls", None)
+            )
+            if last_msg is not None
+            else None
+        )
+        if last_role == "ai" and not last_tcs:
+            close_run_if_open()
+
+    return events, changed
 
 
 class GitCheckpointSaver(MemorySaver):
@@ -103,55 +642,280 @@ class GitCheckpointSaver(MemorySaver):
 
     def copy_thread(self, source_thread_id: str, target_thread_id: str) -> None:
         """Copy all checkpoints, writes, and blobs from one thread to another."""
-        src_keys = [source_thread_id]
-        tgt_keys = [target_thread_id]
-        src_uuid = parse_uuid(source_thread_id)
-        if src_uuid:
-            src_keys.extend([src_uuid.hex, str(src_uuid)])
-        tgt_uuid = parse_uuid(target_thread_id)
-        if tgt_uuid:
-            tgt_keys.extend([tgt_uuid.hex, str(tgt_uuid)])
+        session_dir = self.workspace_manager.get_session_workspace_path(
+            self.agent_id, self.session_id
+        )
+        with get_repo_lock(session_dir):
+            src_keys = [source_thread_id]
+            tgt_keys = [target_thread_id]
+            src_uuid = parse_uuid(source_thread_id)
+            if src_uuid:
+                src_keys.extend([src_uuid.hex, str(src_uuid)])
+            tgt_uuid = parse_uuid(target_thread_id)
+            if tgt_uuid:
+                tgt_keys.extend([tgt_uuid.hex, str(tgt_uuid)])
 
-        found_src = None
-        for k in src_keys:
-            if k in self.storage:
-                found_src = k
-                break
+            found_src = None
+            for k in src_keys:
+                if k in self.storage:
+                    found_src = k
+                    break
 
-        if found_src:
-            for tgt in tgt_keys:
-                self.storage[tgt] = {ns: dict(cps) for ns, cps in self.storage[found_src].items()}
+            if found_src:
+                for tgt in dict.fromkeys(tgt_keys):
+                    self.storage[tgt] = {
+                        ns: dict(cps) for ns, cps in self.storage[found_src].items()
+                    }
 
-        for (t_id, ns, cp_id), w_dict in list(self.writes.items()):
-            if t_id in src_keys:
-                for tgt in tgt_keys:
-                    self.writes[(tgt, ns, cp_id)] = dict(w_dict)
+            for (t_id, ns, cp_id), w_dict in list(self.writes.items()):
+                if t_id in src_keys:
+                    for tgt in dict.fromkeys(tgt_keys):
+                        self.writes[(tgt, ns, cp_id)] = dict(w_dict)
 
-        for (t_id, ns, ch, ver), blob in list(self.blobs.items()):
-            if t_id in src_keys:
-                for tgt in tgt_keys:
-                    self.blobs[(tgt, ns, ch, ver)] = blob
+            for (t_id, ns, ch, ver), blob in list(self.blobs.items()):
+                if t_id in src_keys:
+                    for tgt in dict.fromkeys(tgt_keys):
+                        self.blobs[(tgt, ns, ch, ver)] = blob
 
-        if tgt_uuid:
-            try:
+            if tgt_uuid:
+                try:
+                    dump = self.dump_state(target_uuid=tgt_uuid)
+                    self.workspace_manager.save_thread_checkpoints(
+                        self.agent_id, self.session_id, tgt_uuid, dump
+                    )
+                except Exception:
+                    logger.exception("Failed to save copied checkpoints to disk for %s", tgt_uuid)
+
+    def rewind_thread_to_events(
+        self,
+        target_thread_id: str,
+        sliced_events: Sequence[Any],
+        *,
+        exclude_user_message_id: str | None = None,
+    ) -> str | None:
+        """Prune checkpoints and pending writes on target_thread_id to match sliced_events."""
+        session_dir = self.workspace_manager.get_session_workspace_path(
+            self.agent_id, self.session_id
+        )
+        with get_repo_lock(session_dir):
+            tgt_keys = [target_thread_id]
+            tgt_uuid = parse_uuid(target_thread_id)
+            if tgt_uuid is not None:
+                tgt_keys.extend([str(tgt_uuid), tgt_uuid.hex])
+            tgt_key_set = set(tgt_keys)
+
+            resolved_tgt = _resolve_thread_storage_key(self, target_thread_id)
+            if resolved_tgt not in self.storage:
+                return None
+
+            allowed_msg_ids: set[str] = set()
+            allowed_tool_starts: set[str] = set()
+            completed_tool_results: set[str] = set()
+            allowed_user_count = 0
+            in_user_msg = False
+
+            for ev in sliced_events:
+                ev_type = str(_ev_field(ev, "type", "event") or "").upper()
+                if ev_type.startswith("EVENTTYPE."):
+                    ev_type = ev_type[len("EVENTTYPE.") :]
+                role = str(_ev_field(ev, "role") or "").lower()
+
+                for attr in (
+                    "id",
+                    "message_id",
+                    "messageId",
+                    "parent_message_id",
+                    "parentMessageId",
+                ):
+                    raw_val = _ev_field(ev, attr)
+                    if raw_val:
+                        s_val = str(raw_val)
+                        if exclude_user_message_id and s_val == exclude_user_message_id:
+                            continue
+                        allowed_msg_ids.add(s_val)
+
+                if ev_type in ("USER_MESSAGE", "USER_INPUT") or (
+                    ev_type == "TEXT_MESSAGE_START" and role == "user"
+                ):
+                    mid = str(_ev_field(ev, "message_id", "messageId", "id") or "")
+                    if not (exclude_user_message_id and mid == exclude_user_message_id):
+                        allowed_user_count += 1
+                    in_user_msg = True
+                elif ev_type == "TEXT_MESSAGE_END" and in_user_msg:
+                    in_user_msg = False
+                elif ev_type == "TOOL_CALL_START":
+                    tc_id = _ev_field(ev, "tool_call_id", "toolCallId")
+                    if tc_id:
+                        allowed_tool_starts.add(str(tc_id))
+                elif ev_type == "TOOL_CALL_RESULT":
+                    tc_id = _ev_field(ev, "tool_call_id", "toolCallId")
+                    if tc_id:
+                        completed_tool_results.add(str(tc_id))
+
+            def clear_all_for_thread() -> None:
+                for k in tgt_key_set:
+                    self.storage.pop(k, None)
+                for w_key in list(self.writes.keys()):
+                    if w_key[0] in tgt_key_set:
+                        del self.writes[w_key]
+                for b_key in list(self.blobs.keys()):
+                    if b_key[0] in tgt_key_set:
+                        del self.blobs[b_key]
+
+            if (
+                allowed_user_count == 0
+                and not allowed_tool_starts
+                and not completed_tool_results
+                and not allowed_msg_ids
+            ):
+                clear_all_for_thread()
+                if tgt_uuid is not None:
+                    self.workspace_manager.save_thread_checkpoints(
+                        self.agent_id,
+                        self.session_id,
+                        tgt_uuid,
+                        self.dump_state(target_uuid=tgt_uuid),
+                    )
+                    self.workspace_manager.save_thread_messages(
+                        self.agent_id, self.session_id, tgt_uuid, []
+                    )
+                return None
+
+            selected_cp_id: str | None = None
+            list_cfg: RunnableConfig = {
+                "configurable": {"thread_id": resolved_tgt, "checkpoint_ns": ""}
+            }
+            for cp_tuple in self.list(list_cfg):
+                cp_id_raw = cp_tuple.config.get("configurable", {}).get("checkpoint_id")
+                if not cp_id_raw:
+                    continue
+                cp_id = str(cp_id_raw)
+                msgs = [
+                    m
+                    for m in resolve_checkpoint_messages(self, resolved_tgt, cp_id)
+                    if _message_role(m) != "system"
+                ]
+
+                compatible = True
+                human_seen = 0
+                for msg in msgs:
+                    m_role = _message_role(msg)
+                    m_id_raw = (
+                        msg.get("id") if isinstance(msg, Mapping) else getattr(msg, "id", None)
+                    )
+                    m_id = str(m_id_raw) if m_id_raw else ""
+
+                    if m_role == "human":
+                        human_seen += 1
+                        if exclude_user_message_id and m_id == exclude_user_message_id:
+                            compatible = False
+                            break
+                        if human_seen > allowed_user_count:
+                            compatible = False
+                            break
+                        if m_id and allowed_msg_ids and m_id not in allowed_msg_ids:
+                            # Allow matching by count only when sliced events lacked explicit IDs
+                            if human_seen > allowed_user_count:
+                                compatible = False
+                                break
+                    elif m_role == "tool":
+                        tc_id_raw = (
+                            msg.get("tool_call_id")
+                            if isinstance(msg, Mapping)
+                            else getattr(msg, "tool_call_id", None)
+                        )
+                        if str(tc_id_raw or "") not in completed_tool_results:
+                            compatible = False
+                            break
+                    elif m_role == "ai":
+                        tcs = (
+                            msg.get("tool_calls")
+                            if isinstance(msg, Mapping)
+                            else getattr(msg, "tool_calls", None)
+                        ) or []
+                        if tcs:
+                            if any(
+                                str(tc.get("id") or "") not in allowed_tool_starts
+                                for tc in tcs
+                                if isinstance(tc, Mapping)
+                            ):
+                                compatible = False
+                                break
+                        else:
+                            if (
+                                m_id not in allowed_msg_ids
+                                and f"reasoning-{m_id}" not in allowed_msg_ids
+                            ):
+                                compatible = False
+                                break
+
+                if compatible:
+                    selected_cp_id = cp_id
+                    break
+
+            if selected_cp_id is None:
+                clear_all_for_thread()
+                if tgt_uuid is not None:
+                    self.workspace_manager.save_thread_checkpoints(
+                        self.agent_id,
+                        self.session_id,
+                        tgt_uuid,
+                        self.dump_state(target_uuid=tgt_uuid),
+                    )
+                    self.workspace_manager.save_thread_messages(
+                        self.agent_id, self.session_id, tgt_uuid, []
+                    )
+                return None
+
+            root_ns = self.storage.get(resolved_tgt, {}).get("", {})
+            strict_ancestors: set[str] = set()
+            cur = root_ns[selected_cp_id][2] if selected_cp_id in root_ns else None
+            while cur is not None and cur in root_ns:
+                strict_ancestors.add(cur)
+                cur = root_ns[cur][2]
+            keep_cps = strict_ancestors | {selected_cp_id}
+
+            for k in tgt_key_set:
+                if k not in self.storage:
+                    continue
+                for ns in list(self.storage[k].keys()):
+                    if ns != "":
+                        del self.storage[k][ns]
+                        continue
+                    for cp_id in list(self.storage[k][ns].keys()):
+                        if cp_id not in keep_cps:
+                            del self.storage[k][ns][cp_id]
+
+            for w_key in list(self.writes.keys()):
+                t_id, ns, cp_id = w_key
+                if t_id in tgt_key_set and (ns != "" or cp_id not in strict_ancestors):
+                    del self.writes[w_key]
+
+            if tgt_uuid is not None:
                 dump = self.dump_state(target_uuid=tgt_uuid)
                 self.workspace_manager.save_thread_checkpoints(
                     self.agent_id, self.session_id, tgt_uuid, dump
                 )
-            except Exception:
-                logger.exception("Failed to save copied checkpoints to disk for %s", tgt_uuid)
+                rewound_msgs = format_readable_messages(
+                    resolve_checkpoint_messages(self, resolved_tgt, selected_cp_id)
+                )
+                self.workspace_manager.save_thread_messages(
+                    self.agent_id, self.session_id, tgt_uuid, rewound_msgs
+                )
+
+            return selected_cp_id
 
     def dump_state(self, target_uuid: UUID | None = None) -> dict[str, Any]:
         """Serialize internal storage, writes, and blobs to a JSON-compatible dict."""
         storage_dump: dict[str, Any] = {}
-        for t_id, ns_dict in self.storage.items():
+        for t_id, ns_dict in list(self.storage.items()):
             t_uuid = parse_uuid(t_id)
             if target_uuid and t_uuid != target_uuid and t_id != str(target_uuid):
                 continue
             storage_dump[t_id] = {}
-            for ns, cp_dict in ns_dict.items():
+            for ns, cp_dict in list(ns_dict.items()):
                 storage_dump[t_id][ns] = {}
-                for cp_id, (cp_tb, meta_tb, parent_id) in cp_dict.items():
+                for cp_id, (cp_tb, meta_tb, parent_id) in list(cp_dict.items()):
                     storage_dump[t_id][ns][cp_id] = [
                         [cp_tb[0], base64.b64encode(cp_tb[1]).decode("ascii")],
                         [meta_tb[0], base64.b64encode(meta_tb[1]).decode("ascii")],
@@ -159,11 +923,11 @@ class GitCheckpointSaver(MemorySaver):
                     ]
 
         writes_dump: list[dict[str, Any]] = []
-        for (t_id, ns, cp_id), w_dict in self.writes.items():
+        for (t_id, ns, cp_id), w_dict in list(self.writes.items()):
             t_uuid = parse_uuid(t_id)
             if target_uuid and t_uuid != target_uuid and t_id != str(target_uuid):
                 continue
-            for (task_id, idx), (_tid, ch, val_tb, path) in w_dict.items():
+            for (task_id, idx), (_tid, ch, val_tb, path) in list(w_dict.items()):
                 writes_dump.append(
                     {
                         "thread_id": t_id,
@@ -179,7 +943,7 @@ class GitCheckpointSaver(MemorySaver):
                 )
 
         blobs_dump: list[dict[str, Any]] = []
-        for (t_id, ns, ch, ver), b_tb in self.blobs.items():
+        for (t_id, ns, ch, ver), b_tb in list(self.blobs.items()):
             t_uuid = parse_uuid(t_id)
             if target_uuid and t_uuid != target_uuid and t_id != str(target_uuid):
                 continue
@@ -255,50 +1019,77 @@ class GitCheckpointSaver(MemorySaver):
         config: RunnableConfig,
         checkpoint: Checkpoint,
     ) -> None:
-        """Save checkpoint data and human-readable messages to disk."""
+        """Save checkpoint data, messages, events, todos, and session config atomically to disk."""
+        session_dir = self.workspace_manager.get_session_workspace_path(
+            self.agent_id, self.session_id
+        )
         try:
-            configurable = config.get("configurable", {}) if isinstance(config, dict) else {}
-            thread_raw = configurable.get("thread_id")
-            thread_uuid = parse_uuid(thread_raw) if thread_raw else self.session_id
-            target_uuid = thread_uuid or self.session_id
+            with get_repo_lock(session_dir):
+                configurable = config.get("configurable", {}) if isinstance(config, dict) else {}
+                thread_raw = configurable.get("thread_id")
+                thread_uuid = parse_uuid(thread_raw) if thread_raw else self.session_id
+                target_uuid = thread_uuid or self.session_id
 
-            dump = self.dump_state(target_uuid=target_uuid)
-            self.workspace_manager.save_thread_checkpoints(
-                self.agent_id, self.session_id, target_uuid, dump
-            )
-
-            messages = extract_readable_messages(checkpoint)
-            if not messages:
-                cp_tuple = self.get_tuple(config)
-                if cp_tuple is not None and isinstance(cp_tuple.checkpoint, dict):
-                    messages = extract_readable_messages(cp_tuple.checkpoint)
-            if messages:
-                self.workspace_manager.save_thread_messages(
-                    self.agent_id, self.session_id, target_uuid, messages
+                dump = self.dump_state(target_uuid=target_uuid)
+                self.workspace_manager.save_thread_checkpoints(
+                    self.agent_id, self.session_id, target_uuid, dump
                 )
 
-            todos = extract_readable_todos(checkpoint)
-            if todos:
-                self.workspace_manager.save_thread_todos(
-                    self.agent_id, self.session_id, target_uuid, todos
-                )
+                messages = extract_readable_messages(checkpoint, saver=self, config=config)
+                if messages:
+                    self.workspace_manager.save_thread_messages(
+                        self.agent_id, self.session_id, target_uuid, messages
+                    )
 
-            if self.session is not None:
-                version_map = (
-                    self.secret_versions_provider()
-                    if self.secret_versions_provider is not None
-                    else {}
-                )
-                exploded_cfg = explode_secret_references(
-                    self.session.config.model_dump(),
-                    version_map,
-                )
-                self.workspace_manager.write_session_config_file(
-                    self.session,
-                    config_dict=exploded_cfg,
-                )
+                todos = extract_readable_todos(checkpoint)
+                if todos:
+                    self.workspace_manager.save_thread_todos(
+                        self.agent_id, self.session_id, target_uuid, todos
+                    )
+
+                if self.session is not None:
+                    thread_obj = self.session.threads.get(target_uuid)
+                    if thread_obj is not None and thread_obj.events:
+                        self.workspace_manager.save_thread_events(
+                            self.agent_id,
+                            self.session_id,
+                            target_uuid,
+                            list(thread_obj.events),
+                        )
+
+                    version_map = (
+                        self.secret_versions_provider()
+                        if self.secret_versions_provider is not None
+                        else {}
+                    )
+                    exploded_cfg = explode_secret_references(
+                        self.session.config.model_dump(),
+                        version_map,
+                    )
+                    self.workspace_manager.write_session_config_file(
+                        self.session,
+                        config_dict=exploded_cfg,
+                    )
         except Exception:
             logger.exception("Failed to save checkpoint to disk for session %s", self.session_id)
+
+    def _save_writes_to_disk(self, config: RunnableConfig) -> None:
+        """Persist updated checkpoint writes atomically under the repository lock."""
+        session_dir = self.workspace_manager.get_session_workspace_path(
+            self.agent_id, self.session_id
+        )
+        try:
+            with get_repo_lock(session_dir):
+                configurable = config.get("configurable", {}) if isinstance(config, dict) else {}
+                thread_raw = configurable.get("thread_id")
+                thread_uuid = parse_uuid(thread_raw) if thread_raw else self.session_id
+                target_uuid = thread_uuid or self.session_id
+                dump = self.dump_state(target_uuid=target_uuid)
+                self.workspace_manager.save_thread_checkpoints(
+                    self.agent_id, self.session_id, target_uuid, dump
+                )
+        except Exception:
+            logger.exception("Failed to save writes to disk for session %s", self.session_id)
 
     def _trigger_git_commit(
         self,
@@ -371,9 +1162,13 @@ class GitCheckpointSaver(MemorySaver):
 
     def _persist_checkpoint_sync(self, res: RunnableConfig, checkpoint: Checkpoint) -> None:
         """Persist external repository snapshots, checkpoint JSON, and Git commit."""
-        self._checkpoint_external_repositories(res, checkpoint)
-        self._save_checkpoint_to_disk(res, checkpoint)
-        self._trigger_git_commit(res, checkpoint)
+        session_dir = self.workspace_manager.get_session_workspace_path(
+            self.agent_id, self.session_id
+        )
+        with get_repo_lock(session_dir):
+            self._checkpoint_external_repositories(res, checkpoint)
+            self._save_checkpoint_to_disk(res, checkpoint)
+            self._trigger_git_commit(res, checkpoint)
 
     def put(
         self,
@@ -382,11 +1177,15 @@ class GitCheckpointSaver(MemorySaver):
         metadata: CheckpointMetadata,
         new_versions: ChannelVersions,
     ) -> RunnableConfig:
-        res = (
-            self.inner.put(config, checkpoint, metadata, new_versions)
-            if self.inner is not None
-            else super().put(config, checkpoint, metadata, new_versions)
+        session_dir = self.workspace_manager.get_session_workspace_path(
+            self.agent_id, self.session_id
         )
+        with get_repo_lock(session_dir):
+            res = (
+                self.inner.put(config, checkpoint, metadata, new_versions)
+                if self.inner is not None
+                else super().put(config, checkpoint, metadata, new_versions)
+            )
         self._persist_checkpoint_sync(res, checkpoint)
         return res
 
@@ -397,11 +1196,15 @@ class GitCheckpointSaver(MemorySaver):
         metadata: CheckpointMetadata,
         new_versions: ChannelVersions,
     ) -> RunnableConfig:
+        session_dir = self.workspace_manager.get_session_workspace_path(
+            self.agent_id, self.session_id
+        )
         if self.inner is not None:
             res = await self.inner.aput(config, checkpoint, metadata, new_versions)
         else:
             # MemorySaver.aput delegates to self.put(), which would run Git I/O synchronously.
-            res = super().put(config, checkpoint, metadata, new_versions)
+            with get_repo_lock(session_dir):
+                res = super().put(config, checkpoint, metadata, new_versions)
         await asyncio.to_thread(self._persist_checkpoint_sync, res, checkpoint)
         return res
 
@@ -449,21 +1252,15 @@ class GitCheckpointSaver(MemorySaver):
         task_id: str,
         task_path: str = "",
     ) -> None:
-        if self.inner is not None:
-            self.inner.put_writes(config, writes, task_id, task_path=task_path)
-        else:
-            super().put_writes(config, writes, task_id, task_path=task_path)
-        try:
-            configurable = config.get("configurable", {}) if isinstance(config, dict) else {}
-            thread_raw = configurable.get("thread_id")
-            thread_uuid = parse_uuid(thread_raw) if thread_raw else self.session_id
-            target_uuid = thread_uuid or self.session_id
-            dump = self.dump_state(target_uuid=target_uuid)
-            self.workspace_manager.save_thread_checkpoints(
-                self.agent_id, self.session_id, target_uuid, dump
-            )
-        except Exception:
-            logger.exception("Failed to save writes to disk for session %s", self.session_id)
+        session_dir = self.workspace_manager.get_session_workspace_path(
+            self.agent_id, self.session_id
+        )
+        with get_repo_lock(session_dir):
+            if self.inner is not None:
+                self.inner.put_writes(config, writes, task_id, task_path=task_path)
+            else:
+                super().put_writes(config, writes, task_id, task_path=task_path)
+        self._save_writes_to_disk(config)
 
     async def aput_writes(
         self,
@@ -472,18 +1269,12 @@ class GitCheckpointSaver(MemorySaver):
         task_id: str,
         task_path: str = "",
     ) -> None:
+        session_dir = self.workspace_manager.get_session_workspace_path(
+            self.agent_id, self.session_id
+        )
         if self.inner is not None:
             await self.inner.aput_writes(config, writes, task_id, task_path=task_path)
         else:
-            await super().aput_writes(config, writes, task_id, task_path=task_path)
-        try:
-            configurable = config.get("configurable", {}) if isinstance(config, dict) else {}
-            thread_raw = configurable.get("thread_id")
-            thread_uuid = parse_uuid(thread_raw) if thread_raw else self.session_id
-            target_uuid = thread_uuid or self.session_id
-            dump = self.dump_state(target_uuid=target_uuid)
-            self.workspace_manager.save_thread_checkpoints(
-                self.agent_id, self.session_id, target_uuid, dump
-            )
-        except Exception:
-            logger.exception("Failed to save async writes to disk for session %s", self.session_id)
+            with get_repo_lock(session_dir):
+                super().put_writes(config, writes, task_id, task_path=task_path)
+        await asyncio.to_thread(self._save_writes_to_disk, config)

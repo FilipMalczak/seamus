@@ -18,6 +18,7 @@ from seamus.domain.artifacts import (
     ClickResult,
     ManifestButton,
 )
+from seamus.persistence.atomic import atomic_write_json, atomic_write_text
 
 logger = logging.getLogger(__name__)
 
@@ -1388,14 +1389,11 @@ class ArtifactBuilder:
 
         # 1. Write body.json first to satisfy INV-ART-003 co-existence requirement
         body_file = inst_dir / "body.json"
-        body_file.write_text(json.dumps(components, indent=2), encoding="utf-8")
+        atomic_write_json(body_file, components)
 
         # 2. Write manifest.json
         manifest_file = inst_dir / "manifest.json"
-        manifest_file.write_text(
-            manifest_obj.model_dump_json(indent=2),
-            encoding="utf-8",
-        )
+        atomic_write_text(manifest_file, manifest_obj.model_dump_json(indent=2))
 
         # 3. Initialize state.json derived from manifest buttons
         clicks_left: dict[str, int | Literal["*"]] = {}
@@ -1405,10 +1403,7 @@ class ArtifactBuilder:
         initial_last_event = {"data": initial_data} if initial_data else None
         initial_state = ArtifactState(last_event=initial_last_event, clicksLeft=clicks_left)
         state_file = inst_dir / "state.json"
-        state_file.write_text(
-            initial_state.model_dump_json(indent=2),
-            encoding="utf-8",
-        )
+        atomic_write_text(state_file, initial_state.model_dump_json(indent=2))
 
         return instance_uuid
 
@@ -1607,10 +1602,7 @@ class QuestionnaireBuilder:
 
         # Persist schema.json for translating IDs back to question text and option labels
         schema_file = artifacts_dir / "questionnaires" / inst_uuid / "schema.json"
-        schema_file.write_text(
-            json.dumps({"family": "questionnaires", "questions": schema_questions}, indent=2),
-            encoding="utf-8",
-        )
+        atomic_write_json(schema_file, {"family": "questionnaires", "questions": schema_questions})
 
         return inst_uuid
 
@@ -1671,10 +1663,7 @@ class FormBuilder:
 
         # Persist schema.json for translating IDs back to field text and option labels
         schema_file = artifacts_dir / "forms" / inst_uuid / "schema.json"
-        schema_file.write_text(
-            json.dumps({"family": "forms", "questions": schema_questions}, indent=2),
-            encoding="utf-8",
-        )
+        atomic_write_json(schema_file, {"family": "forms", "questions": schema_questions})
 
         return inst_uuid
 
@@ -1785,7 +1774,7 @@ class PlanBuilder:
         )
 
         # Write canonical plan.md
-        (inst_dir / "plan.md").write_text(content, encoding="utf-8")
+        atomic_write_text(inst_dir / "plan.md", content)
         return inst_dir
 
     @classmethod
@@ -1993,7 +1982,7 @@ def _generate_answers_markdown(
         lines.append("")
 
     content = "\n".join(lines).strip() + "\n"
-    (inst_dir / "answers.md").write_text(content, encoding="utf-8")
+    atomic_write_text(inst_dir / "answers.md", content)
     return content
 
 
@@ -2139,7 +2128,7 @@ def dispatch_button_click(
 
     # 6. Save updated state.json with last_event (pretty-printed)
     new_state = ArtifactState(last_event=new_event, clicksLeft=clicks_left)
-    state_file.write_text(new_state.model_dump_json(indent=2), encoding="utf-8")
+    atomic_write_text(state_file, new_state.model_dump_json(indent=2))
 
     # 7. Check closing
     if btn_config.closing:

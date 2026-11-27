@@ -131,3 +131,25 @@ jobs:
       - name: Run end-to-end tests
         run: ./test.sh --e2e --docker --parallel true
 
+  test-restart:
+    name: Container Restartability Suite (Docker Compose + Steerable LLM)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python 3.12
+        run: uv python install 3.12
+
+      - name: Install dependencies
+        run: uv sync --frozen
+
+      - name: Run isolated container-lifecycle restartability suite
+        run: ./test.sh --restart
+

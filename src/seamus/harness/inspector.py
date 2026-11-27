@@ -624,6 +624,22 @@ def _normalize_inspect_role(raw_role: Any) -> str:
     return _INSPECT_ROLE_ALIASES.get(role, role)
 
 
+def _normalize_inspect_content(raw_content: Any) -> str:
+    if isinstance(raw_content, str):
+        return raw_content
+    if isinstance(raw_content, list):
+        parts: list[str] = []
+        for block in raw_content:
+            if isinstance(block, str):
+                parts.append(block)
+            elif isinstance(block, dict) and block.get("text"):
+                parts.append(str(block["text"]))
+        return "".join(parts)
+    if raw_content is None:
+        return ""
+    return str(raw_content)
+
+
 def extract_thread_messages(
     agent_id: UUID,
     session_id: UUID,
@@ -649,7 +665,7 @@ def extract_thread_messages(
             MessageHistoryItem(
                 id=str(m.get("id")) if m.get("id") else None,
                 role=_normalize_inspect_role(m.get("role", "unknown")),
-                content=m.get("content") or "",
+                content=_normalize_inspect_content(m.get("content")),
                 tool_calls=m.get("tool_calls"),
                 tool_call_id=m.get("tool_call_id"),
             )
@@ -688,7 +704,7 @@ def extract_thread_messages(
                     MessageHistoryItem(
                         id=str(m.get("id")) if m.get("id") else None,
                         role=_normalize_inspect_role(m.get("role", "unknown")),
-                        content=m.get("content") or "",
+                        content=_normalize_inspect_content(m.get("content")),
                         tool_calls=m.get("tool_calls"),
                         tool_call_id=m.get("tool_call_id"),
                     )

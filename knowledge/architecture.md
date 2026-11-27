@@ -102,6 +102,9 @@ Seamus is a deep agent harness engineered for full developer ownership, inspecti
 18. **End-to-End Test Harness (`tests/e2e`, `ui/tests`)**:
     - Location: `tests/e2e/`, `ui/tests/`
     - Responsibility: Deterministic end-to-end verification of user-observable behaviour across module boundaries. `tests/e2e/` drives the real harness stack (config store, harness store, workspace manager, DeepAgent runner, artifact resolver, FastAPI routes) over the public HTTP API, substituting only the live inference provider (with the `steerable` scripted provider) and the OpenSandbox container (with the in-process host-filesystem stub in `tests/e2e/stub_sandbox.py`). `tests/e2e/conftest.py` provides the session-scoped fixtures (`client`, `make_session`, `queue_agent_turn`, `resolve_session`) that arm a scripted model queue and drain the runner's active turn. `ui/tests/` runs under Node's native test runner, loading real production components from `ui/src` via esbuild and rendering them to static markup, so frontend assertions cannot drift from the implementation. Specified-but-unimplemented behaviour is recorded as non-strict `xfail` tests whose reasons name the tracking backlog entry.
+19. **Container-Lifecycle & Restartability Suite (`tests/restart`, `./test.sh --restart`)**:
+    - Location: `tests/restart/run_restart_suite.sh`, `tests/restart/driver.py`, `tests/restart/docker-compose.restart.yml`
+    - Responsibility: Shell-orchestrated full-stack Docker Compose chaos test leg spinning up isolated `postgres`, `gitea`, self-unsealing `openbao` (`openbao/entrypoint.sh`), `opensandbox`, `backend`, and `frontend` (dynamic Nginx DNS `127.0.0.11`) on ephemeral ports and volumes, verifying zero data loss across `SIGKILL` restarts, mid-turn recovery (`resume_interrupted_sessions`), OpenBao auto-unsealing, Gitea `is_empty=true` corruption healing, live sandbox pruning, and staggered out-of-order full-stack wakeups.
 
 ## Cross-References
 - [0001-project-initialization.md](../decisions/0001-project-initialization.md)
@@ -153,6 +156,7 @@ Seamus is a deep agent harness engineered for full developer ownership, inspecti
 - [0070-autocontinue-daemon.md](../decisions/0070-autocontinue-daemon.md)
 - [0071-paginated-chat-scroll-and-memory-limits.md](../decisions/0071-paginated-chat-scroll-and-memory-limits.md)
 - [0072-steerable-model-error-fixtures.md](../decisions/0072-steerable-model-error-fixtures.md)
+- [0073-restartability-and-container-resilience.md](../decisions/0073-restartability-and-container-resilience.md)
 - [artifacts.md](./artifacts.md)
 - [threads_modes_personas.md](./threads_modes_personas.md)
 - [abstractions.md](./abstractions.md)

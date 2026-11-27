@@ -399,6 +399,7 @@ def test_ci_workflow_runs_the_end_to_end_suite() -> None:
     workflow = CI_PATH.read_text(encoding="utf-8")
 
     assert "./test.sh --e2e --docker --parallel true" in workflow
+    assert "./test.sh --restart" in workflow
 
 
 def test_pyproject_and_uv_lock_require_python_312() -> None:

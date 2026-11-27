@@ -32,6 +32,7 @@ from langchain.agents.middleware.types import ContextT, ResponseT
 from langchain.tools import ToolRuntime
 from langchain_core.messages import HumanMessage, ToolMessage
 from langchain_core.outputs import ChatGenerationChunk, ChatResult
+from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import StructuredTool
 from langchain_openai import ChatOpenAI
 from langgraph.types import Command
@@ -110,6 +111,7 @@ from seamus.harness.web_search import (
 )
 from seamus.persistence import (
     GitCheckpointSaver,
+    atomic_write_json,
     calculate_mount_paths,
     get_external_repo_manager,
     get_workspace_manager,
@@ -310,17 +312,63 @@ class ReasoningChatOpenAI(ChatOpenAI):
 
 
 class SeamusLangGraphAgent(LangGraphAgent):  # type: ignore[misc]
-    """LangGraphAgent subclass that preserves full checkpoint message history in graph input."""
+    """LangGraphAgent subclass that preserves checkpoint history and pending-node resumption."""
 
     async def _handle_stream_events(self, input: RunAgentInput) -> AsyncGenerator[Any, None]:
         """Capture exception type and traceback before LangGraphAgent converts it."""
         self._last_error: tuple[str, str] | None = None
+        self._current_run_input: RunAgentInput | None = input
+        self._current_agent_state: Any = None
         try:
             async for event in super()._handle_stream_events(input):
                 yield event
         except Exception as exc:
             self._last_error = (type(exc).__name__, traceback.format_exc())
             raise
+        finally:
+            self._current_run_input = None
+            self._current_agent_state = None
+
+    async def prepare_stream(
+        self,
+        input: RunAgentInput,
+        agent_state: Any,
+        config: RunnableConfig,
+    ) -> Any:
+        """Record active input and checkpoint state before stream construction."""
+        self._current_run_input = input
+        self._current_agent_state = agent_state
+        return await super().prepare_stream(input, agent_state, config)
+
+    def get_stream_kwargs(
+        self,
+        input: Any,
+        subgraphs: bool = False,
+        version: Literal["v1", "v2"] = "v2",
+        config: RunnableConfig | None = None,
+        context: dict[str, Any] | None = None,
+        fork: Any | None = None,
+    ) -> dict[str, Any]:
+        """Pass input=None when resuming a checkpoint with pending graph nodes and no new input."""
+        run_input = getattr(self, "_current_run_input", None)
+        agent_state = getattr(self, "_current_agent_state", None)
+        if (
+            run_input is not None
+            and not run_input.messages
+            and not getattr(run_input, "resume", None)
+            and agent_state is not None
+            and bool(getattr(agent_state, "next", None))
+        ):
+            input = None
+        res: dict[str, Any] = super().get_stream_kwargs(
+            input=input,
+            subgraphs=subgraphs,
+            version=version,
+            config=config,
+            context=context,
+            fork=fork,
+        )
+        return res
 
     def langgraph_default_merge_state(
         self,
@@ -693,6 +741,7 @@ class SessionAgentRunner:
         self.broadcaster = EventBroadcaster()
         self._lock = asyncio.Lock()
         self._active_task: asyncio.Task[None] | None = None
+        self._turn_finishing: bool = False
         self._agent_entity = agent_entity
         self._sandbox_backend: SeamusOpenSandboxBackend | None = None
         self.checkpointer: GitCheckpointSaver | None = getattr(agent, "checkpointer", None)
@@ -1729,6 +1778,12 @@ class SessionAgentRunner:
             target_thread.status = AgentStatus.AWAITING_LLM
             target_thread.touch()
             self.session.touch()
+            try:
+                get_workspace_manager().write_session_config_file(
+                    self.session, secret_versions=self._loaded_secret_versions
+                )
+            except Exception:
+                logger.debug("Failed to flush session config on resume_turn", exc_info=True)
 
             self._active_task = asyncio.create_task(
                 self._run_loop(target_thread, user_message=user_message)
@@ -1988,7 +2043,7 @@ class SessionAgentRunner:
             "tool_call_id": tool_call_id,
             "thread_id": str(thread.id),
         }
-        pending_wait_file.write_text(json.dumps(wait_payload, indent=2), encoding="utf-8")
+        atomic_write_json(pending_wait_file, wait_payload)
 
         thread.status = AgentStatus.AWAITING_USER
         thread.touch()
@@ -2468,6 +2523,15 @@ class SessionAgentRunner:
         is_synthetic: bool = False,
     ) -> str:
         """Dispatch a user message to the active thread and start execution."""
+        active_task = self._active_task
+        if (
+            active_task is not None
+            and not active_task.done()
+            and active_task is not asyncio.current_task()
+            and self._turn_finishing
+        ):
+            await asyncio.shield(active_task)
+
         async with self._lock:
             if not self.session.is_active:
                 msg = (
@@ -2523,6 +2587,9 @@ class SessionAgentRunner:
                 ws_mgr = get_workspace_manager()
                 ws_mgr.save_thread_events(
                     self.session.agent_id, self.session.id, thread.id, thread.events
+                )
+                ws_mgr.write_session_config_file(
+                    self.session, secret_versions=self._loaded_secret_versions
                 )
             except Exception:
                 logger.exception("Failed to save thread events on user input dispatch")
@@ -2583,6 +2650,45 @@ class SessionAgentRunner:
         except Exception:
             logger.exception("Failed to seed thread message overlap for thread %s", thread.id)
 
+    def _flush_turn_progress(self, thread: Thread) -> None:
+        """Atomically flush thread events and session status to disk during an active turn."""
+        try:
+            ws_mgr = get_workspace_manager()
+            ws_mgr.save_thread_events(
+                self.session.agent_id, self.session.id, thread.id, list(thread.events)
+            )
+            ws_mgr.write_session_config_file(
+                self.session, secret_versions=self._loaded_secret_versions
+            )
+        except Exception:
+            logger.debug(
+                "Incremental turn progress flush failed for %s", self.session.id, exc_info=True
+            )
+
+    @staticmethod
+    def _is_structural_flush_event(event: Any) -> bool:
+        """Return True when an AG-UI event marks a step boundary worth flushing immediately."""
+        ev_type = getattr(event, "type", None)
+        if ev_type is None and isinstance(event, Mapping):
+            ev_type = event.get("type")
+        if ev_type is not None and hasattr(ev_type, "value"):
+            ev_type = ev_type.value
+        name = str(ev_type or "").upper()
+        if name.startswith("EVENTTYPE."):
+            name = name[len("EVENTTYPE.") :]
+        return name in {
+            "RUN_STARTED",
+            "TOOL_CALL_END",
+            "TOOL_CALL_RESULT",
+            "TEXT_MESSAGE_END",
+            "REASONING_END",
+            "REASONING_MESSAGE_END",
+            "RUN_ERROR",
+            "ARTIFACT_CREATED",
+            "ARTIFACT_UPDATED",
+            "ARTIFACT_CLOSED",
+        }
+
     async def _run_loop(self, thread: Thread, user_message: UserMessage | None = None) -> None:
         """Internal execution loop with hierarchical agent, session, and thread spans."""
         agent_entity = self._resolve_agent_entity()
@@ -2599,6 +2705,7 @@ class SessionAgentRunner:
         thread_identifier = thread_name or thread_id_str
 
         run_id = uuid4().hex
+        self._turn_finishing = False
         self._turn_created_artifact_ids.clear()
         self._pending_phase_transition = None
         self.sync_sandbox_mounts(thread)
@@ -2617,6 +2724,8 @@ class SessionAgentRunner:
             logger.debug("Error refreshing secrets at start of _run_loop", exc_info=True)
 
         request_agent = self._agent.clone()
+        caught_exc: Exception | None = None
+        caught_err_event: dict[str, Any] | None = None
         with logfire.span(
             f"agent {agent_identifier}",
             agent_id=agent_id_str,
@@ -2650,10 +2759,18 @@ class SessionAgentRunner:
                                         event = event.model_copy(
                                             update={"error_type": err_type, "traceback": err_tb}
                                         )
+                            if (
+                                getattr(event, "type", None) == EventType.RUN_FINISHED
+                                and self._pending_phase_transition is None
+                            ):
+                                self._turn_finishing = True
                             self._update_status_from_event(thread, event)
                             thread.append_event(event)
+                            if self._is_structural_flush_event(event):
+                                await asyncio.to_thread(self._flush_turn_progress, thread)
                             await self.broadcaster.broadcast(event)
                     except Exception as exc:
+                        caught_exc = exc
                         logger.exception("Error during session agent execution")
                         logfire.error(
                             "Session execution failed in thread {thread}: {error}",
@@ -2666,35 +2783,26 @@ class SessionAgentRunner:
                             "error_type": type(exc).__name__,
                             "traceback": traceback.format_exc(),
                         }
+                        caught_err_event = err_event
+                        thread.status = AgentStatus.ERROR
                         thread.append_event(err_event)
-                        self.session.fail()
-                        if self._sandbox_backend is not None:
-                            self._sandbox_backend.destroy()
+                        await asyncio.to_thread(self._flush_turn_progress, thread)
                         await self.broadcaster.broadcast(err_event)
-                        try:
-                            ws_mgr = get_workspace_manager()
-                            agent_entity = self._resolve_agent_entity()
-                            if agent_entity is not None:
-                                ws_mgr.close_sync_pr(self.session, agent_entity)
-                        except Exception:
-                            logger.exception("Failed to close Sync PR on session failure")
-                        if self.session.config.daemons.autocontinue.enabled:
-                            try:
-                                from seamus.harness.daemons.autocontinue import (
-                                    execute_autocontinue,
-                                )
-
-                                await execute_autocontinue(self, thread, exc, err_event)
-                            except Exception:
-                                logger.exception("Autocontinue daemon execution failed")
                     finally:
                         pending_transition = self._pending_phase_transition
                         pending_skills = self._pending_retained_skills
                         self._pending_phase_transition = None
                         self._pending_retained_skills = None
                         self._turn_created_artifact_ids.clear()
-                        if thread.status == AgentStatus.ERROR and self.session.is_active:
-                            self.session.fail()
+                        if pending_transition is None and thread.status != AgentStatus.ERROR:
+                            self._turn_finishing = True
+                        should_run_autocontinue = False
+                        if thread.status == AgentStatus.ERROR:
+                            if self.session.is_active:
+                                self.session.fail()
+                            should_run_autocontinue = bool(
+                                self.session.config.daemons.autocontinue.enabled
+                            )
                             if self._sandbox_backend is not None:
                                 self._sandbox_backend.destroy()
                             try:
@@ -2704,32 +2812,7 @@ class SessionAgentRunner:
                                     ws_mgr.close_sync_pr(self.session, agent_entity)
                             except Exception:
                                 logger.exception("Failed to close Sync PR on session failure")
-                            if self.session.config.daemons.autocontinue.enabled:
-                                try:
-                                    from seamus.harness.daemons.autocontinue import (
-                                        execute_autocontinue,
-                                    )
-
-                                    last_err_ev: Any = next(
-                                        (
-                                            e
-                                            for e in reversed(thread.events)
-                                            if getattr(e, "type", None) == EventType.RUN_ERROR
-                                            or (
-                                                isinstance(e, dict) and e.get("type") == "RUN_ERROR"
-                                            )
-                                        ),
-                                        {},
-                                    )
-                                    err_dict = (
-                                        last_err_ev.model_dump()
-                                        if hasattr(last_err_ev, "model_dump")
-                                        else (last_err_ev if isinstance(last_err_ev, dict) else {})
-                                    )
-                                    await execute_autocontinue(self, thread, None, err_dict)
-                                except Exception:
-                                    logger.exception("Autocontinue daemon execution failed")
-                        elif thread.status != AgentStatus.ERROR and self.session.is_active:
+                        elif self.session.is_active:
                             thread.status = AgentStatus.AWAITING_USER
                             thread.exchange_count += 1
                             naming_cfg = self.session.config.daemons.naming
@@ -2767,6 +2850,34 @@ class SessionAgentRunner:
                                 self.session.id,
                                 thread.id,
                             )
+                        if should_run_autocontinue:
+                            try:
+                                from seamus.harness.daemons.autocontinue import (
+                                    execute_autocontinue,
+                                )
+
+                                if caught_err_event is not None:
+                                    err_dict = caught_err_event
+                                else:
+                                    last_err_ev: Any = next(
+                                        (
+                                            e
+                                            for e in reversed(thread.events)
+                                            if getattr(e, "type", None) == EventType.RUN_ERROR
+                                            or (
+                                                isinstance(e, dict) and e.get("type") == "RUN_ERROR"
+                                            )
+                                        ),
+                                        {},
+                                    )
+                                    err_dict = (
+                                        last_err_ev.model_dump()
+                                        if hasattr(last_err_ev, "model_dump")
+                                        else (last_err_ev if isinstance(last_err_ev, dict) else {})
+                                    )
+                                await execute_autocontinue(self, thread, caught_exc, err_dict)
+                            except Exception:
+                                logger.exception("Autocontinue daemon execution failed")
                         if (
                             pending_transition is not None
                             and thread.status != AgentStatus.ERROR
@@ -2779,6 +2890,7 @@ class SessionAgentRunner:
                                 auto_wake=t_auto_wake,
                                 retained_skills=pending_skills,
                             )
+                        self._turn_finishing = False
 
     def _update_status_from_event(self, thread: Thread, event: Any) -> None:
         """Update thread status based on AG-UI event type."""

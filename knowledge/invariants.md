@@ -342,6 +342,21 @@ Properties and rules that must always hold across the repository.
 - **Justification**: [REQ-054](./requirements.md#req-054-paginated-chat-scroll-bubble-virtualization--memory-limits), [0071-paginated-chat-scroll-and-memory-limits.md](../decisions/0071-paginated-chat-scroll-and-memory-limits.md).
 - **Enforcement**: `src/seamus/config/settings.py` (`SystemSettings.validate_batch_sizes`), `src/seamus/harness/messages.py`, `ui/src/components/ChatArea.tsx`, `ui/src/hooks/useThreadStream.ts`, `tests/test_settings.py`, `tests/test_message_aggregation.py`, `tests/test_session_messages_api.py`, `tests/e2e/test_pagination_and_virtualization.py`, `ui/tests/paginationVirtualization.test.mjs`.
 
+### INV-067: Crash-Safe Atomic State Persistence and Checkpoint-Event Self-Healing
+- **Statement**: Every persistent state, configuration, and artifact file written by the harness must use atomic sibling temp-file write + `fsync` + `os.replace` (`atomic_write_text` / `atomic_write_json`) under per-repository lock serialization (`get_repo_lock`), never truncating live files in place. `GitCheckpointSaver` must flush `events.json` alongside `checkpoints.json` on every checkpoint commit, decode LangGraph `_DeltaSnapshot` channels via `resolve_checkpoint_messages` without applying child `writes` onto historical checkpoints, prune post-slice checkpoints and head `writes` on branch rewind (`rewind_thread_to_events`), exclude broken nested `.git` subdirectories under `data/` during commits, and automatically reconstruct missing or empty `events.json` streams from `checkpoints.json` on hydration.
+- **Rationale**: Prevents 0-byte or half-written JSON corruption, `SIGBUS` faults, silent checkpoint commit aborts from nested tool `.git` trees, and empty UI chat histories after abrupt crashes or `SIGKILL`.
+- **Justification**: [REQ-055](./requirements.md#req-055-zero-data-loss-atomic-persistence--multi-container-restart-continuity), [0073-restartability-and-container-resilience.md](../decisions/0073-restartability-and-container-resilience.md).
+- **Enforcement**: `src/seamus/persistence/atomic.py`, `src/seamus/persistence/checkpointer.py`, `src/seamus/persistence/workspace.py`, `src/seamus/harness/runner.py`, `src/seamus/harness/artifacts.py`, `tests/test_restartability.py`, `tests/e2e/test_restartability_e2e.py`, and `tests/restart/driver.py`.
+
+### INV-068: Multi-Container Restart Continuity, Self-Unsealing, and No-Phantom-Session Invariant
+- **Statement**: Restarting any single container or the entire Seamus stack (simultaneously or staggered in arbitrary order) must restore full operational continuity without human intervention:
+  1. `HarnessStore.hydrate_from_gitea` must never synthesize a phantom default session for an agent whose Gitea organization already contains unarchived `session-*` repositories, and must reconcile stale Gitea `repository.is_empty = true` flags (`touch_repo_home` + local workspace / Git Smart HTTP fallback).
+  2. `ensure_hydrated()` and FastAPI `_app_lifespan` must retry hydration until Gitea becomes reachable, sync unpushed local workspace commits once online, and automatically resume interrupted mid-turn `ACTIVE` sessions (`resume_interrupted_sessions()`).
+  3. `openbao` must self-unseal on every container start (`openbao/entrypoint.sh`), `frontend` Nginx must dynamically re-resolve `backend` container IPs (`resolver 127.0.0.11`), and `SeamusOpenSandboxBackend` must recover from `404/409/410` and `502/503/504` dead-`execd` errors by transparently re-provisioning the container.
+- **Rationale**: Ensures infrastructure hiccups, Docker daemon restarts, or multi-week shutdowns never create duplicate repositories, seal secret resolution, strand active turns, or return sticky `502` errors.
+- **Justification**: [REQ-055](./requirements.md#req-055-zero-data-loss-atomic-persistence--multi-container-restart-continuity), [0073-restartability-and-container-resilience.md](../decisions/0073-restartability-and-container-resilience.md).
+- **Enforcement**: `src/seamus/harness/store.py`, `src/seamus/persistence/client.py`, `src/seamus/harness/sandbox.py`, `src/seamus/vault/client.py`, `src/seamus/server/app.py`, `openbao/entrypoint.sh`, `ui/nginx.conf`, `docker-compose.yml`, `tests/test_restartability.py`, `tests/e2e/test_restartability_e2e.py`, and `tests/restart/run_restart_suite.sh`.
+
 ## Cross-References
 - [backlog.md](./backlog.md)
 - [requirements.md](./requirements.md)
@@ -398,4 +413,6 @@ Properties and rules that must always hold across the repository.
 - [0070-autocontinue-daemon.md](../decisions/0070-autocontinue-daemon.md)
 - [0067-stale-git-lock-recovery.md](../decisions/0067-stale-git-lock-recovery.md)
 - [0071-paginated-chat-scroll-and-memory-limits.md](../decisions/0071-paginated-chat-scroll-and-memory-limits.md)
+- [0072-steerable-model-error-fixtures.md](../decisions/0072-steerable-model-error-fixtures.md)
+- [0073-restartability-and-container-resilience.md](../decisions/0073-restartability-and-container-resilience.md)
 - [persistence.md](./persistence.md)
