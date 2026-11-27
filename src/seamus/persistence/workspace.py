@@ -250,11 +250,24 @@ class GitWorkspaceManager:
                     branch_name,
                 )
                 return False
+            if (repo_dir / ".git" / "rebase-merge").exists() or (
+                repo_dir / ".git" / "rebase-apply"
+            ).exists():
+                with contextlib.suppress(GitWorkspaceError):
+                    self._run_git(repo_dir, ["rebase", "--abort"])
             try:
-                self._run_git(repo_dir, ["pull", "--rebase", "--autostash", "origin", branch_name])
+                self._run_git(
+                    repo_dir,
+                    ["pull", "--rebase", "--autostash", "-X", "theirs", "origin", branch_name],
+                )
                 self._run_git(repo_dir, push_args)
                 return True
             except GitWorkspaceError as retry_exc:
+                if (repo_dir / ".git" / "rebase-merge").exists() or (
+                    repo_dir / ".git" / "rebase-apply"
+                ).exists():
+                    with contextlib.suppress(GitWorkspaceError):
+                        self._run_git(repo_dir, ["rebase", "--abort"])
                 if self._is_transient_remote_error(str(retry_exc)):
                     logger.warning(
                         "Remote Gitea unavailable on retry push for %s (%s); "

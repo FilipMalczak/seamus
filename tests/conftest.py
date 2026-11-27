@@ -353,6 +353,11 @@ def configure_test_environment(
     """Configure persistence settings and environment variables for the entire test session."""
     original_env = os.environ.copy()
     os.environ.setdefault("LOGFIRE_TOKEN", "test-logfire-token")
+    os.environ.setdefault("LOGFIRE_SEND_TO_LOGFIRE", "false")
+
+    from seamus.telemetry import setup_telemetry
+
+    setup_telemetry(send_to_logfire=False)
 
     if ephemeral_gitea_session is not None:
         os.environ["GITEA_URL"] = str(ephemeral_gitea_session["url"])
