@@ -1020,6 +1020,57 @@ class GitWorkspaceManager:
             )
             return active_pr, ""
 
+    def get_local_sync_diff(self, session: Session, agent: Agent) -> tuple[str, str, str]:
+        """Compute data/ diff locally between agent:main and session HEAD without Gitea HTTP.
+
+        Returns ``(base_sha, head_sha, filtered_diff)``.
+        """
+        if not self.settings.enabled:
+            return "", "", ""
+
+        session_dir = self.get_session_workspace_path(session.agent_id, session.id)
+        agent_dir = self.get_agent_workspace_path(agent.id)
+        if not (session_dir / ".git").exists():
+            return "", "", ""
+
+        with get_repo_lock(session_dir):
+            clean_stale_locks(session_dir)
+            head_res = self._run_git(session_dir, ["rev-parse", "HEAD"], check=False)
+            head_sha = head_res.stdout.strip() if head_res.returncode == 0 else ""
+
+            base_sha = ""
+            if (agent_dir / ".git").exists():
+                base_res = self._run_git(agent_dir, ["rev-parse", "HEAD"], check=False)
+                if base_res.returncode == 0:
+                    base_sha = base_res.stdout.strip()
+
+            if base_sha and head_sha:
+                # Ensure agent base commit object is reachable if needed
+                has_base = self._run_git(
+                    session_dir, ["cat-file", "-e", f"{base_sha}^{{commit}}"], check=False
+                )
+                if has_base.returncode != 0 and (agent_dir / ".git").exists():
+                    self._run_git(
+                        session_dir,
+                        ["fetch", "--quiet", str(agent_dir), "main"],
+                        check=False,
+                    )
+                diff_res = self._run_git(
+                    session_dir,
+                    ["diff", "--no-ext-diff", f"{base_sha}..{head_sha}", "--", "data", "artifacts"],
+                    check=False,
+                )
+                raw_diff = diff_res.stdout if diff_res.returncode == 0 else ""
+            else:
+                diff_res = self._run_git(
+                    session_dir,
+                    ["diff", "--no-ext-diff", "HEAD", "--", "data", "artifacts"],
+                    check=False,
+                )
+                raw_diff = diff_res.stdout if diff_res.returncode == 0 else ""
+
+            return base_sha, head_sha, filter_sync_pr_diff(raw_diff)
+
     def open_sync_pr(self, session: Session, agent: Agent) -> dict[str, Any] | None:
         """Open an automated cross-fork Sync PR from session repo to agent repo."""
         if not self.settings.enabled:
@@ -1552,6 +1603,55 @@ class GitWorkspaceManager:
                 cp_ident,
             )
             return True
+
+    def commit_local_data_changes(
+        self,
+        agent_id: UUID,
+        session_id: UUID,
+        thread_id: UUID,
+        *,
+        op_key: str | None = None,
+    ) -> str | None:
+        """Fast local-only git commit of data/, artifacts/, and notes/ (no Gitea push).
+
+        Returns the resulting commit SHA if a commit was created, or None if clean.
+        """
+        if not self.settings.enabled:
+            return None
+
+        session_dir = self.get_session_workspace_path(agent_id, session_id)
+        if not (session_dir / ".git").exists():
+            return None
+
+        with get_repo_lock(session_dir):
+            clean_stale_locks(session_dir)
+            paths_to_check = [
+                p for p in ["data", "artifacts", "notes"] if (session_dir / p).exists()
+            ]
+            if not paths_to_check:
+                return None
+
+            exclusions = (
+                self._collect_nested_git_exclusions(session_dir, "data")
+                if "data" in paths_to_check
+                else []
+            )
+            status = self._run_git(
+                session_dir, ["status", "--porcelain", "--", *paths_to_check, *exclusions]
+            )
+            if not status.stdout.strip():
+                return None
+
+            self._run_git(session_dir, ["add", "-A", "--", *paths_to_check, *exclusions])
+            staged = self._run_git(session_dir, ["diff", "--cached", "--name-only"])
+            if not staged.stdout.strip():
+                return None
+
+            trailer = f"\n\nSeamus-Op: {op_key}" if op_key else ""
+            commit_msg = f"checkpoint: [session={session_id} thread={thread_id}]{trailer}"
+            self._run_git(session_dir, ["commit", "-m", commit_msg])
+            head_res = self._run_git(session_dir, ["rev-parse", "HEAD"], check=False)
+            return head_res.stdout.strip() if head_res.returncode == 0 else None
 
     def commit_data_changes(
         self,

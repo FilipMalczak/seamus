@@ -336,3 +336,4 @@ Configuration persistence must guarantee that historical replays run with identi
 - [0067-stale-git-lock-recovery.md](../decisions/0067-stale-git-lock-recovery.md) — Stale `.git/*.lock` recovery and per-repository concurrency serialization.
 - [0068-organization-and-session-gitea-layers.md](../decisions/0068-organization-and-session-gitea-layers.md) — Agent organizations, session repositories, and external mirror/fork layers.
 - [0073-restartability-and-container-resilience.md](../decisions/0073-restartability-and-container-resilience.md) — Crash-safe atomic writes, `_DeltaSnapshot` checkpoint reconstruction, multi-source hydration, and multi-container restart resilience.
+- [0074-two-tiered-sql-git-persistence.md](../decisions/0074-two-tiered-sql-git-persistence.md) — Two-tiered async PostgreSQL + Git/Gitea persistence, `AsyncSqlCheckpointSaver`, `git_outbox` with `unpushed_bundle` WAL, `GitReconciler`, and local `diff_cache`.

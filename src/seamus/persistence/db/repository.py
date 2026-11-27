@@ -1,0 +1,613 @@
+"""Async SQL repository operations for Seamus domain, events, outbox, and sync state."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from typing import Any
+from uuid import UUID
+
+from sqlalchemy import and_, delete, func, select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.ext.asyncio import AsyncConnection
+
+from seamus.persistence.db.engine import DatabaseManager, get_db_manager
+from seamus.persistence.db.tables import (
+    agents_table,
+    diff_cache_table,
+    git_outbox_table,
+    git_sync_state_table,
+    sessions_table,
+    system_state_table,
+    thread_events_table,
+    threads_table,
+)
+
+
+def _dialect_upsert(conn: AsyncConnection, table: Any) -> Any:
+    """Return a dialect-aware insert statement supporting on_conflict_do_update."""
+    if conn.dialect.name == "postgresql":
+        return pg_insert(table)
+    return sqlite_insert(table)
+
+
+class SqlPersistenceRepository:
+    """Async repository encapsulating SQL reads/writes for Seamus persistence."""
+
+    def __init__(self, db: DatabaseManager | None = None) -> None:
+        self.db = db or get_db_manager()
+
+    # ------------------------------------------------------------------
+    # Agents, Sessions, Threads
+    # ------------------------------------------------------------------
+
+    async def upsert_agent(
+        self,
+        conn: AsyncConnection,
+        *,
+        agent_id: UUID,
+        custom_name: str | None,
+        generated_name: str,
+        config_json: dict[str, Any],
+        archived: bool,
+        created_at: datetime,
+        updated_at: datetime,
+    ) -> None:
+        stmt = _dialect_upsert(conn, agents_table).values(
+            id=agent_id,
+            custom_name=custom_name,
+            generated_name=generated_name,
+            config_json=config_json,
+            archived=archived,
+            created_at=created_at,
+            updated_at=updated_at,
+        )
+        stmt = stmt.on_conflict_do_update(
+            index_elements=[agents_table.c.id],
+            set_={
+                "custom_name": stmt.excluded.custom_name,
+                "generated_name": stmt.excluded.generated_name,
+                "config_json": stmt.excluded.config_json,
+                "archived": stmt.excluded.archived,
+                "updated_at": stmt.excluded.updated_at,
+            },
+        )
+        await conn.execute(stmt)
+
+    async def upsert_session(
+        self,
+        conn: AsyncConnection,
+        *,
+        session_id: UUID,
+        agent_id: UUID,
+        custom_name: str | None,
+        daemon_name: str | None,
+        config_json: dict[str, Any],
+        status: str,
+        active_plan_id: str | None,
+        provenance_json: dict[str, Any] | None,
+        lineage_json: list[dict[str, Any]],
+        total_exchange_count: int,
+        archived: bool,
+        created_at: datetime,
+        touched_at: datetime,
+    ) -> None:
+        stmt = _dialect_upsert(conn, sessions_table).values(
+            id=session_id,
+            agent_id=agent_id,
+            custom_name=custom_name,
+            daemon_name=daemon_name,
+            config_json=config_json,
+            status=status,
+            active_plan_id=active_plan_id,
+            provenance_json=provenance_json,
+            lineage_json=lineage_json,
+            total_exchange_count=total_exchange_count,
+            archived=archived,
+            created_at=created_at,
+            touched_at=touched_at,
+        )
+        stmt = stmt.on_conflict_do_update(
+            index_elements=[sessions_table.c.id],
+            set_={
+                "custom_name": stmt.excluded.custom_name,
+                "daemon_name": stmt.excluded.daemon_name,
+                "config_json": stmt.excluded.config_json,
+                "status": stmt.excluded.status,
+                "active_plan_id": stmt.excluded.active_plan_id,
+                "provenance_json": stmt.excluded.provenance_json,
+                "lineage_json": stmt.excluded.lineage_json,
+                "total_exchange_count": stmt.excluded.total_exchange_count,
+                "archived": stmt.excluded.archived,
+                "touched_at": stmt.excluded.touched_at,
+            },
+        )
+        await conn.execute(stmt)
+
+    async def upsert_thread(
+        self,
+        conn: AsyncConnection,
+        *,
+        thread_id: UUID,
+        session_id: UUID,
+        custom_name: str | None,
+        daemon_name: str | None,
+        mode: str,
+        phase: str | None,
+        status: str,
+        is_open: bool,
+        exchange_count: int,
+        active_skills_json: list[str],
+        todos_json: list[dict[str, Any]],
+        created_at: datetime,
+        touched_at: datetime,
+    ) -> None:
+        if is_open:
+            # Maintain INV-005 before inserting/updating an open thread.
+            await conn.execute(
+                update(threads_table)
+                .where(
+                    and_(
+                        threads_table.c.session_id == session_id,
+                        threads_table.c.id != thread_id,
+                        threads_table.c.is_open.is_(True),
+                    )
+                )
+                .values(is_open=False)
+            )
+        stmt = _dialect_upsert(conn, threads_table).values(
+            id=thread_id,
+            session_id=session_id,
+            custom_name=custom_name,
+            daemon_name=daemon_name,
+            mode=mode,
+            phase=phase,
+            status=status,
+            is_open=is_open,
+            exchange_count=exchange_count,
+            active_skills_json=active_skills_json,
+            todos_json=todos_json,
+            created_at=created_at,
+            touched_at=touched_at,
+        )
+        stmt = stmt.on_conflict_do_update(
+            index_elements=[threads_table.c.id],
+            set_={
+                "custom_name": stmt.excluded.custom_name,
+                "daemon_name": stmt.excluded.daemon_name,
+                "mode": stmt.excluded.mode,
+                "phase": stmt.excluded.phase,
+                "status": stmt.excluded.status,
+                "is_open": stmt.excluded.is_open,
+                "exchange_count": stmt.excluded.exchange_count,
+                "active_skills_json": stmt.excluded.active_skills_json,
+                "todos_json": stmt.excluded.todos_json,
+                "touched_at": stmt.excluded.touched_at,
+            },
+        )
+        await conn.execute(stmt)
+
+    async def delete_agent(self, conn: AsyncConnection, agent_id: UUID) -> None:
+        await conn.execute(delete(agents_table).where(agents_table.c.id == agent_id))
+
+    async def delete_session(self, conn: AsyncConnection, session_id: UUID) -> None:
+        await conn.execute(delete(sessions_table).where(sessions_table.c.id == session_id))
+
+    async def count_agents(self) -> int:
+        async with self.db.connection() as conn:
+            res = await conn.execute(select(func.count()).select_from(agents_table))
+            return int(res.scalar_one())
+
+    async def load_all_active_entities(
+        self,
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+        """Load all non-archived agents, sessions, and threads in 3 indexed queries."""
+        async with self.db.connection() as conn:
+            agents_rows = [
+                dict(r._mapping)
+                for r in await conn.execute(
+                    select(agents_table)
+                    .where(~agents_table.c.archived)
+                    .order_by(agents_table.c.created_at)
+                )
+            ]
+            sessions_rows = [
+                dict(r._mapping)
+                for r in await conn.execute(
+                    select(sessions_table)
+                    .where(~sessions_table.c.archived)
+                    .order_by(sessions_table.c.created_at)
+                )
+            ]
+            threads_rows = [
+                dict(r._mapping)
+                for r in await conn.execute(
+                    select(threads_table).order_by(threads_table.c.created_at)
+                )
+            ]
+            return agents_rows, sessions_rows, threads_rows
+
+    # ------------------------------------------------------------------
+    # Thread Events (Append-Only)
+    # ------------------------------------------------------------------
+
+    async def append_thread_event(
+        self,
+        conn: AsyncConnection,
+        *,
+        thread_id: UUID,
+        seq: int,
+        event_type: str,
+        payload_json: dict[str, Any],
+        git_commit_sha: str | None = None,
+    ) -> None:
+        stmt = _dialect_upsert(conn, thread_events_table).values(
+            thread_id=thread_id,
+            seq=seq,
+            event_type=event_type,
+            payload_json=payload_json,
+            git_commit_sha=git_commit_sha,
+            created_at=datetime.now(UTC),
+        )
+        stmt = stmt.on_conflict_do_update(
+            index_elements=[thread_events_table.c.thread_id, thread_events_table.c.seq],
+            set_={
+                "event_type": stmt.excluded.event_type,
+                "payload_json": stmt.excluded.payload_json,
+                "git_commit_sha": func.coalesce(
+                    stmt.excluded.git_commit_sha, thread_events_table.c.git_commit_sha
+                ),
+            },
+        )
+        await conn.execute(stmt)
+
+    async def replace_thread_events(
+        self,
+        conn: AsyncConnection,
+        *,
+        thread_id: UUID,
+        events: list[tuple[int, str, dict[str, Any], str | None]],
+    ) -> None:
+        await conn.execute(
+            delete(thread_events_table).where(thread_events_table.c.thread_id == thread_id)
+        )
+        if not events:
+            return
+        now = datetime.now(UTC)
+        await conn.execute(
+            thread_events_table.insert(),
+            [
+                {
+                    "thread_id": thread_id,
+                    "seq": seq,
+                    "event_type": ev_type,
+                    "payload_json": payload,
+                    "git_commit_sha": sha,
+                    "created_at": now,
+                }
+                for seq, ev_type, payload, sha in events
+            ],
+        )
+
+    async def update_event_git_sha(
+        self,
+        conn: AsyncConnection,
+        *,
+        thread_id: UUID,
+        seq: int,
+        git_commit_sha: str,
+    ) -> None:
+        await conn.execute(
+            update(thread_events_table)
+            .where(
+                and_(
+                    thread_events_table.c.thread_id == thread_id,
+                    thread_events_table.c.seq == seq,
+                )
+            )
+            .values(git_commit_sha=git_commit_sha)
+        )
+
+    async def get_thread_events(self, thread_id: UUID) -> list[dict[str, Any]]:
+        async with self.db.connection() as conn:
+            res = await conn.execute(
+                select(thread_events_table)
+                .where(thread_events_table.c.thread_id == thread_id)
+                .order_by(thread_events_table.c.seq)
+            )
+            return [dict(r._mapping) for r in res]
+
+    # ------------------------------------------------------------------
+    # Git Sync State & Transactional Outbox
+    # ------------------------------------------------------------------
+
+    async def get_sync_state(self, repo_key: str) -> dict[str, Any] | None:
+        async with self.db.connection() as conn:
+            res = await conn.execute(
+                select(git_sync_state_table).where(git_sync_state_table.c.repo_key == repo_key)
+            )
+            row = res.first()
+            return dict(row._mapping) if row else None
+
+    async def upsert_sync_state(
+        self,
+        conn: AsyncConnection,
+        *,
+        repo_key: str,
+        repo_path: str,
+        local_head_sha: str | None = None,
+        remote_head_sha: str | None = None,
+        sync_pr_number: int | None = None,
+        dirty_local: bool | None = None,
+        sql_config_version: int | None = None,
+        last_error: str | None = None,
+    ) -> None:
+        now = datetime.now(UTC)
+        stmt = _dialect_upsert(conn, git_sync_state_table).values(
+            repo_key=repo_key,
+            repo_path=repo_path,
+            sql_config_version=sql_config_version or 0,
+            local_head_sha=local_head_sha,
+            remote_head_sha=remote_head_sha,
+            sync_pr_number=sync_pr_number,
+            dirty_local=bool(dirty_local) if dirty_local is not None else False,
+            last_reconciled_at=now,
+            last_error=last_error,
+        )
+        update_cols: dict[str, Any] = {
+            "repo_path": stmt.excluded.repo_path,
+            "last_reconciled_at": now,
+            "last_error": last_error,
+        }
+        if local_head_sha is not None:
+            update_cols["local_head_sha"] = local_head_sha
+        if remote_head_sha is not None:
+            update_cols["remote_head_sha"] = remote_head_sha
+        if sync_pr_number is not None:
+            update_cols["sync_pr_number"] = sync_pr_number
+        if dirty_local is not None:
+            update_cols["dirty_local"] = dirty_local
+        if sql_config_version is not None:
+            update_cols["sql_config_version"] = sql_config_version
+
+        stmt = stmt.on_conflict_do_update(
+            index_elements=[git_sync_state_table.c.repo_key],
+            set_=update_cols,
+        )
+        await conn.execute(stmt)
+
+    async def enqueue_outbox_job(
+        self,
+        conn: AsyncConnection,
+        *,
+        repo_key: str,
+        op_type: str,
+        idempotency_key: str,
+        payload_json: dict[str, Any],
+        session_id: UUID | None = None,
+        unpushed_bundle: bytes | None = None,
+    ) -> None:
+        now = datetime.now(UTC)
+        stmt = _dialect_upsert(conn, git_outbox_table).values(
+            repo_key=repo_key,
+            session_id=session_id,
+            op_type=op_type,
+            idempotency_key=idempotency_key,
+            payload_json=payload_json,
+            unpushed_bundle=unpushed_bundle,
+            status="PENDING",
+            attempts=0,
+            next_retry_at=now,
+            created_at=now,
+        )
+        stmt = stmt.on_conflict_do_nothing(index_elements=[git_outbox_table.c.idempotency_key])
+        await conn.execute(stmt)
+
+    async def reset_stale_in_progress_jobs(self) -> int:
+        """Reset IN_PROGRESS outbox rows left by a crash back to PENDING."""
+        async with self.db.transaction() as conn:
+            res = await conn.execute(
+                update(git_outbox_table)
+                .where(git_outbox_table.c.status == "IN_PROGRESS")
+                .values(status="PENDING")
+            )
+            return int(res.rowcount or 0)
+
+    async def has_pending_op(self, repo_key: str, op_type: str) -> bool:
+        async with self.db.connection() as conn:
+            res = await conn.execute(
+                select(func.count())
+                .select_from(git_outbox_table)
+                .where(
+                    and_(
+                        git_outbox_table.c.repo_key == repo_key,
+                        git_outbox_table.c.op_type == op_type,
+                        git_outbox_table.c.status.in_(["PENDING", "IN_PROGRESS"]),
+                    )
+                )
+            )
+            return int(res.scalar_one()) > 0
+
+    async def fetch_due_outbox_jobs(self, limit: int = 50) -> list[dict[str, Any]]:
+        """Fetch due PENDING jobs while preserving per-repo head-of-line ordering."""
+        now = datetime.now(UTC)
+        async with self.db.connection() as conn:
+            res = await conn.execute(
+                select(git_outbox_table)
+                .where(git_outbox_table.c.status.in_(["PENDING", "IN_PROGRESS"]))
+                .order_by(git_outbox_table.c.id)
+                .limit(limit * 4)
+            )
+            blocked_repos: set[str] = set()
+            due_jobs: list[dict[str, Any]] = []
+            for r in res:
+                row = dict(r._mapping)
+                rk = str(row["repo_key"])
+                if rk in blocked_repos:
+                    continue
+                next_retry = row["next_retry_at"]
+                if next_retry.tzinfo is None:
+                    next_retry = next_retry.replace(tzinfo=UTC)
+                if row["status"] != "PENDING" or next_retry > now:
+                    blocked_repos.add(rk)
+                    continue
+                due_jobs.append(row)
+                if len(due_jobs) >= limit:
+                    break
+            return due_jobs
+
+    async def mark_outbox_in_progress(self, job_id: int) -> bool:
+        async with self.db.transaction() as conn:
+            res = await conn.execute(
+                update(git_outbox_table)
+                .where(
+                    and_(
+                        git_outbox_table.c.id == job_id,
+                        git_outbox_table.c.status == "PENDING",
+                    )
+                )
+                .values(status="IN_PROGRESS")
+            )
+            return bool(res.rowcount and res.rowcount > 0)
+
+    async def mark_outbox_completed(
+        self,
+        job_id: int,
+        *,
+        resulting_sha: str | None = None,
+        clear_bundle: bool = False,
+    ) -> None:
+        values: dict[str, Any] = {
+            "status": "COMPLETED",
+            "resulting_sha": resulting_sha,
+            "completed_at": datetime.now(UTC),
+            "error_message": None,
+        }
+        if clear_bundle:
+            values["unpushed_bundle"] = None
+        async with self.db.transaction() as conn:
+            await conn.execute(
+                update(git_outbox_table).where(git_outbox_table.c.id == job_id).values(**values)
+            )
+
+    async def clear_bundles_for_repo(self, repo_key: str) -> None:
+        """Clear unpushed_bundle WAL blobs once Gitea push succeeds."""
+        async with self.db.transaction() as conn:
+            await conn.execute(
+                update(git_outbox_table)
+                .where(
+                    and_(
+                        git_outbox_table.c.repo_key == repo_key,
+                        git_outbox_table.c.unpushed_bundle.is_not(None),
+                    )
+                )
+                .values(unpushed_bundle=None)
+            )
+
+    async def get_latest_unpushed_bundle(self, repo_key: str) -> bytes | None:
+        """Return the newest unpushed_bundle WAL blob for a repo, if any."""
+        async with self.db.connection() as conn:
+            res = await conn.execute(
+                select(git_outbox_table.c.unpushed_bundle)
+                .where(
+                    and_(
+                        git_outbox_table.c.repo_key == repo_key,
+                        git_outbox_table.c.unpushed_bundle.is_not(None),
+                    )
+                )
+                .order_by(git_outbox_table.c.id.desc())
+                .limit(1)
+            )
+            row = res.first()
+            return bytes(row[0]) if row and row[0] is not None else None
+
+    async def mark_outbox_retry(
+        self,
+        job_id: int,
+        *,
+        attempts: int,
+        error_message: str,
+        max_backoff_s: float = 60.0,
+    ) -> None:
+        delay = min(max_backoff_s, 0.5 * (2 ** min(attempts, 8)))
+        next_retry = datetime.now(UTC) + timedelta(seconds=delay)
+        async with self.db.transaction() as conn:
+            await conn.execute(
+                update(git_outbox_table)
+                .where(git_outbox_table.c.id == job_id)
+                .values(
+                    status="PENDING",
+                    attempts=attempts + 1,
+                    next_retry_at=next_retry,
+                    error_message=error_message[:2000],
+                )
+            )
+
+    # ------------------------------------------------------------------
+    # Diff Cache & System State
+    # ------------------------------------------------------------------
+
+    async def get_cached_diff(self, session_id: UUID, base_sha: str, head_sha: str) -> str | None:
+        async with self.db.connection() as conn:
+            res = await conn.execute(
+                select(diff_cache_table.c.diff_text).where(
+                    and_(
+                        diff_cache_table.c.session_id == session_id,
+                        diff_cache_table.c.base_sha == base_sha,
+                        diff_cache_table.c.head_sha == head_sha,
+                    )
+                )
+            )
+            row = res.first()
+            return str(row[0]) if row else None
+
+    async def put_cached_diff(
+        self, session_id: UUID, base_sha: str, head_sha: str, diff_text: str
+    ) -> None:
+        now = datetime.now(UTC)
+        async with self.db.transaction() as conn:
+            stmt = _dialect_upsert(conn, diff_cache_table).values(
+                session_id=session_id,
+                base_sha=base_sha,
+                head_sha=head_sha,
+                diff_text=diff_text,
+                updated_at=now,
+            )
+            stmt = stmt.on_conflict_do_update(
+                index_elements=[diff_cache_table.c.session_id],
+                set_={
+                    "base_sha": stmt.excluded.base_sha,
+                    "head_sha": stmt.excluded.head_sha,
+                    "diff_text": stmt.excluded.diff_text,
+                    "updated_at": now,
+                },
+            )
+            await conn.execute(stmt)
+
+    async def get_system_value(self, key: str) -> dict[str, Any] | None:
+        async with self.db.connection() as conn:
+            res = await conn.execute(
+                select(system_state_table.c.value_json).where(system_state_table.c.key == key)
+            )
+            row = res.first()
+            return dict(row[0]) if row and isinstance(row[0], dict) else None
+
+    async def set_system_value(
+        self, conn: AsyncConnection, key: str, value_json: dict[str, Any]
+    ) -> None:
+        now = datetime.now(UTC)
+        stmt = _dialect_upsert(conn, system_state_table).values(
+            key=key,
+            value_json=value_json,
+            version=1,
+            updated_at=now,
+        )
+        stmt = stmt.on_conflict_do_update(
+            index_elements=[system_state_table.c.key],
+            set_={
+                "value_json": stmt.excluded.value_json,
+                "version": system_state_table.c.version + 1,
+                "updated_at": now,
+            },
+        )
+        await conn.execute(stmt)

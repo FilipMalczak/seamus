@@ -157,6 +157,7 @@ Seamus is a deep agent harness engineered for full developer ownership, inspecti
 - [0071-paginated-chat-scroll-and-memory-limits.md](../decisions/0071-paginated-chat-scroll-and-memory-limits.md)
 - [0072-steerable-model-error-fixtures.md](../decisions/0072-steerable-model-error-fixtures.md)
 - [0073-restartability-and-container-resilience.md](../decisions/0073-restartability-and-container-resilience.md)
+- [0074-two-tiered-sql-git-persistence.md](../decisions/0074-two-tiered-sql-git-persistence.md)
 - [artifacts.md](./artifacts.md)
 - [threads_modes_personas.md](./threads_modes_personas.md)
 - [abstractions.md](./abstractions.md)

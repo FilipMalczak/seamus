@@ -638,6 +638,10 @@ class GitCheckpointSaver(MemorySaver):
         self.secret_versions_provider = secret_versions_provider
         self.external_repo_manager = external_repo_manager
         self._last_repo_checkpoints: dict[str, MountedRepositoryCheckpointRecord] = {}
+        from seamus.persistence.sql_checkpointer import AsyncSqlCheckpointSaver
+
+        self._sql_saver = AsyncSqlCheckpointSaver()
+        self._sql_saver._cache = self
         self._load_from_workspace()
 
     def copy_thread(self, source_thread_id: str, target_thread_id: str) -> None:
@@ -1202,10 +1206,24 @@ class GitCheckpointSaver(MemorySaver):
         if self.inner is not None:
             res = await self.inner.aput(config, checkpoint, metadata, new_versions)
         else:
-            # MemorySaver.aput delegates to self.put(), which would run Git I/O synchronously.
             with get_repo_lock(session_dir):
                 res = super().put(config, checkpoint, metadata, new_versions)
-        await asyncio.to_thread(self._persist_checkpoint_sync, res, checkpoint)
+
+        # Hot-path: O(1) incremental SQL persist + local-only data/ commit (no Gitea push).
+        try:
+            await self._sql_saver._persist_put_sql(res, config, checkpoint, new_versions)
+        except Exception:
+            logger.debug("Async SQL checkpoint persist failed", exc_info=True)
+
+        configurable = config.get("configurable", {}) if isinstance(config, dict) else {}
+        thread_raw = configurable.get("thread_id")
+        thread_uuid = parse_uuid(thread_raw) if thread_raw else self.session_id
+        await asyncio.to_thread(
+            self.workspace_manager.commit_local_data_changes,
+            self.agent_id,
+            self.session_id,
+            thread_uuid or self.session_id,
+        )
         return res
 
     def get_tuple(self, config: RunnableConfig) -> CheckpointTuple | None:
@@ -1277,4 +1295,7 @@ class GitCheckpointSaver(MemorySaver):
         else:
             with get_repo_lock(session_dir):
                 super().put_writes(config, writes, task_id, task_path=task_path)
-        await asyncio.to_thread(self._save_writes_to_disk, config)
+        try:
+            await self._sql_saver._persist_writes_sql(config, task_id)
+        except Exception:
+            logger.debug("Async SQL checkpoint writes persist failed", exc_info=True)

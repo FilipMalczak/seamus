@@ -50,8 +50,13 @@ async def _app_lifespan(_app: FastAPI) -> AsyncIterator[None]:
     recovery_task: asyncio.Task[None] | None = None
     try:
         from seamus.harness.store import get_harness_store
+        from seamus.persistence.db.engine import get_db_manager
         from seamus.persistence.git_lock import sweep_workspace_stale_locks
+        from seamus.persistence.outbox import get_outbox_worker
         from seamus.persistence.workspace import get_workspace_manager
+
+        await get_db_manager().init_schema()
+        await get_outbox_worker().start()
 
         ws_mgr = get_workspace_manager()
         await asyncio.to_thread(sweep_workspace_stale_locks, ws_mgr.workspace_root)
@@ -67,6 +72,10 @@ async def _app_lifespan(_app: FastAPI) -> AsyncIterator[None]:
     try:
         yield
     finally:
+        with contextlib.suppress(Exception):
+            from seamus.persistence.outbox import get_outbox_worker
+
+            await get_outbox_worker().stop()
         if recovery_task is not None and not recovery_task.done():
             recovery_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):

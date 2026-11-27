@@ -616,7 +616,24 @@ async def get_session_diff(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
     ws_mgr = get_workspace_manager()
-    active_pr, diff_text = await asyncio.to_thread(ws_mgr.get_sync_pr_diff, session, agent)
+    from seamus.persistence.db.repository import SqlPersistenceRepository
+
+    sql_repo = SqlPersistenceRepository()
+    base_sha, head_sha, diff_text = await asyncio.to_thread(
+        ws_mgr.get_local_sync_diff, session, agent
+    )
+    active_pr: dict[str, Any] | None = None
+    sync_state = await sql_repo.get_sync_state(f"session:{session.id}")
+    if sync_state and sync_state.get("sync_pr_number") is not None:
+        active_pr = {"number": sync_state["sync_pr_number"]}
+    if not diff_text and not head_sha:
+        active_pr, diff_text = await asyncio.to_thread(ws_mgr.get_sync_pr_diff, session, agent)
+    elif base_sha and head_sha:
+        cached = await sql_repo.get_cached_diff(session.id, base_sha, head_sha)
+        if cached is not None:
+            diff_text = cached
+        else:
+            await sql_repo.put_cached_diff(session.id, base_sha, head_sha, diff_text)
 
     mounted_repos: list[MountedRepoDiffInfo] = []
     if session.config.repositories:

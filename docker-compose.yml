@@ -52,6 +52,10 @@ services:
     user: "1000:1000"
     restart: "no"
     depends_on:
+      postgres:
+        condition: service_healthy
+      seamus-db-init:
+        condition: service_completed_successfully
       gitea:
         condition: service_healthy
     entrypoint: [ "/bin/sh", "-c" ]
@@ -93,6 +97,22 @@ services:
           CONSTRAINT vault_ha_locks_pkey PRIMARY KEY (ha_key)
         );
         '
+
+  seamus-db-init:
+    image: postgres:16-alpine
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    entrypoint: [ "/bin/sh", "-c" ]
+    command:
+      - |
+        PGPASSWORD="$${POSTGRES_PASSWORD:-gitea}" psql -h postgres -U "$${POSTGRES_USER:-gitea}" -d postgres -v ON_ERROR_STOP=1 <<'EOSQL'
+        SELECT 'CREATE ROLE seamus WITH LOGIN PASSWORD ''seamus'''
+        WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'seamus')\gexec
+        SELECT 'CREATE DATABASE seamus OWNER seamus'
+        WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'seamus')\gexec
+        EOSQL
 
   openbao:
     image: openbao/openbao:latest
@@ -190,6 +210,7 @@ services:
       - OPENBAO_URL=${OPENBAO_URL:-http://openbao:8200}
       - OPENBAO_EXTERNAL_URL=${OPENBAO_EXTERNAL_URL:-http://localhost:8200}
       - OPENBAO_TOKEN_FILE=/var/run/seamus-openbao/root_token
+      - DATABASE_URL=${DATABASE_URL:-postgresql+psycopg://seamus:seamus@postgres:5432/seamus}
     env_file:
       - path: .env
         required: false
@@ -202,6 +223,10 @@ services:
     ports:
       - "8000:8000"
     depends_on:
+      postgres:
+        condition: service_healthy
+      seamus-db-init:
+        condition: service_completed_successfully
       gitea:
         condition: service_healthy
       gitea-init:

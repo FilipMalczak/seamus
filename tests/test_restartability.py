@@ -203,6 +203,8 @@ async def test_concurrent_checkpoint_aput_and_aput_writes_no_sigbus(tmp_path: Pa
         *(writer_pending(i) for i in range(12)),
     )
 
+    # Export snapshot to disk after concurrent supersteps and verify atomic JSON integrity.
+    saver._save_checkpoint_to_disk(run_cfg, empty_checkpoint())
     cp_file = manager.get_thread_state_dir(agent.id, session.id, thread.id) / "checkpoints.json"
     parsed = json.loads(cp_file.read_text(encoding="utf-8"))
     assert "storage" in parsed

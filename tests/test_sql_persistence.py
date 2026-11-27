@@ -1,0 +1,267 @@
+"""Tests for two-tiered async SQL + Git persistence, outbox WAL, and reconciler."""
+
+from __future__ import annotations
+
+import subprocess
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+import pytest
+from langgraph.checkpoint.base import empty_checkpoint
+
+from seamus.persistence.config import DatabaseSettings
+from seamus.persistence.db.engine import DatabaseManager
+from seamus.persistence.db.repository import SqlPersistenceRepository
+from seamus.persistence.outbox import (
+    GitOutboxWorker,
+    GitReconciler,
+    OutboxOpType,
+    apply_bundle_if_needed,
+    create_delta_bundle,
+    get_local_head_sha,
+)
+from seamus.persistence.sql_checkpointer import AsyncSqlCheckpointSaver
+
+
+@pytest.fixture
+async def sql_repo(tmp_path: Path) -> SqlPersistenceRepository:
+    db = DatabaseManager(DatabaseSettings(database_url=f"sqlite+aiosqlite:///{tmp_path}/test.db"))
+    await db.init_schema()
+    try:
+        yield SqlPersistenceRepository(db)
+    finally:
+        await db.close()
+
+
+async def test_single_open_thread_invariant_and_events(sql_repo: SqlPersistenceRepository) -> None:
+    agent_id = uuid4()
+    session_id = uuid4()
+    t1_id = uuid4()
+    t2_id = uuid4()
+    now = datetime.now(UTC)
+
+    async with sql_repo.db.transaction() as conn:
+        await sql_repo.upsert_agent(
+            conn,
+            agent_id=agent_id,
+            custom_name="coder",
+            generated_name="brave-otter",
+            config_json={"model_name": "gpt-4o"},
+            archived=False,
+            created_at=now,
+            updated_at=now,
+        )
+        await sql_repo.upsert_session(
+            conn,
+            session_id=session_id,
+            agent_id=agent_id,
+            custom_name=None,
+            daemon_name=None,
+            config_json={"model_name": "gpt-4o"},
+            status="ACTIVE",
+            active_plan_id=None,
+            provenance_json=None,
+            lineage_json=[],
+            total_exchange_count=0,
+            archived=False,
+            created_at=now,
+            touched_at=now,
+        )
+        await sql_repo.upsert_thread(
+            conn,
+            thread_id=t1_id,
+            session_id=session_id,
+            custom_name=None,
+            daemon_name=None,
+            mode="plan",
+            phase="discuss",
+            status="AWAITING_USER",
+            is_open=True,
+            exchange_count=0,
+            active_skills_json=[],
+            todos_json=[],
+            created_at=now,
+            touched_at=now,
+        )
+        # Opening t2 must close t1 to preserve INV-005.
+        await sql_repo.upsert_thread(
+            conn,
+            thread_id=t2_id,
+            session_id=session_id,
+            custom_name=None,
+            daemon_name=None,
+            mode="chat",
+            phase=None,
+            status="AWAITING_USER",
+            is_open=True,
+            exchange_count=0,
+            active_skills_json=[],
+            todos_json=[],
+            created_at=now,
+            touched_at=now,
+        )
+        await sql_repo.append_thread_event(
+            conn,
+            thread_id=t2_id,
+            seq=0,
+            event_type="RUN_STARTED",
+            payload_json={"type": "RUN_STARTED"},
+            git_commit_sha="deadbeef",
+        )
+
+    _agents, _sessions, threads = await sql_repo.load_all_active_entities()
+    by_id = {t["id"]: t for t in threads}
+    assert by_id[t1_id]["is_open"] is False
+    assert by_id[t2_id]["is_open"] is True
+
+    events = await sql_repo.get_thread_events(t2_id)
+    assert len(events) == 1
+    assert events[0]["git_commit_sha"] == "deadbeef"
+
+
+async def test_async_sql_checkpointer_roundtrip_copy_and_prune(
+    sql_repo: SqlPersistenceRepository,
+) -> None:
+    saver = AsyncSqlCheckpointSaver(db=sql_repo.db)
+    t1 = uuid4().hex
+    t2 = uuid4().hex
+
+    cp1 = empty_checkpoint()
+    cfg1 = {"configurable": {"thread_id": t1, "checkpoint_ns": ""}}
+    res1 = await saver.aput(cfg1, cp1, {"source": "input", "step": 1, "parents": {}}, {})
+    await saver.aput_writes(res1, [("messages", ["hello"])], task_id="task-1")
+
+    # Fresh saver instance with empty in-memory cache must hydrate from SQL.
+    saver2 = AsyncSqlCheckpointSaver(db=sql_repo.db)
+    loaded = await saver2.aget_tuple(res1)
+    assert loaded is not None
+    assert loaded.checkpoint["id"] == cp1["id"]
+    assert len(loaded.pending_writes or []) == 1
+
+    await saver2.copy_thread_sql(t1, t2)
+    saver3 = AsyncSqlCheckpointSaver(db=sql_repo.db)
+    await saver3.load_thread_from_sql(t2)
+    copied = await saver3.aget_tuple({"configurable": {"thread_id": t2, "checkpoint_ns": ""}})
+    assert copied is not None
+    assert copied.checkpoint["id"] == cp1["id"]
+
+    await saver3.prune_checkpoints_sql(t2, set())
+    saver4 = AsyncSqlCheckpointSaver(db=sql_repo.db)
+    assert await saver4.aget_tuple({"configurable": {"thread_id": t2, "checkpoint_ns": ""}}) is None
+
+
+async def test_outbox_worker_coalescing_retry_and_crash_recovery(
+    sql_repo: SqlPersistenceRepository,
+) -> None:
+    executed: list[int] = []
+    fail_first = {"flag": True}
+
+    async def executor(job: dict[str, Any]) -> str | None:
+        if job["op_type"] == OutboxOpType.COMMIT_STATE_SNAPSHOT and fail_first["flag"]:
+            fail_first["flag"] = False
+            raise RuntimeError("transient gitea error")
+        executed.append(int(job["id"]))
+        return "abc123"
+
+    worker = GitOutboxWorker(sql_repo, executor)
+    async with sql_repo.db.transaction() as conn:
+        await sql_repo.enqueue_outbox_job(
+            conn,
+            repo_key="session:1",
+            op_type=OutboxOpType.COMMIT_STATE_SNAPSHOT,
+            idempotency_key="k1",
+            payload_json={},
+        )
+        await sql_repo.enqueue_outbox_job(
+            conn,
+            repo_key="session:1",
+            op_type=OutboxOpType.PUSH_BRANCH,
+            idempotency_key="k2",
+            payload_json={},
+        )
+        await sql_repo.enqueue_outbox_job(
+            conn,
+            repo_key="session:1",
+            op_type=OutboxOpType.PUSH_BRANCH,
+            idempotency_key="k3",
+            payload_json={},
+        )
+
+    # First drain fails on k1 and stops processing session:1 in order.
+    assert await worker.drain_once() == 0
+    # k2 and k3 must remain blocked behind k1 while k1 is in backoff.
+    assert await sql_repo.fetch_due_outbox_jobs() == []
+
+    # Simulate crash recovery of an IN_PROGRESS row + immediate retry readiness.
+    from sqlalchemy import update
+
+    from seamus.persistence.db.tables import git_outbox_table
+
+    async with sql_repo.db.transaction() as conn:
+        await conn.execute(
+            update(git_outbox_table).values(next_retry_at=datetime.now(UTC), status="IN_PROGRESS")
+        )
+    assert await sql_repo.reset_stale_in_progress_jobs() == 3
+
+    # Second drain executes k1, coalesces k2, and executes k3 -> 3 completed, 2 executor calls.
+    processed = await worker.drain_once()
+    assert processed == 3
+    assert len(executed) == 2
+
+
+async def test_unpushed_bundle_wal_recovery_and_reconciler(
+    sql_repo: SqlPersistenceRepository, tmp_path: Path
+) -> None:
+    remote_dir = tmp_path / "remote.git"
+    subprocess.run(["git", "init", "--bare", str(remote_dir)], check=True, capture_output=True)
+
+    work_dir = tmp_path / "work"
+    subprocess.run(
+        ["git", "clone", str(remote_dir), str(work_dir)], check=True, capture_output=True
+    )
+    subprocess.run(["git", "config", "user.email", "test@seamus.local"], cwd=work_dir, check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=work_dir, check=True)
+    subprocess.run(["git", "checkout", "-b", "main"], cwd=work_dir, check=True, capture_output=True)
+    (work_dir / "a.txt").write_text("v1\n")
+    subprocess.run(["git", "add", "."], cwd=work_dir, check=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=work_dir, check=True, capture_output=True)
+    subprocess.run(
+        ["git", "push", "-u", "origin", "main"], cwd=work_dir, check=True, capture_output=True
+    )
+    remote_sha = get_local_head_sha(work_dir)
+    assert remote_sha is not None
+
+    # Make an unpushed local commit and capture WAL bundle.
+    (work_dir / "b.txt").write_text("unpushed\n")
+    subprocess.run(["git", "add", "."], cwd=work_dir, check=True)
+    subprocess.run(
+        ["git", "commit", "-m", "local work"], cwd=work_dir, check=True, capture_output=True
+    )
+    bundle = create_delta_bundle(work_dir, remote_sha)
+    assert bundle is not None
+
+    # Simulate total local workspace loss and recovery from Gitea + SQL WAL bundle.
+    recovered_dir = tmp_path / "recovered"
+    subprocess.run(
+        ["git", "clone", str(remote_dir), str(recovered_dir)], check=True, capture_output=True
+    )
+    assert not (recovered_dir / "b.txt").exists()
+    assert apply_bundle_if_needed(recovered_dir, bundle) is True
+    assert (recovered_dir / "b.txt").read_text() == "unpushed\n"
+
+    # Reconciler fast-path when remote matches sync_state.
+    sid = uuid4()
+    async with sql_repo.db.transaction() as conn:
+        await sql_repo.upsert_sync_state(
+            conn,
+            repo_key=f"session:{sid}",
+            repo_path=str(work_dir),
+            local_head_sha=remote_sha,
+            remote_head_sha=remote_sha,
+        )
+    reconciler = GitReconciler(sql_repo)
+    assert (
+        await reconciler.reconcile_session_if_diverged(session_id=sid, repo_dir=work_dir) is False
+    )
