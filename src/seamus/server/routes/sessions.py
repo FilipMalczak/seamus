@@ -642,15 +642,19 @@ async def get_session_diff(
 
         ext_mgr = get_external_repo_manager()
         mount_paths = calculate_mount_paths(session.config.repositories)
-        for repo_cfg in session.config.repositories:
-            mount_name = mount_paths.get(repo_cfg.id, "repo")
-            changes = await asyncio.to_thread(
-                ext_mgr.get_working_copy_changes,
-                session.agent_id,
-                session.id,
-                repo_cfg,
-                mount_name,
+        changes_list = await asyncio.gather(
+            *(
+                asyncio.to_thread(
+                    ext_mgr.get_working_copy_changes,
+                    session.agent_id,
+                    session.id,
+                    repo_cfg,
+                    mount_paths.get(repo_cfg.id, "repo"),
+                )
+                for repo_cfg in session.config.repositories
             )
+        )
+        for changes in changes_list:
             if changes is not None:
                 mounted_repos.append(
                     MountedRepoDiffInfo(
