@@ -24,6 +24,8 @@ class OutboxOpType(StrEnum):
     """Supported transactional outbox operations targeting Git / Gitea."""
 
     COMMIT_CONFIG = "COMMIT_CONFIG"
+    COMMIT_AGENT_CONFIG = "COMMIT_AGENT_CONFIG"
+    COMMIT_SESSION_CONFIG = "COMMIT_SESSION_CONFIG"
     COMMIT_STATE_SNAPSHOT = "COMMIT_STATE_SNAPSHOT"
     PUSH_BRANCH = "PUSH_BRANCH"
     OPEN_SYNC_PR = "OPEN_SYNC_PR"
@@ -365,6 +367,38 @@ async def default_outbox_executor(job: dict[str, Any]) -> str | None:
         agent_id = UUID(agent_id_raw) if agent_id_raw else None
         session_id = UUID(session_id_raw) if session_id_raw else None
         thread_id = UUID(thread_id_raw) if thread_id_raw else None
+
+        if op_type == OutboxOpType.COMMIT_AGENT_CONFIG and agent_id:
+            from seamus.harness.store import get_harness_store
+
+            agent = get_harness_store()._agents.get(agent_id)
+            if agent is not None:
+                ws_mgr.commit_agent_config(agent)
+                agent_dir = ws_mgr.get_agent_workspace_path(agent_id)
+                local_sha = get_local_head_sha(agent_dir)
+                return local_sha, local_sha
+            return None, None
+
+        if op_type == OutboxOpType.COMMIT_SESSION_CONFIG and agent_id and session_id:
+            from seamus.harness.store import get_harness_store
+
+            agent = get_harness_store()._agents.get(agent_id)
+            session = agent.sessions.get(session_id) if agent is not None else None
+            if session is not None:
+                ws_mgr.commit_session_config(session)
+                session_dir = ws_mgr.get_session_workspace_path(agent_id, session_id)
+                local_sha = get_local_head_sha(session_dir)
+                return local_sha, local_sha
+            return None, None
+
+        if op_type == OutboxOpType.CLOSE_SYNC_PR and agent_id and session_id:
+            from seamus.harness.store import get_harness_store
+
+            agent = get_harness_store()._agents.get(agent_id)
+            session = agent.sessions.get(session_id) if agent is not None else None
+            if agent is not None and session is not None:
+                ws_mgr.close_sync_pr(session, agent)
+            return None, None
 
         if op_type == OutboxOpType.COMMIT_STATE_SNAPSHOT and agent_id and session_id and thread_id:
             session_dir = ws_mgr.get_session_workspace_path(agent_id, session_id)

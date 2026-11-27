@@ -220,8 +220,7 @@ async def update_session(
     """Update session name and configuration with full updated object."""
     store = get_harness_store()
     try:
-        session = await asyncio.to_thread(
-            store.update_session,
+        session = await store.update_session_async(
             agent_identifier=agent_identifier,
             session_identifier=session_identifier,
             config=payload.config,
@@ -250,7 +249,7 @@ async def kill_session(
     """Manually terminate a session, preventing future turns and closing Sync PR."""
     store = get_harness_store()
     try:
-        session = store.kill_session(
+        session = await store.kill_session_async(
             agent_identifier=agent_identifier,
             session_identifier=session_identifier,
         )

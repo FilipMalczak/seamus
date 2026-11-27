@@ -8,7 +8,6 @@ from typing import TYPE_CHECKING
 from seamus.harness.daemons.engine import invoke_daemon
 from seamus.harness.daemons.formatter import format_thread_history
 from seamus.harness.steerable import daemon_instance_id
-from seamus.persistence.workspace import get_workspace_manager
 
 if TYPE_CHECKING:
     from seamus.domain.entities import Thread
@@ -126,10 +125,47 @@ async def execute_thread_naming(runner: SessionAgentRunner, thread: Thread) -> s
             runner.session.daemon_name = f"{slug}-{counter}"
 
     try:
-        ws_mgr = get_workspace_manager()
-        ws_mgr.commit_session_config(runner.session, secret_versions=runner._loaded_secret_versions)
+        from uuid import uuid4
+
+        from seamus.persistence.db.repository import SqlPersistenceRepository
+        from seamus.persistence.outbox import OutboxOpType, get_outbox_worker
+
+        sql_repo = SqlPersistenceRepository()
+        async with sql_repo.db.transaction() as conn:
+            await sql_repo.upsert_thread(
+                conn,
+                thread_id=thread.id,
+                session_id=runner.session.id,
+                custom_name=thread.custom_name,
+                daemon_name=thread.daemon_name,
+                mode=thread.mode.value if hasattr(thread.mode, "value") else str(thread.mode),
+                phase=(
+                    thread.phase.value
+                    if thread.phase is not None and hasattr(thread.phase, "value")
+                    else (str(thread.phase) if thread.phase is not None else None)
+                ),
+                status=thread.status.value,
+                is_open=thread.is_open,
+                exchange_count=thread.exchange_count,
+                active_skills_json=list(thread.active_skills),
+                todos_json=[t.model_dump(mode="json") for t in thread.todos],
+                created_at=thread.created_at,
+                touched_at=thread.last_touched_at,
+            )
+            await sql_repo.enqueue_outbox_job(
+                conn,
+                repo_key=f"session:{runner.session.id}",
+                session_id=runner.session.id,
+                op_type=OutboxOpType.COMMIT_SESSION_CONFIG,
+                idempotency_key=f"naming-thread:{runner.session.id}:{uuid4().hex}",
+                payload_json={
+                    "agent_id": str(runner.session.agent_id),
+                    "session_id": str(runner.session.id),
+                },
+            )
+        get_outbox_worker().notify()
     except Exception:
-        logger.exception("Failed to commit session config after thread naming")
+        logger.exception("Failed to enqueue session config after thread naming")
 
     event = {
         "type": "THREAD_NAMED",
@@ -181,10 +217,47 @@ async def execute_session_naming(runner: SessionAgentRunner) -> str | None:
     runner.session.touch()
 
     try:
-        ws_mgr = get_workspace_manager()
-        ws_mgr.commit_session_config(runner.session, secret_versions=runner._loaded_secret_versions)
+        from uuid import uuid4
+
+        from seamus.persistence.db.repository import SqlPersistenceRepository
+        from seamus.persistence.outbox import OutboxOpType, get_outbox_worker
+
+        sql_repo = SqlPersistenceRepository()
+        async with sql_repo.db.transaction() as conn:
+            await sql_repo.upsert_session(
+                conn,
+                session_id=runner.session.id,
+                agent_id=runner.session.agent_id,
+                custom_name=runner.session.custom_name,
+                daemon_name=runner.session.daemon_name,
+                config_json=runner.session.config.model_dump(mode="json"),
+                status=runner.session.status.value,
+                active_plan_id=runner.session.active_plan_id,
+                provenance_json=(
+                    runner.session.provenance.model_dump(mode="json")
+                    if runner.session.provenance
+                    else None
+                ),
+                lineage_json=[p.model_dump(mode="json") for p in runner.session.lineage],
+                total_exchange_count=runner.session.total_exchange_count,
+                archived=getattr(runner.session, "archived", False),
+                created_at=runner.session.created_at,
+                touched_at=runner.session.last_touched_at,
+            )
+            await sql_repo.enqueue_outbox_job(
+                conn,
+                repo_key=f"session:{runner.session.id}",
+                session_id=runner.session.id,
+                op_type=OutboxOpType.COMMIT_SESSION_CONFIG,
+                idempotency_key=f"naming-session:{runner.session.id}:{uuid4().hex}",
+                payload_json={
+                    "agent_id": str(runner.session.agent_id),
+                    "session_id": str(runner.session.id),
+                },
+            )
+        get_outbox_worker().notify()
     except Exception:
-        logger.exception("Failed to commit session config after session naming")
+        logger.exception("Failed to enqueue session config after session naming")
 
     event = {
         "type": "SESSION_NAMED",

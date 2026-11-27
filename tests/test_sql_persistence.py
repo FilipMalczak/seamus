@@ -373,3 +373,30 @@ async def test_async_hard_delete_enqueues_gitea_cleanup_and_returns_immediately(
 
     assert mock_ws.client.delete_repo.call_count >= 2
     mock_ws.client.delete_org.assert_called_once_with(f"agent-{agent.id.hex}")
+
+
+async def test_async_update_and_kill_enqueue_outbox_jobs(
+    sql_repo: SqlPersistenceRepository,
+) -> None:
+    from seamus.config.models import AgentConfig, InferenceConfig, InferenceFormat
+    from seamus.harness.store import HarnessStore
+    from seamus.persistence.db.engine import reset_db_manager
+
+    reset_db_manager(sql_repo.db)
+    store = HarnessStore()
+    cfg = AgentConfig(
+        inference=InferenceConfig(format=InferenceFormat.STEERABLE, base_url="http://steerable"),
+        model_name="test-model",
+    )
+    agent = store.create_agent(cfg, name="upd-agent")
+    sess = store.create_session(str(agent.id), name="upd-sess")
+
+    await store.update_agent_async(str(agent.id), cfg, name="upd-agent-2")
+    await store.update_session_async(str(agent.id), str(sess.id), cfg, name="upd-sess-2")
+    await store.kill_session_async(str(agent.id), str(sess.id))
+
+    jobs = await sql_repo.fetch_due_outbox_jobs()
+    op_types = [j["op_type"] for j in jobs]
+    assert OutboxOpType.COMMIT_AGENT_CONFIG in op_types
+    assert OutboxOpType.COMMIT_SESSION_CONFIG in op_types
+    assert OutboxOpType.CLOSE_SYNC_PR in op_types

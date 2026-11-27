@@ -211,6 +211,46 @@ class HarnessStore:
 
             return agent
 
+    async def update_agent_async(
+        self,
+        identifier: str,
+        config: AgentConfig,
+        name: str | None = None,
+    ) -> Agent:
+        """Update agent in memory and SQL, enqueueing Gitea config commit in git_outbox."""
+        agent = self.resolve_agent(identifier)
+        self._ensure_agent_slug_unique(name, current_agent_id=agent.id)
+        agent.name = name
+        agent.config = config.model_copy(deep=True)
+        agent.touch()
+
+        from uuid import uuid4
+
+        from seamus.persistence.db.repository import SqlPersistenceRepository
+        from seamus.persistence.outbox import OutboxOpType, get_outbox_worker
+
+        sql_repo = SqlPersistenceRepository()
+        async with sql_repo.db.transaction() as conn:
+            await sql_repo.upsert_agent(
+                conn,
+                agent_id=agent.id,
+                custom_name=agent.custom_name,
+                generated_name=agent.generated_name or "",
+                config_json=agent.config.model_dump(mode="json"),
+                archived=getattr(agent, "archived", False),
+                created_at=agent.created_at,
+                updated_at=agent.last_touched_at,
+            )
+            await sql_repo.enqueue_outbox_job(
+                conn,
+                repo_key=f"agent:{agent.id}",
+                op_type=OutboxOpType.COMMIT_AGENT_CONFIG,
+                idempotency_key=f"update-agent:{agent.id}:{uuid4().hex}",
+                payload_json={"agent_id": str(agent.id)},
+            )
+        get_outbox_worker().notify()
+        return agent
+
     def archive_agent(self, agent_identifier: str) -> None:
         """Archive agent: archive all sessions, rename Gitea org, and purge local files."""
         agent = self.resolve_agent(agent_identifier)
@@ -372,6 +412,58 @@ class HarnessStore:
 
             return session
 
+    async def update_session_async(
+        self,
+        agent_identifier: str,
+        session_identifier: str,
+        config: AgentConfig,
+        name: str | None = None,
+    ) -> Session:
+        """Update session in memory and SQL, enqueueing Gitea config commit in git_outbox."""
+        agent = self.resolve_agent(agent_identifier)
+        session = resolve_session(agent, session_identifier)
+        self._ensure_session_slug_unique(agent, name, current_session_id=session.id)
+        session.name = name
+        session.config = config.model_copy(deep=True)
+        session.touch()
+        agent.touch()
+
+        from uuid import uuid4
+
+        from seamus.persistence.db.repository import SqlPersistenceRepository
+        from seamus.persistence.outbox import OutboxOpType, get_outbox_worker
+
+        sql_repo = SqlPersistenceRepository()
+        async with sql_repo.db.transaction() as conn:
+            await sql_repo.upsert_session(
+                conn,
+                session_id=session.id,
+                agent_id=agent.id,
+                custom_name=session.custom_name,
+                daemon_name=session.daemon_name,
+                config_json=session.config.model_dump(mode="json"),
+                status=session.status.value,
+                active_plan_id=session.active_plan_id,
+                provenance_json=(
+                    session.provenance.model_dump(mode="json") if session.provenance else None
+                ),
+                lineage_json=[p.model_dump(mode="json") for p in session.lineage],
+                total_exchange_count=session.total_exchange_count,
+                archived=getattr(session, "archived", False),
+                created_at=session.created_at,
+                touched_at=session.last_touched_at,
+            )
+            await sql_repo.enqueue_outbox_job(
+                conn,
+                repo_key=f"session:{session.id}",
+                session_id=session.id,
+                op_type=OutboxOpType.COMMIT_SESSION_CONFIG,
+                idempotency_key=f"update-session:{session.id}:{uuid4().hex}",
+                payload_json={"agent_id": str(agent.id), "session_id": str(session.id)},
+            )
+        get_outbox_worker().notify()
+        return session
+
     def kill_session(
         self,
         agent_identifier: str,
@@ -397,6 +489,68 @@ class HarnessStore:
         except Exception:
             logger.exception("Failed to update workspace on killing session %s", session.id)
 
+        return session
+
+    async def kill_session_async(
+        self,
+        agent_identifier: str,
+        session_identifier: str,
+    ) -> Session:
+        """Kill session, update SQL, and enqueue config + Sync PR close in git_outbox."""
+        agent = self.resolve_agent(agent_identifier)
+        session = resolve_session(agent, session_identifier)
+
+        from seamus.harness.runner import get_runner_registry
+
+        registry = get_runner_registry()
+        runner = registry._runners.get(str(session.id))
+        if runner is not None:
+            await asyncio.to_thread(runner.kill)
+        else:
+            session.kill()
+
+        from uuid import uuid4
+
+        from seamus.persistence.db.repository import SqlPersistenceRepository
+        from seamus.persistence.outbox import OutboxOpType, get_outbox_worker
+
+        sql_repo = SqlPersistenceRepository()
+        async with sql_repo.db.transaction() as conn:
+            await sql_repo.upsert_session(
+                conn,
+                session_id=session.id,
+                agent_id=agent.id,
+                custom_name=session.custom_name,
+                daemon_name=session.daemon_name,
+                config_json=session.config.model_dump(mode="json"),
+                status=session.status.value,
+                active_plan_id=session.active_plan_id,
+                provenance_json=(
+                    session.provenance.model_dump(mode="json") if session.provenance else None
+                ),
+                lineage_json=[p.model_dump(mode="json") for p in session.lineage],
+                total_exchange_count=session.total_exchange_count,
+                archived=getattr(session, "archived", False),
+                created_at=session.created_at,
+                touched_at=session.last_touched_at,
+            )
+            await sql_repo.enqueue_outbox_job(
+                conn,
+                repo_key=f"session:{session.id}",
+                session_id=session.id,
+                op_type=OutboxOpType.COMMIT_SESSION_CONFIG,
+                idempotency_key=f"kill-cfg:{session.id}:{uuid4().hex}",
+                payload_json={"agent_id": str(agent.id), "session_id": str(session.id)},
+            )
+            await sql_repo.enqueue_outbox_job(
+                conn,
+                repo_key=f"session:{session.id}",
+                session_id=session.id,
+                op_type=OutboxOpType.CLOSE_SYNC_PR,
+                idempotency_key=f"kill-pr:{session.id}:{uuid4().hex}",
+                payload_json={"agent_id": str(agent.id), "session_id": str(session.id)},
+            )
+        get_outbox_worker().notify()
         return session
 
     def archive_session(

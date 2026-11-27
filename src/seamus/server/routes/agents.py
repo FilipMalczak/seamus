@@ -137,8 +137,7 @@ async def update_agent(
     """Update agent name and configuration with full updated object."""
     store = get_harness_store()
     try:
-        agent = await asyncio.to_thread(
-            store.update_agent,
+        agent = await store.update_agent_async(
             identifier=agent_identifier,
             config=payload.config,
             name=payload.name,
