@@ -51,8 +51,10 @@ async def _app_lifespan(_app: FastAPI) -> AsyncIterator[None]:
     """Sweep stale locks, hydrate state (retrying if Gitea is booting), and resume turns."""
     recovery_task: asyncio.Task[None] | None = None
     try:
-        from seamus.harness.store import get_harness_store
+        from seamus.harness.store import HarnessStore, get_harness_store, reset_harness_store
+        from seamus.persistence.backfill import BACKFILL_STATE_KEY, backfill_store_to_sql
         from seamus.persistence.db.engine import get_db_manager
+        from seamus.persistence.db.repository import SqlPersistenceRepository
         from seamus.persistence.git_lock import sweep_workspace_stale_locks
         from seamus.persistence.outbox import get_outbox_worker
         from seamus.persistence.workspace import get_workspace_manager
@@ -62,15 +64,22 @@ async def _app_lifespan(_app: FastAPI) -> AsyncIterator[None]:
 
         ws_mgr = get_workspace_manager()
         await asyncio.to_thread(sweep_workspace_stale_locks, ws_mgr.workspace_root)
-        store = get_harness_store()
-        if store._hydrated:
-            from seamus.persistence.backfill import backfill_store_to_sql
 
-            await asyncio.to_thread(ws_mgr.sync_unpushed_local_commits)
-            await backfill_store_to_sql(store)
+        sql_repo = SqlPersistenceRepository()
+        backfill_status = await sql_repo.get_system_value(BACKFILL_STATE_KEY)
+        if backfill_status and backfill_status.get("completed") is True:
+            sql_store = HarnessStore()
+            await sql_store.hydrate_from_sql()
+            store = reset_harness_store(sql_store)
             await store.resume_interrupted_sessions()
         else:
-            recovery_task = asyncio.create_task(_background_hydration_and_recovery())
+            store = get_harness_store()
+            if store._hydrated:
+                await asyncio.to_thread(ws_mgr.sync_unpushed_local_commits)
+                await backfill_store_to_sql(store)
+                await store.resume_interrupted_sessions()
+            else:
+                recovery_task = asyncio.create_task(_background_hydration_and_recovery())
     except Exception:
         logger.debug("Startup recovery hook encountered an error", exc_info=True)
 

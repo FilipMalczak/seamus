@@ -400,3 +400,34 @@ async def test_async_update_and_kill_enqueue_outbox_jobs(
     assert OutboxOpType.COMMIT_AGENT_CONFIG in op_types
     assert OutboxOpType.COMMIT_SESSION_CONFIG in op_types
     assert OutboxOpType.CLOSE_SYNC_PR in op_types
+
+
+async def test_sql_first_startup_hydration_reconstructs_store(
+    sql_repo: SqlPersistenceRepository,
+) -> None:
+    from seamus.config.models import AgentConfig, InferenceConfig, InferenceFormat
+    from seamus.harness.store import HarnessStore
+    from seamus.persistence.backfill import backfill_store_to_sql
+    from seamus.persistence.db.engine import reset_db_manager
+
+    reset_db_manager(sql_repo.db)
+    src_store = HarnessStore()
+    cfg = AgentConfig(
+        inference=InferenceConfig(format=InferenceFormat.STEERABLE, base_url="http://steerable"),
+        model_name="test-model",
+    )
+    a = src_store.create_agent(cfg, name="sql-agent")
+    s = src_store.create_session(str(a.id), name="sql-session")
+    t = next(iter(s.threads.values()))
+    t.append_event({"type": "USER_MESSAGE", "id": "u1", "content": "hi"})
+
+    assert await backfill_store_to_sql(src_store, repo=sql_repo) is True
+
+    hydrated_store = HarnessStore()
+    assert await hydrated_store.hydrate_from_sql() is True
+    assert hydrated_store._hydrated is True
+    assert a.id in hydrated_store._agents
+    restored_s = hydrated_store._agents[a.id].sessions[s.id]
+    assert restored_s.name == "sql-session"
+    assert len(restored_s.threads[t.id].events) == 1
+    assert restored_s.threads[t.id].events[0]["id"] == "u1"

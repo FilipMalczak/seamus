@@ -561,3 +561,19 @@ def paginate_chat_messages(
         oldest_bubble_id=sliced_bubbles[0][0],
         newest_bubble_id=sliced_bubbles[-1][0],
     )
+
+
+_THREAD_MSG_CACHE: dict[str, tuple[int, list[ChatMessageResponse]]] = {}
+
+
+def get_cached_thread_messages(thread_id: str, events: list[Any]) -> list[ChatMessageResponse]:
+    """Return aggregated ChatMessageResponse list for a thread, cached by event count."""
+    ev_len = len(events)
+    cached = _THREAD_MSG_CACHE.get(thread_id)
+    if cached is not None and cached[0] == ev_len:
+        return list(cached[1])
+    aggregated = aggregate_events_to_chat_messages(events)
+    if len(_THREAD_MSG_CACHE) > 2000:
+        _THREAD_MSG_CACHE.clear()
+    _THREAD_MSG_CACHE[thread_id] = (ev_len, aggregated)
+    return list(aggregated)

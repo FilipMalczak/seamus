@@ -17,6 +17,7 @@ from seamus.harness.inspector import (
 )
 from seamus.harness.messages import (
     aggregate_events_to_chat_messages,
+    get_cached_thread_messages,
     paginate_chat_messages,
 )
 from seamus.harness.runner import SessionBusyError, get_runner_registry
@@ -184,24 +185,28 @@ async def get_session_messages(
         limit = sys_settings.api_batch_size
 
     sorted_threads = sorted(session.threads.values(), key=lambda t: t.created_at)
-    all_events: list[Any] = []
+    chat_messages: list[Any] = []
     for idx, thread in enumerate(sorted_threads):
-        all_events.append(
-            {
-                "type": "THREAD_TRANSITION",
-                "thread_id": str(thread.id),
-                "thread_name": thread.name,
-                "mode": thread.mode,
-                "phase": thread.phase,
-                "mode_label": thread.mode_label,
-                "is_first": idx == 0,
-                "is_open": thread.is_open,
-                "created_at": thread.created_at.isoformat(),
-            }
-        )
-        all_events.extend(thread.events)
+        if idx > 0:
+            chat_messages.extend(
+                aggregate_events_to_chat_messages(
+                    [
+                        {
+                            "type": "THREAD_TRANSITION",
+                            "thread_id": str(thread.id),
+                            "thread_name": thread.name,
+                            "mode": thread.mode,
+                            "phase": thread.phase,
+                            "mode_label": thread.mode_label,
+                            "is_first": False,
+                            "is_open": thread.is_open,
+                            "created_at": thread.created_at.isoformat(),
+                        }
+                    ]
+                )
+            )
+        chat_messages.extend(get_cached_thread_messages(str(thread.id), thread.events))
 
-    chat_messages = aggregate_events_to_chat_messages(all_events)
     return paginate_chat_messages(
         chat_messages,
         limit=limit,
