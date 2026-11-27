@@ -144,6 +144,15 @@ function installFetchStub(tree) {
         headers: { "Content-Type": "application/json" },
       });
 
+    if (href.endsWith("/tree")) {
+      return json(
+        tree.agents.map((agent) => ({
+          ...agent,
+          sessions: (tree.agentSessions[agent.id] || []).map((sid) => tree.sessions[sid]),
+        }))
+      );
+    }
+
     if (href.endsWith("/agents")) {
       return json(tree.agents);
     }
@@ -228,19 +237,12 @@ beforeEach(() => {
   window.history.pushState({}, "", "/");
 });
 
-test("REQ-032: the tree is loaded from the agent, session and thread endpoints", async () => {
+test("REQ-032: the tree is loaded from the single /tree endpoint", async () => {
   const { requests, unmount } = await renderHook();
   await settle();
 
-  assert.ok(requests.some((request) => request.url.endsWith("/agents")));
-  assert.ok(
-    requests.some((request) => request.url.includes(`/agent/${AGENT_A}`)),
-    "expected the agent detail to be fetched"
-  );
-  assert.ok(
-    requests.some((request) => request.url.includes(`/session/${SESSION_NEW}`)),
-    "expected the session details to be fetched"
-  );
+  assert.equal(requests.filter((request) => request.url.endsWith("/tree")).length, 1);
+  assert.ok(!requests.some((request) => request.url.endsWith("/agents")));
 
   await unmount();
 });

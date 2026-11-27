@@ -248,6 +248,17 @@ class AgentDetailResponse(BaseModel):
     sessions: list[SessionSummaryResponse]
 
 
+class AgentTreeResponse(BaseModel):
+    """Full navigation tree node for an agent including sessions and threads."""
+
+    id: UUID
+    name: str | None
+    created_at: datetime
+    last_touched_at: datetime
+    config: AgentConfig
+    sessions: list[SessionDetailResponse]
+
+
 class SystemLogfireInfo(BaseModel):
     """Information about Logfire telemetry integration."""
 

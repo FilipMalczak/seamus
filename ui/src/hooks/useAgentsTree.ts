@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   acceptThread,
   archiveAgent,
@@ -11,9 +11,8 @@ import {
   deleteAgent,
   deleteSession,
   getAgent,
-  getSession,
+  getAgentsTree,
   killSession,
-  listAgents,
   switchSessionMode,
   updateAgent,
   updateSession,
@@ -84,45 +83,47 @@ export function useAgentsTree() {
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
   const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null);
 
+  const selectedAgentIdRef = useRef<string | null>(null);
+  const selectedSessionIdRef = useRef<string | null>(null);
+  selectedAgentIdRef.current = selectedAgentId;
+  selectedSessionIdRef.current = selectedSessionId;
+
   const refreshTree = useCallback(async () => {
     try {
       setError(null);
-      const agentList = await listAgents();
+      const tree = await getAgentsTree();
+      const fullList: FullAgentNode[] = tree.map((a) => {
+        const sessionsMap: Record<string, SessionDetail> = {};
+        for (const s of a.sessions) {
+          sessionsMap[s.id] = s;
+        }
+        return {
+          id: a.id,
+          name: a.name,
+          created_at: a.created_at,
+          last_touched_at: a.last_touched_at,
+          config: a.config,
+          sessionsMap,
+          isExpanded: true,
+        };
+      });
 
-      // Fetch details for agents to have their sessions and threads
-      const fullList: FullAgentNode[] = await Promise.all(
-        agentList.map(async (a) => {
-          try {
-            const detail = await getAgent(a.id);
-            const sessionsMap: Record<string, SessionDetail> = {};
-            await Promise.all(
-              detail.sessions.map(async (s) => {
-                try {
-                  const sDetail = await getSession(a.id, s.id);
-                  sessionsMap[s.id] = sDetail;
-                } catch {
-                  // ignore session detail load error
-                }
-              })
-            );
-            return {
-              ...a,
-              sessionsMap,
-              isExpanded: true,
-            };
-          } catch {
-            return { ...a, isExpanded: false };
-          }
-        })
-      );
+      setAgents((prev) => {
+        const expandedById = new Map(prev.map((node) => [node.id, node.isExpanded]));
+        return fullList.map((node) => ({
+          ...node,
+          isExpanded: expandedById.get(node.id) ?? true,
+        }));
+      });
 
-      setAgents(fullList);
+      const curAgentId = selectedAgentIdRef.current;
+      const curSessionId = selectedSessionIdRef.current;
 
       if (fullList.length === 0) {
         setSelectedAgentId(null);
         setSelectedSessionId(null);
         setSelectedThreadId(null);
-      } else if (!selectedAgentId || !fullList.some((a) => a.id === selectedAgentId)) {
+      } else if (!curAgentId || !fullList.some((a) => a.id === curAgentId)) {
         const resolved = resolveSelectionFromUrl(
           fullList,
           typeof window !== "undefined" ? window.location.search : ""
@@ -131,12 +132,12 @@ export function useAgentsTree() {
         setSelectedSessionId(resolved.sessionId);
         setSelectedThreadId(resolved.threadId);
       } else {
-        const currentAgent = fullList.find((a) => a.id === selectedAgentId);
+        const currentAgent = fullList.find((a) => a.id === curAgentId);
         const sessions = Object.values(currentAgent?.sessionsMap || {});
         if (sessions.length === 0) {
           setSelectedSessionId(null);
           setSelectedThreadId(null);
-        } else if (selectedSessionId && !sessions.some((s) => s.id === selectedSessionId)) {
+        } else if (curSessionId && !sessions.some((s) => s.id === curSessionId)) {
           setSelectedSessionId(sessions[0].id);
           const openThread =
             sessions[0].threads?.find((t) => t.is_open) || sessions[0].threads?.[0];
@@ -148,7 +149,7 @@ export function useAgentsTree() {
     } finally {
       setLoading(false);
     }
-  }, [selectedAgentId, selectedSessionId]);
+  }, []);
 
   useEffect(() => {
     refreshTree();

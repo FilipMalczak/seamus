@@ -760,3 +760,22 @@ def test_archive_and_delete_agent_routes(client: TestClient) -> None:
 
     get_res2 = client.get(f"/api/v-alpha/agent/{agent2['id']}")
     assert get_res2.status_code == 404
+
+
+def test_agents_tree_endpoint(client: TestClient) -> None:
+    """GET /tree returns full Agent -> Session -> Thread hierarchy in one call."""
+    agent = client.post("/api/v-alpha/agents", json={"name": "tree-agent"}).json()
+    session = client.post(
+        f"/api/v-alpha/agent/{agent['id']}/session", json={"name": "tree-session"}
+    ).json()
+
+    res = client.get("/api/v-alpha/tree")
+    assert res.status_code == 200
+    tree = res.json()
+    node = next((a for a in tree if a["id"] == agent["id"]), None)
+    assert node is not None
+    assert node["name"] == "tree-agent"
+    sess_ids = {s["id"] for s in node["sessions"]}
+    assert session["id"] in sess_ids
+    sess_node = next(s for s in node["sessions"] if s["id"] == session["id"])
+    assert len(sess_node["threads"]) >= 1

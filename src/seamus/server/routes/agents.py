@@ -12,6 +12,7 @@ from seamus.server.schemas import (
     AgentCreateRequest,
     AgentDetailResponse,
     AgentSummaryResponse,
+    AgentTreeResponse,
     AgentUpdateRequest,
     SessionSummaryResponse,
 )
@@ -43,6 +44,28 @@ def _to_agent_detail(agent: Agent) -> AgentDetailResponse:
         config=agent.config,
         sessions=sessions,
     )
+
+
+@router.get("/tree", response_model=list[AgentTreeResponse])
+async def get_agents_tree() -> list[AgentTreeResponse]:
+    """Return the complete Agent -> Session -> Thread navigation tree in a single request."""
+    from seamus.server.routes.sessions import _to_session_detail
+
+    store = get_harness_store()
+    return [
+        AgentTreeResponse(
+            id=agent.id,
+            name=agent.name,
+            created_at=agent.created_at,
+            last_touched_at=agent.last_touched_at,
+            config=agent.config,
+            sessions=[
+                _to_session_detail(s)
+                for s in sorted(agent.sessions.values(), key=lambda s: s.created_at)
+            ],
+        )
+        for agent in store.list_agents()
+    ]
 
 
 @router.get("/agents", response_model=list[AgentSummaryResponse])

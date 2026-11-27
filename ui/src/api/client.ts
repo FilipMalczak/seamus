@@ -89,6 +89,11 @@ export async function updateConfigTemplate(config: AgentConfig): Promise<ConfigT
   return handleResponse<ConfigTemplateResponse>(res);
 }
 
+export async function getAgentsTree(): Promise<(AgentSummary & { sessions: SessionDetail[] })[]> {
+  const res = await fetch(`${BASE_URL}/tree`);
+  return handleResponse<(AgentSummary & { sessions: SessionDetail[] })[]>(res);
+}
+
 export async function listAgents(): Promise<AgentSummary[]> {
   const res = await fetch(`${BASE_URL}/agents`);
   return handleResponse<AgentSummary[]>(res);
