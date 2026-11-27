@@ -17,6 +17,7 @@ from seamus.harness.inspector import (
 )
 from seamus.harness.messages import (
     aggregate_events_to_chat_messages,
+    get_cached_thread_messages,
     paginate_chat_messages,
 )
 from seamus.harness.runner import SessionBusyError, get_runner_registry
@@ -184,24 +185,28 @@ async def get_session_messages(
         limit = sys_settings.api_batch_size
 
     sorted_threads = sorted(session.threads.values(), key=lambda t: t.created_at)
-    all_events: list[Any] = []
+    chat_messages: list[Any] = []
     for idx, thread in enumerate(sorted_threads):
-        all_events.append(
-            {
-                "type": "THREAD_TRANSITION",
-                "thread_id": str(thread.id),
-                "thread_name": thread.name,
-                "mode": thread.mode,
-                "phase": thread.phase,
-                "mode_label": thread.mode_label,
-                "is_first": idx == 0,
-                "is_open": thread.is_open,
-                "created_at": thread.created_at.isoformat(),
-            }
-        )
-        all_events.extend(thread.events)
+        if idx > 0:
+            chat_messages.extend(
+                aggregate_events_to_chat_messages(
+                    [
+                        {
+                            "type": "THREAD_TRANSITION",
+                            "thread_id": str(thread.id),
+                            "thread_name": thread.name,
+                            "mode": thread.mode,
+                            "phase": thread.phase,
+                            "mode_label": thread.mode_label,
+                            "is_first": False,
+                            "is_open": thread.is_open,
+                            "created_at": thread.created_at.isoformat(),
+                        }
+                    ]
+                )
+            )
+        chat_messages.extend(get_cached_thread_messages(str(thread.id), thread.events))
 
-    chat_messages = aggregate_events_to_chat_messages(all_events)
     return paginate_chat_messages(
         chat_messages,
         limit=limit,
@@ -220,8 +225,7 @@ async def update_session(
     """Update session name and configuration with full updated object."""
     store = get_harness_store()
     try:
-        session = await asyncio.to_thread(
-            store.update_session,
+        session = await store.update_session_async(
             agent_identifier=agent_identifier,
             session_identifier=session_identifier,
             config=payload.config,
@@ -250,7 +254,7 @@ async def kill_session(
     """Manually terminate a session, preventing future turns and closing Sync PR."""
     store = get_harness_store()
     try:
-        session = store.kill_session(
+        session = await store.kill_session_async(
             agent_identifier=agent_identifier,
             session_identifier=session_identifier,
         )
@@ -265,11 +269,10 @@ async def archive_session(
     agent_identifier: str,
     session_identifier: str,
 ) -> None:
-    """Archive a session: checkpoint state, archive Gitea repo & forks, and clear local clone."""
+    """Archive a session, enqueueing Gitea and disk archive in the WAL outbox."""
     store = get_harness_store()
     try:
-        await asyncio.to_thread(
-            store.archive_session,
+        await store.archive_session_async(
             agent_identifier=agent_identifier,
             session_identifier=session_identifier,
         )
@@ -282,11 +285,10 @@ async def delete_session(
     agent_identifier: str,
     session_identifier: str,
 ) -> None:
-    """Hard delete a session: remove session repo & mount forks from Gitea and purge local clone."""
+    """Hard delete a session, enqueueing Gitea and disk cleanup in the WAL outbox."""
     store = get_harness_store()
     try:
-        await asyncio.to_thread(
-            store.delete_session,
+        await store.delete_session_async(
             agent_identifier=agent_identifier,
             session_identifier=session_identifier,
         )
@@ -303,7 +305,7 @@ async def switch_session_mode(
     """Switch the session's operational mode and spawn a new thread in that mode."""
     store = get_harness_store()
     try:
-        session = store.switch_session_mode(
+        session = await store.switch_session_mode_async(
             agent_identifier=agent_identifier,
             session_identifier=session_identifier,
             mode=payload.mode,
@@ -616,7 +618,36 @@ async def get_session_diff(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
     ws_mgr = get_workspace_manager()
-    active_pr, diff_text = await asyncio.to_thread(ws_mgr.get_sync_pr_diff, session, agent)
+    from seamus.persistence.db.repository import SqlPersistenceRepository
+
+    sql_repo = SqlPersistenceRepository()
+    base_sha, head_sha, diff_text = await asyncio.to_thread(
+        ws_mgr.get_local_sync_diff, session, agent
+    )
+    active_pr: dict[str, Any] | None = None
+    sync_state = await sql_repo.get_sync_state(f"session:{session.id}")
+    if sync_state and sync_state.get("sync_pr_number") is not None:
+        active_pr = {"number": sync_state["sync_pr_number"]}
+    if not diff_text and not head_sha:
+        active_pr, diff_text = await asyncio.to_thread(ws_mgr.get_sync_pr_diff, session, agent)
+    else:
+        if active_pr is None and ws_mgr.settings.enabled:
+            active_pr = await asyncio.to_thread(ws_mgr.get_active_sync_pr, session, agent)
+            if active_pr and active_pr.get("number") is not None:
+                session_dir = ws_mgr.get_session_workspace_path(agent.id, session.id)
+                async with sql_repo.db.transaction() as conn:
+                    await sql_repo.upsert_sync_state(
+                        conn,
+                        repo_key=f"session:{session.id}",
+                        repo_path=str(session_dir),
+                        sync_pr_number=int(active_pr["number"]),
+                    )
+        if base_sha and head_sha:
+            cached = await sql_repo.get_cached_diff(session.id, base_sha, head_sha)
+            if cached is not None:
+                diff_text = cached
+            else:
+                await sql_repo.put_cached_diff(session.id, base_sha, head_sha, diff_text)
 
     mounted_repos: list[MountedRepoDiffInfo] = []
     if session.config.repositories:
@@ -627,15 +658,19 @@ async def get_session_diff(
 
         ext_mgr = get_external_repo_manager()
         mount_paths = calculate_mount_paths(session.config.repositories)
-        for repo_cfg in session.config.repositories:
-            mount_name = mount_paths.get(repo_cfg.id, "repo")
-            changes = await asyncio.to_thread(
-                ext_mgr.get_working_copy_changes,
-                session.agent_id,
-                session.id,
-                repo_cfg,
-                mount_name,
+        changes_list = await asyncio.gather(
+            *(
+                asyncio.to_thread(
+                    ext_mgr.get_working_copy_changes,
+                    session.agent_id,
+                    session.id,
+                    repo_cfg,
+                    mount_paths.get(repo_cfg.id, "repo"),
+                )
+                for repo_cfg in session.config.repositories
             )
+        )
+        for changes in changes_list:
             if changes is not None:
                 mounted_repos.append(
                     MountedRepoDiffInfo(

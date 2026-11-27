@@ -234,10 +234,11 @@ export function ChangesViewer({
     void fetchDiff({ silent: true });
   }, [agentId, sessionId, currentStatus, fetchDiff]);
 
-  // Poll diff while agent turn is actively executing
+  // Poll diff while agent turn is actively executing and browser tab is visible
   useEffect(() => {
     if (!agentId || !sessionId || !isRunning) return;
     const interval = window.setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
       void fetchDiff({ silent: true });
     }, 3000);
     return () => window.clearInterval(interval);

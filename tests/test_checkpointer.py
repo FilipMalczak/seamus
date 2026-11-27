@@ -63,12 +63,12 @@ async def test_git_checkpoint_saver_aput_triggers_commit() -> None:
     res = await saver.aput(config, checkpoint, {}, {})
     assert res["configurable"]["thread_id"] == thread_id.hex
 
-    mock_ws.commit_checkpoint_changes.assert_called_once_with(
-        agent_id=agent_id,
-        session_id=session_id,
-        thread_id=thread_id,
-        checkpoint_id=checkpoint["id"],
+    mock_ws.commit_local_data_changes.assert_called_once_with(
+        agent_id,
+        session_id,
+        thread_id,
     )
+    mock_ws.commit_checkpoint_changes.assert_not_called()
 
 
 def test_git_checkpoint_saver_disk_reload(tmp_path: Path) -> None:

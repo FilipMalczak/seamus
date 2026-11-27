@@ -1,0 +1,433 @@
+"""Tests for two-tiered async SQL + Git persistence, outbox WAL, and reconciler."""
+
+from __future__ import annotations
+
+import subprocess
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+import pytest
+from langgraph.checkpoint.base import empty_checkpoint
+
+from seamus.persistence.config import DatabaseSettings
+from seamus.persistence.db.engine import DatabaseManager
+from seamus.persistence.db.repository import SqlPersistenceRepository
+from seamus.persistence.outbox import (
+    GitOutboxWorker,
+    GitReconciler,
+    OutboxOpType,
+    apply_bundle_if_needed,
+    create_delta_bundle,
+    get_local_head_sha,
+)
+from seamus.persistence.sql_checkpointer import AsyncSqlCheckpointSaver
+
+
+@pytest.fixture
+async def sql_repo(tmp_path: Path) -> SqlPersistenceRepository:
+    db = DatabaseManager(DatabaseSettings(database_url=f"sqlite+aiosqlite:///{tmp_path}/test.db"))
+    await db.init_schema()
+    try:
+        yield SqlPersistenceRepository(db)
+    finally:
+        await db.close()
+
+
+async def test_single_open_thread_invariant_and_events(sql_repo: SqlPersistenceRepository) -> None:
+    agent_id = uuid4()
+    session_id = uuid4()
+    t1_id = uuid4()
+    t2_id = uuid4()
+    now = datetime.now(UTC)
+
+    async with sql_repo.db.transaction() as conn:
+        await sql_repo.upsert_agent(
+            conn,
+            agent_id=agent_id,
+            custom_name="coder",
+            generated_name="brave-otter",
+            config_json={"model_name": "gpt-4o"},
+            archived=False,
+            created_at=now,
+            updated_at=now,
+        )
+        await sql_repo.upsert_session(
+            conn,
+            session_id=session_id,
+            agent_id=agent_id,
+            custom_name=None,
+            daemon_name=None,
+            config_json={"model_name": "gpt-4o"},
+            status="ACTIVE",
+            active_plan_id=None,
+            provenance_json=None,
+            lineage_json=[],
+            total_exchange_count=0,
+            archived=False,
+            created_at=now,
+            touched_at=now,
+        )
+        await sql_repo.upsert_thread(
+            conn,
+            thread_id=t1_id,
+            session_id=session_id,
+            custom_name=None,
+            daemon_name=None,
+            mode="plan",
+            phase="discuss",
+            status="AWAITING_USER",
+            is_open=True,
+            exchange_count=0,
+            active_skills_json=[],
+            todos_json=[],
+            created_at=now,
+            touched_at=now,
+        )
+        # Opening t2 must close t1 to preserve INV-005.
+        await sql_repo.upsert_thread(
+            conn,
+            thread_id=t2_id,
+            session_id=session_id,
+            custom_name=None,
+            daemon_name=None,
+            mode="chat",
+            phase=None,
+            status="AWAITING_USER",
+            is_open=True,
+            exchange_count=0,
+            active_skills_json=[],
+            todos_json=[],
+            created_at=now,
+            touched_at=now,
+        )
+        await sql_repo.append_thread_event(
+            conn,
+            thread_id=t2_id,
+            seq=0,
+            event_type="RUN_STARTED",
+            payload_json={"type": "RUN_STARTED"},
+            git_commit_sha="deadbeef",
+        )
+
+    _agents, _sessions, threads = await sql_repo.load_all_active_entities()
+    by_id = {t["id"]: t for t in threads}
+    assert by_id[t1_id]["is_open"] is False
+    assert by_id[t2_id]["is_open"] is True
+
+    events = await sql_repo.get_thread_events(t2_id)
+    assert len(events) == 1
+    assert events[0]["git_commit_sha"] == "deadbeef"
+
+
+async def test_async_sql_checkpointer_roundtrip_copy_and_prune(
+    sql_repo: SqlPersistenceRepository,
+) -> None:
+    saver = AsyncSqlCheckpointSaver(db=sql_repo.db)
+    t1 = uuid4().hex
+    t2 = uuid4().hex
+
+    cp1 = empty_checkpoint()
+    cfg1 = {"configurable": {"thread_id": t1, "checkpoint_ns": ""}}
+    res1 = await saver.aput(cfg1, cp1, {"source": "input", "step": 1, "parents": {}}, {})
+    await saver.aput_writes(res1, [("messages", ["hello"])], task_id="task-1")
+
+    # Fresh saver instance with empty in-memory cache must hydrate from SQL.
+    saver2 = AsyncSqlCheckpointSaver(db=sql_repo.db)
+    loaded = await saver2.aget_tuple(res1)
+    assert loaded is not None
+    assert loaded.checkpoint["id"] == cp1["id"]
+    assert len(loaded.pending_writes or []) == 1
+
+    await saver2.copy_thread_sql(t1, t2)
+    saver3 = AsyncSqlCheckpointSaver(db=sql_repo.db)
+    await saver3.load_thread_from_sql(t2)
+    copied = await saver3.aget_tuple({"configurable": {"thread_id": t2, "checkpoint_ns": ""}})
+    assert copied is not None
+    assert copied.checkpoint["id"] == cp1["id"]
+
+    await saver3.prune_checkpoints_sql(t2, set())
+    saver4 = AsyncSqlCheckpointSaver(db=sql_repo.db)
+    assert await saver4.aget_tuple({"configurable": {"thread_id": t2, "checkpoint_ns": ""}}) is None
+
+
+async def test_outbox_worker_coalescing_retry_and_crash_recovery(
+    sql_repo: SqlPersistenceRepository,
+) -> None:
+    executed: list[int] = []
+    fail_first = {"flag": True}
+
+    async def executor(job: dict[str, Any]) -> str | None:
+        if job["op_type"] == OutboxOpType.COMMIT_STATE_SNAPSHOT and fail_first["flag"]:
+            fail_first["flag"] = False
+            raise RuntimeError("transient gitea error")
+        executed.append(int(job["id"]))
+        return "abc123"
+
+    worker = GitOutboxWorker(sql_repo, executor)
+    async with sql_repo.db.transaction() as conn:
+        await sql_repo.enqueue_outbox_job(
+            conn,
+            repo_key="session:1",
+            op_type=OutboxOpType.COMMIT_STATE_SNAPSHOT,
+            idempotency_key="k1",
+            payload_json={},
+        )
+        await sql_repo.enqueue_outbox_job(
+            conn,
+            repo_key="session:1",
+            op_type=OutboxOpType.PUSH_BRANCH,
+            idempotency_key="k2",
+            payload_json={},
+        )
+        await sql_repo.enqueue_outbox_job(
+            conn,
+            repo_key="session:1",
+            op_type=OutboxOpType.PUSH_BRANCH,
+            idempotency_key="k3",
+            payload_json={},
+        )
+
+    # First drain fails on k1 and stops processing session:1 in order.
+    assert await worker.drain_once() == 0
+    # k2 and k3 must remain blocked behind k1 while k1 is in backoff.
+    assert await sql_repo.fetch_due_outbox_jobs() == []
+
+    # Simulate crash recovery of an IN_PROGRESS row + immediate retry readiness.
+    from sqlalchemy import update
+
+    from seamus.persistence.db.tables import git_outbox_table
+
+    async with sql_repo.db.transaction() as conn:
+        await conn.execute(
+            update(git_outbox_table).values(next_retry_at=datetime.now(UTC), status="IN_PROGRESS")
+        )
+    assert await sql_repo.reset_stale_in_progress_jobs() == 3
+
+    # Second drain executes k1, coalesces k2, and executes k3 -> 3 completed, 2 executor calls.
+    processed = await worker.drain_once()
+    assert processed == 3
+    assert len(executed) == 2
+
+
+async def test_unpushed_bundle_wal_recovery_and_reconciler(
+    sql_repo: SqlPersistenceRepository, tmp_path: Path
+) -> None:
+    remote_dir = tmp_path / "remote.git"
+    subprocess.run(["git", "init", "--bare", str(remote_dir)], check=True, capture_output=True)
+
+    work_dir = tmp_path / "work"
+    subprocess.run(
+        ["git", "clone", str(remote_dir), str(work_dir)], check=True, capture_output=True
+    )
+    subprocess.run(["git", "config", "user.email", "test@seamus.local"], cwd=work_dir, check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=work_dir, check=True)
+    subprocess.run(["git", "checkout", "-b", "main"], cwd=work_dir, check=True, capture_output=True)
+    (work_dir / "a.txt").write_text("v1\n")
+    subprocess.run(["git", "add", "."], cwd=work_dir, check=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=work_dir, check=True, capture_output=True)
+    subprocess.run(
+        ["git", "push", "-u", "origin", "main"], cwd=work_dir, check=True, capture_output=True
+    )
+    remote_sha = get_local_head_sha(work_dir)
+    assert remote_sha is not None
+
+    # Make an unpushed local commit and capture WAL bundle.
+    (work_dir / "b.txt").write_text("unpushed\n")
+    subprocess.run(["git", "add", "."], cwd=work_dir, check=True)
+    subprocess.run(
+        ["git", "commit", "-m", "local work"], cwd=work_dir, check=True, capture_output=True
+    )
+    bundle = create_delta_bundle(work_dir, remote_sha)
+    assert bundle is not None
+
+    # Simulate total local workspace loss and recovery from Gitea + SQL WAL bundle.
+    recovered_dir = tmp_path / "recovered"
+    subprocess.run(
+        ["git", "clone", str(remote_dir), str(recovered_dir)], check=True, capture_output=True
+    )
+    assert not (recovered_dir / "b.txt").exists()
+    assert apply_bundle_if_needed(recovered_dir, bundle) is True
+    assert (recovered_dir / "b.txt").read_text() == "unpushed\n"
+
+    # Reconciler fast-path when remote matches sync_state.
+    sid = uuid4()
+    async with sql_repo.db.transaction() as conn:
+        await sql_repo.upsert_sync_state(
+            conn,
+            repo_key=f"session:{sid}",
+            repo_path=str(work_dir),
+            local_head_sha=remote_sha,
+            remote_head_sha=remote_sha,
+        )
+    reconciler = GitReconciler(sql_repo)
+    assert (
+        await reconciler.reconcile_session_if_diverged(session_id=sid, repo_dir=work_dir) is False
+    )
+
+
+async def test_crash_safe_backfill_recovers_after_mid_indexing_outage(
+    sql_repo: SqlPersistenceRepository,
+) -> None:
+    from seamus.config.models import AgentConfig, InferenceConfig, InferenceFormat
+    from seamus.harness.store import HarnessStore
+    from seamus.persistence.backfill import BACKFILL_STATE_KEY, backfill_store_to_sql
+
+    store = HarnessStore()
+    cfg = AgentConfig(
+        inference=InferenceConfig(format=InferenceFormat.STEERABLE, base_url="http://steerable"),
+        model_name="test-model",
+    )
+    a1 = store.create_agent(cfg, name="agent-one")
+    a2 = store.create_agent(cfg, name="agent-two")
+    s2 = next(iter(a2.sessions.values()))
+    t2 = next(iter(s2.threads.values()))
+    assert t2 is not None
+    t2.append_event({"type": "RUN_STARTED", "threadId": t2.id.hex})
+
+    # Simulate an outage mid-indexing after a1 was written: completed=False in system_state.
+    now = datetime.now(UTC)
+    async with sql_repo.db.transaction() as conn:
+        await sql_repo.upsert_agent(
+            conn,
+            agent_id=a1.id,
+            custom_name=a1.custom_name,
+            generated_name=a1.generated_name,
+            config_json=a1.config.model_dump(mode="json"),
+            archived=False,
+            created_at=now,
+            updated_at=now,
+        )
+        await sql_repo.set_system_value(
+            conn,
+            BACKFILL_STATE_KEY,
+            {"completed": False, "started_at": now.isoformat()},
+        )
+
+    # Next startup sees completed=False and catches up on a2, s2, t2, and its events.
+    ran = await backfill_store_to_sql(store, repo=sql_repo)
+    assert ran is True
+
+    agents_rows, sessions_rows, threads_rows = await sql_repo.load_all_active_entities()
+    assert {r["id"] for r in agents_rows} == {a1.id, a2.id}
+    assert len(sessions_rows) == 2
+    assert len(threads_rows) == 2
+    events = await sql_repo.get_thread_events(t2.id)
+    assert len(events) == 1
+    assert events[0]["event_type"] == "RUN_STARTED"
+
+    status = await sql_repo.get_system_value(BACKFILL_STATE_KEY)
+    assert status is not None and status["completed"] is True
+
+    # Subsequent startup is a fast no-op once completed=True.
+    assert await backfill_store_to_sql(store, repo=sql_repo) is False
+
+
+async def test_async_hard_delete_enqueues_gitea_cleanup_and_returns_immediately(
+    sql_repo: SqlPersistenceRepository,
+) -> None:
+    from unittest.mock import MagicMock
+
+    from seamus.config.models import AgentConfig, InferenceConfig, InferenceFormat
+    from seamus.harness.store import HarnessStore
+    from seamus.persistence.db.engine import reset_db_manager
+    from seamus.persistence.outbox import default_outbox_executor
+
+    reset_db_manager(sql_repo.db)
+    store = HarnessStore()
+    cfg = AgentConfig(
+        inference=InferenceConfig(format=InferenceFormat.STEERABLE, base_url="http://steerable"),
+        model_name="test-model",
+    )
+    agent = store.create_agent(cfg, name="del-agent")
+    s1 = store.create_session(str(agent.id), name="del-sess")
+
+    await store.delete_session_async(str(agent.id), str(s1.id))
+    assert s1.id not in agent.sessions
+
+    due_after_sess = await sql_repo.fetch_due_outbox_jobs()
+    assert len(due_after_sess) == 1
+    assert due_after_sess[0]["op_type"] == OutboxOpType.DELETE_SESSION_GITEA
+
+    await store.delete_agent_async(str(agent.id))
+    assert agent.id not in store._agents
+
+    due_after_agent = await sql_repo.fetch_due_outbox_jobs()
+    assert len(due_after_agent) == 2
+    assert due_after_agent[1]["op_type"] == OutboxOpType.DELETE_AGENT_GITEA
+
+    # Drain outbox with mocked Gitea client to verify both cleanup jobs execute cleanly.
+    mock_ws = MagicMock()
+    mock_ws.settings.enabled = True
+    mock_ws.client.is_healthy.return_value = True
+    mock_ws.client.list_org_repos.return_value = [{"name": "agent"}, {"name": f"session-{s1.id}"}]
+    mock_ws.get_agent_org_name.return_value = f"agent-{agent.id.hex}"
+    mock_ws.get_session_repo_name.return_value = f"session-{s1.id}"
+
+    from unittest.mock import patch
+
+    with patch("seamus.persistence.workspace.get_workspace_manager", return_value=mock_ws):
+        worker = GitOutboxWorker(sql_repo, default_outbox_executor)
+        assert await worker.drain_once() == 2
+
+    assert mock_ws.client.delete_repo.call_count >= 2
+    mock_ws.client.delete_org.assert_called_once_with(f"agent-{agent.id.hex}")
+
+
+async def test_async_update_and_kill_enqueue_outbox_jobs(
+    sql_repo: SqlPersistenceRepository,
+) -> None:
+    from seamus.config.models import AgentConfig, InferenceConfig, InferenceFormat
+    from seamus.harness.store import HarnessStore
+    from seamus.persistence.db.engine import reset_db_manager
+
+    reset_db_manager(sql_repo.db)
+    store = HarnessStore()
+    cfg = AgentConfig(
+        inference=InferenceConfig(format=InferenceFormat.STEERABLE, base_url="http://steerable"),
+        model_name="test-model",
+    )
+    agent = store.create_agent(cfg, name="upd-agent")
+    sess = store.create_session(str(agent.id), name="upd-sess")
+
+    await store.update_agent_async(str(agent.id), cfg, name="upd-agent-2")
+    await store.update_session_async(str(agent.id), str(sess.id), cfg, name="upd-sess-2")
+    await store.kill_session_async(str(agent.id), str(sess.id))
+
+    jobs = await sql_repo.fetch_due_outbox_jobs()
+    op_types = [j["op_type"] for j in jobs]
+    assert OutboxOpType.COMMIT_AGENT_CONFIG in op_types
+    assert OutboxOpType.COMMIT_SESSION_CONFIG in op_types
+    assert OutboxOpType.CLOSE_SYNC_PR in op_types
+
+
+async def test_sql_first_startup_hydration_reconstructs_store(
+    sql_repo: SqlPersistenceRepository,
+) -> None:
+    from seamus.config.models import AgentConfig, InferenceConfig, InferenceFormat
+    from seamus.harness.store import HarnessStore
+    from seamus.persistence.backfill import backfill_store_to_sql
+    from seamus.persistence.db.engine import reset_db_manager
+
+    reset_db_manager(sql_repo.db)
+    src_store = HarnessStore()
+    cfg = AgentConfig(
+        inference=InferenceConfig(format=InferenceFormat.STEERABLE, base_url="http://steerable"),
+        model_name="test-model",
+    )
+    a = src_store.create_agent(cfg, name="sql-agent")
+    s = src_store.create_session(str(a.id), name="sql-session")
+    t = next(iter(s.threads.values()))
+    t.append_event({"type": "USER_MESSAGE", "id": "u1", "content": "hi"})
+
+    assert await backfill_store_to_sql(src_store, repo=sql_repo) is True
+
+    hydrated_store = HarnessStore()
+    assert await hydrated_store.hydrate_from_sql() is True
+    assert hydrated_store._hydrated is True
+    assert a.id in hydrated_store._agents
+    restored_s = hydrated_store._agents[a.id].sessions[s.id]
+    assert restored_s.name == "sql-session"
+    assert len(restored_s.threads[t.id].events) == 1
+    assert restored_s.threads[t.id].events[0]["id"] == "u1"

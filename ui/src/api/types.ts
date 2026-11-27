@@ -127,7 +127,8 @@ export type SessionDetail = {
   name: string | null;
   created_at: string;
   last_touched_at: string;
-  config: AgentConfig;
+  mode?: OperationalMode;
+  config?: AgentConfig | null;
   status: SessionStatus;
   active_plan_id?: string | null;
   provenance?: SessionBranchProvenance | null;
@@ -140,7 +141,7 @@ export type AgentSummary = {
   name: string | null;
   created_at: string;
   last_touched_at: string;
-  config: AgentConfig;
+  config?: AgentConfig | null;
 };
 
 export type AgentDetail = {

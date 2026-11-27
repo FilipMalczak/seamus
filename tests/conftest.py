@@ -384,13 +384,24 @@ def configure_test_environment(
 
 
 @pytest.fixture(autouse=True)
-def reset_workspace_manager_per_test() -> Generator[None, None, None]:
-    """Ensure singleton stores and workspace manager are reset cleanly per test."""
+def reset_workspace_manager_per_test(tmp_path: Path) -> Generator[None, None, None]:
+    """Ensure singleton stores, DB manager, and workspace manager are reset cleanly per test."""
+    from seamus.persistence.config import get_database_settings
+    from seamus.persistence.db.engine import reset_db_manager
+    from seamus.persistence.outbox import reset_outbox_worker
+
+    os.environ["DATABASE_URL"] = f"sqlite+aiosqlite:///{tmp_path}/seamus_test.db"
+    get_database_settings.cache_clear()
+    reset_db_manager(None)
+    reset_outbox_worker(None)
     reset_workspace_manager(None)
     reset_system_settings_store(None)
     reset_config_template_store(None)
     get_persistence_settings.cache_clear()
     yield
+    reset_outbox_worker(None)
+    reset_db_manager(None)
+    get_database_settings.cache_clear()
     reset_workspace_manager(None)
     reset_system_settings_store(None)
     reset_config_template_store(None)

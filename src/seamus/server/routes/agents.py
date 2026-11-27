@@ -12,8 +12,11 @@ from seamus.server.schemas import (
     AgentCreateRequest,
     AgentDetailResponse,
     AgentSummaryResponse,
+    AgentTreeResponse,
     AgentUpdateRequest,
     SessionSummaryResponse,
+    ThreadResponse,
+    TreeSessionResponse,
 )
 
 router = APIRouter(tags=["agents"])
@@ -43,6 +46,52 @@ def _to_agent_detail(agent: Agent) -> AgentDetailResponse:
         config=agent.config,
         sessions=sessions,
     )
+
+
+@router.get("/tree", response_model=list[AgentTreeResponse])
+async def get_agents_tree() -> list[AgentTreeResponse]:
+    """Return the complete Agent -> Session -> Thread navigation tree in a single request."""
+    store = get_harness_store()
+    return [
+        AgentTreeResponse(
+            id=agent.id,
+            name=agent.name,
+            created_at=agent.created_at,
+            last_touched_at=agent.last_touched_at,
+            config=None,
+            sessions=[
+                TreeSessionResponse(
+                    id=s.id,
+                    agent_id=s.agent_id,
+                    name=s.name,
+                    created_at=s.created_at,
+                    last_touched_at=s.last_touched_at,
+                    mode=s.config.mode,
+                    config=None,
+                    status=s.status,
+                    active_plan_id=s.active_plan_id,
+                    provenance=s.provenance,
+                    lineage=s.lineage,
+                    threads=[
+                        ThreadResponse(
+                            id=t.id,
+                            name=t.name,
+                            created_at=t.created_at,
+                            last_touched_at=t.last_touched_at,
+                            is_open=t.is_open,
+                            status=t.status,
+                            mode=t.mode,
+                            phase=t.phase,
+                            mode_label=t.mode_label,
+                        )
+                        for t in sorted(s.threads.values(), key=lambda t: t.created_at)
+                    ],
+                )
+                for s in sorted(agent.sessions.values(), key=lambda s: s.created_at)
+            ],
+        )
+        for agent in store.list_agents()
+    ]
 
 
 @router.get("/agents", response_model=list[AgentSummaryResponse])
@@ -114,8 +163,7 @@ async def update_agent(
     """Update agent name and configuration with full updated object."""
     store = get_harness_store()
     try:
-        agent = await asyncio.to_thread(
-            store.update_agent,
+        agent = await store.update_agent_async(
             identifier=agent_identifier,
             config=payload.config,
             name=payload.name,
@@ -132,19 +180,19 @@ async def update_agent(
 
 @router.post("/agent/{agent_identifier}/archive", status_code=status.HTTP_204_NO_CONTENT)
 async def archive_agent(agent_identifier: str) -> None:
-    """Archive an agent and its sessions by prefixing its Gitea organization with archived-."""
+    """Archive an agent, enqueueing Gitea and disk archive in the WAL outbox."""
     store = get_harness_store()
     try:
-        await asyncio.to_thread(store.archive_agent, agent_identifier=agent_identifier)
+        await store.archive_agent_async(agent_identifier=agent_identifier)
     except EntityNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
 
 @router.delete("/agent/{agent_identifier}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_agent(agent_identifier: str) -> None:
-    """Permanently delete an agent, its repositories, and its Gitea organization."""
+    """Permanently delete an agent, enqueueing Gitea and disk cleanup in the WAL outbox."""
     store = get_harness_store()
     try:
-        await asyncio.to_thread(store.delete_agent, agent_identifier=agent_identifier)
+        await store.delete_agent_async(agent_identifier=agent_identifier)
     except EntityNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc

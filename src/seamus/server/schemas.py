@@ -6,7 +6,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 
-from seamus.config.models import AgentConfig
+from seamus.config.models import AgentConfig, OperationalMode
 from seamus.config.settings import SystemSettings
 from seamus.domain.entities import (
     AgentStatus,
@@ -246,6 +246,34 @@ class AgentDetailResponse(BaseModel):
     last_touched_at: datetime
     config: AgentConfig
     sessions: list[SessionSummaryResponse]
+
+
+class TreeSessionResponse(BaseModel):
+    """Lightweight session node for the navigation tree (omits heavy AgentConfig)."""
+
+    id: UUID
+    agent_id: UUID
+    name: str | None
+    created_at: datetime
+    last_touched_at: datetime
+    mode: OperationalMode | str = OperationalMode.PLAN
+    config: AgentConfig | None = None
+    status: SessionStatus = SessionStatus.ACTIVE
+    active_plan_id: str | None = None
+    provenance: SessionBranchProvenance | None = None
+    lineage: list[SessionBranchProvenance] = Field(default_factory=list)
+    threads: list[ThreadResponse]
+
+
+class AgentTreeResponse(BaseModel):
+    """Full navigation tree node for an agent including sessions and threads."""
+
+    id: UUID
+    name: str | None
+    created_at: datetime
+    last_touched_at: datetime
+    config: AgentConfig | None = None
+    sessions: list[TreeSessionResponse]
 
 
 class SystemLogfireInfo(BaseModel):

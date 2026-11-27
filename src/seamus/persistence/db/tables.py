@@ -1,0 +1,240 @@
+"""Async SQLAlchemy Core schema for Seamus two-tiered persistence."""
+
+from __future__ import annotations
+
+from sqlalchemy import (
+    JSON,
+    BigInteger,
+    Boolean,
+    Column,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    LargeBinary,
+    MetaData,
+    Table,
+    Text,
+    Uuid,
+    sql,
+)
+from sqlalchemy.dialects.postgresql import JSONB
+
+metadata = MetaData()
+
+JSONVariant = JSON().with_variant(JSONB(), "postgresql")
+BigIntPK = BigInteger().with_variant(Integer(), "sqlite")
+
+agents_table = Table(
+    "agents",
+    metadata,
+    Column("id", Uuid(as_uuid=True), primary_key=True),
+    Column("custom_name", Text, nullable=True),
+    Column("generated_name", Text, nullable=False),
+    Column("config_json", JSONVariant, nullable=False),
+    Column("archived", Boolean, nullable=False, server_default=sql.false()),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+)
+Index(
+    "ix_agents_active_custom_name",
+    agents_table.c.custom_name,
+    unique=True,
+    postgresql_where=(agents_table.c.custom_name.is_not(None) & ~agents_table.c.archived),
+    sqlite_where=(agents_table.c.custom_name.is_not(None) & ~agents_table.c.archived),
+)
+
+sessions_table = Table(
+    "sessions",
+    metadata,
+    Column("id", Uuid(as_uuid=True), primary_key=True),
+    Column(
+        "agent_id",
+        Uuid(as_uuid=True),
+        ForeignKey("agents.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    ),
+    Column("custom_name", Text, nullable=True),
+    Column("daemon_name", Text, nullable=True),
+    Column("config_json", JSONVariant, nullable=False),
+    Column("status", Text, nullable=False),
+    Column("active_plan_id", Text, nullable=True),
+    Column("provenance_json", JSONVariant, nullable=True),
+    Column("lineage_json", JSONVariant, nullable=False),
+    Column("total_exchange_count", Integer, nullable=False, server_default="0"),
+    Column("archived", Boolean, nullable=False, server_default=sql.false()),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("touched_at", DateTime(timezone=True), nullable=False),
+)
+Index(
+    "ix_sessions_active_custom_name",
+    sessions_table.c.agent_id,
+    sessions_table.c.custom_name,
+    unique=True,
+    postgresql_where=(sessions_table.c.custom_name.is_not(None) & ~sessions_table.c.archived),
+    sqlite_where=(sessions_table.c.custom_name.is_not(None) & ~sessions_table.c.archived),
+)
+
+threads_table = Table(
+    "threads",
+    metadata,
+    Column("id", Uuid(as_uuid=True), primary_key=True),
+    Column(
+        "session_id",
+        Uuid(as_uuid=True),
+        ForeignKey("sessions.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    ),
+    Column("custom_name", Text, nullable=True),
+    Column("daemon_name", Text, nullable=True),
+    Column("mode", Text, nullable=False),
+    Column("phase", Text, nullable=True),
+    Column("status", Text, nullable=False),
+    Column("is_open", Boolean, nullable=False, server_default=sql.true()),
+    Column("exchange_count", Integer, nullable=False, server_default="0"),
+    Column("active_skills_json", JSONVariant, nullable=False),
+    Column("todos_json", JSONVariant, nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("touched_at", DateTime(timezone=True), nullable=False),
+)
+# Enforce INV-005 (Single Open Thread Invariant) at the database level.
+Index(
+    "ix_threads_single_open_per_session",
+    threads_table.c.session_id,
+    unique=True,
+    postgresql_where=threads_table.c.is_open.is_(True),
+    sqlite_where=threads_table.c.is_open.is_(True),
+)
+
+thread_events_table = Table(
+    "thread_events",
+    metadata,
+    Column(
+        "thread_id",
+        Uuid(as_uuid=True),
+        ForeignKey("threads.id", ondelete="CASCADE"),
+        primary_key=True,
+    ),
+    Column("seq", Integer, primary_key=True),
+    Column("event_type", Text, nullable=False),
+    Column("payload_json", JSONVariant, nullable=False),
+    Column("git_commit_sha", Text, nullable=True),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+)
+Index("ix_thread_events_thread_seq", thread_events_table.c.thread_id, thread_events_table.c.seq)
+
+lg_checkpoints_table = Table(
+    "lg_checkpoints",
+    metadata,
+    Column("thread_id", Text, primary_key=True),
+    Column("checkpoint_ns", Text, primary_key=True),
+    Column("checkpoint_id", Text, primary_key=True),
+    Column("parent_checkpoint_id", Text, nullable=True),
+    Column("checkpoint_type", Text, nullable=False),
+    Column("checkpoint_blob", LargeBinary, nullable=False),
+    Column("metadata_type", Text, nullable=False),
+    Column("metadata_blob", LargeBinary, nullable=False),
+    Column("git_commit_sha", Text, nullable=True),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+)
+Index(
+    "ix_lg_checkpoints_lookup",
+    lg_checkpoints_table.c.thread_id,
+    lg_checkpoints_table.c.checkpoint_ns,
+    lg_checkpoints_table.c.checkpoint_id,
+)
+
+lg_checkpoint_writes_table = Table(
+    "lg_checkpoint_writes",
+    metadata,
+    Column("thread_id", Text, primary_key=True),
+    Column("checkpoint_ns", Text, primary_key=True),
+    Column("checkpoint_id", Text, primary_key=True),
+    Column("task_id", Text, primary_key=True),
+    Column("idx", Integer, primary_key=True),
+    Column("channel", Text, nullable=False),
+    Column("val_type", Text, nullable=False),
+    Column("val_blob", LargeBinary, nullable=False),
+    Column("task_path", Text, nullable=False, server_default=""),
+)
+
+lg_checkpoint_blobs_table = Table(
+    "lg_checkpoint_blobs",
+    metadata,
+    Column("thread_id", Text, primary_key=True),
+    Column("checkpoint_ns", Text, primary_key=True),
+    Column("channel", Text, primary_key=True),
+    Column("version", Text, primary_key=True),
+    Column("blob_type", Text, nullable=False),
+    Column("blob_data", LargeBinary, nullable=False),
+)
+
+git_sync_state_table = Table(
+    "git_sync_state",
+    metadata,
+    Column("repo_key", Text, primary_key=True),
+    Column("repo_path", Text, nullable=False),
+    Column("sql_config_version", BigInteger, nullable=False, server_default="0"),
+    Column("local_head_sha", Text, nullable=True),
+    Column("remote_head_sha", Text, nullable=True),
+    Column("sync_pr_number", Integer, nullable=True),
+    Column("dirty_local", Boolean, nullable=False, server_default=sql.false()),
+    Column("last_reconciled_at", DateTime(timezone=True), nullable=True),
+    Column("last_error", Text, nullable=True),
+)
+
+git_outbox_table = Table(
+    "git_outbox",
+    metadata,
+    Column("id", BigIntPK, primary_key=True, autoincrement=True),
+    Column("repo_key", Text, nullable=False),
+    Column("session_id", Uuid(as_uuid=True), nullable=True),
+    Column("op_type", Text, nullable=False),
+    Column("idempotency_key", Text, nullable=False, unique=True),
+    Column("payload_json", JSONVariant, nullable=False),
+    Column("unpushed_bundle", LargeBinary, nullable=True),
+    Column("status", Text, nullable=False, server_default="PENDING"),
+    Column("attempts", Integer, nullable=False, server_default="0"),
+    Column("next_retry_at", DateTime(timezone=True), nullable=False),
+    Column("resulting_sha", Text, nullable=True),
+    Column("error_message", Text, nullable=True),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("completed_at", DateTime(timezone=True), nullable=True),
+)
+Index(
+    "ix_git_outbox_pending",
+    git_outbox_table.c.status,
+    git_outbox_table.c.next_retry_at,
+    git_outbox_table.c.id,
+)
+Index(
+    "ix_git_outbox_repo_status",
+    git_outbox_table.c.repo_key,
+    git_outbox_table.c.status,
+)
+
+diff_cache_table = Table(
+    "diff_cache",
+    metadata,
+    Column(
+        "session_id",
+        Uuid(as_uuid=True),
+        ForeignKey("sessions.id", ondelete="CASCADE"),
+        primary_key=True,
+    ),
+    Column("base_sha", Text, nullable=False),
+    Column("head_sha", Text, nullable=False),
+    Column("diff_text", Text, nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+)
+
+system_state_table = Table(
+    "system_state",
+    metadata,
+    Column("key", Text, primary_key=True),
+    Column("value_json", JSONVariant, nullable=False),
+    Column("version", BigInteger, nullable=False, server_default="1"),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+)
