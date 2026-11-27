@@ -94,6 +94,99 @@ class HarnessStore:
             self.hydrate_from_gitea()
             return self._hydrated
 
+    async def hydrate_from_sql(self) -> bool:
+        """Hydrate store directly from PostgreSQL/SQLite without crawling Gitea."""
+        from seamus.domain.entities import (
+            Agent,
+            AgentStatus,
+            Session,
+            SessionBranchProvenance,
+            SessionStatus,
+            Thread,
+            TodoItem,
+        )
+        from seamus.persistence.db.repository import SqlPersistenceRepository
+
+        sql_repo = SqlPersistenceRepository()
+        agents_rows, sessions_rows, threads_rows = await sql_repo.load_all_active_entities()
+        threads_by_session: dict[UUID, list[dict[str, Any]]] = {}
+        for tr in threads_rows:
+            threads_by_session.setdefault(tr["session_id"], []).append(tr)
+
+        sessions_by_agent: dict[UUID, list[dict[str, Any]]] = {}
+        for sr in sessions_rows:
+            sessions_by_agent.setdefault(sr["agent_id"], []).append(sr)
+
+        reconstructed: dict[UUID, Agent] = {}
+        for ar in agents_rows:
+            a_id: UUID = ar["id"]
+            agent = Agent(
+                id=a_id,
+                custom_name=ar["custom_name"],
+                generated_name=ar["generated_name"],
+                config=AgentConfig.model_validate(ar["config_json"]),
+                created_at=ar["created_at"],
+                last_touched_at=ar["updated_at"],
+            )
+            for sr in sessions_by_agent.get(a_id, []):
+                s_id: UUID = sr["id"]
+                prov = (
+                    SessionBranchProvenance.model_validate(sr["provenance_json"])
+                    if sr["provenance_json"]
+                    else None
+                )
+                lineage = [
+                    SessionBranchProvenance.model_validate(p) for p in (sr["lineage_json"] or [])
+                ]
+                session = Session(
+                    id=s_id,
+                    agent_id=a_id,
+                    custom_name=sr["custom_name"],
+                    daemon_name=sr["daemon_name"],
+                    config=AgentConfig.model_validate(sr["config_json"]),
+                    status=SessionStatus(sr["status"]),
+                    active_plan_id=sr["active_plan_id"],
+                    provenance=prov,
+                    lineage=lineage,
+                    total_exchange_count=int(sr["total_exchange_count"] or 0),
+                    created_at=sr["created_at"],
+                    last_touched_at=sr["touched_at"],
+                )
+                for tr in threads_by_session.get(s_id, []):
+                    t_id: UUID = tr["id"]
+                    ev_rows = await sql_repo.get_thread_events(t_id)
+                    todos = [TodoItem.model_validate(td) for td in (tr["todos_json"] or [])]
+                    thread = Thread(
+                        id=t_id,
+                        custom_name=tr["custom_name"],
+                        daemon_name=tr["daemon_name"],
+                        mode=tr["mode"],
+                        phase=tr["phase"],
+                        status=AgentStatus(tr["status"]),
+                        is_open=bool(tr["is_open"]),
+                        exchange_count=int(tr["exchange_count"] or 0),
+                        active_skills=list(tr["active_skills_json"] or []),
+                        todos=todos,
+                        events=[er["payload_json"] for er in ev_rows],
+                        created_at=tr["created_at"],
+                        last_touched_at=tr["touched_at"],
+                    )
+                    session.threads[t_id] = thread
+                    if (
+                        thread.is_open
+                        and session.status == SessionStatus.ACTIVE
+                        and thread.status in (AgentStatus.AWAITING_LLM, AgentStatus.EXECUTING_TOOL)
+                    ):
+                        self._interrupted_resumptions.append((a_id, s_id, t_id))
+                agent.sessions[s_id] = session
+            reconstructed[a_id] = agent
+
+        with self._hydration_lock:
+            self._agents = reconstructed
+            self._hydrated = True
+        logger.info("Hydrated %d agents directly from SQL", len(reconstructed))
+        return True
+
     def list_agents(self) -> list[Agent]:
         """Return a list of all registered agents sorted by creation time."""
         return sorted(self._agents.values(), key=lambda a: a.created_at)
@@ -219,6 +312,7 @@ class HarnessStore:
     ) -> Agent:
         """Update agent in memory and SQL, enqueueing Gitea config commit in git_outbox."""
         agent = self.resolve_agent(identifier)
+        config.validate_complete()
         self._ensure_agent_slug_unique(name, current_agent_id=agent.id)
         agent.name = name
         agent.config = config.model_copy(deep=True)
@@ -422,6 +516,7 @@ class HarnessStore:
         """Update session in memory and SQL, enqueueing Gitea config commit in git_outbox."""
         agent = self.resolve_agent(agent_identifier)
         session = resolve_session(agent, session_identifier)
+        config.validate_complete()
         self._ensure_session_slug_unique(agent, name, current_session_id=session.id)
         session.name = name
         session.config = config.model_copy(deep=True)
