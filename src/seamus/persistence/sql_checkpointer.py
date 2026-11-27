@@ -111,6 +111,18 @@ class AsyncSqlCheckpointSaver(BaseCheckpointSaver[str]):
                 self._cache.blobs[b_key] = (r["blob_type"], bytes(r["blob_data"]))
         return loaded
 
+    def load_thread_from_sql_sync(self, thread_id: str | UUID) -> int:
+        """Synchronously hydrate MemorySaver hot cache from SQL for a given thread_id."""
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return asyncio.run(self.load_thread_from_sql(thread_id))
+
+        import concurrent.futures
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            return pool.submit(asyncio.run, self.load_thread_from_sql(thread_id)).result()
+
     def get_tuple(self, config: RunnableConfig) -> CheckpointTuple | None:
         return self._cache.get_tuple(config)
 

@@ -33,6 +33,13 @@ class GiteaClient:
         self.auth = (self.settings.gitea_admin_user, self.settings.gitea_admin_password)
         self.max_retries = max_retries
         self.retry_backoff = retry_backoff
+        self._client = httpx.Client(
+            limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
+        )
+
+    def close(self) -> None:
+        """Close the underlying pooled HTTP client."""
+        self._client.close()
 
     def _request(
         self,
@@ -49,13 +56,14 @@ class GiteaClient:
         last_exc: Exception | None = None
         for attempt in range(self.max_retries + 1):
             try:
-                with httpx.Client(
+                http_fn = getattr(self._client, method.lower())
+                res: httpx.Response = http_fn(
+                    url,
                     timeout=timeout,
                     auth=auth,
                     follow_redirects=follow_redirects,
-                ) as client:
-                    http_fn = getattr(client, method.lower())
-                    res: httpx.Response = http_fn(url, **kwargs)
+                    **kwargs,
+                )
                 if res.status_code in _TRANSIENT_STATUS_CODES and attempt < self.max_retries:
                     time.sleep(self.retry_backoff * (2**attempt))
                     continue
@@ -78,12 +86,21 @@ class GiteaClient:
         """
         repo_owner = owner or self.settings.gitea_admin_user
         try:
-            with httpx.Client(timeout=10.0, auth=self.auth, follow_redirects=False) as client:
-                res = client.get(f"{self.base_url}/{repo_owner}/{repo_name}")
-                if res.status_code in (302, 303):
-                    client.get(f"{self.base_url}/{repo_owner}/{repo_name}")
-                    return True
-                return res.status_code == 200
+            res = self._client.get(
+                f"{self.base_url}/{repo_owner}/{repo_name}",
+                timeout=10.0,
+                auth=self.auth,
+                follow_redirects=False,
+            )
+            if res.status_code in (302, 303):
+                self._client.get(
+                    f"{self.base_url}/{repo_owner}/{repo_name}",
+                    timeout=10.0,
+                    auth=self.auth,
+                    follow_redirects=False,
+                )
+                return True
+            return res.status_code == 200
         except Exception:
             return False
 
@@ -92,9 +109,8 @@ class GiteaClient:
         if not self.settings.enabled:
             return False
         try:
-            with httpx.Client(timeout=3.0) as client:
-                res = client.get(f"{self.base_url}/api/v1/version")
-                return res.status_code == 200
+            res = self._client.get(f"{self.base_url}/api/v1/version", timeout=3.0)
+            return res.status_code == 200
         except Exception:
             return False
 

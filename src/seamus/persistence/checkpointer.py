@@ -1011,6 +1011,11 @@ class GitCheckpointSaver(MemorySaver):
                     len(checkpoint_dumps),
                     self.session_id,
                 )
+            if self.session is not None:
+                for t_id in self.session.threads:
+                    self._sql_saver.load_thread_from_sql_sync(t_id)
+            else:
+                self._sql_saver.load_thread_from_sql_sync(self.session_id)
         except Exception:
             logger.exception(
                 "Error restoring checkpoints from workspace for agent %s session %s",
@@ -1214,6 +1219,9 @@ class GitCheckpointSaver(MemorySaver):
             await self._sql_saver._persist_put_sql(res, config, checkpoint, new_versions)
         except Exception:
             logger.debug("Async SQL checkpoint persist failed", exc_info=True)
+
+        if self.session is not None and self.session.config.repositories:
+            await asyncio.to_thread(self._checkpoint_external_repositories, res, checkpoint)
 
         configurable = config.get("configurable", {}) if isinstance(config, dict) else {}
         thread_raw = configurable.get("thread_id")

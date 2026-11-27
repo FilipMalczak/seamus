@@ -192,3 +192,110 @@ async def backfill_store_to_sql(
         )
     logger.info("Completed crash-safe SQL backfill for %d agents", len(store._agents))
     return True
+
+
+async def persist_entities_to_sql(
+    agent: Any,
+    session: Any = None,
+    threads: list[Any] | None = None,
+) -> None:
+    """Persist an agent (and optional session/threads/events) into SQL idempotently."""
+    sql_repo = SqlPersistenceRepository()
+    ws_mgr = get_workspace_manager()
+    async with sql_repo.db.transaction() as conn:
+        await sql_repo.upsert_agent(
+            conn,
+            agent_id=agent.id,
+            custom_name=agent.custom_name,
+            generated_name=agent.generated_name or "",
+            config_json=agent.config.model_dump(mode="json"),
+            archived=getattr(agent, "archived", False),
+            created_at=agent.created_at,
+            updated_at=getattr(agent, "last_touched_at", agent.created_at),
+        )
+        if session is not None:
+            session_dir = ws_mgr.get_session_workspace_path(agent.id, session.id)
+            local_sha = get_local_head_sha(session_dir)
+            await sql_repo.upsert_session(
+                conn,
+                session_id=session.id,
+                agent_id=agent.id,
+                custom_name=session.custom_name,
+                daemon_name=session.daemon_name,
+                config_json=session.config.model_dump(mode="json"),
+                status=session.status.value,
+                active_plan_id=session.active_plan_id,
+                provenance_json=(
+                    session.provenance.model_dump(mode="json") if session.provenance else None
+                ),
+                lineage_json=[p.model_dump(mode="json") for p in session.lineage],
+                total_exchange_count=session.total_exchange_count,
+                archived=getattr(session, "archived", False),
+                created_at=session.created_at,
+                touched_at=session.last_touched_at,
+            )
+            await sql_repo.upsert_sync_state(
+                conn,
+                repo_key=f"session:{session.id}",
+                repo_path=str(session_dir),
+                local_head_sha=local_sha,
+                remote_head_sha=local_sha,
+            )
+            for th in threads or []:
+                mode_val = th.mode.value if hasattr(th.mode, "value") else str(th.mode)
+                phase_val = (
+                    th.phase.value
+                    if th.phase is not None and hasattr(th.phase, "value")
+                    else (str(th.phase) if th.phase is not None else None)
+                )
+                await sql_repo.upsert_thread(
+                    conn,
+                    thread_id=th.id,
+                    session_id=session.id,
+                    custom_name=th.custom_name,
+                    daemon_name=th.daemon_name,
+                    mode=mode_val,
+                    phase=phase_val,
+                    status=th.status.value,
+                    is_open=th.is_open,
+                    exchange_count=th.exchange_count,
+                    active_skills_json=list(th.active_skills),
+                    todos_json=[t.model_dump(mode="json") for t in th.todos],
+                    created_at=th.created_at,
+                    touched_at=th.last_touched_at,
+                )
+                if th.events:
+                    existing = await sql_repo.get_thread_events(th.id)
+                    if len(th.events) != len(existing):
+                        formatted: list[tuple[int, str, dict[str, Any], str | None]] = []
+                        for seq, ev in enumerate(th.events):
+                            ev_type, payload = _event_type_and_payload(ev)
+                            formatted.append((seq, ev_type, payload, None))
+                        await sql_repo.replace_thread_events(
+                            conn,
+                            thread_id=th.id,
+                            events=formatted,
+                        )
+
+
+def persist_entities_to_sql_sync(
+    agent: Any,
+    session: Any = None,
+    threads: list[Any] | None = None,
+) -> None:
+    """Thread-safe synchronous wrapper for persist_entities_to_sql."""
+    import asyncio
+    import concurrent.futures
+
+    try:
+        try:
+            asyncio.get_running_loop()
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                pool.submit(
+                    asyncio.run,
+                    persist_entities_to_sql(agent, session=session, threads=threads),
+                ).result()
+        except RuntimeError:
+            asyncio.run(persist_entities_to_sql(agent, session=session, threads=threads))
+    except Exception:
+        logger.debug("Failed to persist entities to SQL", exc_info=True)

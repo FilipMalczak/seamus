@@ -21,6 +21,7 @@ import {
   Trash2,
   Wrench,
 } from "lucide-react";
+import { getAgent, getSession } from "../api/client";
 import type { AgentConfig, AgentStatus, SystemInfoResponse } from "../api/types";
 import type { FullAgentNode } from "../hooks/useAgentsTree";
 
@@ -430,11 +431,12 @@ export function Sidebar({
                     <button
                       type="button"
                       className="icon-action-btn"
-                      onClick={(e) => {
+                      onClick={async (e) => {
                         e.stopPropagation();
+                        const cfg = agent.config ?? (await getAgent(agent.id)).config;
                         onEditConfig(
                           `Agent Config (${agentDisplay})`,
-                          agent.config,
+                          cfg,
                           async (updated) => {
                             if (onUpdateAgentConfig) {
                               await onUpdateAgentConfig(agent.id, updated);
@@ -597,11 +599,15 @@ export function Sidebar({
                                 <button
                                   type="button"
                                   className="icon-action-btn"
-                                  onClick={(e) => {
+                                  onClick={async (e) => {
                                     e.stopPropagation();
+                                    const cfg =
+                                      session.config ??
+                                      (await getSession(agent.id, session.id)).config;
+                                    if (!cfg) return;
                                     onEditConfig(
                                       `Session Config (${sessionDisplay})`,
-                                      session.config,
+                                      cfg,
                                       async (updated) => {
                                         if (onUpdateSessionConfig) {
                                           await onUpdateSessionConfig(agent.id, session.id, updated);

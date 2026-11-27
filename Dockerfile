@@ -26,5 +26,4 @@ HEALTHCHECK --interval=5s --timeout=3s --retries=5 --start-period=5s \
     CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')" || exit 1
 
 # Run FastAPI backend with Uvicorn
-CMD ["uv", "run", "uvicorn", "seamus.server.app:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000"]
-
+CMD ["uv", "run", "--no-sync", "uvicorn", "seamus.server.app:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000"]

@@ -481,9 +481,15 @@ def test_session_diff_endpoint(client: TestClient) -> None:
     mock_pr = {"id": 1, "number": 7, "head": {"ref": f"session/{session_id}"}}
     mock_diff = "diff --git a/a.txt b/a.txt\n+hello"
 
-    with patch(
-        "seamus.persistence.workspace.GitWorkspaceManager.get_sync_pr_diff",
-        return_value=(mock_pr, mock_diff),
+    with (
+        patch(
+            "seamus.persistence.workspace.GitWorkspaceManager.get_local_sync_diff",
+            return_value=("", "", ""),
+        ),
+        patch(
+            "seamus.persistence.workspace.GitWorkspaceManager.get_sync_pr_diff",
+            return_value=(mock_pr, mock_diff),
+        ),
     ):
         diff_res = client.get(f"/api/v-alpha/agent/{agent_id}/session/{session_id}/diff")
         assert diff_res.status_code == 200

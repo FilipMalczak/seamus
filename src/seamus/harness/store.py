@@ -265,6 +265,11 @@ class HarnessStore:
             except Exception:
                 logger.exception("Failed to initialize git repository for agent %s", agent.id)
 
+            from seamus.persistence.backfill import persist_entities_to_sql_sync
+
+            persist_entities_to_sql_sync(
+                agent, initial_session, list(initial_session.threads.values())
+            )
             return agent
 
     def update_agent(
@@ -369,6 +374,55 @@ class HarnessStore:
 
         self._agents.pop(agent.id, None)
 
+    async def archive_agent_async(self, agent_identifier: str) -> None:
+        """Archive agent in SQL & memory immediately, enqueueing Gitea/disk archive in outbox."""
+        agent = self.resolve_agent(agent_identifier)
+
+        from seamus.harness.runner import get_runner_registry
+
+        registry = get_runner_registry()
+        for session in list(agent.sessions.values()):
+            runner = registry._runners.get(str(session.id))
+            if runner is not None:
+                await asyncio.to_thread(runner.kill)
+
+        self._agents.pop(agent.id, None)
+
+        from datetime import UTC, datetime
+
+        from seamus.persistence.db.repository import SqlPersistenceRepository
+        from seamus.persistence.outbox import OutboxOpType, get_outbox_worker
+
+        sql_repo = SqlPersistenceRepository()
+        async with sql_repo.db.transaction() as conn:
+            await sql_repo.upsert_agent(
+                conn,
+                agent_id=agent.id,
+                custom_name=agent.custom_name,
+                generated_name=agent.generated_name or "",
+                config_json=agent.config.model_dump(mode="json"),
+                archived=True,
+                created_at=agent.created_at,
+                updated_at=datetime.now(UTC),
+            )
+            for s in list(agent.sessions.values()):
+                await sql_repo.enqueue_outbox_job(
+                    conn,
+                    repo_key=f"session:{s.id}",
+                    session_id=s.id,
+                    op_type=OutboxOpType.ARCHIVE_SESSION_GITEA,
+                    idempotency_key=f"archive-session:{s.id}",
+                    payload_json={"agent_id": str(agent.id), "session_id": str(s.id)},
+                )
+            await sql_repo.enqueue_outbox_job(
+                conn,
+                repo_key=f"agent:{agent.id}",
+                op_type=OutboxOpType.ARCHIVE_AGENT_GITEA,
+                idempotency_key=f"archive-agent:{agent.id}",
+                payload_json={"agent_id": str(agent.id)},
+            )
+        get_outbox_worker().notify()
+
     def delete_agent(self, agent_identifier: str) -> None:
         """Hard-delete agent: remove all org repos, delete Gitea org, and purge local files."""
         agent = self.resolve_agent(agent_identifier)
@@ -470,6 +524,9 @@ class HarnessStore:
                 except Exception:
                     logger.exception("Failed to initialize session workspace for %s", session.id)
 
+                from seamus.persistence.backfill import persist_entities_to_sql_sync
+
+                persist_entities_to_sql_sync(agent, session, list(session.threads.values()))
                 return session
 
     def update_session(
@@ -729,6 +786,65 @@ class HarnessStore:
             shutil.rmtree(ws_path, ignore_errors=True)
 
         agent.sessions.pop(session.id, None)
+
+    async def archive_session_async(
+        self,
+        agent_identifier: str,
+        session_identifier: str,
+    ) -> None:
+        """Archive session in SQL & memory immediately, enqueueing Gitea/disk archive."""
+        agent = self.resolve_agent(agent_identifier)
+        session = resolve_session(agent, session_identifier)
+
+        from seamus.harness.runner import get_runner_registry
+
+        registry = get_runner_registry()
+        runner = registry._runners.get(str(session.id))
+        if runner is not None:
+            await asyncio.to_thread(runner.kill)
+
+        agent.sessions.pop(session.id, None)
+
+        from seamus.persistence.db.repository import SqlPersistenceRepository
+        from seamus.persistence.outbox import OutboxOpType, get_outbox_worker
+
+        sql_repo = SqlPersistenceRepository()
+        async with sql_repo.db.transaction() as conn:
+            await sql_repo.upsert_session(
+                conn,
+                session_id=session.id,
+                agent_id=agent.id,
+                custom_name=session.custom_name,
+                daemon_name=session.daemon_name,
+                config_json=session.config.model_dump(mode="json"),
+                status=session.status.value,
+                active_plan_id=session.active_plan_id,
+                provenance_json=(
+                    session.provenance.model_dump(mode="json") if session.provenance else None
+                ),
+                lineage_json=[p.model_dump(mode="json") for p in session.lineage],
+                total_exchange_count=session.total_exchange_count,
+                archived=True,
+                created_at=session.created_at,
+                touched_at=session.last_touched_at,
+            )
+            await sql_repo.enqueue_outbox_job(
+                conn,
+                repo_key=f"session:{session.id}",
+                session_id=session.id,
+                op_type=OutboxOpType.CLOSE_SYNC_PR,
+                idempotency_key=f"archive-close-pr:{session.id}",
+                payload_json={"agent_id": str(agent.id), "session_id": str(session.id)},
+            )
+            await sql_repo.enqueue_outbox_job(
+                conn,
+                repo_key=f"session:{session.id}",
+                session_id=session.id,
+                op_type=OutboxOpType.ARCHIVE_SESSION_GITEA,
+                idempotency_key=f"archive-session:{session.id}",
+                payload_json={"agent_id": str(agent.id), "session_id": str(session.id)},
+            )
+        get_outbox_worker().notify()
 
     def delete_session(
         self,
@@ -1679,6 +1795,9 @@ class HarnessStore:
                                 parent_session.id,
                                 exc_info=True,
                             )
+                        sql_saver = getattr(runner.checkpointer, "_sql_saver", None)
+                        if sql_saver is not None:
+                            sql_saver.load_thread_from_sql_sync(target_thread.id)
 
                     runner.checkpointer.copy_thread(str(target_thread.id), str(new_thread.id))
                     exclude_uid = (
@@ -1712,6 +1831,9 @@ class HarnessStore:
                     except RuntimeError:
                         pass
 
+                from seamus.persistence.backfill import persist_entities_to_sql_sync
+
+                persist_entities_to_sql_sync(agent, new_session, list(new_session.threads.values()))
                 return new_session
 
     def create_thread(
@@ -1760,6 +1882,9 @@ class HarnessStore:
                             "Failed to commit session thread creation for %s", session.id
                         )
 
+                    from seamus.persistence.backfill import persist_entities_to_sql_sync
+
+                    persist_entities_to_sql_sync(agent, session, list(session.threads.values()))
                     return thread
 
     def update_thread(
@@ -1795,6 +1920,9 @@ class HarnessStore:
             except Exception:
                 logger.exception("Failed to commit session thread update for %s", session.id)
 
+            from seamus.persistence.backfill import persist_entities_to_sql_sync
+
+            persist_entities_to_sql_sync(agent, session, [thread])
             return thread
 
     def accept_thread(
@@ -1909,6 +2037,9 @@ class HarnessStore:
             except Exception:
                 logger.exception("Failed to open renewed Sync PR for session %s", session.id)
 
+            from seamus.persistence.backfill import persist_entities_to_sql_sync
+
+            persist_entities_to_sql_sync(agent, session, list(session.threads.values()))
             return new_thread
 
     def switch_session_mode(
@@ -1992,6 +2123,149 @@ class HarnessStore:
         except Exception:
             logger.exception("Failed to commit session mode switch for %s", session.id)
 
+        return session
+
+    async def switch_session_mode_async(
+        self,
+        agent_identifier: str,
+        session_identifier: str,
+        mode: str,
+    ) -> Session:
+        """Switch session mode, update SQL immediately, and enqueue Git/Gitea commits."""
+        agent = self.resolve_agent(agent_identifier)
+        session = resolve_session(agent, session_identifier)
+        if not session.is_active:
+            raise ValueError(
+                f"Cannot switch mode on inactive session '{session.id}' "
+                f"(status: {session.status.value})."
+            )
+
+        target_mode, target_phase = normalize_mode_and_phase(mode, None)
+        ws_mgr = get_workspace_manager()
+        artifacts_dir = ws_mgr.get_session_artifacts_dir(agent.id, session.id)
+
+        from seamus.harness.runner import get_runner_registry
+
+        runner = get_runner_registry()._runners.get(str(session.id))
+        old_thread = session.get_open_thread()
+
+        if session.active_plan_id:
+            closed_plan_id = session.active_plan_id
+            await asyncio.to_thread(PlanBuilder.close_plan, artifacts_dir, closed_plan_id)
+            session.active_plan_id = None
+            if runner is not None:
+                await runner.broadcaster.broadcast(
+                    {
+                        "type": "ARTIFACT_CLOSED",
+                        "artifact_id": closed_plan_id,
+                        "kind": "plans",
+                    }
+                )
+
+        if artifacts_dir.is_dir():
+            resolver = ArtifactResolver(artifacts_dir)
+            for art in await asyncio.to_thread(resolver.list_artifacts):
+                if not art.is_closed:
+                    del_file = artifacts_dir / art.kind / art.name / "closed.json"
+                    await asyncio.to_thread(atomic_write_json, del_file, {"closed": True})
+                    if runner is not None:
+                        await runner.broadcaster.broadcast(
+                            {
+                                "type": "ARTIFACT_CLOSED",
+                                "artifact_id": art.name,
+                                "kind": art.kind,
+                            }
+                        )
+
+        session.config.mode = target_mode
+        new_thread = session.create_thread(mode=target_mode, phase=target_phase)
+        session.touch()
+        agent.touch()
+
+        if runner is not None:
+            runner.sync_sandbox_mounts(new_thread)
+            await runner.broadcaster.broadcast(
+                {
+                    "type": "THREAD_TRANSITION",
+                    "from_thread_id": str(old_thread.id),
+                    "to_thread_id": str(new_thread.id),
+                    "thread_id": str(new_thread.id),
+                    "mode": new_thread.mode,
+                    "phase": new_thread.phase,
+                    "mode_label": new_thread.mode_label,
+                    "active_plan_id": session.active_plan_id,
+                    "auto_wake": False,
+                }
+            )
+
+        from uuid import uuid4
+
+        from seamus.persistence.db.repository import SqlPersistenceRepository
+        from seamus.persistence.outbox import OutboxOpType, get_outbox_worker
+
+        sql_repo = SqlPersistenceRepository()
+        async with sql_repo.db.transaction() as conn:
+            await sql_repo.upsert_session(
+                conn,
+                session_id=session.id,
+                agent_id=agent.id,
+                custom_name=session.custom_name,
+                daemon_name=session.daemon_name,
+                config_json=session.config.model_dump(mode="json"),
+                status=session.status.value,
+                active_plan_id=session.active_plan_id,
+                provenance_json=(
+                    session.provenance.model_dump(mode="json") if session.provenance else None
+                ),
+                lineage_json=[p.model_dump(mode="json") for p in session.lineage],
+                total_exchange_count=session.total_exchange_count,
+                archived=getattr(session, "archived", False),
+                created_at=session.created_at,
+                touched_at=session.last_touched_at,
+            )
+            for th in (old_thread, new_thread):
+                await sql_repo.upsert_thread(
+                    conn,
+                    thread_id=th.id,
+                    session_id=session.id,
+                    custom_name=th.custom_name,
+                    daemon_name=th.daemon_name,
+                    mode=th.mode.value if hasattr(th.mode, "value") else str(th.mode),
+                    phase=(
+                        th.phase.value
+                        if th.phase is not None and hasattr(th.phase, "value")
+                        else (str(th.phase) if th.phase is not None else None)
+                    ),
+                    status=th.status.value,
+                    is_open=th.is_open,
+                    exchange_count=th.exchange_count,
+                    active_skills_json=list(th.active_skills),
+                    todos_json=[t.model_dump(mode="json") for t in th.todos],
+                    created_at=th.created_at,
+                    touched_at=th.last_touched_at,
+                )
+            op_uid = uuid4().hex
+            await sql_repo.enqueue_outbox_job(
+                conn,
+                repo_key=f"session:{session.id}",
+                session_id=session.id,
+                op_type=OutboxOpType.COMMIT_STATE_SNAPSHOT,
+                idempotency_key=f"mode-snap:{session.id}:{op_uid}",
+                payload_json={
+                    "agent_id": str(agent.id),
+                    "session_id": str(session.id),
+                    "thread_id": str(old_thread.id),
+                },
+            )
+            await sql_repo.enqueue_outbox_job(
+                conn,
+                repo_key=f"session:{session.id}",
+                session_id=session.id,
+                op_type=OutboxOpType.COMMIT_SESSION_CONFIG,
+                idempotency_key=f"mode-cfg:{session.id}:{op_uid}",
+                payload_json={"agent_id": str(agent.id), "session_id": str(session.id)},
+            )
+        get_outbox_worker().notify()
         return session
 
     @staticmethod
@@ -2303,6 +2577,23 @@ class HarnessStore:
                                         cp_err = get_head_checkpoint_error(
                                             temp_saver, str(thread.id)
                                         )
+                                    else:
+                                        from seamus.persistence.sql_checkpointer import (
+                                            AsyncSqlCheckpointSaver,
+                                        )
+
+                                        sql_temp = AsyncSqlCheckpointSaver()
+                                        loaded_sql = sql_temp.load_thread_from_sql_sync(thread.id)
+                                        if loaded_sql > 0:
+                                            cp_msgs = resolve_checkpoint_messages(
+                                                sql_temp._cache, str(thread.id)
+                                            )
+                                            cp_err = get_head_checkpoint_error(
+                                                sql_temp._cache, str(thread.id)
+                                            )
+                                        else:
+                                            cp_msgs = []
+                                    if cp_msgs or cp_err:
                                         reconciled, ev_changed = (
                                             reconstruct_agui_events_from_messages(
                                                 cp_msgs,

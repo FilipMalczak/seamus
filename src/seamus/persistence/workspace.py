@@ -1626,7 +1626,9 @@ class GitWorkspaceManager:
         with get_repo_lock(session_dir):
             clean_stale_locks(session_dir)
             paths_to_check = [
-                p for p in ["data", "artifacts", "notes"] if (session_dir / p).exists()
+                p
+                for p in ["data", "artifacts", "notes", "agent/state/external_checkpoints.json"]
+                if (session_dir / p).exists()
             ]
             if not paths_to_check:
                 return None

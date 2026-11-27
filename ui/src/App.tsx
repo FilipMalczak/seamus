@@ -339,6 +339,7 @@ export function App() {
       activeStatus === "AWAITING_LLM" || activeStatus === "EXECUTING_TOOL";
     if (!isTurnActive) return;
     const interval = window.setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
       void refreshTree();
     }, 4000);
     return () => window.clearInterval(interval);
@@ -548,7 +549,7 @@ export function App() {
                 agentName={activeAgent?.name || null}
                 sessionId={selectedSessionId}
                 sessionName={activeSession?.name || null}
-                sessionMode={activeSession?.config?.mode}
+                sessionMode={activeSession?.config?.mode ?? activeSession?.mode}
                 sessionStatus={activeSession?.status || "ACTIVE"}
                 sessionProvenance={activeSession?.provenance || null}
                 sessionLineage={activeSession?.lineage}

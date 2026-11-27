@@ -2816,6 +2816,11 @@ class SessionAgentRunner:
                                         payload_json=ev_payload,
                                         git_commit_sha=git_sha,
                                     )
+                                    await _ev_repo.update_thread_status(
+                                        _conn,
+                                        thread_id=thread.id,
+                                        status=thread.status.value,
+                                    )
                             except Exception:
                                 logger.debug("Async SQL event append failed", exc_info=True)
                             await self.broadcaster.broadcast(event)
@@ -2914,6 +2919,33 @@ class SessionAgentRunner:
                                 create_delta_bundle, _session_dir, _remote_sha
                             )
                             async with _fin_repo.db.transaction() as _conn:
+                                await _fin_repo.update_thread_status(
+                                    _conn,
+                                    thread_id=thread.id,
+                                    status=thread.status.value,
+                                )
+                                await _fin_repo.upsert_session(
+                                    _conn,
+                                    session_id=self.session.id,
+                                    agent_id=self.session.agent_id,
+                                    custom_name=self.session.custom_name,
+                                    daemon_name=self.session.daemon_name,
+                                    config_json=self.session.config.model_dump(mode="json"),
+                                    status=self.session.status.value,
+                                    active_plan_id=self.session.active_plan_id,
+                                    provenance_json=(
+                                        self.session.provenance.model_dump(mode="json")
+                                        if self.session.provenance
+                                        else None
+                                    ),
+                                    lineage_json=[
+                                        p.model_dump(mode="json") for p in self.session.lineage
+                                    ],
+                                    total_exchange_count=self.session.total_exchange_count,
+                                    archived=getattr(self.session, "archived", False),
+                                    created_at=self.session.created_at,
+                                    touched_at=self.session.last_touched_at,
+                                )
                                 await _fin_repo.enqueue_outbox_job(
                                     _conn,
                                     repo_key=_repo_key,

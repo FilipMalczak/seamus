@@ -269,11 +269,10 @@ async def archive_session(
     agent_identifier: str,
     session_identifier: str,
 ) -> None:
-    """Archive a session: checkpoint state, archive Gitea repo & forks, and clear local clone."""
+    """Archive a session, enqueueing Gitea and disk archive in the WAL outbox."""
     store = get_harness_store()
     try:
-        await asyncio.to_thread(
-            store.archive_session,
+        await store.archive_session_async(
             agent_identifier=agent_identifier,
             session_identifier=session_identifier,
         )
@@ -306,7 +305,7 @@ async def switch_session_mode(
     """Switch the session's operational mode and spawn a new thread in that mode."""
     store = get_harness_store()
     try:
-        session = store.switch_session_mode(
+        session = await store.switch_session_mode_async(
             agent_identifier=agent_identifier,
             session_identifier=session_identifier,
             mode=payload.mode,
@@ -631,12 +630,24 @@ async def get_session_diff(
         active_pr = {"number": sync_state["sync_pr_number"]}
     if not diff_text and not head_sha:
         active_pr, diff_text = await asyncio.to_thread(ws_mgr.get_sync_pr_diff, session, agent)
-    elif base_sha and head_sha:
-        cached = await sql_repo.get_cached_diff(session.id, base_sha, head_sha)
-        if cached is not None:
-            diff_text = cached
-        else:
-            await sql_repo.put_cached_diff(session.id, base_sha, head_sha, diff_text)
+    else:
+        if active_pr is None and ws_mgr.settings.enabled:
+            active_pr = await asyncio.to_thread(ws_mgr.get_active_sync_pr, session, agent)
+            if active_pr and active_pr.get("number") is not None:
+                session_dir = ws_mgr.get_session_workspace_path(agent.id, session.id)
+                async with sql_repo.db.transaction() as conn:
+                    await sql_repo.upsert_sync_state(
+                        conn,
+                        repo_key=f"session:{session.id}",
+                        repo_path=str(session_dir),
+                        sync_pr_number=int(active_pr["number"]),
+                    )
+        if base_sha and head_sha:
+            cached = await sql_repo.get_cached_diff(session.id, base_sha, head_sha)
+            if cached is not None:
+                diff_text = cached
+            else:
+                await sql_repo.put_cached_diff(session.id, base_sha, head_sha, diff_text)
 
     mounted_repos: list[MountedRepoDiffInfo] = []
     if session.config.repositories:

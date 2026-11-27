@@ -33,6 +33,8 @@ class OutboxOpType(StrEnum):
     CLOSE_SYNC_PR = "CLOSE_SYNC_PR"
     DELETE_AGENT_GITEA = "DELETE_AGENT_GITEA"
     DELETE_SESSION_GITEA = "DELETE_SESSION_GITEA"
+    ARCHIVE_AGENT_GITEA = "ARCHIVE_AGENT_GITEA"
+    ARCHIVE_SESSION_GITEA = "ARCHIVE_SESSION_GITEA"
 
 
 def create_delta_bundle(
@@ -416,6 +418,44 @@ async def default_outbox_executor(job: dict[str, Any]) -> str | None:
                     ws_mgr._push_branch_best_effort(session_dir, "main")
                 local_sha = get_local_head_sha(session_dir)
                 return local_sha, local_sha
+            return None, None
+
+        if op_type == OutboxOpType.ARCHIVE_AGENT_GITEA and agent_id:
+            import shutil
+
+            org_name = ws_mgr.get_agent_org_name(agent_id)
+            archived_org_name = f"archived-{org_name}"
+            client = ws_mgr.client
+            if ws_mgr.settings.enabled:
+                if not client.is_healthy():
+                    raise RuntimeError(f"Gitea unavailable while archiving org {org_name}")
+                client.rename_org(org_name, archived_org_name)
+            agent_dir = ws_mgr.workspace_root / str(agent_id)
+            if agent_dir.exists():
+                shutil.rmtree(agent_dir, ignore_errors=True)
+            return None, None
+
+        if op_type == OutboxOpType.ARCHIVE_SESSION_GITEA and agent_id and session_id:
+            import shutil
+
+            org_name = ws_mgr.get_agent_org_name(agent_id)
+            session_repo = ws_mgr.get_session_repo_name(session_id)
+            session_hash = session_id.hex[:8]
+            client = ws_mgr.client
+            if ws_mgr.settings.enabled:
+                if not client.is_healthy():
+                    raise RuntimeError(
+                        f"Gitea unavailable while archiving session {org_name}/{session_repo}"
+                    )
+                repos = client.list_org_repos(org_name)
+                for r in repos:
+                    r_name = r.get("name", "")
+                    if r_name.startswith("project-") and r_name.endswith(f"-{session_hash}"):
+                        client.archive_repo(r_name, owner=org_name)
+                client.archive_repo(session_repo, owner=org_name)
+            ws_path = ws_mgr.get_session_workspace_path(agent_id, session_id)
+            if ws_path.exists():
+                shutil.rmtree(ws_path, ignore_errors=True)
             return None, None
 
         if op_type == OutboxOpType.DELETE_AGENT_GITEA and agent_id:

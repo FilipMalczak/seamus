@@ -187,6 +187,19 @@ class SqlPersistenceRepository:
         )
         await conn.execute(stmt)
 
+    async def update_thread_status(
+        self,
+        conn: AsyncConnection,
+        *,
+        thread_id: UUID,
+        status: str,
+    ) -> None:
+        await conn.execute(
+            update(threads_table)
+            .where(threads_table.c.id == thread_id)
+            .values(status=status, touched_at=datetime.now(UTC))
+        )
+
     async def delete_agent(self, conn: AsyncConnection, agent_id: UUID) -> None:
         await conn.execute(delete(agents_table).where(agents_table.c.id == agent_id))
 

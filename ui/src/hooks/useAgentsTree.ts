@@ -12,6 +12,7 @@ import {
   deleteSession,
   getAgent,
   getAgentsTree,
+  getSession,
   killSession,
   switchSessionMode,
   updateAgent,
@@ -268,7 +269,8 @@ export function useAgentsTree() {
     async (agentId: string, newName: string | null) => {
       const agent = agents.find((a) => a.id === agentId);
       if (!agent) return;
-      await updateAgent(agentId, { name: newName || null, config: agent.config });
+      const cfg = agent.config ?? (await getAgent(agentId)).config;
+      await updateAgent(agentId, { name: newName || null, config: cfg });
       await refreshTree();
     },
     [agents, refreshTree]
@@ -279,9 +281,11 @@ export function useAgentsTree() {
       const agent = agents.find((a) => a.id === agentId);
       const session = agent?.sessionsMap?.[sessionId];
       if (!session) return;
+      const cfg = session.config ?? (await getSession(agentId, sessionId)).config;
+      if (!cfg) return;
       await updateSession(agentId, sessionId, {
         name: newName || null,
-        config: session.config,
+        config: cfg,
       });
       await refreshTree();
     },
