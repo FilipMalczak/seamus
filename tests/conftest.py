@@ -46,17 +46,30 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         default=False,
         help="Run end-to-end tests under tests/e2e/.",
     )
+    parser.addoption(
+        "--benchmark",
+        action="store_true",
+        default=False,
+        help="Run benchmark suite under tests/benchmark/.",
+    )
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
-    """Skip end-to-end tests unless --e2e is explicitly passed."""
+    """Skip end-to-end and benchmark tests unless their flags are explicitly passed."""
     run_e2e = bool(config.getoption("--e2e"))
+    run_benchmark = bool(config.getoption("--benchmark"))
     skip_e2e = pytest.mark.skip(reason="need --e2e option to run")
+    skip_benchmark = pytest.mark.skip(reason="need --benchmark option to run")
     for item in items:
-        if "tests/e2e" in str(item.path).replace("\\", "/"):
+        norm_path = str(item.path).replace("\\", "/")
+        if "tests/e2e" in norm_path:
             item.add_marker(pytest.mark.e2e)
             if not run_e2e:
                 item.add_marker(skip_e2e)
+        elif "tests/benchmark" in norm_path:
+            item.add_marker(pytest.mark.benchmark)
+            if not run_benchmark:
+                item.add_marker(skip_benchmark)
 
 
 _DETECTED_RUNTIME: list[str] | None = None

@@ -1,0 +1,331 @@
+"""Core happy-path benchmark scenarios measuring Seamus system overhead.
+
+These tests use the ``steerable`` inference provider and ``StubSandboxBackend``
+so measurements reflect Seamus's own routing, store, SQL/WAL, Git/Gitea, and
+streaming overhead rather than LLM inference or container startup latency.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import httpx
+import pytest
+
+from seamus.config.models import OperationalMode
+from seamus.harness.runner import reset_runner_registry
+from seamus.harness.steerable import SteerableToolCall
+from seamus.harness.store import HarnessStore, reset_harness_store
+from seamus.persistence.workspace import get_workspace_manager, reset_workspace_manager
+from seamus.server.app import create_app
+from tests.benchmark.conftest import BenchmarkCollector
+
+
+@pytest.mark.asyncio
+async def test_bench_01_cold_startup_and_hydration(
+    bench_client: httpx.AsyncClient,
+    make_bench_session: Any,
+    queue_turn: Any,
+    run_turn: Any,
+    benchmark_collector: BenchmarkCollector,
+    bench_iteration: int,
+) -> None:
+    """Scenario 1: Cold startup and store hydration against populated state."""
+    for idx in range(2):
+        ctx = make_bench_session(f"hydrate-agent-{idx}")
+        for turn in range(2):
+            queue_turn(ctx["session_id"], text=f"Hydration turn {turn}")
+            await run_turn(bench_client, ctx["agent_id"], ctx["session_id"], f"hi {turn}")
+
+    reset_runner_registry()
+    reset_harness_store(None)
+    reset_workspace_manager(None)
+
+    with benchmark_collector.measure("01_cold_startup_and_hydration"):
+        fresh_store = HarnessStore()
+        reset_harness_store(fresh_store)
+        fresh_store.hydrate_from_gitea()
+        app = create_app()
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            res = await client.get("/api/v-alpha/tree")
+            assert res.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_bench_02_agent_session_create_and_tree(
+    bench_client: httpx.AsyncClient,
+    benchmark_collector: BenchmarkCollector,
+    bench_iteration: int,
+) -> None:
+    """Scenario 2: Create agent (with default session/thread) and fetch tree."""
+    with benchmark_collector.measure("02_agent_session_create_and_tree"):
+        create_res = await bench_client.post(
+            "/api/v-alpha/agents",
+            json={"name": "bench-created-agent"},
+        )
+        assert create_res.status_code == 201
+        tree_res = await bench_client.get("/api/v-alpha/tree")
+        assert tree_res.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_bench_03_single_turn_chat(
+    bench_client: httpx.AsyncClient,
+    make_bench_session: Any,
+    queue_turn: Any,
+    run_turn: Any,
+    benchmark_collector: BenchmarkCollector,
+    bench_iteration: int,
+) -> None:
+    """Scenario 3: Single-turn chat without tool calls + SSE replay."""
+    ctx = make_bench_session("single-turn")
+    queue_turn(ctx["session_id"], reasoning="Thinking.", text="Done.")
+
+    with benchmark_collector.measure("03_single_turn_chat"):
+        await run_turn(bench_client, ctx["agent_id"], ctx["session_id"], "Hello")
+        stream_res = await bench_client.get(
+            f"/api/v-alpha/agent/{ctx['agent_id']}/session/{ctx['session_id']}/stream",
+            params={"follow": "false", "replay": "true"},
+        )
+        assert stream_res.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_bench_04_multi_step_tool_call_turn(
+    bench_client: httpx.AsyncClient,
+    make_bench_session: Any,
+    queue_turn: Any,
+    run_turn: Any,
+    benchmark_collector: BenchmarkCollector,
+    bench_iteration: int,
+) -> None:
+    """Scenario 4: Turn with multiple sequential tool calls in StubSandboxBackend."""
+    ctx = make_bench_session("tool-turn")
+    queue_turn(
+        ctx["session_id"],
+        tool_calls=[
+            SteerableToolCall(
+                name="write_file",
+                args={"file_path": "/workspace/hello.txt", "content": "hello"},
+            )
+        ],
+    )
+    queue_turn(
+        ctx["session_id"],
+        tool_calls=[
+            SteerableToolCall(
+                name="read_file",
+                args={"file_path": "/workspace/hello.txt"},
+            )
+        ],
+    )
+    queue_turn(ctx["session_id"], text="All tool steps complete.")
+
+    with benchmark_collector.measure("04_multi_step_tool_call_turn"):
+        await run_turn(bench_client, ctx["agent_id"], ctx["session_id"], "Write and read a file")
+
+
+@pytest.mark.asyncio
+async def test_bench_05_plan_mode_and_switch_to_chat(
+    bench_client: httpx.AsyncClient,
+    make_bench_session: Any,
+    queue_turn: Any,
+    run_turn: Any,
+    benchmark_collector: BenchmarkCollector,
+    bench_iteration: int,
+) -> None:
+    """Scenario 5: Single turn in plan mode, switch to chat mode, and follow-up turn."""
+    ctx = make_bench_session("mode-switch", mode=OperationalMode.PLAN)
+    queue_turn(ctx["session_id"], text="Initial plan.")
+    queue_turn(ctx["session_id"], text="Executing in chat mode.")
+
+    with benchmark_collector.measure("05_plan_mode_and_switch_to_chat"):
+        await run_turn(bench_client, ctx["agent_id"], ctx["session_id"], "Draft a plan")
+        mode_res = await bench_client.post(
+            f"/api/v-alpha/agent/{ctx['agent_id']}/session/{ctx['session_id']}/mode",
+            json={"mode": "chat"},
+        )
+        assert mode_res.status_code == 200
+        await run_turn(bench_client, ctx["agent_id"], ctx["session_id"], "Proceed")
+
+
+@pytest.mark.asyncio
+async def test_bench_06_plan_discussion_and_switch_to_chat(
+    bench_client: httpx.AsyncClient,
+    make_bench_session: Any,
+    queue_turn: Any,
+    run_turn: Any,
+    benchmark_collector: BenchmarkCollector,
+    bench_iteration: int,
+) -> None:
+    """Scenario 6: Multi-turn plan discussion, mode switch to chat, and follow-up turns."""
+    ctx = make_bench_session("plan-discuss-switch", mode=OperationalMode.PLAN)
+    for i in range(4):
+        queue_turn(ctx["session_id"], text=f"Plan discussion reply {i}")
+    for i in range(3):
+        queue_turn(ctx["session_id"], text=f"Chat continuation reply {i}")
+
+    with benchmark_collector.measure("06_plan_discussion_and_switch_to_chat"):
+        for i in range(4):
+            await run_turn(bench_client, ctx["agent_id"], ctx["session_id"], f"Plan question {i}")
+        mode_res = await bench_client.post(
+            f"/api/v-alpha/agent/{ctx['agent_id']}/session/{ctx['session_id']}/mode",
+            json={"mode": "chat"},
+        )
+        assert mode_res.status_code == 200
+        for i in range(3):
+            await run_turn(bench_client, ctx["agent_id"], ctx["session_id"], f"Chat follow-up {i}")
+
+
+@pytest.mark.asyncio
+async def test_bench_07_multi_turn_and_paginated_messages(
+    bench_client: httpx.AsyncClient,
+    make_bench_session: Any,
+    queue_turn: Any,
+    run_turn: Any,
+    benchmark_collector: BenchmarkCollector,
+    bench_iteration: int,
+) -> None:
+    """Scenario 7: Paginated message retrieval on a multi-turn session."""
+    ctx = make_bench_session("paginated-messages")
+    for i in range(6):
+        queue_turn(ctx["session_id"], text=f"Turn {i} response")
+        await run_turn(bench_client, ctx["agent_id"], ctx["session_id"], f"Turn {i}")
+
+    with benchmark_collector.measure("07_multi_turn_and_paginated_messages"):
+        page1 = await bench_client.get(
+            f"/api/v-alpha/agent/{ctx['agent_id']}/session/{ctx['session_id']}/messages",
+            params={"limit": 50},
+        )
+        assert page1.status_code == 200
+        page2 = await bench_client.get(
+            f"/api/v-alpha/agent/{ctx['agent_id']}/session/{ctx['session_id']}/messages",
+            params={"limit": 5},
+        )
+        assert page2.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_bench_08_session_branch_and_thread_lifecycle(
+    bench_client: httpx.AsyncClient,
+    make_bench_session: Any,
+    queue_turn: Any,
+    run_turn: Any,
+    benchmark_collector: BenchmarkCollector,
+    bench_iteration: int,
+) -> None:
+    """Scenario 8: Branch a session from a message, run a turn, and accept thread."""
+    ctx = make_bench_session("branch-lifecycle")
+    queue_turn(ctx["session_id"], text="Base turn response.")
+    await run_turn(bench_client, ctx["agent_id"], ctx["session_id"], "Base turn")
+
+    msgs_res = await bench_client.get(
+        f"/api/v-alpha/agent/{ctx['agent_id']}/session/{ctx['session_id']}/messages",
+        params={"limit": 50},
+    )
+    assert msgs_res.status_code == 200
+    items = msgs_res.json()["messages"]
+    target_id = items[-1]["id"]
+
+    with benchmark_collector.measure("08_session_branch_and_thread_lifecycle"):
+        branch_res = await bench_client.post(
+            f"/api/v-alpha/agent/{ctx['agent_id']}/session/{ctx['session_id']}/branch",
+            json={"target_id": target_id, "position": "after", "name": "branched-bench"},
+        )
+        assert branch_res.status_code == 201
+        branched = branch_res.json()
+        branched_id = branched["id"]
+        open_thread = next(t for t in branched["threads"] if t["is_open"])
+
+        queue_turn(branched_id, text="Branched turn response.")
+        await run_turn(bench_client, ctx["agent_id"], branched_id, "Continue on branch")
+
+        accept_res = await bench_client.post(
+            f"/api/v-alpha/agent/{ctx['agent_id']}/session/{branched_id}/thread/{open_thread['id']}/accept",
+        )
+        assert accept_res.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_bench_09_working_copy_diff_retrieval(
+    bench_client: httpx.AsyncClient,
+    make_bench_session: Any,
+    benchmark_collector: BenchmarkCollector,
+    bench_iteration: int,
+) -> None:
+    """Scenario 9: Retrieve working copy diff after workspace file modifications."""
+    ctx = make_bench_session("diff-retrieval")
+    ws_mgr = get_workspace_manager()
+    ws_path = ws_mgr.get_session_workspace_path(ctx["agent"].id, ctx["session"].id)
+    ws_path.mkdir(parents=True, exist_ok=True)
+    (ws_path / "bench_change.txt").write_text("benchmark diff line\n", encoding="utf-8")
+
+    with benchmark_collector.measure("09_working_copy_diff_retrieval"):
+        diff_res = await bench_client.get(
+            f"/api/v-alpha/agent/{ctx['agent_id']}/session/{ctx['session_id']}/diff",
+        )
+        assert diff_res.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_bench_10_ui_polling_read_burst(
+    bench_client: httpx.AsyncClient,
+    make_bench_session: Any,
+    queue_turn: Any,
+    run_turn: Any,
+    benchmark_collector: BenchmarkCollector,
+    bench_iteration: int,
+) -> None:
+    """Scenario 10: Simulate UI polling burst across tree, messages, and diff."""
+    ctx = make_bench_session("polling-burst")
+    for i in range(2):
+        queue_turn(ctx["session_id"], text=f"Burst setup {i}")
+        await run_turn(bench_client, ctx["agent_id"], ctx["session_id"], f"Setup {i}")
+
+    with benchmark_collector.measure("10_ui_polling_read_burst"):
+        for _ in range(5):
+            r_tree = await bench_client.get("/api/v-alpha/tree")
+            r_msgs = await bench_client.get(
+                f"/api/v-alpha/agent/{ctx['agent_id']}/session/{ctx['session_id']}/messages",
+                params={"limit": 50},
+            )
+            r_diff = await bench_client.get(
+                f"/api/v-alpha/agent/{ctx['agent_id']}/session/{ctx['session_id']}/diff",
+            )
+            assert r_tree.status_code == 200
+            assert r_msgs.status_code == 200
+            assert r_diff.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_bench_11_config_update_and_archive_lifecycle(
+    bench_client: httpx.AsyncClient,
+    make_bench_session: Any,
+    benchmark_collector: BenchmarkCollector,
+    bench_iteration: int,
+) -> None:
+    """Scenario 11: Update agent/session config and archive session & agent."""
+    ctx = make_bench_session("config-archive")
+    agent_cfg = ctx["agent"].config.model_dump(mode="json")
+    session_cfg = ctx["session"].config.model_dump(mode="json")
+
+    with benchmark_collector.measure("11_config_update_and_archive_lifecycle"):
+        r1 = await bench_client.post(
+            f"/api/v-alpha/agent/{ctx['agent_id']}",
+            json={"name": "renamed-bench-agent", "config": agent_cfg},
+        )
+        assert r1.status_code == 200
+        r2 = await bench_client.post(
+            f"/api/v-alpha/agent/{ctx['agent_id']}/session/{ctx['session_id']}",
+            json={"name": "renamed-bench-session", "config": session_cfg},
+        )
+        assert r2.status_code == 200
+        r3 = await bench_client.post(
+            f"/api/v-alpha/agent/{ctx['agent_id']}/session/{ctx['session_id']}/archive",
+        )
+        assert r3.status_code == 204
+        r4 = await bench_client.post(
+            f"/api/v-alpha/agent/{ctx['agent_id']}/archive",
+        )
+        assert r4.status_code == 204

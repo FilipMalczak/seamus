@@ -82,6 +82,7 @@ asyncio_default_fixture_loop_scope = "function"
 markers = [
     "e2e: End-to-end tests under tests/e2e/ (disabled by default; pass --e2e to run)",
     "gitea: Tests that require ephemeral Docker Gitea persistence (deselected under --e2e --in-memory)",
+    "benchmark: Benchmark suite under tests/benchmark/ (disabled by default; pass --benchmark to run)",
 ]
 
 [tool.logfire]

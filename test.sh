@@ -8,32 +8,36 @@ RUN_UI=false
 RUN_BACKEND=false
 RUN_E2E=false
 RUN_RESTART=false
+RUN_BENCHMARK=false
 ANY_SELECTED=false
 PERSISTENCE_MODE=""
 PERSISTENCE_EXPLICIT=false
 PARALLEL="true"
 PARALLEL_EXPLICIT=false
+BENCHMARK_REPEAT="${SEAMUS_BENCHMARK_REPEAT:-1}"
 
 usage() {
   cat <<EOF
-Usage: $0 [[--ui] [--backend] [--e2e] [--restart] | --all] [--docker | --in-memory] [--parallel true|false|N]
+Usage: $0 [[--ui] [--backend] [--e2e] [--restart] [--benchmark] | --all] [--docker | --in-memory] [--parallel true|false|N] [--repeat N]
 
 Run Seamus test suites. With no suite flags, defaults to --backend.
 With no persistence flag, defaults to --docker.
-With no parallel flag, defaults to --parallel true.
+With no parallel flag, defaults to --parallel true (sequential for --benchmark).
 
 Options:
   --ui                    Run frontend React tests (cd ui && npm test)
   --backend               Run backend unit and integration tests (uv run pytest)
   --e2e                   Run end-to-end tests only (uv run pytest tests/e2e --e2e)
   --restart               Run isolated Docker Compose container-lifecycle & restartability suite
+  --benchmark             Run performance benchmark suite (uv run pytest tests/benchmark --benchmark)
   --all                   Run --backend, --e2e, --ui, and (when not --in-memory) --restart
   --docker                Run Python tests against ephemeral Docker Gitea persistence (default)
   --in-memory             Run Python tests in-memory with Docker persistence disabled
                           (with --e2e, deselects @pytest.mark.gitea tests)
   --parallel true|false|N Control parallel execution for Python tests (default: true).
                           true maps to -n auto, false runs sequentially, N sets worker count.
-                          Ignored with a warning if used without Python suites (--backend / --e2e).
+                          Ignored with a warning if used without Python suites (--backend / --e2e / --benchmark).
+  --repeat N              Number of iterations per scenario when running --benchmark (default: 1)
   -h, --help              Show this help message and exit
 EOF
 }
@@ -60,6 +64,23 @@ while [ "$#" -gt 0 ]; do
     --restart)
       RUN_RESTART=true
       ANY_SELECTED=true
+      shift
+      ;;
+    --benchmark)
+      RUN_BENCHMARK=true
+      ANY_SELECTED=true
+      shift
+      ;;
+    --repeat)
+      if [ "$#" -lt 2 ]; then
+        echo "Error: --repeat requires a positive integer argument" >&2
+        exit 1
+      fi
+      BENCHMARK_REPEAT="$2"
+      shift 2
+      ;;
+    --repeat=*)
+      BENCHMARK_REPEAT="${1#*=}"
       shift
       ;;
     --all)
@@ -161,9 +182,15 @@ case "$PARALLEL" in
     ;;
 esac
 
-if [ "$PARALLEL_EXPLICIT" = true ] && [ "$RUN_BACKEND" = false ] && [ "$RUN_E2E" = false ]; then
-  echo "Warning: --parallel has no effect because no pytest suites (--backend, --e2e, or --all) were selected." >&2
+if [ "$PARALLEL_EXPLICIT" = true ] && [ "$RUN_BACKEND" = false ] && [ "$RUN_E2E" = false ] && [ "$RUN_BENCHMARK" = false ]; then
+  echo "Warning: --parallel has no effect because no pytest suites (--backend, --e2e, --benchmark, or --all) were selected." >&2
 fi
+
+if ! [[ "$BENCHMARK_REPEAT" =~ ^[1-9][0-9]*$ ]]; then
+  echo "Error: Invalid value for --repeat: '$BENCHMARK_REPEAT' (expected a positive integer)" >&2
+  exit 1
+fi
+export SEAMUS_BENCHMARK_REPEAT="$BENCHMARK_REPEAT"
 
 if [ "$RUN_BACKEND" = true ]; then
   echo "==> Running backend tests (persistence: $PERSISTENCE_MODE, parallel: $PARALLEL_DISPLAY)..."
@@ -187,6 +214,17 @@ fi
 if [ "$RUN_RESTART" = true ]; then
   echo "==> Running container-lifecycle restartability suite..."
   ./tests/restart/run_restart_suite.sh
+fi
+
+if [ "$RUN_BENCHMARK" = true ]; then
+  BENCH_PARALLEL_ARGS=()
+  BENCH_PARALLEL_DISPLAY="sequential"
+  if [ "$PARALLEL_EXPLICIT" = true ]; then
+    BENCH_PARALLEL_ARGS=(${PYTEST_PARALLEL_ARGS[@]+"${PYTEST_PARALLEL_ARGS[@]}"})
+    BENCH_PARALLEL_DISPLAY="$PARALLEL_DISPLAY"
+  fi
+  echo "==> Running benchmark suite (persistence: $PERSISTENCE_MODE, parallel: $BENCH_PARALLEL_DISPLAY, repeat: $BENCHMARK_REPEAT)..."
+  uv run pytest tests/benchmark --benchmark ${BENCH_PARALLEL_ARGS[@]+"${BENCH_PARALLEL_ARGS[@]}"}
 fi
 
 echo "==> All selected test suites passed successfully!"
