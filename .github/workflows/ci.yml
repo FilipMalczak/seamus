@@ -201,4 +201,5 @@ jobs:
         with:
           name: benchmark-reports
           path: .benchmarks/
+          include-hidden-files: true
 
