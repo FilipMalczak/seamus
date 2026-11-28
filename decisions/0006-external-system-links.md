@@ -41,8 +41,8 @@ Furthermore:
 ## Cross-References
 
 - [0001-project-initialization.md](./0001-project-initialization.md)
-- [0002-harness-server-mvp.md](./0002-harness-server-mvp.md)
-- [0003-react-web-ui.md](./0003-react-web-ui.md)
+- [0002-SUPERSEDED-harness-server-mvp.md](./0002-SUPERSEDED-harness-server-mvp.md)
+- [0003-SUPERSEDED-react-web-ui.md](./0003-SUPERSEDED-react-web-ui.md)
 - [0004-inline-tree-editing-session-status.md](./0004-inline-tree-editing-session-status.md)
 - [0005-logfire-integration.md](./0005-logfire-integration.md)
 - [../knowledge/requirements.md](../knowledge/requirements.md)

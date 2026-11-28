@@ -8,7 +8,7 @@ Accepted
 
 ## Context
 
-In task [0042](0042-mount-external-git-repositories.md), Seamus established a dedicated Ubuntu 24.04-based container image (`opensandbox/Dockerfile.sandbox`, tagged `seamus-sandbox:latest`) to resolve missing `python3` runtime dependencies for DeepAgents file tools and provide `git` for external repository operations.
+In task [0042](0042-SUPERSEDED-mount-external-git-repositories.md), Seamus established a dedicated Ubuntu 24.04-based container image (`opensandbox/Dockerfile.sandbox`, tagged `seamus-sandbox:latest`) to resolve missing `python3` runtime dependencies for DeepAgents file tools and provide `git` for external repository operations.
 
 However, a productive coding agent developer environment requires broader foundational tooling beyond minimal `python3` and `git`:
 1. **Core Developer Runtimes**: Standard coding workflows expect Astral `uv` / `uvx`, `python3-pip`, `python3-venv`, Node.js (LTS) + `npm`, `build-essential` (gcc, make, etc.), `curl`, `wget`, `jq`, `tree`, and `procps`.

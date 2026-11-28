@@ -445,7 +445,6 @@ def test_knowledge_and_decisions_exist_and_use_relative_links() -> None:
         "abstractions.md",
         "conventions.md",
         "backlog.md",
-        "test_coverage.md",
     )
     for filename in required_knowledge:
         assert (knowledge_dir / filename).is_file(), f"Missing knowledge/{filename}"

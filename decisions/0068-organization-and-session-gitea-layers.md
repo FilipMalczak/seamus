@@ -9,9 +9,9 @@ Accepted
 ## Context
 
 Prior to this decision, Seamus stored all Git persistence under the flat namespace of the single service user (`seamus`):
-- Each agent was mapped to a single repository `agent-{agent_id}` owned by the service user ([0008-git-persistence.md](./0008-git-persistence.md)).
+- Each agent was mapped to a single repository `agent-{agent_id}` owned by the service user ([0008-SUPERSEDED-git-persistence.md](./0008-SUPERSEDED-git-persistence.md)).
 - Sessions within an agent shared this repository, existing only as Git branches (`session/{session_id}`).
-- External repositories were mirrored directly into a single internal repository `project-{project_id}` under the service user ([0042-mount-external-git-repositories.md](./0042-mount-external-git-repositories.md)), and sessions cloned directly from that single mirror into their local `/projects/{mount_name}` workspaces.
+- External repositories were mirrored directly into a single internal repository `project-{project_id}` under the service user ([0042-SUPERSEDED-mount-external-git-repositories.md](./0042-SUPERSEDED-mount-external-git-repositories.md)), and sessions cloned directly from that single mirror into their local `/projects/{mount_name}` workspaces.
 
 This design had several limitations:
 1. All sessions of an agent operated against branches of a single shared repository, entangling session state, branch protection, and lifecycle governance.

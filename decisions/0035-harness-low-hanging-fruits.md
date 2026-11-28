@@ -6,7 +6,7 @@
 
 ## Context
 
-Following the maturation of the A2UI artifacts model in [0034-mature-a2ui-artifacts-model.md](./0034-mature-a2ui-artifacts-model.md) and backlog organization, several concrete friction points across daily usage, agent reasoning, and state management were identified as high-value, low-effort improvements ("low-hanging fruits"):
+Following the maturation of the A2UI artifacts model in [0034-SUPERSEDED-mature-a2ui-artifacts-model.md](./0034-SUPERSEDED-mature-a2ui-artifacts-model.md) and backlog organization, several concrete friction points across daily usage, agent reasoning, and state management were identified as high-value, low-effort improvements ("low-hanging fruits"):
 
 1. **Lingering `gpt-oss-20b` Default**: Clean resets (`./run.sh --clean`) and frontend presets still surfaced the 20b model (e.g. in `.env`, `ConfigModal.tsx`), which was too small and unreliable for agentic tool calling.
 2. **Composer Freezing During Agent Turns**: In the chat area, active agent processing or open blocking artifacts locked the entire `<textarea>` input element, preventing users from drafting follow-up messages while the agent worked.

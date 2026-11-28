@@ -8,7 +8,7 @@ Accepted
 
 ## Context
 
-In initial designs, Seamus primarily modeled agents as homogeneous coding assistants, with execution state tracked along sequential threads within sessions ([0001-v0-agent-core.md](./0001-v0-agent-core.md), [0012-sync-prs-and-thread-accept.md](./0012-sync-prs-and-thread-accept.md)). Threads were primarily seen as sub-conversation segments closed upon explicit user acceptance of a Sync PR.
+In initial designs, Seamus primarily modeled agents as homogeneous coding assistants, with execution state tracked along sequential threads within sessions ([0002-SUPERSEDED-harness-server-mvp.md](./0002-SUPERSEDED-harness-server-mvp.md), [0012-SUPERSEDED-sync-prs-and-thread-accept.md](./0012-SUPERSEDED-sync-prs-and-thread-accept.md)). Threads were primarily seen as sub-conversation segments closed upon explicit user acceptance of a Sync PR.
 
 As the harness evolves to support broader autonomous tasks (code authoring, architecture, open-ended research, administrative/office workflows, and code review), three core dimensions of agent configuration and interaction must be cleanly disentangled:
 1. **Agent Archetype vs. Turn-by-Turn Operational Behavior**: An agent's persistent role, domain specialization, and default tool catalog (e.g., Coder vs. Office Worker vs. Designer) are fundamentally distinct from how the user wants the agent to interact right now (e.g., plan first vs. chat casually vs. analyze read-only vs. act directly).
@@ -55,7 +55,7 @@ Agent (configured with Persona)
   - In `chat` mode: Exploratory discussions remain isolated in their own thread, preventing scratchpad debris from polluting the execution thread or Git Sync PR diffs.
 
 ### 4. Integration with Git Persistence and State Checkpointing
-- Checkpoint event streams and LangGraph state continue to be recorded per-thread under `agent/state/threads/{thread_id}/` ([0008-git-persistence.md](./0008-git-persistence.md)).
+- Checkpoint event streams and LangGraph state continue to be recorded per-thread under `agent/state/threads/{thread_id}/` ([0008-SUPERSEDED-git-persistence.md](./0008-SUPERSEDED-git-persistence.md)).
 - Thread closure seals the AG-UI event log and state history for that phase.
 - Only threads that introduce persistent changes under `data/` contribute to the session's active Sync PR targeting `main`.
 

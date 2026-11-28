@@ -29,4 +29,4 @@ Combine **two-tiered SQL + Git storage** with **asynchronous WAL-backed workers 
 
 - **Positive**: Hot-path supersteps, hard deletes, and `ChangesViewer` polling no longer block on Gitea HTTP or `git push`. Unpushed local work and pending deletions survive crashes and Gitea outages via the `git_outbox` WAL and worker restart recovery.
 - **Negative**: Introduces PostgreSQL schema management (`seamus-db-init` in `docker-compose.yml`) and background worker/reconciler lifecycle management.
-- **Cross-References**: [persistence.md](../knowledge/persistence.md), [architecture.md](../knowledge/architecture.md), [0008-git-persistence.md](./0008-git-persistence.md), [0073-restartability-and-container-resilience.md](./0073-restartability-and-container-resilience.md).
+- **Cross-References**: [persistence.md](../knowledge/persistence.md), [architecture.md](../knowledge/architecture.md), [0008-SUPERSEDED-git-persistence.md](./0008-SUPERSEDED-git-persistence.md), [0073-SUPERSEDED-restartability-and-container-resilience.md](./0073-SUPERSEDED-restartability-and-container-resilience.md).

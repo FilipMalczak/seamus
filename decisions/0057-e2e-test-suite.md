@@ -146,9 +146,9 @@ behaviour as well as a regression net, without blocking the pipeline on unimplem
 
 - [0056-steerable-model-provider.md](./0056-steerable-model-provider.md) — the scripted
   provider this suite depends on.
-- [0022-branching-out-and-session-lifecycle.md](./0022-branching-out-and-session-lifecycle.md)
+- [0022-SUPERSEDED-branching-out-and-session-lifecycle.md](./0022-SUPERSEDED-branching-out-and-session-lifecycle.md)
 - [0054-granular-bidirectional-session-branching.md](./0054-granular-bidirectional-session-branching.md)
-- [0012-sync-prs-and-thread-accept.md](./0012-sync-prs-and-thread-accept.md)
+- [0012-SUPERSEDED-sync-prs-and-thread-accept.md](./0012-SUPERSEDED-sync-prs-and-thread-accept.md)
 - [0023-github-actions-ci-pipeline.md](./0023-github-actions-ci-pipeline.md)
 - [REQ-052](../knowledge/requirements.md#req-052-deterministic-end-to-end-test-coverage-of-features-requirements-and-invariants)
 - [INV-063](../knowledge/invariants.md#inv-063-deterministic-end-to-end-test-harness-isolation)

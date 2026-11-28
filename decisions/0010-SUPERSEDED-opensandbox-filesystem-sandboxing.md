@@ -1,3 +1,5 @@
+> Superseded in part by [0018-dynamic-system-prompt-architecture](./0018-dynamic-system-prompt-architecture.md), [0043-dedicated-developer-sandbox-image](./0043-dedicated-developer-sandbox-image.md), [0065-SUPERSEDED-sandbox-recovery](./0065-SUPERSEDED-sandbox-recovery.md), [0073-SUPERSEDED-restartability-and-container-resilience](./0073-SUPERSEDED-restartability-and-container-resilience.md).
+
 # 0010. OpenSandbox Containerized Execution & Filesystem Sandboxing
 
 Date: 2026-10-31
@@ -5,7 +7,7 @@ Status: Accepted
 
 ## Context
 
-In [0008. Gitea-Backed Git Persistence](./0008-git-persistence.md), agent file access was temporarily scoped to `<session_workspace>/data/` using `FilesystemBackend(virtual_mode=True)`. While this restricted file tools from reading `agent/config/`, `agent/state/`, or `.git/`, it did not provide an isolated execution container for shell commands (`execute`) or protect the host/backend container from untrusted agent execution.
+In [0008. Gitea-Backed Git Persistence](./0008-SUPERSEDED-git-persistence.md), agent file access was temporarily scoped to `<session_workspace>/data/` using `FilesystemBackend(virtual_mode=True)`. While this restricted file tools from reading `agent/config/`, `agent/state/`, or `.git/`, it did not provide an isolated execution container for shell commands (`execute`) or protect the host/backend container from untrusted agent execution.
 
 Seamus requires full container sandboxing using [`langchain-sandbox-opensandbox`](https://github.com/AyushSonuu/langchain-sandbox-opensandbox) (`OpenSandboxBackend`) backed by a locally hosted `opensandbox-server` running in its own container, mounting only the session's Git-tracked `data/` directory into the sandbox container as the agent's operational directory.
 
@@ -50,8 +52,8 @@ Seamus requires full container sandboxing using [`langchain-sandbox-opensandbox`
 
 ## Cross-References
 
-- [0002-harness-server-mvp.md](./0002-harness-server-mvp.md)
-- [0008-git-persistence.md](./0008-git-persistence.md)
+- [0002-SUPERSEDED-harness-server-mvp.md](./0002-SUPERSEDED-harness-server-mvp.md)
+- [0008-SUPERSEDED-git-persistence.md](./0008-SUPERSEDED-git-persistence.md)
 - [../knowledge/requirements.md](../knowledge/requirements.md)
 - [../knowledge/invariants.md](../knowledge/invariants.md)
 - [../knowledge/architecture.md](../knowledge/architecture.md)

@@ -98,7 +98,7 @@ place in the UI to author such responses.
     empty list clears it
   - `PATCH .../steerable/{instance_id}/strategy` — change the empty-queue strategy
 - These routes deliberately expose no `DELETE` method: clearing the queue is
-  expressed as a replacement with an empty list, preserving [INV-007](../knowledge/invariants.md#inv-007-no-resource-deletion-invariant)
+  expressed as a replacement with an empty list, preserving [INV-007](../knowledge/invariants.md#inv-007-scoped-resource-deletion-invariant)
   (zero HTTP DELETE routes). The `INV-007` enforcement test now inspects the
   OpenAPI schema rather than `app.routes`, because the latter does not surface
   routes mounted through nested routers and therefore could not see them.

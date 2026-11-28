@@ -1,3 +1,5 @@
+> Superseded in part by [0073-SUPERSEDED-restartability-and-container-resilience](./0073-SUPERSEDED-restartability-and-container-resilience.md).
+
 # 0065. Transparent OpenSandbox Container Recovery and TTL Renewal
 
 Date: 2026-11-15
@@ -27,5 +29,5 @@ When a sandbox container expires or is removed externally while the runner remai
 ## Consequences
 
 - Idle or externally-pruned sandbox containers no longer permanently fail active sessions; the next tool or terminal call transparently reprovisions the container with all host-mounted volumes intact.
-- Ephemeral state outside mounted volumes (such as background processes or files written outside `/workspace`) is still lost on container recreation, consistent with [0010-opensandbox-filesystem-sandboxing.md](./0010-opensandbox-filesystem-sandboxing.md).
+- Ephemeral state outside mounted volumes (such as background processes or files written outside `/workspace`) is still lost on container recreation, consistent with [0010-SUPERSEDED-opensandbox-filesystem-sandboxing.md](./0010-SUPERSEDED-opensandbox-filesystem-sandboxing.md).
 

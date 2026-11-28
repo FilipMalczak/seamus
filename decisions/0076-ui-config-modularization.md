@@ -31,5 +31,5 @@ Modularize the configuration editor **strictly in the UI** without altering the 
 ## Consequences
 
 - **Positive**: Eliminates ~300 lines of duplicated provider JSX, scales cleanly as new config cards are added, and clarifies ownership between `ConfigModal` and `AgentInspector` without breaking backend persistence or `REQ-041` symmetry.
-- **Follow-up**: Backend `AgentConfig` sub-model refactoring in `src/seamus/config/models.py` remains tracked separately in [backlog.md](../knowledge/backlog.md#config-model-modularization--grouping).
+- **Follow-up**: Backend `AgentConfig` sub-model refactoring in `src/seamus/config/models.py` remains tracked separately in [backlog.md](../knowledge/backlog.md#config-model-modularization--grouping-backend).
 

@@ -36,8 +36,8 @@ Live multi-turn testing with OpenRouter and Pydantic Logfire surfaced two issues
 
 ## Cross-References
 
-- [0002-harness-server-mvp.md](./0002-harness-server-mvp.md)
-- [0003-react-web-ui.md](./0003-react-web-ui.md)
+- [0002-SUPERSEDED-harness-server-mvp.md](./0002-SUPERSEDED-harness-server-mvp.md)
+- [0003-SUPERSEDED-react-web-ui.md](./0003-SUPERSEDED-react-web-ui.md)
 - [0005-logfire-integration.md](./0005-logfire-integration.md)
 - [../knowledge/requirements.md](../knowledge/requirements.md)
 - [../knowledge/invariants.md](../knowledge/invariants.md)

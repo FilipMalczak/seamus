@@ -1,3 +1,5 @@
+> Superseded by [0010-SUPERSEDED-opensandbox-filesystem-sandboxing](./0010-SUPERSEDED-opensandbox-filesystem-sandboxing.md), [0068-organization-and-session-gitea-layers](./0068-organization-and-session-gitea-layers.md), [0073-SUPERSEDED-restartability-and-container-resilience](./0073-SUPERSEDED-restartability-and-container-resilience.md), [0074-persistence-performance-and-wal](./0074-persistence-performance-and-wal.md).
+
 # 0008. Gitea-Backed Git Persistence, Isolated Workspace Filesystem, and Session Config Editing
 
 Date: 2026-10-31
@@ -93,8 +95,8 @@ Seamus agents require durable, version-controlled persistence. Unlike harnesses 
 
 ## Cross-References
 
-- [0002-harness-server-mvp.md](./0002-harness-server-mvp.md)
-- [0003-react-web-ui.md](./0003-react-web-ui.md)
+- [0002-SUPERSEDED-harness-server-mvp.md](./0002-SUPERSEDED-harness-server-mvp.md)
+- [0003-SUPERSEDED-react-web-ui.md](./0003-SUPERSEDED-react-web-ui.md)
 - [0004-inline-tree-editing-session-status.md](./0004-inline-tree-editing-session-status.md)
 - [0006-external-system-links.md](./0006-external-system-links.md)
 - [../knowledge/requirements.md](../knowledge/requirements.md)

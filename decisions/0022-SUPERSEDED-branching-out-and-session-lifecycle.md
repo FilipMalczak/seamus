@@ -1,3 +1,5 @@
+> Superseded in part by [0054-granular-bidirectional-session-branching](./0054-granular-bidirectional-session-branching.md), [0068-organization-and-session-gitea-layers](./0068-organization-and-session-gitea-layers.md), [0073-SUPERSEDED-restartability-and-container-resilience](./0073-SUPERSEDED-restartability-and-container-resilience.md).
+
 # 0022. Session Branching and Lifecycle Error Handling
 
 Date: 2026-11-01

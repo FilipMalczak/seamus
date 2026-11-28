@@ -1,4 +1,4 @@
-> Superseded in part by [0028-ui-ux-ergonomics-and-url-state](./0028-ui-ux-ergonomics-and-url-state.md).
+> Superseded in part by [0028-SUPERSEDED-ui-ux-ergonomics-and-url-state](./0028-SUPERSEDED-ui-ux-ergonomics-and-url-state.md).
 
 # 0014. Draggable UI Split Divider (50/50 Default) and Multiline Breadcrumbs
 

@@ -4,12 +4,6 @@ Persistent record of work intentionally left outstanding across the project, mai
 
 ## Core harness features
 
-### Updates to knowledge docs
-
-Some knowledge docs got misaligned over multiple iterations of agentic development.
-Notably, some vocabulary entries are imprecise, modes/personas\[/threads] is slightly incorrect in the future examples, etc.
-The issues are not catastrophic yet, but they might escalate soon. We should get ahead of this train - decision log and knowledge docs are integral part of the product (ANY user should be able to modify Seamus to own needs, either by hand or via an agent; that's one of core principles that we are yet to finalize writing).
-
 ### Operational Execution Modes and Thread Transition Triggers (act, analyse, routing)
 - **Description**: Following the initial implementation of `chat` and `plan` modes in [0030-operational-modes-and-plan-mode.md](../decisions/0030-operational-modes-and-plan-mode.md), expand the operational mode set to include:
   1. `act`: Direct task execution; executes user commands and edits promptly without upfront planning cycles.
@@ -43,7 +37,7 @@ The issues are not catastrophic yet, but they might escalate soon. We should get
   2. Session grid: Selecting an agent transitions to a grid of its sessions. Each session card displays rows showing a `(...)`-collapsed preview of the last couple task/thread names.
   3. Seamless view transitions: Provides a quick, distraction-free conversational interface for goal-oriented interaction, with prominent links to navigate into the "hydrated" developer/IDE view when in-depth runtime inspection or advanced configuration is required.
 - **Rationale**: Accommodates both lightweight conversational workflows focused on getting tasks done and deep engineering/debugging sessions requiring full inspectability.
-- **Provenance**: [0003-react-web-ui.md](../decisions/0003-react-web-ui.md), [architecture.md](./architecture.md#system-overview).
+- **Provenance**: [0003-SUPERSEDED-react-web-ui.md](../decisions/0003-SUPERSEDED-react-web-ui.md), [architecture.md](./architecture.md#system-overview).
 
 
 ## Deferred
@@ -70,20 +64,20 @@ The issues are not catastrophic yet, but they might escalate soon. We should get
 - **Description**: Support reversing archived agents and sessions (unarchiving in Gitea by renaming `archived-agent-...` back to `agent-...` or clearing `archived: false` on session repositories and mount forks, and re-hydrating into active store).
 - **Why Deferred**: Archival currently focuses on cleanly hiding finished or dead projects and freeing resources without destroying history; unarchiving requires a dedicated archive-browser UI and restore workflow.
 - **Revisit Trigger**: When users require browsing, inspecting, or restoring historical archived projects from the UI.
-- **Provenance**: [0069-archive-and-delete-lifecycle.md](../decisions/0069-archive-and-delete-lifecycle.md), `src/seamus/harness/store.py`, `src/seamus/persistence/client.py`.
+- **Provenance**: [0069-SUPERSEDED-archive-and-delete-lifecycle.md](../decisions/0069-SUPERSEDED-archive-and-delete-lifecycle.md), `src/seamus/harness/store.py`, `src/seamus/persistence/client.py`.
 
 ### Granular Deletion and Archival Permissions
 - **Description**: Provide fine-grained control over archive and delete capabilities in system settings (e.g. allowing session deletion while forbidding agent deletion, or adding an explicit toggle for archiving).
 - **Why Deferred**: The global `enable_delete` boolean in `SystemSettings` sufficiently prevents accidental hard deletion across all entities for single-operator workflows.
 - **Revisit Trigger**: When multi-user roles, operator guardrails, or more granular repository governance policies are needed.
-- **Provenance**: [0069-archive-and-delete-lifecycle.md](../decisions/0069-archive-and-delete-lifecycle.md), `src/seamus/config/settings.py`.
+- **Provenance**: [0069-SUPERSEDED-archive-and-delete-lifecycle.md](../decisions/0069-SUPERSEDED-archive-and-delete-lifecycle.md), `src/seamus/config/settings.py`.
 
 ### Backend Enforcement of `enable_delete` Setting on DELETE Endpoints
 - **Description**: If the system settings flag `enable_delete` is `false`, calling any HTTP `DELETE` endpoint (`DELETE /api/v-alpha/agent/{id}` or `DELETE /api/v-alpha/agent/{id}/session/{id}`) should be rejected with an HTTP 400 Bad Request error rather than executing the deletion. Currently, `enable_delete` gates UI button visibility in the navigation tree, but the backend endpoints remain reachable directly via API.
 - **Why Deferred**: In a single-operator environment, the client-side UI gate and confirmation dialogs prevent accidental deletion. Direct unauthorized curl/API requests represent a low probability outside malicious or rogue clients.
 - **Revisit Trigger**: When hardening security boundaries for multi-user or exposed environments.
 - **Priority**: Medium priority (high impact if triggered accidentally via API, low chance of happening outside of malicious users).
-- **Provenance**: [0069-archive-and-delete-lifecycle.md](../decisions/0069-archive-and-delete-lifecycle.md), `src/seamus/server/routes/agents.py`, `src/seamus/server/routes/sessions.py`.
+- **Provenance**: [0069-SUPERSEDED-archive-and-delete-lifecycle.md](../decisions/0069-SUPERSEDED-archive-and-delete-lifecycle.md), `src/seamus/server/routes/agents.py`, `src/seamus/server/routes/sessions.py`.
 
 ### Agent Work and Time Tracking Across Repositories
 - **Description**: Provide work and time tracking where the agent (or harness telemetry) tracks and reports how much active working/execution time was spent in specific repositories. Leverage Gitea's native time-tracking APIs (`/repos/{owner}/{repo}/issues/{index}/times`) and PR/issue integration to associate agent labor and turn iterations with repository deliverables and milestones.
@@ -131,72 +125,66 @@ The issues are not catastrophic yet, but they might escalate soon. We should get
 - **Description**: Experiment with consolidated or level-based notations for manifest button configurations (e.g. `someLevelName = data | unblocking | closing`) rather than discrete orthogonal boolean flags (`unblocking: bool`, `closing: bool`).
 - **Why Deferred**: Independent boolean flags (`unblocking: bool = False`, `closing: bool = False`) are explicit, orthogonal, and simple to validate in early iterations.
 - **Revisit Trigger**: When authoring experience reveals repetitive button configuration patterns across custom artifacts.
-- **Provenance**: [0034-mature-a2ui-artifacts-model.md](../decisions/0034-mature-a2ui-artifacts-model.md), [artifacts.md](./artifacts.md).
+- **Provenance**: [0034-SUPERSEDED-mature-a2ui-artifacts-model.md](../decisions/0034-SUPERSEDED-mature-a2ui-artifacts-model.md), [artifacts.md](./artifacts.md).
 
 ### Synthetic Tool Call Injection for Blocking Artifact Unblocks
 - **Description**: Investigate synthetic tool call injection (e.g. injecting a synthetic `wait_for_click` tool call and tool result pair) into the model's message trajectory instead of injecting a synthetic user message (`<SYNTHETIC MESSAGE INDICATOR>`) when an agent finishes a blocking turn without calling `wait_for_click`.
 - **Why Deferred**: Synthetic user messages avoid manipulating tool call history in provider-specific LLM adapters, but synthetic tool call injection might feel more natural to the model's tool-use reasoning loop.
 - **Revisit Trigger**: When evaluating model adherence and conversational flow across various LLM providers (Anthropic, OpenAI, Gemini) during blocking artifact unblocks.
-- **Provenance**: [0034-mature-a2ui-artifacts-model.md](../decisions/0034-mature-a2ui-artifacts-model.md), [artifacts.md](./artifacts.md).
+- **Provenance**: [0034-SUPERSEDED-mature-a2ui-artifacts-model.md](../decisions/0034-SUPERSEDED-mature-a2ui-artifacts-model.md), [artifacts.md](./artifacts.md).
 
 ### Fine-Grained Arity Controls for Questionnaire Inquiry Tools
 - **Description**: Expand selection constraints for `make_questionnaire` (and future inquiry tools) from boolean `multiple_choice: bool` to fine-grained arity bounds: `arity: int | tuple[int, int | Literal["*"]]` (e.g. `1` for single choice, `(1, "*")` for at least one choice, `(0, "*")` for optional multiple selection, `(2, 4)` for a bounded range).
 - **Why Deferred**: Boolean `multiple_choice` matches standard `ChoiceSet` primitives cleanly without requiring custom client-side validation logic or complex input validators.
 - **Revisit Trigger**: When UI input validators support custom min/max arity bounds or when complex survey forms require mandatory zero-or-more / range constraints.
-- **Provenance**: [0034-mature-a2ui-artifacts-model.md](../decisions/0034-mature-a2ui-artifacts-model.md), [artifacts.md](./artifacts.md).
+- **Provenance**: [0034-SUPERSEDED-mature-a2ui-artifacts-model.md](../decisions/0034-SUPERSEDED-mature-a2ui-artifacts-model.md), [artifacts.md](./artifacts.md).
 
 ### Custom Interactive Artifact Authoring
 - **Description**: Provide advanced agent workflows and templates for authoring custom multi-surface A2UI interactive artifacts via `make_artifact` with arbitrary button hierarchies and state models under `/artifacts/custom/`. Note: pre-render surface validation (`validate_a2ui_surface`) was established in [0037-validate-a2ui-surface-render-on-make-artifact.md](../decisions/0037-validate-a2ui-surface-render-on-make-artifact.md), root container auto-synthesis with static structure warnings in [0038-a2ui-root-component-and-incomplete-structure-warning.md](../decisions/0038-a2ui-root-component-and-incomplete-structure-warning.md), and loose normalization with mutation log feedback in [0039-loose-artifact-normalization-and-mutation-log.md](../decisions/0039-loose-artifact-normalization-and-mutation-log.md).
 - **Why Deferred**: Prioritized specialized, validated artifact families (questionnaires, forms, plans) to establish disk structure and rendering contracts before opening raw artifact creation.
 - **Revisit Trigger**: When introducing custom agent generative UI authoring workflows.
-- **Provenance**: [0034-mature-a2ui-artifacts-model.md](../decisions/0034-mature-a2ui-artifacts-model.md), [0037-validate-a2ui-surface-render-on-make-artifact.md](../decisions/0037-validate-a2ui-surface-render-on-make-artifact.md), [0038-a2ui-root-component-and-incomplete-structure-warning.md](../decisions/0038-a2ui-root-component-and-incomplete-structure-warning.md), [0039-loose-artifact-normalization-and-mutation-log.md](../decisions/0039-loose-artifact-normalization-and-mutation-log.md), [artifacts.md](./artifacts.md).
+- **Provenance**: [0034-SUPERSEDED-mature-a2ui-artifacts-model.md](../decisions/0034-SUPERSEDED-mature-a2ui-artifacts-model.md), [0037-validate-a2ui-surface-render-on-make-artifact.md](../decisions/0037-validate-a2ui-surface-render-on-make-artifact.md), [0038-a2ui-root-component-and-incomplete-structure-warning.md](../decisions/0038-a2ui-root-component-and-incomplete-structure-warning.md), [0039-loose-artifact-normalization-and-mutation-log.md](../decisions/0039-loose-artifact-normalization-and-mutation-log.md), [artifacts.md](./artifacts.md).
 
 ### Pushing External Repository Semantic Commits Back to Remote Upstream
 - **Description**: Provide an explicit mechanism, command, or agent tool for pushing semantic commits created on `/projects/{mount_name}` back to the remote upstream repository (e.g., creating feature branches and opening pull requests on GitHub or GitLab).
-- **Why Deferred**: External repositories are currently cloned and checkpointed into internal Gitea storage (`project-{project_id}`). Upstream push integration requires managing push credentials and remote PR lifecycle management.
+- **Why Deferred**: External repositories are currently cloned from session-specific forks (`agent-{hex}/project-{name}-{hash8}-{session8}`) backed by read-only downstream mirrors (`mirrors/project-{name}-{hash8}`). Upstream push integration requires managing push credentials and remote PR lifecycle management.
 - **Revisit Trigger**: When agents are tasked with publishing completed features directly to remote upstream hosts.
-- **Provenance**: [0042-mount-external-git-repositories.md](../decisions/0042-mount-external-git-repositories.md).
+- **Provenance**: [0042-SUPERSEDED-mount-external-git-repositories.md](../decisions/0042-SUPERSEDED-mount-external-git-repositories.md), [0068-organization-and-session-gitea-layers.md](../decisions/0068-organization-and-session-gitea-layers.md).
 
 ### Extended Manual Testing of External Git Mounts (Especially Multiple Concurrent Mounts)
 - **Description**: Conduct comprehensive manual end-to-end testing of external repository mounting across edge cases:
   1. Multiple concurrent mounts in a single session (including naming collisions producing `_0`, `_1` suffixes).
   2. Large upstream repositories (multi-gigabyte histories, binary objects, deeply nested directory structures).
-  3. Concurrent sessions sharing the same underlying Gitea mirror repository (`project-{project_id}`).
+  3. Concurrent sessions sharing the same underlying Gitea mirror repository (`mirrors/project-{name}-{hash8}`).
   4. Dynamic unmounting, remounting, and branch reconfiguration mid-session.
   5. Multi-repo checkpointing performance and atomic rollback if one repository fails to snapshot.
 - **Why Deferred**: Core dual-index snapshotting, URL derivation, Gitea mirroring, and single-mount execution were verified through automated unit tests (`tests/test_external_repos.py`) and single-repo manual verification. Extended manual scenarios require setting up multiple mock/real remote repositories with varying commit topologies and stress-testing container I/O.
 - **Revisit Trigger**: Before running production agents tasked with complex, multi-repository monorepo or microservice refactorings.
-- **Provenance**: [0042-mount-external-git-repositories.md](../decisions/0042-mount-external-git-repositories.md), `tests/test_external_repos.py`.
+- **Provenance**: [0042-SUPERSEDED-mount-external-git-repositories.md](../decisions/0042-SUPERSEDED-mount-external-git-repositories.md), [0068-organization-and-session-gitea-layers.md](../decisions/0068-organization-and-session-gitea-layers.md), `tests/test_external_repos.py`.
 
-### Granular Gitea Commit Authors, Organizations, and Team Ownership
-- **Description**: All Git repositories created in Gitea are owned by the system service user `seamus`, and automated commits use the single author identity `Seamus Agent <agent@seamus.local>`. Per-agent, per-session, or per-user commit authors, organizations, and team permissions were postponed.
+### Granular Gitea Commit Authors
+- **Description**: Automated commits use the single author identity `Seamus Agent <agent@seamus.local>`. Per-agent, per-session, or per-user commit authors were postponed (agent organizations were implemented in [0068-organization-and-session-gitea-layers.md](../decisions/0068-organization-and-session-gitea-layers.md), and organization teams/RBAC are tracked separately above).
 - **Why Deferred**: Kept persistence initialization and API interaction simple and single-tenant for early development.
-- **Revisit Trigger**: When introducing multi-tenant support, team access controls, or distinct audit identities per agent or human turn.
-- **Provenance**: [0008-git-persistence.md](../decisions/0008-git-persistence.md#8-deferred-tasks), [vocabulary.md](./vocabulary.md#agent-repository).
-
-### Gitea Repository Branch Protection Rules
-- **Description**: Configure branch protection rules on all agent and system Git repositories in Gitea to restrict direct pushes to session and main branches. Workspaces are not a freely accessible content base; all modifications must be authorized (such as administrator intervention or verified agent turns).
-- **Why Deferred**: Core Git workflow, Sync PR lifecycle, and auto-pull mechanics were established first.
-- **Revisit Trigger**: When multi-user authorization and branch governance are implemented.
-- **Provenance**: [0008-git-persistence.md](../decisions/0008-git-persistence.md), [0026-in-sandbox-skill-mount-paths.md](../decisions/0026-in-sandbox-skill-mount-paths.md), [INV-036](./invariants.md#inv-036-purposeful-workspace-synchronization--auto-pull).
+- **Revisit Trigger**: When introducing multi-tenant support or distinct audit identities per agent or human turn.
+- **Provenance**: [0008-SUPERSEDED-git-persistence.md](../decisions/0008-SUPERSEDED-git-persistence.md), [vocabulary.md](./vocabulary.md#agent-baseline-repository).
 
 ### Alternative Git-Base Iconography for Sidebar Branch Navigation
 - **Description**: The navigation sidebar footer uses composite buttons with an entity base icon (`Bot` or `MessageSquare`) badged with a mini `GitBranch` icon (Option A). An alternative layout with a Git base icon badged with an entity icon (Option B) was evaluated and postponed.
 - **Why Deferred**: Option A provided clearer visual alignment with the selected entity context, but Option B remains a viable alternative if the badge hierarchy needs adjustment.
 - **Revisit Trigger**: Revisit during future sidebar UI/UX design reviews if users report ambiguity with the current branch buttons.
-- **Provenance**: [0008-git-persistence.md](../decisions/0008-git-persistence.md#6-web-ui-session-configuration-editing--external-gitea-links-ui).
+- **Provenance**: [0008-SUPERSEDED-git-persistence.md](../decisions/0008-SUPERSEDED-git-persistence.md).
 
 ### Historical Time-Travel in Agent Inspector
 - **Description**: The Agent Inspector provides semi-live inspection reflecting the agent state as of the latest inference run. Historical time-travel inspection (inspecting the agent's prompts, tool schemas, and checkpoint state at an arbitrary past point in time or specific historical commit/checkpoint) was postponed.
 - **Why Deferred**: Inspecting the latest inference state provides immediate observability for debugging current agent behavior. Historical time-travel is a low-priority nicety rather than an essential power feature for the initial inspector release.
 - **Revisit Trigger**: When users require step-by-step historical regression debugging or auditing past tool configurations across lengthy agent trajectories.
-- **Provenance**: [0011-agent-inspector.md](../decisions/0011-agent-inspector.md).
+- **Provenance**: [0011-SUPERSEDED-agent-inspector.md](../decisions/0011-SUPERSEDED-agent-inspector.md).
 
 ### Merge Rules on Gitea Sync PRs
-- **Description**: Sync PRs from `session/{session_id}` to `main` are automatically created, approved, and merged upon user acceptance without enforced branch protection rules, required review approvals, or automated CI/CD status check validations.
+- **Description**: Cross-fork Sync PRs from `session-{session_id}:main` to `agent:main` are automatically created, approved, and merged upon user acceptance without enforced branch protection rules, required review approvals, or automated CI/CD status check validations.
 - **Why Deferred**: Kept initial Sync PR synchronization and thread acceptance responsive and single-operator-friendly without blocking on multi-user review workflows or external CI runner infrastructure.
 - **Revisit Trigger**: When multi-operator review requirements, automated compliance checks, or CI-based test gating are introduced for agent repository merges.
-- **Provenance**: [0012-sync-prs-and-thread-accept.md](../decisions/0012-sync-prs-and-thread-accept.md), [vocabulary.md](./vocabulary.md#sync-pr).
+- **Provenance**: [0012-SUPERSEDED-sync-prs-and-thread-accept.md](../decisions/0012-SUPERSEDED-sync-prs-and-thread-accept.md), [0068-organization-and-session-gitea-layers.md](../decisions/0068-organization-and-session-gitea-layers.md), [vocabulary.md](./vocabulary.md#sync-pr).
 
 ### Model Context Protocol (MCP) Client and Subprocess Server Integration
 - **Description**: Add MCP client capabilities to Seamus agents.
@@ -226,9 +214,9 @@ The issues are not catastrophic yet, but they might escalate soon. We should get
 - **Provenance**: [0068-organization-and-session-gitea-layers.md](../decisions/0068-organization-and-session-gitea-layers.md), `src/seamus/persistence/external_repo.py`, `src/seamus/config/models.py`.
 
 ### Thorough Security Review and Hardening of MVP OpenBao Secrets Integration
-- **Current Problem**: The initial OpenBao integration is an MVP design: `openbao-init` initializes a single-share unseal key and root token stored in the shared `openbao-auth` volume (`/var/run/seamus-openbao`), the backend authenticates using this root token, and `/api/v-alpha/vault/token` exposes the login token to the UI for convenience.
+- **Current Problem**: The initial OpenBao integration is an MVP design: `openbao-init` and the self-unsealing `openbao/entrypoint.sh` guardian initialize a single-share unseal key and root token stored in the shared `openbao-auth` volume (`/var/run/seamus-openbao`), the backend authenticates using this root token, and `/api/v-alpha/vault/token` exposes the login token to the UI for convenience.
 - **Improvement**: Conduct a comprehensive security review and hardening pass on the OpenBao integration: replace root token usage in the backend with scoped AppRole/token policies, evaluate auto-unseal mechanisms or KMS integration instead of plaintext unseal key storage on a Docker volume, restrict token exposure endpoints, enable TLS, and audit secret interpolation boundaries so resolved secrets cannot be exfiltrated via prompt injection or error logs.
-- **Provenance**: [0041-openbao-secrets-vault-integration.md](../decisions/0041-openbao-secrets-vault-integration.md), `openbao/init.sh`, `src/seamus/vault/`, `src/seamus/server/routes/vault.py`.
+- **Provenance**: [0041-SUPERSEDED-openbao-secrets-vault-integration.md](../decisions/0041-SUPERSEDED-openbao-secrets-vault-integration.md), [0073-SUPERSEDED-restartability-and-container-resilience.md](../decisions/0073-SUPERSEDED-restartability-and-container-resilience.md), `openbao/init.sh`, `openbao/entrypoint.sh`, `src/seamus/vault/`, `src/seamus/server/routes/vault.py`.
 
 ### Session Branching Interaction with Session-Local Non-Blocking Artifacts and Multi-Repo Git Mounts
 - **Current Problem**: Session branching (`branch_session`) copies thread checkpoint history and Git commits from a specific parent assistant turn. However, non-blocking artifacts (such as `plan`) and session-level directories (such as notes and specs in `/workspace`) are session-scoped and encompass multi-turn, multi-phase exchanges. In addition, when future multi-repository mounts are introduced, multiple Git repositories must remain synchronized across branches, phases, and thread checkpoints. We need to rethink and review how session branching, session-local non-blocking artifacts, and multi-repo Git mounts interact safely without orphaned artifacts, desynchronized working trees, or broken plan lineage.
@@ -236,9 +224,9 @@ The issues are not catastrophic yet, but they might escalate soon. We should get
 - **Provenance**: [0030-operational-modes-and-plan-mode.md](../decisions/0030-operational-modes-and-plan-mode.md), `src/seamus/harness/runner.py`, `src/seamus/persistence/workspace.py`.
 
 ### In-Memory Store State Isolation Across Multiple Server Workers
-- **Current Problem**: `HarnessStore` maintains an in-memory dictionary of agents and sessions hydrated from Gitea only at startup. Running multiple server worker processes or replicas leads to desynchronized state, as mutations in one worker process are not reflected in the memory of another.
-- **Improvement**: Introduce cross-worker synchronization or transition `HarnessStore` to a read-through/write-through cache against Gitea/a persistent backing store for multi-worker deployments.
-- **Provenance**: [0002-harness-server-mvp.md](../decisions/0002-harness-server-mvp.md), [0008-git-persistence.md](../decisions/0008-git-persistence.md), [architecture.md](./architecture.md#system-overview).
+- **Current Problem**: `HarnessStore` maintains an in-memory dictionary of agents and sessions hydrated at startup (from SQL or Gitea). Running multiple server worker processes or replicas leads to desynchronized in-memory state, as mutations in one worker process are not reflected in the memory of another.
+- **Improvement**: Introduce cross-worker synchronization or transition `HarnessStore` to a read-through/write-through cache against the operational SQL store for multi-worker deployments.
+- **Provenance**: [0002-SUPERSEDED-harness-server-mvp.md](../decisions/0002-SUPERSEDED-harness-server-mvp.md), [0074-persistence-performance-and-wal.md](../decisions/0074-persistence-performance-and-wal.md), [architecture.md](./architecture.md#system-overview).
 
 ### Cross-Platform macOS and Windows Runner Support in CI
 - **Current Problem**: The CI test suite and host environment assumptions currently only support Linux (`ubuntu-latest`). Running the test suite on macOS and Windows fails due to OS-specific path assumptions, process signal/subprocess differences, and absence of standard container runtimes on hosted runners.
@@ -246,16 +234,16 @@ The issues are not catastrophic yet, but they might escalate soon. We should get
 - **Provenance**: [0023-github-actions-ci-pipeline.md](../decisions/0023-github-actions-ci-pipeline.md), [conventions.md](./conventions.md#continuous-integration-conventions).
 
 ### Plan State Recovery Across `todo_implementation` Setting Toggles
-- **Current Problem**: If a session uses `todo_implementation: deepagents` and the agent generates a task plan, switching `todo_implementation` to `none` hides the plan and tools. Switching back to `deepagents` recovers the previous plan because `PlanningState` (`todos` in LangGraph checkpoints and `todos.json` in workspace) remains intact on disk. This recovery happens incidentally because we did not put effort into lifecycle state transitions across configuration toggles.
-- **Improvement**: Think through and deliberately define the desired behavior when toggling between planning implementations (or to `none` and back): decide whether prior plan state should be retained, cleared, archived, or version-branched across implementation switches.
-- **Provenance**: [0025-todo-list-middleware.md](../decisions/0025-todo-list-middleware.md), [invariants.md](./invariants.md#inv-033-configurable-todo-planning-and-system-prompt-composition).
+- **Current Problem**: Toggling `todo_implementation` between `seamus` (default), `deepagents`, and `none` hides/switches active task state while leaving prior `thread.todos` / `todos.json` / `PlanningState` intact on disk. Recovery when toggling back happens incidentally rather than via a deliberate lifecycle transition policy.
+- **Improvement**: Think through and deliberately define the desired behavior when toggling between planning implementations (`seamus` / `deepagents` / `none`): decide whether prior plan state should be retained, migrated, cleared, or archived across implementation switches.
+- **Provenance**: [0025-SUPERSEDED-todo-list-middleware.md](../decisions/0025-SUPERSEDED-todo-list-middleware.md), [0049-native-lmxml-todo-planning.md](../decisions/0049-native-lmxml-todo-planning.md), [invariants.md](./invariants.md#inv-033-configurable-todo-and-skills-middleware-and-system-prompt-composition).
 
 ### Testing and Verification of Session Termination and Branching Lifecycle
 - > Lost in agentic translation: I originally meant manual testing, but it makes more sense to automate these tests
-- **Current Problem**: Session killing (stopping ongoing model execution) and thread branching from historical checkpoints were introduced in [0022-branching-out-and-session-lifecycle.md](../decisions/0022-branching-out-and-session-lifecycle.md). The lifecycle mechanics were only lightly tested; edge cases around subprocess signals, container process cleanup, checkpoint consistency during mid-stream stops, and Gitea branch consistency during rapid branching remain undertested and may harbor latent bugs.
+- **Current Problem**: Session killing (stopping ongoing model execution) and thread branching from historical checkpoints were introduced in [0022-SUPERSEDED-branching-out-and-session-lifecycle.md](../decisions/0022-SUPERSEDED-branching-out-and-session-lifecycle.md). The lifecycle mechanics were only lightly tested; edge cases around subprocess signals, container process cleanup, checkpoint consistency during mid-stream stops, and Gitea branch consistency during rapid branching remain undertested and may harbor latent bugs.
 - **Improvement**: Write comprehensive unit and integration tests exercising mid-turn cancellation, sandbox cleanup, thread termination status propagation, and branching edge cases.
 - **Current State**: Largely addressed by [0057-e2e-test-suite.md](../decisions/0057-e2e-test-suite.md). `tests/e2e/test_session_lifecycle.py` now covers sandbox teardown on kill, rejection of further input on a terminal session, mode-switch rejection on a terminal session, branch-before/branch-after slicing, multi-level lineage chains, mode/phase preservation across branches, and thread acceptance spawning a successor. *Mid-turn* cancellation is covered at unit level by `tests/test_session_branching_and_lifecycle.py::test_kill_session_mid_tool_cleans_up_and_errors` and `::test_kill_session_while_thinking_cleans_up_and_errors`, which assert the interrupted `TOOL_CALL_RESULT` (`is_error=True`) and the `RUN_ERROR` event described in [INV-029](./invariants.md#inv-029-session-terminal-immutability--resource-teardown). What remains uncovered is mid-turn cancellation *through the HTTP surface* (the e2e suite kills a session between turns, not during an in-flight tool call) and Gitea branch consistency during rapid branching.
-- **Provenance**: [0022-branching-out-and-session-lifecycle.md](../decisions/0022-branching-out-and-session-lifecycle.md), [0057-e2e-test-suite.md](../decisions/0057-e2e-test-suite.md), `tests/e2e/test_session_lifecycle.py`.
+- **Provenance**: [0022-SUPERSEDED-branching-out-and-session-lifecycle.md](../decisions/0022-SUPERSEDED-branching-out-and-session-lifecycle.md), [0057-e2e-test-suite.md](../decisions/0057-e2e-test-suite.md), `tests/e2e/test_session_lifecycle.py`.
 
 ### Rigorous and Detailed Automated Testing Matrix for Granular Bidirectional Session Branching
 - **Current Problem**: While initial unit tests cover basic granular branching slice points (`before` / `after` across user messages, system events, bot messages, thinking, and tool groups) in `tests/test_session_branching_and_lifecycle.py`, branching mechanics remain fragile and undertested under real-world usage. Edge cases around multi-level cascading branches ($S_1 \to S_2 \to S_3$), rapid branching during active LLM/tool execution, complex multi-part message histories, Git commit alignment across dirty/uncommitted workspaces, mode/phase continuity across deep branch trees, and UI indicator rendering across varied sequence topologies are not yet exhaustively covered by automated integration tests.
@@ -264,11 +252,11 @@ The issues are not catastrophic yet, but they might escalate soon. We should get
   2. Branching during active stream generation and mid-turn execution, verifying cancellation, thread status resolution (`AWAITING_USER` vs `AWAITING_LLM`), and sandbox consistency.
   3. Git workspace and Gitea PR synchronization across branched sessions with dirty working directories, external repository mounts, and custom commit topologies.
   4. End-to-end UI component testing for `MessageItem`, `ChatArea`, and `BubbleBranchActions` covering braced tool groups, odd/even call distributions, indicator line placements, and sequence index recalculations.
-- **Current State**: Items 1 and 4 are addressed by [0057-e2e-test-suite.md](../decisions/0057-e2e-test-suite.md): `tests/e2e/test_session_lifecycle.py` covers multi-level lineage chains and mode/phase continuity across branches, and `ui/tests/messageItem.test.mjs` covers `BubbleBranchActions`, `BranchProvenanceSeparator`, `ToolGroupProvenanceIndicator`, and `SyntheticMessageBlock` rendering. Item 3 is substantially covered by [0073-restartability-and-container-resilience.md](../decisions/0073-restartability-and-container-resilience.md) (`tests/restart/driver.py` and `tests/e2e/test_restartability_e2e.py` verify branching across server restarts with Gitea forks and mounted external `master` repositories). Item 2 (branching concurrently during active stream generation) remains open.
-- **Provenance**: [0054-granular-bidirectional-session-branching.md](../decisions/0054-granular-bidirectional-session-branching.md), [0057-e2e-test-suite.md](../decisions/0057-e2e-test-suite.md), [0073-restartability-and-container-resilience.md](../decisions/0073-restartability-and-container-resilience.md), `src/seamus/harness/store.py`, `ui/src/components/MessageItem.tsx`, `ui/src/components/ChatArea.tsx`.
+- **Current State**: Items 1 and 4 are addressed by [0057-e2e-test-suite.md](../decisions/0057-e2e-test-suite.md): `tests/e2e/test_session_lifecycle.py` covers multi-level lineage chains and mode/phase continuity across branches, and `ui/tests/messageItem.test.mjs` covers `BubbleBranchActions`, `BranchProvenanceSeparator`, `ToolGroupProvenanceIndicator`, and `SyntheticMessageBlock` rendering. Item 3 is substantially covered by [0073-SUPERSEDED-restartability-and-container-resilience.md](../decisions/0073-SUPERSEDED-restartability-and-container-resilience.md) (`tests/restart/driver.py` and `tests/e2e/test_restartability_e2e.py` verify branching across server restarts with Gitea forks and mounted external `master` repositories). Item 2 (branching concurrently during active stream generation) remains open.
+- **Provenance**: [0054-granular-bidirectional-session-branching.md](../decisions/0054-granular-bidirectional-session-branching.md), [0057-e2e-test-suite.md](../decisions/0057-e2e-test-suite.md), [0073-SUPERSEDED-restartability-and-container-resilience.md](../decisions/0073-SUPERSEDED-restartability-and-container-resilience.md), `src/seamus/harness/store.py`, `ui/src/components/MessageItem.tsx`, `ui/src/components/ChatArea.tsx`.
 
 ### Review and Rethink Error Reporting Architecture and Semantics
-- **Current Problem**: Error reporting across the harness stack is unclear and fragmented. Errors originating from tool execution (e.g. argument validation or duplicate question IDs in `ask`), sandbox execution, runner loops, and SSE event streaming (`RUN_ERROR` vs `TOOL_CALL_RESULT` with `is_error=True`) lack a clear taxonomy, consistent propagation rules, and transparent visibility in both agent reasoning context and frontend user feedback.
+- **Current Problem**: Error reporting across the harness stack is unclear and fragmented. Errors originating from tool execution (e.g. argument validation or malformed artifact specs), sandbox execution, runner loops, and SSE event streaming (`RUN_ERROR` vs `TOOL_CALL_RESULT` with `is_error=True`) lack a clear taxonomy, consistent propagation rules, and transparent visibility in both agent reasoning context and frontend user feedback.
 - **Improvement**: Review and redesign error reporting systematically: define distinct error categories (recoverable tool feedback intended for model correction vs fatal harness/system faults), establish consistent propagation through SSE events and thread status, and provide clear, actionable error indicators in the web UI.
 - **Current State**: `tests/e2e/test_error_diagnostics.py` covers `RUN_ERROR` recording, `error_type` and `traceback` persistence and SSE streaming, and `ERROR` status transitions end-to-end (5 passing tests). The broader taxonomy review across recoverable tool feedback vs fatal faults remains open.
 - **Provenance**: `src/seamus/harness/runner.py`, [0031-SUPERSEDED-migrate-a2ui-to-adaptive-cards.md](../decisions/0031-SUPERSEDED-migrate-a2ui-to-adaptive-cards.md), [architecture.md](./architecture.md), `tests/e2e/test_error_diagnostics.py`.
@@ -310,14 +298,14 @@ The issues are not catastrophic yet, but they might escalate soon. We should get
 - **Provenance**: [0068-organization-and-session-gitea-layers.md](../decisions/0068-organization-and-session-gitea-layers.md), `src/seamus/persistence/client.py`, `src/seamus/persistence/workspace.py`.
 
 ### End-to-End Coverage of Real Sandbox Container Provisioning
-- **Description**: The in-process `tests/e2e/` suite substitutes a host-filesystem stub for the OpenSandbox container. While [0073-restartability-and-container-resilience.md](../decisions/0073-restartability-and-container-resilience.md) added `./test.sh --restart` (`tests/restart/driver.py`), which provisions real OpenSandbox containers, mounts `/workspace` and `/projects/{name}`, and verifies container prune recovery end to end in CI, the read-only `plan/make` mount write-rejection policy is still asserted only against `StubSandboxBackend` and mocked unit tests. Extend container-backed testing to assert read-only `plan/make` mount rejection inside a live OpenSandbox container.
+- **Description**: The in-process `tests/e2e/` suite substitutes a host-filesystem stub for the OpenSandbox container. While [0073-SUPERSEDED-restartability-and-container-resilience.md](../decisions/0073-SUPERSEDED-restartability-and-container-resilience.md) added `./test.sh --restart` (`tests/restart/driver.py`), which provisions real OpenSandbox containers, mounts `/workspace` and `/projects/{name}`, and verifies container prune recovery end to end in CI, the read-only `plan/make` mount write-rejection policy is still asserted only against `StubSandboxBackend` and mocked unit tests. Extend container-backed testing to assert read-only `plan/make` mount rejection inside a live OpenSandbox container.
 - **Rationale**: Proves that the live Docker bind-mount flags (`readOnly=True`) reject writes inside `seamus-sandbox` during `plan/make`, matching the stub's enforcement.
-- **Provenance**: [0073-restartability-and-container-resilience.md](../decisions/0073-restartability-and-container-resilience.md), [test_coverage.md](./test_coverage.md), [REQ-017](./requirements.md#req-017-containerized-opensandbox-execution--operational-directory-mount), [INV-041](./invariants.md#inv-041-operational-mode-mount-policy-non-blocking-tabbed-plans-and-recursion-limit), `src/seamus/harness/sandbox.py`.
+- **Provenance**: [0073-SUPERSEDED-restartability-and-container-resilience.md](../decisions/0073-SUPERSEDED-restartability-and-container-resilience.md), [REQ-017](./requirements.md#req-017-containerized-opensandbox-execution--operational-directory-mount), [INV-041](./invariants.md#inv-041-operational-mode-mount-policy-non-blocking-tabbed-plans-and-recursion-limit), `src/seamus/harness/sandbox.py`.
 
 ### Extract Pure Event Reducer from `useThreadStream` for Direct Unit Testing
 - **Description**: `ui/tests/chatArea.test.mjs` exercises `useThreadStream` indirectly through `ChatArea` and a scripted SSE `fetch` stub. Extract a pure state-reduction function for AG-UI event sequences (streaming deltas, tool calls, reasoning chunks, `RUN_ERROR`, reconnects, and malformed frames) out of `ui/src/hooks/useThreadStream.ts` and cover every transition directly in `ui/tests/`.
 - **Rationale**: Recorded during [0058-coverage-baseline-and-tiering.md](../decisions/0058-coverage-baseline-and-tiering.md) when production refactors were kept out of scope; separating pure reduction from React hook wiring enables deterministic edge-case testing.
-- **Provenance**: [0058-coverage-baseline-and-tiering.md](../decisions/0058-coverage-baseline-and-tiering.md), [test_coverage.md](./test_coverage.md), `ui/src/hooks/useThreadStream.ts`, [REQ-032](./requirements.md#req-032-ui-url-state-synchronization-live-refresh-and-verbose-error-diagnostics).
+- **Provenance**: [0058-coverage-baseline-and-tiering.md](../decisions/0058-coverage-baseline-and-tiering.md), `ui/src/hooks/useThreadStream.ts`, [REQ-032](./requirements.md#req-032-ui-url-state-synchronization-live-refresh-and-verbose-error-diagnostics).
 
 ### Tool Card Header Layout and Label Overflow in Agent Inspector
 - **Description**: Fix formatting and wrapping of semantic tool labels in the Agent Inspector tool cards (`AgentInspector.tsx` and `App.css`). Ensure multiple labels wrap gracefully within the card header boundary without overflowing into the card padding or overlapping the "View Schema" toggle button.
@@ -336,7 +324,7 @@ The issues are not catastrophic yet, but they might escalate soon. We should get
 ### Polymorphic Input Request Specification for Predefined Artifact Builders
 - **Description**: Rephrase atomic inquiry builders from `make_questionnaire(questions: list[Question])` to generalized polymorphic builders `make_...(items: list[InputRequest]) -> ...`, where `InputRequest = SingleChoiceQuestion | MultipleChoiceQuestion | OpenQuestion | ColorChoice | DateChoice | ...` (or alternatively modeling the `answers` property of `Question` as an extensible enum/union of input widgets).
 - **Rationale**: Predefined artifact builders should accommodate a broader palette of input widgets (color pickers, date pickers, freeform text boxes, file uploads) beyond simple single/multiple-choice questions while preserving atomic generation.
-- **Provenance**: [0034-mature-a2ui-artifacts-model.md](../decisions/0034-mature-a2ui-artifacts-model.md), [artifacts.md](./artifacts.md).
+- **Provenance**: [0034-SUPERSEDED-mature-a2ui-artifacts-model.md](../decisions/0034-SUPERSEDED-mature-a2ui-artifacts-model.md), [artifacts.md](./artifacts.md).
 
 ### A2UI Text Heading Variants Support (`h1`–`h5`) vs Normalization
 - **Description**: `make_artifact` surface validation and normalization currently reject heading variants such as `variant: "h2"` / `"h3"` on `Text` components and rewrite them to `variant: "body"` with markdown heading syntax (`## ...`), despite `a2ui_components/SKILL.md` documenting `h1` through `h5` as valid. Align the A2UI validation schema, component normalization, and skill documentation so agents and builders can reliably author proper section headings without unexpected rewrites.
@@ -346,7 +334,7 @@ The issues are not catastrophic yet, but they might escalate soon. We should get
 ### Review and Audit Plan Mode Implementation
 - **Description**: Conduct a thorough review and audit of the Plan mode and planner implementation (`PlanBuilder`, prompt composition, `make_plan` tool lifecycle, phase transitions, and UI presentation). In particular, evaluate whether the current A2UI structure and tool mechanics provide optimal model steerability, assess how user comments and section-level revisions should be incorporated, and review whether the prompt instructions and sandbox handoff (`/artifacts/plans/<id>/plan.md`) cleanly support execution across long tasks.
 - **Rationale**: Plan mode was quickly composed across multiple iterations (initial mode scaffolding, Adaptive Cards migration, and A2UI decoupling). A dedicated review pass will consolidate lessons learned, eliminate residual rough edges, and prepare the foundation for rich plan commenting and section-level revisions.
-- **Provenance**: [0030-operational-modes-and-plan-mode.md](../decisions/0030-operational-modes-and-plan-mode.md), [0034-mature-a2ui-artifacts-model.md](../decisions/0034-mature-a2ui-artifacts-model.md), [0033-decouple-plans-and-submissions-from-a2ui.md](../decisions/0033-decouple-plans-and-submissions-from-a2ui.md), `src/seamus/harness/artifacts.py`, `src/seamus/harness/prompt.py`.
+- **Provenance**: [0030-operational-modes-and-plan-mode.md](../decisions/0030-operational-modes-and-plan-mode.md), [0034-SUPERSEDED-mature-a2ui-artifacts-model.md](../decisions/0034-SUPERSEDED-mature-a2ui-artifacts-model.md), [0033-decouple-plans-and-submissions-from-a2ui.md](../decisions/0033-decouple-plans-and-submissions-from-a2ui.md), `src/seamus/harness/artifacts.py`, `src/seamus/harness/prompt.py`.
 
 ### Configuration Synchronization (Template-to-Agent and Agent-to-Session)
 - **Description**: Implement mechanisms to synchronize configurations across entity hierarchies:
@@ -356,17 +344,10 @@ The issues are not catastrophic yet, but they might escalate soon. We should get
 - **Provenance**: `src/seamus/config/models.py`, `src/seamus/domain/entities.py`, `src/seamus/server/routes/config.py`.
 
 
-### Agent Artifacts Protocol and Dedicated UI Viewer Panel
-- **Description**: Introduce an Artifacts abstraction for persistent, high-density outputs (plans, reports, architecture diagrams, code diffs, standalone scripts). Establish:
-  1. Persistence: storage under `/workspace/.seamus/artifacts/` or extraction from structured tool calls / checkpoints.
-  2. UI Experience: a dedicated Artifacts tab or split-pane viewer alongside Chat, Changes, and Inspector, supporting Markdown rendering, syntax highlighting, and export.
-- **Rationale**: Keeps chat conversations clean and scannable while giving persistent, dedicated visibility to substantial engineering deliverables.
-- **Provenance**: `ui/src/components/`, [abstractions.md](./abstractions.md), [architecture.md](./architecture.md).
-
 ### Thorough Security Review of Containerized OpenSandbox Server & Docker Socket Configuration
 - **Description**: Perform an in-depth security review and hardening pass on the containerized `opensandbox-server` deployment (`opensandbox/Dockerfile`, `opensandbox/sandbox.toml`, and `docker-compose.yml`). Review the security implications of mounting `/var/run/docker.sock`, tighten `allowed_host_paths` in `[storage]`, evaluate Docker socket proxies or rootless/gVisor (`runsc`)/Kata isolation runtimes (`[secure_runtime]`), review container capability drops/seccomp/AppArmor profiles, and audit sandbox network egress policies and port range exposure.
 - **Rationale**: Mounting `/var/run/docker.sock` and provisioning sibling containers grants privileged daemon control to the sandbox server; hardening these boundaries is critical before untrusted or multi-tenant workloads run in sandboxes.
-- **Provenance**: [0010-opensandbox-filesystem-sandboxing.md](../decisions/0010-opensandbox-filesystem-sandboxing.md#5-containerized-local-opensandbox-server-opensandbox-docker-composeyml-runsh), [architecture.md](./architecture.md#component-boundaries).
+- **Provenance**: [0010-SUPERSEDED-opensandbox-filesystem-sandboxing.md](../decisions/0010-SUPERSEDED-opensandbox-filesystem-sandboxing.md), [architecture.md](./architecture.md#component-boundaries).
 
 
 ### Robust Testing and Usability Hardening for Ollama Integration
@@ -391,7 +372,7 @@ The issues are not catastrophic yet, but they might escalate soon. We should get
 ### Type-Specific Renderers in Session Changes Diff View
 - **Description**: Extend the "Rendered" view mode in the Changes tab to support type-specific visual rendering: render A2UI `body.json` as live UI components, `manifest.json` as UI plus state inspection, and `.md` files as formatted markdown.
 - **Rationale**: Diff inspections for UI surfaces and structured documentation are much more productive when viewed in their rendered form rather than raw JSON/Markdown diffs.
-- **Provenance**: `ui/src/components/ChangesView.tsx`, [0015-session-changes-diff-tab.md](../decisions/0015-session-changes-diff-tab.md).
+- **Provenance**: `ui/src/components/ChangesViewer.tsx`, [0015-SUPERSEDED-session-changes-diff-tab.md](../decisions/0015-SUPERSEDED-session-changes-diff-tab.md).
 
 ### Holistic Contextual Grounding for Plan Review Comments
 - **Description**: When delivering user plan review feedback back to the agent in Plan/Make phase, structure the injected prompt to instruct the agent to evaluate line-anchored comments within the context of the entire implementation plan and architectural intent, rather than making myopic isolated edits.
@@ -401,7 +382,7 @@ The issues are not catastrophic yet, but they might escalate soon. We should get
 ### Plan Artifact Presentation & A2UI Surface Rendering Overhaul
 - **Description**: Redesign the visual layout, typography, and component structure used when rendering implementation plans and translating the internal plan entity into A2UI surfaces, making plan reviews visually engaging and ergonomic.
 - **Rationale**: The current plan artifact presentation is visually raw, unpolished, and difficult to scan during detailed architectural reviews.
-- **Provenance**: `ui/src/components/PlanArtifactViewer.tsx`, `src/seamus/harness/artifacts.py`, [0030-operational-modes-and-plan-mode.md](../decisions/0030-operational-modes-and-plan-mode.md).
+- **Provenance**: `ui/src/components/ArtifactRenderer.tsx`, `ui/src/components/A2UIArtifactRenderer.tsx`, `src/seamus/harness/artifacts.py`, [0030-operational-modes-and-plan-mode.md](../decisions/0030-operational-modes-and-plan-mode.md).
 
 ### Comprehensive Web UI Design System and CSS Architecture Overhaul
 - **Description**: Undertake a comprehensive design review of the Web UI: harmonize color schemes, borders, elevations, component proportions, typography, and simplify the monolithic CSS layout in `App.css`.
@@ -432,6 +413,26 @@ The issues are not catastrophic yet, but they might escalate soon. We should get
 - **Description**: Revisit the `--benchmark` suite ([0075-benchmark-suite.md](../decisions/0075-benchmark-suite.md)) once baseline history accumulates to make measurements more actionable and consequential: (1) calibrate statistical regression thresholds and enable the deferred CI regression gate (`Enforce Benchmark Performance Regression Gates in CI/CD`), (2) expand scenario scale/realism (e.g. larger conversation histories, concurrent sessions, heavier mounted-repo diffs) where current small-scale happy paths hide bottlenecks, and (3) normalize or flag noisy runs using `load_avg_before` / `load_avg_after` and `hostname` metadata.
 - **Rationale**: The initial `--benchmark` suite establishes repeatable timing collection and CSV comparison, but currently only records and prints numbers without enforcing quality bars or stressing high-cardinality state.
 - **Provenance**: [0075-benchmark-suite.md](../decisions/0075-benchmark-suite.md), `tests/benchmark/test_benchmarks.py`, `scripts/benchmark_report.py`, `.github/workflows/ci.yml`.
+
+### Fix `handle_wait_for_click(fresh=False)` Reading `.json` Instead of `.jsonl`
+- **Description**: `SessionAgentRunner.handle_wait_for_click` (`src/seamus/harness/runner.py`) checks `interactions/<button_id>.json` and `interactions_dir.glob("*.json")` when `fresh=False`, whereas `dispatch_button_click` (`src/seamus/harness/artifacts.py`) writes append-only JSONL to `interactions/<button_id>.jsonl`. Update `handle_wait_for_click` to read the last entry from `.jsonl` interaction files (with optional `.json` legacy fallback).
+- **Rationale**: Prevents `wait_for_click(fresh=False)` from missing already-recorded button clicks and hanging indefinitely.
+- **Provenance**: `src/seamus/harness/runner.py`, `src/seamus/harness/artifacts.py`, [0053-artifact-event-snapshots-and-static-context.md](../decisions/0053-artifact-event-snapshots-and-static-context.md).
+
+### Fix Stale Tool Names (`ask`, `form`) in System Prompt Prose
+- **Description**: `src/seamus/harness/prompt.py` still instructs the agent to use `` `ask` `` (Chat mode) and `` `ask` `` / `` `form` `` (Plan/Discuss) instead of the actual registered tool names `make_questionnaire` and `make_form`.
+- **Rationale**: Eliminates tool-name hallucination when models follow system prompt instructions literally.
+- **Provenance**: `src/seamus/harness/prompt.py`, [0052-backlog-low-hanging-fruits.md](../decisions/0052-backlog-low-hanging-fruits.md).
+
+### Align Stale `/workspace/notes` References in Mode & Tool Descriptions
+- **Description**: `PLAN_MAKE_PHASE.description`, `PLAN_EXECUTE_PHASE.description` (`src/seamus/domain/modes.py`), `prompt.py`, and the `plan` tool description (`src/seamus/harness/runner.py`) still refer to `/workspace/notes`, even though `plan/discuss` allows organizing notes anywhere in `/workspace`. Align the descriptions and mount policy consistently.
+- **Rationale**: Prevents conflicting instructions between Discuss (unconstrained `/workspace`) and Make/Execute (`/workspace/notes`).
+- **Provenance**: `src/seamus/domain/modes.py`, `src/seamus/harness/prompt.py`, `src/seamus/harness/runner.py`, [0030-operational-modes-and-plan-mode.md](../decisions/0030-operational-modes-and-plan-mode.md).
+
+### Deduplicate `ArtifactCorruptedError` Class Definitions
+- **Description**: `ArtifactCorruptedError` is currently defined twice as separate exception classes in `src/seamus/domain/artifacts.py` and `src/seamus/harness/artifacts.py`. Consolidate onto a single canonical definition in `seamus.domain.artifacts` and re-export where needed.
+- **Rationale**: Prevents `except ArtifactCorruptedError` handlers from silently missing exceptions raised from the other module.
+- **Provenance**: `src/seamus/domain/artifacts.py`, `src/seamus/harness/artifacts.py`.
 
 ## Not formalized
 

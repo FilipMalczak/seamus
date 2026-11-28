@@ -1,3 +1,5 @@
+> Superseded in part by [0052-backlog-low-hanging-fruits](./0052-backlog-low-hanging-fruits.md), [0053-artifact-event-snapshots-and-static-context](./0053-artifact-event-snapshots-and-static-context.md), [0055-artifacts-implementation-toggle](./0055-artifacts-implementation-toggle.md).
+
 # 0034. Mature A2UI Subset Artifact Model, Opinionated Persistence, and Atomic Generation
 
 Date: 2026-11-06

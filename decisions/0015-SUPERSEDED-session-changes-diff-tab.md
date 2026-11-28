@@ -1,3 +1,5 @@
+> Superseded in part by [0063-inspector-and-mounted-repo-changes](./0063-inspector-and-mounted-repo-changes.md), [0074-persistence-performance-and-wal](./0074-persistence-performance-and-wal.md).
+
 # 0015. Session Changes Tab, Diff Viewer, and Thread Acceptance Relocation
 
 Date: 2026-11-01
@@ -5,7 +7,7 @@ Status: Accepted
 
 ## Context
 
-In Decision [0012](./0012-sync-prs-and-thread-accept.md), Seamus introduced the thread acceptance lifecycle and automated Gitea Sync PRs:
+In Decision [0012](./0012-SUPERSEDED-sync-prs-and-thread-accept.md), Seamus introduced the thread acceptance lifecycle and automated Gitea Sync PRs:
 - Every active session workspace maintains an open Sync PR from `session/{session_id}` into `main`.
 - An "Accept" action button was placed in the Chat Area top header to close the active thread, merge the Sync PR into `main`, and spawn a fresh thread with a renewed Sync PR.
 
@@ -43,8 +45,8 @@ While functional, having the "Accept" action in the conversation header lacked t
 
 ## Cross-References
 
-- [0012-sync-prs-and-thread-accept.md](./0012-sync-prs-and-thread-accept.md)
-- [0011-agent-inspector.md](./0011-agent-inspector.md)
+- [0012-SUPERSEDED-sync-prs-and-thread-accept.md](./0012-SUPERSEDED-sync-prs-and-thread-accept.md)
+- [0011-SUPERSEDED-agent-inspector.md](./0011-SUPERSEDED-agent-inspector.md)
 - [../knowledge/requirements.md](../knowledge/requirements.md)
 - [../knowledge/invariants.md](../knowledge/invariants.md)
 - [../knowledge/architecture.md](../knowledge/architecture.md)
