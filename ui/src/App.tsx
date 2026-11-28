@@ -135,6 +135,7 @@ export function App() {
 
   // Modal state
   const [isModalOpen, setIsModalOpen] = useState<boolean>(false);
+  const [modalUiScopeKey, setModalUiScopeKey] = useState<string>("template");
   const [requestedInspectorSubTab, setRequestedInspectorSubTab] =
     useState<InspectorSubTab | null>(null);
   const [modalTitle, setModalTitle] = useState<string>("Config Template");
@@ -358,6 +359,7 @@ export function App() {
 
   const handleOpenGlobalConfig = () => {
     setModalTitle("Edit Global Config Template");
+    setModalUiScopeKey("template");
     setModalConfig(
       configTemplate || {
         inference: {
@@ -385,9 +387,11 @@ export function App() {
   const handleEditEntityConfig = (
     title: string,
     config: AgentConfig,
-    saveFn: (cfg: AgentConfig) => Promise<void>
+    saveFn: (cfg: AgentConfig) => Promise<void>,
+    uiScopeKey = "template"
   ) => {
     setModalTitle(title);
+    setModalUiScopeKey(uiScopeKey);
     setModalConfig(config);
     setModalSaveFn(() => async (updated: AgentConfig) => {
       await saveFn(updated);
@@ -703,6 +707,7 @@ export function App() {
         isOpen={isModalOpen}
         title={modalTitle}
         initialConfig={modalConfig}
+        uiScopeKey={modalUiScopeKey}
         onClose={() => setIsModalOpen(false)}
         onSave={modalSaveFn}
         canNavigateToInspector={Boolean(selectedAgentId && selectedSessionId)}

@@ -74,6 +74,7 @@ async function renderConfig(options = {}) {
       title: options.title ?? "Agent Configuration",
       initialConfig: options.initialConfig ?? makeConfig(),
       isOpen: options.isOpen ?? true,
+      uiScopeKey: options.uiScopeKey,
       onClose: () => {
         calls.closed += 1;
       },
@@ -580,4 +581,43 @@ test("Steerable read-only card appears for steerable format and deep-links to In
   assert.equal(calls.navigated.length, 0);
 
   await unmount();
+});
+
+test("Card expanded/collapsed state persists in localStorage per uiScopeKey", async () => {
+  localStorage.clear();
+
+  // Agent A expands Environment & Context and collapses Model & Inference
+  const first = await renderConfig({ uiScopeKey: "agent-a" });
+  const envHeader = first.container.querySelector("#config-card-environment .config-card-header");
+  const modelHeader = first.container.querySelector("#config-card-model .config-card-header");
+  await click(envHeader);
+  await click(modelHeader);
+  await first.unmount();
+
+  // Reopening for Agent A (e.g. session or page reload) restores the persisted state
+  const second = await renderConfig({ uiScopeKey: "agent-a" });
+  assert.ok(
+    second.container.querySelector("#config-card-environment.expanded .config-card-body"),
+    "Environment & Context stays expanded for agent-a"
+  );
+  assert.equal(
+    second.container.querySelector("#config-card-model .config-card-body"),
+    null,
+    "Model & Inference stays collapsed for agent-a"
+  );
+  await second.unmount();
+
+  // Opening for Agent B or Config Template starts with defaults, isolated from Agent A
+  const other = await renderConfig({ uiScopeKey: "agent-b" });
+  assert.ok(
+    other.container.querySelector("#config-card-model.expanded .config-card-body"),
+    "agent-b uses default expanded state for Model & Inference"
+  );
+  assert.equal(
+    other.container.querySelector("#config-card-environment .config-card-body"),
+    null,
+    "agent-b uses default collapsed state for Environment & Context"
+  );
+  await other.unmount();
+  localStorage.clear();
 });

@@ -27,10 +27,39 @@ const DEFAULT_EXPANDED_CARDS: Record<CardId, boolean> = {
   steerable: false,
 };
 
+const STORAGE_KEY_PREFIX = "seamus_config_cards:";
+
+function loadExpandedCards(uiScopeKey: string): Record<CardId, boolean> {
+  try {
+    const raw = localStorage.getItem(`${STORAGE_KEY_PREFIX}${uiScopeKey}`);
+    if (!raw) return { ...DEFAULT_EXPANDED_CARDS };
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return { ...DEFAULT_EXPANDED_CARDS };
+    const next = { ...DEFAULT_EXPANDED_CARDS };
+    for (const key of Object.keys(DEFAULT_EXPANDED_CARDS) as CardId[]) {
+      if (typeof parsed[key] === "boolean") {
+        next[key] = parsed[key];
+      }
+    }
+    return next;
+  } catch {
+    return { ...DEFAULT_EXPANDED_CARDS };
+  }
+}
+
+function saveExpandedCards(uiScopeKey: string, state: Record<CardId, boolean>): void {
+  try {
+    localStorage.setItem(`${STORAGE_KEY_PREFIX}${uiScopeKey}`, JSON.stringify(state));
+  } catch {
+    // Ignore storage quota or disabled storage errors
+  }
+}
+
 interface ConfigModalProps {
   title: string;
   initialConfig: AgentConfig;
   isOpen: boolean;
+  uiScopeKey?: string;
   onClose: () => void;
   onSave: (updatedConfig: AgentConfig) => Promise<void>;
   canNavigateToInspector?: boolean;
@@ -41,6 +70,7 @@ export function ConfigModal({
   title,
   initialConfig,
   isOpen,
+  uiScopeKey = "template",
   onClose,
   onSave,
   canNavigateToInspector = false,
@@ -48,8 +78,9 @@ export function ConfigModal({
 }: ConfigModalProps) {
   const [mode, setMode] = useState<"form" | "json">("form");
   const [jsonText, setJsonText] = useState<string>("");
-  const [expandedCards, setExpandedCards] =
-    useState<Record<CardId, boolean>>(DEFAULT_EXPANDED_CARDS);
+  const [expandedCards, setExpandedCards] = useState<Record<CardId, boolean>>(() =>
+    loadExpandedCards(uiScopeKey)
+  );
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<boolean>(false);
   const [saving, setSaving] = useState<boolean>(false);
@@ -59,11 +90,11 @@ export function ConfigModal({
   useEffect(() => {
     if (isOpen) {
       setJsonText(JSON.stringify(initialConfig, null, 2));
-      setExpandedCards(DEFAULT_EXPANDED_CARDS);
+      setExpandedCards(loadExpandedCards(uiScopeKey));
       setError(null);
       setSuccess(false);
     }
-  }, [isOpen, initialConfig]);
+  }, [isOpen, initialConfig, uiScopeKey]);
 
   const parsedDraft = useMemo<Record<string, any> | null>(() => {
     try {
@@ -141,24 +172,34 @@ export function ConfigModal({
     }
   };
 
+  const updateExpandedCards = (
+    updater: (prev: Record<CardId, boolean>) => Record<CardId, boolean>
+  ) => {
+    setExpandedCards((prev) => {
+      const next = updater(prev);
+      saveExpandedCards(uiScopeKey, next);
+      return next;
+    });
+  };
+
   const toggleCard = (id: CardId) => {
-    setExpandedCards((prev) => ({ ...prev, [id]: !prev[id] }));
+    updateExpandedCards((prev) => ({ ...prev, [id]: !prev[id] }));
   };
 
   const jumpToCard = (id: CardId) => {
-    setExpandedCards((prev) => ({ ...prev, [id]: true }));
+    updateExpandedCards((prev) => ({ ...prev, [id]: true }));
     cardRefs.current[id]?.scrollIntoView?.({ behavior: "smooth", block: "start" });
   };
 
   const setAllCards = (expanded: boolean) => {
-    setExpandedCards({
+    updateExpandedCards(() => ({
       model: expanded,
       harness: expanded,
       environment: expanded,
       daemons: expanded,
       disabledTools: expanded,
       steerable: expanded,
-    });
+    }));
   };
 
   const draft = parsedDraft ?? initialConfig;

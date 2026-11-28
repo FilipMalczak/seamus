@@ -20,6 +20,7 @@ Modularize the configuration editor **strictly in the UI** without altering the 
      - **Environment & Context** (`EnvironmentContextSection.tsx`) — collapsed by default.
      - **Background Daemons** (`DaemonsSection.tsx`) — collapsed by default.
    - Provide a sticky/top **Sections** overview strip with live per-card status summaries, **Expand all / Collapse all** controls, and jump pills that expand and scroll to the target card.
+   - Persist expanded/collapsed card state in browser `localStorage` (`seamus_config_cards:<uiScopeKey>`) scoped **per-agent** (shared across an agent's config and all its sessions) with a dedicated `"template"` scope for the global Config Template.
 3. **Reusable `InferenceProviderFields`**: Extract provider `format`, `base_url` presets, and `api_key` (preserving `${secret(...)}` unmasking) into `ui/src/components/config/InferenceProviderFields.tsx`, shared by Model & Inference, Naming Daemon, and Autocontinue Daemon.
 4. **Read-Only Cards with Inspector Deep-Links**:
    - `AgentConfig` fields controlled elsewhere in the UI render as dedicated **Read-Only** cards with a navigation button to the owning Inspector subtab (enabled when an active session is selected):
