@@ -18,5 +18,5 @@ Optimization work (such as [0074-persistence-performance-and-wal](./0074-persist
 3. **CSV Statistics, Historical Comparison & CI/CD Integration (`scripts/benchmark_report.py`, `.github/workflows/ci.yml`)**:
    - Aggregates any list of timing report JSON files, strictly grouping by `(scenario, persistence_mode)` so `docker` and `in-memory` measurements are never mixed.
    - Computes `samples`, `min_ms`, `max_ms`, `avg_ms`, `median_ms`, and `p90_ms` per `(scenario, persistence_mode)` pair, with an optional `--baseline` flag to emit delta columns against earlier commits.
-   - A dedicated `benchmark` job in `.github/workflows/ci.yml` runs 10 iterations each of `--in-memory` and `--docker`, generates per-mode CSV reports (passing `--baseline benchmarks/baseline/*.json` automatically whenever baseline JSON files are committed in `benchmarks/baseline/`), and publishes all JSON and CSV reports as the `benchmark-reports` GitHub Actions artifact.
+   - A dedicated `benchmark` job in `.github/workflows/ci.yml` runs 25 iterations of `--in-memory` and 3 iterations of `--docker`, generates per-mode CSV reports (passing `--baseline benchmarks/baseline/*.json` automatically whenever baseline JSON files are committed in `benchmarks/baseline/`), and publishes all JSON and CSV reports as the `benchmark-reports` GitHub Actions artifact.
 

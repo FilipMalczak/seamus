@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import subprocess
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
 import pytest
+from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.base import empty_checkpoint
 
 from seamus.persistence.config import DatabaseSettings
@@ -26,7 +28,7 @@ from seamus.persistence.sql_checkpointer import AsyncSqlCheckpointSaver
 
 
 @pytest.fixture
-async def sql_repo(tmp_path: Path) -> SqlPersistenceRepository:
+async def sql_repo(tmp_path: Path) -> AsyncIterator[SqlPersistenceRepository]:
     db = DatabaseManager(DatabaseSettings(database_url=f"sqlite+aiosqlite:///{tmp_path}/test.db"))
     await db.init_schema()
     try:
@@ -129,7 +131,7 @@ async def test_async_sql_checkpointer_roundtrip_copy_and_prune(
     t2 = uuid4().hex
 
     cp1 = empty_checkpoint()
-    cfg1 = {"configurable": {"thread_id": t1, "checkpoint_ns": ""}}
+    cfg1: RunnableConfig = {"configurable": {"thread_id": t1, "checkpoint_ns": ""}}
     res1 = await saver.aput(cfg1, cp1, {"source": "input", "step": 1, "parents": {}}, {})
     await saver.aput_writes(res1, [("messages", ["hello"])], task_id="task-1")
 
@@ -293,7 +295,7 @@ async def test_crash_safe_backfill_recovers_after_mid_indexing_outage(
             conn,
             agent_id=a1.id,
             custom_name=a1.custom_name,
-            generated_name=a1.generated_name,
+            generated_name=a1.generated_name or "",
             config_json=a1.config.model_dump(mode="json"),
             archived=False,
             created_at=now,

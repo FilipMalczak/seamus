@@ -172,11 +172,11 @@ jobs:
       - name: Install dependencies
         run: uv sync --frozen
 
-      - name: Run benchmark suite (in-memory, 10x)
-        run: ./test.sh --benchmark --in-memory --repeat 10
+      - name: Run benchmark suite (in-memory, 25x)
+        run: ./test.sh --benchmark --in-memory --repeat 25
 
-      - name: Run benchmark suite (docker, 10x)
-        run: ./test.sh --benchmark --docker --repeat 10
+      - name: Run benchmark suite (docker, 3x)
+        run: ./test.sh --benchmark --docker --repeat 3
 
       - name: Generate CSV reports (with optional baseline comparison)
         run: |
