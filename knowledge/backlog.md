@@ -212,6 +212,12 @@ The issues are not catastrophic yet, but they might escalate soon. We should get
 - **Revisit Trigger**: When custom deployment profiles require stripping down harness capabilities to minimal subsets.
 - **Provenance**: `knowledge/backlog.md`.
 
+### Enforce Benchmark Performance Regression Gates in CI/CD
+- **Description**: Fail the CI/CD `benchmark` job when key latency percentiles (`avg_ms` or `p90_ms`) regress beyond a configured threshold relative to committed baseline reports in `benchmarks/baseline/`.
+- **Why Deferred**: Shared CI runner variance and host load fluctuations must be observed across multiple runs (via `hostname`, `load_avg_before`, and `load_avg_after` metadata) before calibrating reliable regression thresholds that do not cause flaky build failures.
+- **Revisit Trigger**: Once sufficient baseline reports are collected in `benchmarks/baseline/` and acceptable regression thresholds per persistence mode (`docker` / `in-memory`) are established.
+- **Provenance**: [0075-benchmark-suite.md](../decisions/0075-benchmark-suite.md), `.github/workflows/ci.yml`, `scripts/benchmark_report.py`.
+
 ## Technical debt
 
 ### Ambiguity in Git Credentials Selection for Gitea Mirrors vs. Per-Agent Config
@@ -421,6 +427,11 @@ The issues are not catastrophic yet, but they might escalate soon. We should get
 - **Description**: Perform end-to-end manual and automated testing of the Autoretry / Autocontinue Daemon across a matrix of real-world and simulated error cases: transient network timeouts, rate limit spikes (429), fatal syntax/code execution exceptions, credit/quota exhaustion, and persistent multi-turn error loops. Verify the daemon input prompt structure, bubble boundary detection across diverse conversational trajectories (reasoning blocks, complex multi-tool calls, artifacts), branching recovery latency, and UI state consistency in the live environment.
 - **Rationale**: While steerable unit and E2E simulation tests verify the core decision logic and bubble branching, real-world testing against actual LLM providers and live container environments ensures prompt effectiveness, model alignment across smaller daemon models (e.g. gpt-oss-20b vs gpt-oss-120b), and seamless human operator experience during automatic recoveries.
 - **Provenance**: [0070-autocontinue-daemon.md](../decisions/0070-autocontinue-daemon.md), [0072-steerable-model-error-fixtures.md](../decisions/0072-steerable-model-error-fixtures.md), `src/seamus/harness/daemons/autocontinue.py`, `tests/e2e/test_autocontinue_daemon.py`.
+
+### Make Benchmark Measurements More Consequential
+- **Description**: Revisit the `--benchmark` suite ([0075-benchmark-suite.md](../decisions/0075-benchmark-suite.md)) once baseline history accumulates to make measurements more actionable and consequential: (1) calibrate statistical regression thresholds and enable the deferred CI regression gate (`Enforce Benchmark Performance Regression Gates in CI/CD`), (2) expand scenario scale/realism (e.g. larger conversation histories, concurrent sessions, heavier mounted-repo diffs) where current small-scale happy paths hide bottlenecks, and (3) normalize or flag noisy runs using `load_avg_before` / `load_avg_after` and `hostname` metadata.
+- **Rationale**: The initial `--benchmark` suite establishes repeatable timing collection and CSV comparison, but currently only records and prints numbers without enforcing quality bars or stressing high-cardinality state.
+- **Provenance**: [0075-benchmark-suite.md](../decisions/0075-benchmark-suite.md), `tests/benchmark/test_benchmarks.py`, `scripts/benchmark_report.py`, `.github/workflows/ci.yml`.
 
 ## Not formalized
 

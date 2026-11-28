@@ -56,3 +56,6 @@ ui/dist/
 
 # Seamus runtime local workspaces and storage
 .seamus/
+
+# Benchmark timing reports
+.benchmarks/

@@ -1,0 +1,76 @@
+{
+  "timestamp_utc": "2026-11-28T15:40:46.151701+00:00",
+  "hostname": "runnervm3lb7s",
+  "load_avg_before": {
+    "1m": 1.26,
+    "5m": 0.59,
+    "15m": 0.23
+  },
+  "load_avg_after": {
+    "1m": 1.37,
+    "5m": 1.26,
+    "15m": 0.81
+  },
+  "git_commit": "7eb734c",
+  "git_branch": "0075-benchmark-suite",
+  "persistence_mode": "docker",
+  "python_version": "3.12.16",
+  "platform": "Linux-7.0.0-1020-azure-x86_64-with-glibc2.43",
+  "scenarios": {
+    "01_cold_startup_and_hydration": [
+      862.133,
+      1655.212,
+      2415.179
+    ],
+    "02_agent_session_create_and_tree": [
+      968.146,
+      846.746,
+      874.182
+    ],
+    "03_single_turn_chat": [
+      342.068,
+      614.705,
+      332.856
+    ],
+    "04_multi_step_tool_call_turn": [
+      536.414,
+      558.426,
+      605.115
+    ],
+    "05_plan_mode_and_switch_to_chat": [
+      1197.327,
+      881.662,
+      920.701
+    ],
+    "06_plan_discussion_and_switch_to_chat": [
+      1996.962,
+      2277.741,
+      1871.031
+    ],
+    "07_multi_turn_and_paginated_messages": [
+      5.521,
+      6.356,
+      4.983
+    ],
+    "08_session_branch_and_thread_lifecycle": [
+      2611.201,
+      2630.257,
+      2644.477
+    ],
+    "09_working_copy_diff_retrieval": [
+      66.468,
+      62.374,
+      62.474
+    ],
+    "10_ui_polling_read_burst": [
+      110.135,
+      117.059,
+      108.758
+    ],
+    "11_config_update_and_archive_lifecycle": [
+      39.355,
+      35.62,
+      40.954
+    ]
+  }
+}
