@@ -7,11 +7,18 @@ export type ReasoningEffort =
   | "high"
   | "xhigh";
 
+export type SteerableConfig = {
+  empty_queue_strategy?: SteerableEmptyQueueStrategy;
+  default_response?: string;
+  wait_timeout?: number;
+};
+
 export type InferenceConfig = {
   format: "openai" | "ollama" | "steerable";
   base_url: string;
   api_key?: string | null;
   reasoning_effort?: ReasoningEffort;
+  steerable?: SteerableConfig;
 };
 
 export type TodoImplementation = "none" | "deepagents" | "seamus";
@@ -52,6 +59,7 @@ export type AgentConfig = {
   inference: InferenceConfig;
   model_name: string;
   mode?: OperationalMode | string;
+  persona?: string;
   system_prompt?: string | null;
   todo_implementation?: TodoImplementation;
   skills_implementation?: SkillsImplementation;
@@ -62,6 +70,7 @@ export type AgentConfig = {
   sandbox_image?: string | null;
   daemons?: DaemonsConfig;
   rules_patterns?: string[];
+  disabled_tools?: string[];
 };
 
 export type ConfigTemplateResponse = {

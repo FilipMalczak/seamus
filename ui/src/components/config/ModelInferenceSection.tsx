@@ -1,0 +1,116 @@
+import type { AgentConfig } from "../../api/types";
+import { InferenceProviderFields } from "./InferenceProviderFields";
+import { MODEL_PRESETS } from "./presets";
+
+interface ModelInferenceSectionProps {
+  draft: Record<string, any>;
+  initialConfig: AgentConfig;
+  updateDraft: (updater: (draft: Record<string, any>) => void) => void;
+}
+
+export function ModelInferenceSection({
+  draft,
+  initialConfig,
+  updateDraft,
+}: ModelInferenceSectionProps) {
+  const currentModel = draft.model_name ?? initialConfig.model_name ?? "";
+  const currentFormat =
+    draft.inference?.format ?? initialConfig.inference?.format ?? "openai";
+  const currentBaseUrl =
+    draft.inference?.base_url ?? initialConfig.inference?.base_url ?? "";
+  const currentApiKey =
+    draft.inference?.api_key !== undefined
+      ? draft.inference.api_key
+      : initialConfig.inference?.api_key ?? null;
+  const currentReasoningEffort =
+    draft.inference?.reasoning_effort ??
+    initialConfig.inference?.reasoning_effort ??
+    "default";
+  const isPresetModel = MODEL_PRESETS.includes(currentModel);
+
+  return (
+    <div className="config-form">
+      <div className="config-form-row">
+        <div className="config-field">
+          <label className="config-label">Model Preset / Catalog</label>
+          <select
+            className="config-select"
+            value={isPresetModel ? currentModel : "__custom__"}
+            onChange={(e) => {
+              const val = e.target.value;
+              if (val !== "__custom__") {
+                updateDraft((d) => {
+                  d.model_name = val;
+                });
+              }
+            }}
+          >
+            {MODEL_PRESETS.map((preset) => (
+              <option key={preset} value={preset}>
+                {preset}
+              </option>
+            ))}
+            <option value="__custom__">Custom model identifier...</option>
+          </select>
+        </div>
+
+        <div className="config-field">
+          <label className="config-label">Model Identifier</label>
+          <input
+            type="text"
+            className="config-input"
+            value={currentModel}
+            placeholder="e.g. openai/gpt-oss-120b"
+            onChange={(e) =>
+              updateDraft((d) => {
+                d.model_name = e.target.value;
+              })
+            }
+          />
+        </div>
+
+        <div className="config-field">
+          <label className="config-label">Reasoning Effort</label>
+          <select
+            className="config-select"
+            value={currentReasoningEffort}
+            onChange={(e) =>
+              updateDraft((d) => {
+                d.inference.reasoning_effort = e.target.value;
+              })
+            }
+          >
+            <option value="default">Default (Provider Decides)</option>
+            <option value="none">none (Reasoning Disabled)</option>
+            <option value="minimal">minimal</option>
+            <option value="low">low</option>
+            <option value="medium">medium</option>
+            <option value="high">high</option>
+            <option value="xhigh">xhigh</option>
+          </select>
+        </div>
+      </div>
+
+      <InferenceProviderFields
+        format={currentFormat}
+        baseUrl={currentBaseUrl}
+        apiKey={currentApiKey}
+        onChangeFormat={(val) =>
+          updateDraft((d) => {
+            d.inference.format = val;
+          })
+        }
+        onChangeBaseUrl={(val) =>
+          updateDraft((d) => {
+            d.inference.base_url = val;
+          })
+        }
+        onChangeApiKey={(val) =>
+          updateDraft((d) => {
+            d.inference.api_key = val;
+          })
+        }
+      />
+    </div>
+  );
+}

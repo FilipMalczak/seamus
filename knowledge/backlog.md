@@ -288,10 +288,10 @@ The issues are not catastrophic yet, but they might escalate soon. We should get
 - **Improvement**: Ensure sandbox environment state and installed tooling persist across session turns and container restarts, rather than resetting to a clean base image.
 - **Provenance**: `src/seamus/harness/sandbox.py`, `src/seamus/harness/prompt.py`, `opensandbox/`.
 
-### Config Model Modularization & Grouping
-- **Current Problem**: `AgentConfig` in `src/seamus/config/models.py` has grown into a flat list of diverse concerns (inference, planning, skills, search, git mounts, daemons, sandbox image, rules, thread overlap) with fragile manual copying in `copy_with_overrides`.
+### Config Model Modularization & Grouping (Backend)
+- **Current Problem**: `AgentConfig` in `src/seamus/config/models.py` has grown into a flat list of diverse concerns (inference, planning, skills, search, git mounts, daemons, sandbox image, rules, thread overlap) with fragile manual copying in `copy_with_overrides`. (Note: The UI side in `ui/src/components/ConfigModal.tsx` and `ui/src/components/config/` was modularized into collapsible cards with an overview strip and read-only Inspector links in [0076-ui-config-modularization.md](../decisions/0076-ui-config-modularization.md).)
 - **Improvement**: Refactor `AgentConfig` into cohesive sub-models (e.g. `HarnessConfig`, `EnvironmentConfig`, `PlanningConfig`) and streamline override merging.
-- **Provenance**: `src/seamus/config/models.py`, `ui/src/components/ConfigModal.tsx`.
+- **Provenance**: [0076-ui-config-modularization.md](../decisions/0076-ui-config-modularization.md), `src/seamus/config/models.py`, `ui/src/components/ConfigModal.tsx`.
 
 ### Backward Compatibility and Migration for Historical Pre-0071 Session Event Streams
 - **Current Problem**: Historical sessions generated prior to bubble aggregation standardization and paginated message slicing ([0071-paginated-chat-scroll-and-memory-limits.md](../decisions/0071-paginated-chat-scroll-and-memory-limits.md)) may have stored disparate raw event shapes or un-indexed bubble chunks in Gitea checkpoint history, causing irregular initial rendering or pagination cursor mismatch when re-opened in the modernized UI.

@@ -36,15 +36,7 @@ import type {
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import { SteerableInspector } from "./SteerableInspector";
 
-interface AgentInspectorProps {
-  agentId: string | null;
-  sessionId: string | null;
-  threadId?: string | null;
-  agentName?: string | null;
-  sessionName?: string | null;
-}
-
-type SubTab =
+export type InspectorSubTab =
   | "prompt"
   | "tools"
   | "skills"
@@ -52,6 +44,18 @@ type SubTab =
   | "inference"
   | "workspace"
   | "steerable";
+
+interface AgentInspectorProps {
+  agentId: string | null;
+  sessionId: string | null;
+  threadId?: string | null;
+  agentName?: string | null;
+  sessionName?: string | null;
+  requestedSubTab?: InspectorSubTab | null;
+  onConsumeRequestedSubTab?: () => void;
+}
+
+type SubTab = InspectorSubTab;
 type PromptLayer = "composite" | "scaffold" | "custom";
 
 export function AgentInspector({
@@ -60,6 +64,8 @@ export function AgentInspector({
   threadId,
   agentName,
   sessionName,
+  requestedSubTab,
+  onConsumeRequestedSubTab,
 }: AgentInspectorProps) {
   const [report, setReport] = useState<AgentInspectReport | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
@@ -68,6 +74,13 @@ export function AgentInspector({
 
   const [subTab, setSubTab] = useState<SubTab>("prompt");
   const [promptLayer, setPromptLayer] = useState<PromptLayer>("composite");
+
+  useEffect(() => {
+    if (requestedSubTab) {
+      setSubTab(requestedSubTab);
+      onConsumeRequestedSubTab?.();
+    }
+  }, [requestedSubTab, onConsumeRequestedSubTab]);
   const [copiedPrompt, setCopiedPrompt] = useState<boolean>(false);
   const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({});
   const [expandedSkills, setExpandedSkills] = useState<Record<string, boolean>>({});

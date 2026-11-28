@@ -15,7 +15,7 @@ import type {
   SystemSettings,
 } from "./api/types";
 import { ArtifactRenderer } from "./components/ArtifactRenderer";
-import { AgentInspector } from "./components/AgentInspector";
+import { AgentInspector, type InspectorSubTab } from "./components/AgentInspector";
 import { ChangesViewer } from "./components/ChangesViewer";
 import { ChatArea } from "./components/ChatArea";
 import { ConfigModal } from "./components/ConfigModal";
@@ -135,6 +135,8 @@ export function App() {
 
   // Modal state
   const [isModalOpen, setIsModalOpen] = useState<boolean>(false);
+  const [requestedInspectorSubTab, setRequestedInspectorSubTab] =
+    useState<InspectorSubTab | null>(null);
   const [modalTitle, setModalTitle] = useState<string>("Config Template");
   const [modalConfig, setModalConfig] = useState<AgentConfig>({
     inference: {
@@ -631,6 +633,8 @@ export function App() {
                 threadId={selectedThreadId}
                 agentName={activeAgent?.name || null}
                 sessionName={activeSession?.name || null}
+                requestedSubTab={requestedInspectorSubTab}
+                onConsumeRequestedSubTab={() => setRequestedInspectorSubTab(null)}
               />
             )}
 
@@ -701,6 +705,12 @@ export function App() {
         initialConfig={modalConfig}
         onClose={() => setIsModalOpen(false)}
         onSave={modalSaveFn}
+        canNavigateToInspector={Boolean(selectedAgentId && selectedSessionId)}
+        onNavigateToInspector={(subTab) => {
+          setIsModalOpen(false);
+          setRequestedInspectorSubTab(subTab);
+          setActiveMainTab("inspector");
+        }}
       />
 
       <SettingsModal
