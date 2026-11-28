@@ -172,6 +172,9 @@ jobs:
       - name: Install dependencies
         run: uv sync --frozen
 
+      - name: Ensure clean .benchmarks output directory
+        run: rm -rf .benchmarks
+
       - name: Run benchmark suite (in-memory, 25x)
         run: ./test.sh --benchmark --in-memory --repeat 25
 
@@ -202,4 +205,25 @@ jobs:
           name: benchmark-reports
           path: .benchmarks/
           include-hidden-files: true
+
+  benchmark-summary:
+    name: Print Benchmark CSV Reports
+    needs: benchmark
+    if: always() && needs.benchmark.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download benchmark reports artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: benchmark-reports
+          path: benchmark-reports
+
+      - name: Print CSV reports to stdout
+        run: |
+          for csv_file in benchmark-reports/*.csv; do
+            [ -f "$csv_file" ] || continue
+            echo "=== $csv_file ==="
+            cat "$csv_file"
+            echo ""
+          done
 
