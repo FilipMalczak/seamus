@@ -12,7 +12,7 @@ Following the evaluation in [0027-skills-config-project-rules-and-inspector.md](
 
 Additionally:
 1. **Configuration Shape Symmetry**: While `AgentConfig` represents templates, agents, and sessions, UI and configuration capabilities across these three scopes must strictly mirror one another (ensuring templates, agents, and sessions expose identical fields, with templates permitted to be partially complete).
-2. **Mounted Project Skill Discovery**: Although [0042-mount-external-git-repositories.md](./0042-mount-external-git-repositories.md) mapped external repositories into `/projects/{mount_name}` and registered project skill sources in `SeamusOpenSandboxBackend.get_skill_sources()`, project skills were missing from the Agent Inspector's extraction logic (`extract_session_skills`), and the precedence order among multiple mounted projects (`projects[0]` overriding `projects[1]`) was not explicitly inverted to match DeepAgents' "last-one-wins" resolution semantics.
+2. **Mounted Project Skill Discovery**: Although [0042-SUPERSEDED-mount-external-git-repositories.md](./0042-SUPERSEDED-mount-external-git-repositories.md) mapped external repositories into `/projects/{mount_name}` and registered project skill sources in `SeamusOpenSandboxBackend.get_skill_sources()`, project skills were missing from the Agent Inspector's extraction logic (`extract_session_skills`), and the precedence order among multiple mounted projects (`projects[0]` overriding `projects[1]`) was not explicitly inverted to match DeepAgents' "last-one-wins" resolution semantics.
 
 ## Decision
 

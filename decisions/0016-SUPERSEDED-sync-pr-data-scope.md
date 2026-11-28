@@ -1,3 +1,5 @@
+> Superseded in part by [0068-organization-and-session-gitea-layers](./0068-organization-and-session-gitea-layers.md).
+
 # 0016. Restrict Sync PRs and Thread Acceptance Merges to data/ Deliverables
 
 Date: 2026-11-01
@@ -5,7 +7,7 @@ Status: Accepted
 
 ## Context
 
-In Seamus, agent workspace deliverables, configuration, and internal runtime state are version-controlled in Gitea across dedicated session branches (`session/{session_id}`). In Decisions [0012](./0012-sync-prs-and-thread-accept.md) and [0015](./0015-session-changes-diff-tab.md), Seamus established automated Sync PRs from `session/{session_id}` into `main`, paired with the Changes diff viewer and the thread acceptance lifecycle.
+In Seamus, agent workspace deliverables, configuration, and internal runtime state are version-controlled in Gitea across dedicated session branches (`session/{session_id}`). In Decisions [0012](./0012-SUPERSEDED-sync-prs-and-thread-accept.md) and [0015](./0015-SUPERSEDED-session-changes-diff-tab.md), Seamus established automated Sync PRs from `session/{session_id}` into `main`, paired with the Changes diff viewer and the thread acceptance lifecycle.
 
 However, merging the Sync PR previously merged the entire session branch tree into `main`. This polluted the base repository branch (`main`) with:
 1. `agent/config/config.json`: session-level entity metadata and thread lists overwrote the base agent configuration.
@@ -46,9 +48,9 @@ The base branch (`main`) is intended to represent clean, merged project delivera
 
 ## Cross-References
 
-- [0008-git-persistence.md](./0008-git-persistence.md)
-- [0012-sync-prs-and-thread-accept.md](./0012-sync-prs-and-thread-accept.md)
-- [0015-session-changes-diff-tab.md](./0015-session-changes-diff-tab.md)
+- [0008-SUPERSEDED-git-persistence.md](./0008-SUPERSEDED-git-persistence.md)
+- [0012-SUPERSEDED-sync-prs-and-thread-accept.md](./0012-SUPERSEDED-sync-prs-and-thread-accept.md)
+- [0015-SUPERSEDED-session-changes-diff-tab.md](./0015-SUPERSEDED-session-changes-diff-tab.md)
 - [../knowledge/requirements.md](../knowledge/requirements.md)
 - [../knowledge/invariants.md](../knowledge/invariants.md)
 - [../knowledge/architecture.md](../knowledge/architecture.md)

@@ -1,3 +1,5 @@
+> Superseded in part by [0066-SUPERSEDED-backlog-batch-fixes](./0066-SUPERSEDED-backlog-batch-fixes.md), [0073-SUPERSEDED-restartability-and-container-resilience](./0073-SUPERSEDED-restartability-and-container-resilience.md).
+
 # 0041: OpenBao Secrets Vault Integration (MVP)
 
 ## Status

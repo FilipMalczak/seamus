@@ -40,8 +40,8 @@ To eliminate modal dialog interruptions and improve real-time situational awaren
 ## Cross-References
 
 - [0001-project-initialization.md](./0001-project-initialization.md)
-- [0002-harness-server-mvp.md](./0002-harness-server-mvp.md)
-- [0003-react-web-ui.md](./0003-react-web-ui.md)
+- [0002-SUPERSEDED-harness-server-mvp.md](./0002-SUPERSEDED-harness-server-mvp.md)
+- [0003-SUPERSEDED-react-web-ui.md](./0003-SUPERSEDED-react-web-ui.md)
 - [../knowledge/requirements.md](../knowledge/requirements.md)
 - [../knowledge/invariants.md](../knowledge/invariants.md)
 - [../knowledge/conventions.md](../knowledge/conventions.md)

@@ -8,7 +8,7 @@ Accepted
 
 ## Context
 
-Anthropic agent skills (`SKILL.md`) were previously integrated via LangChain DeepAgents' built-in `SkillsMiddleware` ([0024-anthropic-skills-and-system-settings.md](./0024-anthropic-skills-and-system-settings.md), [0026-in-sandbox-skill-mount-paths.md](./0026-in-sandbox-skill-mount-paths.md), [0027-skills-config-project-rules-and-inspector.md](./0027-skills-config-project-rules-and-inspector.md), [0047-discovered-context-and-project-skills.md](./0047-discovered-context-and-project-skills.md)).
+Anthropic agent skills (`SKILL.md`) were previously integrated via LangChain DeepAgents' built-in `SkillsMiddleware` ([0024-SUPERSEDED-anthropic-skills-and-system-settings.md](./0024-SUPERSEDED-anthropic-skills-and-system-settings.md), [0026-SUPERSEDED-in-sandbox-skill-mount-paths.md](./0026-SUPERSEDED-in-sandbox-skill-mount-paths.md), [0027-skills-config-project-rules-and-inspector.md](./0027-skills-config-project-rules-and-inspector.md), [0047-discovered-context-and-project-skills.md](./0047-discovered-context-and-project-skills.md)).
 
 However, `SkillsMiddleware` suffered from fundamental architectural limitations:
 1. **Rigid System Prompt Appending**: Injected flat markdown strings into the system message rather than conforming to Seamus's structured LMXML system prompt architecture ([0018-dynamic-system-prompt-architecture.md](./0018-dynamic-system-prompt-architecture.md)).

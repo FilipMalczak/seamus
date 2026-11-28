@@ -1,3 +1,5 @@
+> Superseded in part by [0026-SUPERSEDED-in-sandbox-skill-mount-paths](./0026-SUPERSEDED-in-sandbox-skill-mount-paths.md), [0048-native-lmxml-skills-system](./0048-native-lmxml-skills-system.md).
+
 # 0024. Anthropic Skills Support, System Settings, and Gitea-Backed System Persistence
 
 Date: 2026-11-02

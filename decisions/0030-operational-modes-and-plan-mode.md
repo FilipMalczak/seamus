@@ -71,7 +71,7 @@ Each mode and phase governs:
 ## Cross-References
 - [0018-dynamic-system-prompt-architecture.md](./0018-dynamic-system-prompt-architecture.md)
 - [0019-threads-modes-personas-architecture.md](./0019-threads-modes-personas-architecture.md)
-- [0029-a2ui-questionnaire-artifacts.md](./0029-a2ui-questionnaire-artifacts.md)
+- [0029-SUPERSEDED-a2ui-questionnaire-artifacts.md](./0029-SUPERSEDED-a2ui-questionnaire-artifacts.md)
 - [threads_modes_personas.md](../knowledge/threads_modes_personas.md)
 - [vocabulary.md](../knowledge/vocabulary.md)
 - [architecture.md](../knowledge/architecture.md)

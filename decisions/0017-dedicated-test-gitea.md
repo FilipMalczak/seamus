@@ -5,7 +5,7 @@ Status: Accepted
 
 ## Context
 
-In Decision [0008](./0008-git-persistence.md), Seamus established Gitea-backed Git repositories for agent and session persistence. Components such as `GitWorkspaceManager`, `HarnessStore`, and FastAPI server endpoints interact with Gitea to provision repositories, create branches, and manage pull requests.
+In Decision [0008](./0008-SUPERSEDED-git-persistence.md), Seamus established Gitea-backed Git repositories for agent and session persistence. Components such as `GitWorkspaceManager`, `HarnessStore`, and FastAPI server endpoints interact with Gitea to provision repositories, create branches, and manage pull requests.
 
 Previously, `PersistenceSettings` defaulted to `http://localhost:3001` with `SEAMUS_PERSISTENCE_ENABLED=True` and a default workspace path of `.seamus/workspaces`. When developers ran tests (`uv run pytest`) while their local development stack (`docker-compose.yml`) was active, tests creating agents or sessions directly called the live development Gitea instance on port 3001. This polluted the developer's Gitea environment with leftover repositories (`agent-<uuid>`), branches, and pull requests. Furthermore, running multiple test suites in parallel risked port or repository collisions.
 
@@ -44,9 +44,9 @@ Previously, `PersistenceSettings` defaulted to `http://localhost:3001` with `SEA
 
 ## Cross-References
 
-- [0008-git-persistence.md](./0008-git-persistence.md)
-- [0012-sync-prs-and-thread-accept.md](./0012-sync-prs-and-thread-accept.md)
-- [0016-sync-pr-data-scope.md](./0016-sync-pr-data-scope.md)
+- [0008-SUPERSEDED-git-persistence.md](./0008-SUPERSEDED-git-persistence.md)
+- [0012-SUPERSEDED-sync-prs-and-thread-accept.md](./0012-SUPERSEDED-sync-prs-and-thread-accept.md)
+- [0016-SUPERSEDED-sync-pr-data-scope.md](./0016-SUPERSEDED-sync-pr-data-scope.md)
 - [../knowledge/invariants.md](../knowledge/invariants.md)
 - [../knowledge/conventions.md](../knowledge/conventions.md)
 - [../knowledge/backlog.md](../knowledge/backlog.md)

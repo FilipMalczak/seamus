@@ -17,7 +17,7 @@ Artifacts are structured, declarative UI surfaces produced by or on behalf of an
 3. **No Multi-Level Component Searching**:
    Component trees in `body.json` are flat sequences of component definitions with explicit identifier references. The harness and renderer do not perform multi-level recursive component lookups across catalog hierarchies.
 4. **Decoupled State and Interaction Persistence**:
-   Runtime state (`dataModel`, `clicksLeft`) and button click payloads are managed directly in the filesystem by the harness.
+   Runtime state (`last_event`, `clicksLeft`) and button click payloads are managed directly in the filesystem by the harness.
 5. **Atomic Generation Over Turn-by-Turn Accumulation**:
    The previous model where tools like `ask` accumulated individual questions across turns into a synthetic questionnaire is deprecated. Artifacts are authored atomically in a single tool call (`make_questionnaire`, `make_form`, `make_plan`, `make_artifact`).
 6. **Read-Only Sandbox Mount**:
@@ -117,7 +117,7 @@ The manifest defines artifact metadata, presentation rules, conversation blockin
 | `closing` | `boolean` | `false` | If `true`, clicking this button closes the artifact (creates `closed.marker`). **Note:** Closing implicitly triggers unblocking. |
 
 > **Note on Button Behavior**:
-> Legacy `mode: "set" | "append"` has been removed from button behavior. All button clicks append raw structured events to `interactions/<button_id>.jsonl` as JSON lines without trimming.
+> Legacy `mode: "set" | "append"` is deprecated (retained as optional `mode: str | None = None` on `ManifestButton` solely for legacy deserialization compatibility). All button clicks append raw structured events to `interactions/<button_id>.jsonl` as JSON lines without trimming.
 
 > **Button Whitelisting, Inactivity, and Security Rules**:
 > 1. **Visibly Disabled State (`clicksLeft <= 0`)**: For buttons listed in `manifest.json.buttons` whose remaining quota in `state.json` reaches `0` (or negative, if edited externally in Git), the frontend renders the button in a **visibly disabled state** (grayed out, unclickable).
@@ -159,9 +159,7 @@ The manifest defines artifact metadata, presentation rules, conversation blockin
       "event": {
         "name": "submit_form",
         "context": {
-          "projectName": {
-            "path": "/components/input_field/value"
-          }
+          "approved": true
         }
       }
     }
@@ -296,7 +294,7 @@ from pydantic import BaseModel, Field, field_validator
 
 class ManifestButton(BaseModel):
     id: str
-    mode: Literal["set", "append"]
+    mode: str | None = None  # Deprecated; retained optionally for legacy compatibility
     clicks: int | Literal["*"] = "*"
     unblocking: bool = False
     closing: bool = False
@@ -312,8 +310,8 @@ class ManifestButton(BaseModel):
 
 
 class ArtifactManifest(BaseModel):
-    name: str
-    exposition: Literal["tabbed", "embedded"]
+    name: str = "Artifact"
+    exposition: Literal["tabbed", "embedded"] = "embedded"
     blocking: bool = False
     commentable: bool = False
     buttons: list[ManifestButton] = Field(default_factory=list)
@@ -323,6 +321,7 @@ def make_artifact(
     family: str,
     manifest: ArtifactManifest,
     components: list[dict[str, Any]],
+    uuid: str | None = None,
 ) -> str:
     """Create a new artifact atomically.
 
@@ -334,6 +333,7 @@ def make_artifact(
         family: Subdirectory family under /artifacts (e.g. 'custom', 'questionnaires', 'forms', 'plans').
         manifest: Strongly-typed artifact manifest specification.
         components: List of A2UI basic catalog component objects.
+        uuid: Optional explicit artifact UUID (generated if omitted).
 
     Returns:
         The generated artifact UUID string on success, or an error description stating that
@@ -349,16 +349,22 @@ class Question(BaseModel):
     body: str
     answers: list[str]
     multiple_choice: bool = False
+    write_in: bool = False
 
 
-def make_questionnaire(questions: list[Question]) -> str:
+def make_questionnaire(
+    questions: list[Question],
+    title: str = "Questionnaire",
+    blocking: bool = True,
+    exposition: Literal["tabbed", "embedded"] = "embedded",
+) -> str:
     """Create an atomic questionnaire artifact.
 
     Configuration:
       - family: 'questionnaires'
-      - exposition: 'embedded'
-      - blocking: True
-      - buttons: single submit button with clicks='*',
+      - exposition: 'embedded' (default)
+      - blocking: True (default)
+      - buttons: single submit_btn with clicks='*',
                  unblocking=True, closing=True.
     """
 ```
@@ -366,20 +372,34 @@ def make_questionnaire(questions: list[Question]) -> str:
 ### 3. `make_form`
 Specialized template over `make_artifact` for multi-field forms and structured surveys.
 
-Effectively the same structure as `make_questionnaire`, but configured for a tabbed workspace rather than an inline chat bubble:
-- **Configuration**:
-  - `family: "forms"`
-  - `exposition: "tabbed"` (renders in a dedicated sidebar tab)
-  - `blocking: False` (non-blocking, allowing continued conversational dialogue while the form remains editable in its tab)
-  - `buttons`: submit button with `clicks="*"`, `unblocking=False`, `closing=True`.
+```python
+def make_form(
+    title: str,
+    fields: list[Question],
+    blocking: bool = False,
+    exposition: Literal["tabbed", "embedded"] = "tabbed",
+) -> str:
+    """Create an atomic form artifact.
 
-### 4. `make_plan`
-Specialized template over `make_artifact` for session implementation plans.
+    Configuration:
+      - family: 'forms'
+      - exposition: 'tabbed' (default, renders in a dedicated sidebar tab)
+      - blocking: False (default, non-blocking)
+      - buttons: submit_btn with clicks='*', unblocking=False, closing=True.
+    """
+```
+
+### 4. `make_plan`, `update_plan`, `edit_plan`
+Specialized templates for session implementation plans (`make_plan` creates the initial plan; once an active plan exists, `update_plan` replaces content and `edit_plan` applies targeted edits).
 
 ```python
 def make_plan(
     title: str,
     content: str,  # Markdown document body
+    steps: list[str] | None = None,
+    name: str | None = None,
+    blocking: bool = False,
+    exposition: Literal["tabbed", "embedded"] = "tabbed",
 ) -> str:
     """Create an atomic plan artifact.
 
@@ -390,7 +410,7 @@ def make_plan(
       - commentable: True (enables inline text selection and review comments)
       - buttons:
           - proceed_btn: clicks='*', unblocking=True, closing=True
-          - review_btn: action={"comments": "push"} for inline comment submission
+          - review_btn: action={"comments": "push", "event": {"name": "review_plan"}}
     Writes:
       - /artifacts/plans/<uuid>/manifest.json
       - /artifacts/plans/<uuid>/body.json (structured A2UI document)
@@ -405,17 +425,19 @@ Explicit agent wait tool realizing Human-in-the-Loop suspension.
 class ClickResult(BaseModel):
     artifact_id: str
     button_id: str
-    event: str | None = None
-    timestamp: str | None = None
-    context: dict[str, Any] | None = None
-    data: dict[str, Any] | None = None
-    comments: list[dict[str, Any]] | None = None
+    event: str = ""
+    timestamp: str | float
+    context: dict[str, Any] = Field(default_factory=dict)
+    raw_context: dict[str, Any] = Field(default_factory=dict)
+    data: dict[str, Any] = Field(default_factory=dict)
+    comments: list[dict[str, Any]] = Field(default_factory=list)
 
 
 def wait_for_click(
     artifact_id: str,
-    button_id: str = "*",
+    button_id: str | None = None,
     fresh: bool = True,
+    timeout: float | None = None,
 ) -> ClickResult:
     """Halt agent execution until a button in the specified artifact is clicked.
 
@@ -452,16 +474,7 @@ Regardless of whether an artifact was configured as `blocking: true` or `blockin
 2. When the user clicks an active button on the artifact, because no tool invocation is suspended awaiting that click, the harness delivers the interaction payload by injecting a synthetic user message into the thread conversation:
 
 ```
-<SYNTHETIC MESSAGE INDICATOR>
-An artifact "Project Requirements Questionnaire" (uuid: 9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d) was interacted with. The following event occurred:
-{
-  "button_id": "submit_btn",
-  "context": {
-    "framework": "FastAPI",
-    "database": "PostgreSQL"
-  },
-  "timestamp": 1730919245.123
-}
+<SYNTHETIC MESSAGE INDICATOR> User clicked 'submit_btn' on artifact '9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d' with payload: {"context": {"framework": "FastAPI", "database": "PostgreSQL"}, "data": {...}, "timestamp": "2026-11-11T12:00:00+01:00"}
 ```
 
 ### Indicator Token & System Prompt Guardrails
@@ -480,16 +493,19 @@ For review-oriented artifacts (such as plans or requirements documents), setting
 
 1. **Selection & Entry**: The user selects a span of rendered Markdown text in the Web UI. A comment popover appears, allowing the user to type feedback.
 2. **Client-Side Buffering**: Comments are stored in a transient frontend array and visually highlighted on the document.
-3. **Dispatch via Review Component**:
-   The agent places a `Review` component in `body.json`:
+3. **Dispatch via Review Button**:
+   The agent (or `PlanBuilder`) places a standard `Button` component in `body.json` with `comments: "push"` on its action:
    ```json
    {
      "id": "review_btn",
-     "component": "Review",
+     "component": "Button",
      "child": "review_label",
      "variant": "primary",
      "action": {
-       "comments": "push"
+       "comments": "push",
+       "event": {
+         "name": "review_plan"
+       }
      }
    }
    ```
@@ -531,8 +547,8 @@ Two bundled skills govern artifact usage:
 - Emphasizes that `/artifacts` is mounted read-only (`readOnly=True`) inside OpenSandbox. All creations and edits must use the provided tools (`make_questionnaire`, `make_form`, `make_plan`, `make_artifact`).
 - **Guidance**: Emphasizes that custom artifacts (`make_artifact`) are rarely needed; specialized tools (`make_questionnaire`, `make_form`, `make_plan`) must be preferred. Existing specialized artifacts can serve as syntax examples when custom authoring is required.
 
-### 2. `a2ui-components` Skill
-- Provides reference documentation for all components available in the default A2UI basic catalog (`Text`, `Button`, `TextField`, `ChoiceSet`, `Column`, `Row`, `Card`, `Review`, `Tabs`, `Modal`, `List`, `Image`, `Icon`, `AudioPlayer`, `Video`, `CheckBox`, `Slider`, `DateTimeInput`).
+### 2. `a2ui_components` Skill
+- Provides reference documentation for all components available in the default A2UI basic catalog (`Text`, `Button`, `TextField`, `ChoicePicker`, `Column`, `Row`, `Card`, `Tabs`, `Modal`, `List`, `Image`, `Icon`, `AudioPlayer`, `Video`, `CheckBox`, `Slider`, `DateTimeInput`).
 - Ships with the downloaded canonical A2UI v1.0 basic catalog specification:
   `src/seamus/skills/bundled/a2ui_components/resources/catalog.json` (aligned with `https://a2ui.org/specification/v1.0-basic-catalog-implementation-guide/`).
 
@@ -543,7 +559,7 @@ Two bundled skills govern artifact usage:
 | Identifier | Subject | Description |
 | :--- | :--- | :--- |
 | `INV-ART-001` | Filesystem | No artifact files or directories are deleted. |
-| `INV-ART-002` | State Mutation | State files overwrite; append-mode interactions append JSONL. |
+| `INV-ART-002` | State Mutation | State files overwrite (`state.json` pretty-printed); interactions append JSONL to `interactions/<button_id>.jsonl`. |
 | `INV-ART-003` | Co-existence | `body.json` must exist when `manifest.json` is created; violation leads to unrecoverable `ERROR` turn state requiring branching. |
 | `INV-ART-004` | Closure Marker | Existence of `closed.marker` marks artifact as closed. |
 | `INV-ART-005` | Presentation on Close | Closed tabbed artifacts unmount; closed embedded artifacts collapse and lock; closed artifacts in Changes tab rendered mode are non-editable. |

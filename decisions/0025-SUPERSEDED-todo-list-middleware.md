@@ -1,3 +1,5 @@
+> Superseded in part by [0049-native-lmxml-todo-planning](./0049-native-lmxml-todo-planning.md).
+
 # 0025. TodoListMiddleware Integration, Prompt Composition, and Inspector Task Tracking
 
 Date: 2026-11-03

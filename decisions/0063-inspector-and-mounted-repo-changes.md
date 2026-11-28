@@ -26,7 +26,7 @@ Status: Accepted
 
 ## Cross-References
 
-- [0011-agent-inspector.md](./0011-agent-inspector.md)
-- [0015-session-changes-diff-tab.md](./0015-session-changes-diff-tab.md)
-- [0042-mount-external-git-repositories.md](./0042-mount-external-git-repositories.md)
+- [0011-SUPERSEDED-agent-inspector.md](./0011-SUPERSEDED-agent-inspector.md)
+- [0015-SUPERSEDED-session-changes-diff-tab.md](./0015-SUPERSEDED-session-changes-diff-tab.md)
+- [0042-SUPERSEDED-mount-external-git-repositories.md](./0042-SUPERSEDED-mount-external-git-repositories.md)
 

@@ -8,7 +8,7 @@ Accepted
 
 ## Context
 
-Task planning and progress tracking in Seamus were previously integrated via DeepAgents' built-in `TodoListMiddleware` ([0025-todo-list-middleware.md](./0025-todo-list-middleware.md)).
+Task planning and progress tracking in Seamus were previously integrated via DeepAgents' built-in `TodoListMiddleware` ([0025-SUPERSEDED-todo-list-middleware.md](./0025-SUPERSEDED-todo-list-middleware.md)).
 
 However, `TodoListMiddleware` suffered from significant architectural limitations:
 1. **System Prompt Clutter**: Injected raw, flat markdown guidance (`## write_todos`) outside of Seamus's structured LMXML dynamic system prompt architecture ([0018-dynamic-system-prompt-architecture.md](./0018-dynamic-system-prompt-architecture.md)).

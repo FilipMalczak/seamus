@@ -1,3 +1,5 @@
+> Superseded in part by [0074-persistence-performance-and-wal](./0074-persistence-performance-and-wal.md).
+
 # 0069. Agent and Session Archival, Hard Deletion, and Soft-Delete Governance
 
 Date: 2026-11-18
@@ -10,7 +12,7 @@ Accepted
 
 Prior to this decision, Seamus supported creating, updating, and executing agents, sessions, and threads, but provided no mechanism to remove or archive them. As a consequence:
 1. Inactive or test agents and sessions cluttered the UI navigation tree indefinitely.
-2. Under [0002-harness-server-mvp.md](./0002-harness-server-mvp.md) and [INV-007](../knowledge/invariants.md#inv-007-no-resource-deletion-invariant), the API surface prohibited HTTP `DELETE` operations across all endpoints to enforce non-destructive persistence safety.
+2. Under [0002-SUPERSEDED-harness-server-mvp.md](./0002-SUPERSEDED-harness-server-mvp.md) and [INV-007](../knowledge/invariants.md#inv-007-scoped-resource-deletion-invariant), the API surface prohibited HTTP `DELETE` operations across all endpoints to enforce non-destructive persistence safety.
 3. The organizational hierarchy introduced in [0068-organization-and-session-gitea-layers.md](./0068-organization-and-session-gitea-layers.md) paved the way for soft deletion (ignoring prefixed organizations such as `archived-agent-...`), but lacked formal archiving and deletion workflows.
 
 ## Decision
@@ -52,7 +54,7 @@ We establish first-class **Archive** and **Hard Delete** lifecycles for agents a
    - If a target session is actively executing (not awaiting user), confirmation explicitly warns that the active execution will be terminated before proceeding.
 
 8. **Revision of Invariant INV-007**:
-   - Invariant [INV-007](../knowledge/invariants.md#inv-007-no-resource-deletion-invariant) is scoped: HTTP `DELETE` operations are restricted strictly to Agent (`/api/v-alpha/agent/{agent_identifier}`) and Session (`/api/v-alpha/agent/{agent_identifier}/session/{session_identifier}`) lifecycle management. All other resources (threads, messages, checkpoints, artifacts, steerable queues) continue to prohibit `DELETE`.
+   - Invariant [INV-007](../knowledge/invariants.md#inv-007-scoped-resource-deletion-invariant) is scoped: HTTP `DELETE` operations are restricted strictly to Agent (`/api/v-alpha/agent/{agent_identifier}`) and Session (`/api/v-alpha/agent/{agent_identifier}/session/{session_identifier}`) lifecycle management. All other resources (threads, messages, checkpoints, artifacts, steerable queues) continue to prohibit `DELETE`.
 
 ## Consequences
 

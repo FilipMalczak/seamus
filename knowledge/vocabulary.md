@@ -36,13 +36,13 @@ The mechanism and lineage metadata tracking the creation of a child session from
 
 ### Operational Mode
 The active execution posture and behavioral style governing an agent during a thread turn within an open, extensible set of modes:
-- `chat`: Conversational dialogue and direct code editing posture; `/workspace` is mounted read-write and notes is an unconstrained directory. Exposes `make_questionnaire` and `wait_for_click`.
+- `chat`: Direct conversational dialogue and immediate code editing posture; `/workspace` is mounted read-write. Exposes `make_artifact`, `make_questionnaire`, and `wait_for_click`.
 - `plan`: Multi-phase planning mode comprising three distinct execution phases, each operating in an isolated thread boundary:
-  - `discuss`: Workspace exploration and requirements gathering with `/workspace` mounted read-write. The agent is free to organize notes and specifications in any workspace directory without restriction. Exposes `make_questionnaire`, `make_form`, `plan()`, `wait_for_click`, and `discard()`. Calling `plan()` transitions to Make. The agent is strictly constrained from implementing code or writing the plan artifact during Discuss.
-  - `make`: Synthesizes workspace notes and codebase findings into a session-local Plan artifact (`exposition="tabbed"`, `blocking=false`) with `/workspace` mounted read-only. Exposes `make_plan`, `wait_for_click`, and `discard()`. Advancing to Execute is driven by user clicking the "Proceed" button on the Plan tab.
+  - `discuss`: Workspace exploration and requirements gathering with `/workspace` mounted read-write (`notes_mounted=False`). The agent is free to organize notes and specifications in any workspace directory without restriction. Exposes `make_artifact`, `make_questionnaire`, `make_form`, `plan()`, `wait_for_click`, and `discard()`. Calling `plan()` transitions to Make. The agent is strictly constrained from implementing code or writing the plan artifact during Discuss.
+  - `make`: Synthesizes workspace notes and codebase findings into a session-local Plan artifact (`exposition="tabbed"`, `blocking=false`) with `/workspace` and `/workspace/notes` mounted read-only. When `artifacts_implementation="seamus"`, exposes `make_plan` (replaced by `update_plan` and `edit_plan` once a plan exists), `wait_for_click`, and `discard()`, and advancing to Execute is driven by the user clicking the "Proceed" button on the Plan tab. When `artifacts_implementation="none"`, exposes `start_executing` and `discard()`.
   - `execute`: Implements and verifies the approved plan with `/workspace` mounted read-write and `/workspace/notes` mounted read-only. Exposes `discard()`.
-- `act`: Direct task execution; follows commands and performs edits immediately without upfront planning cycles.
-- `analyse`: Read-only workspace investigation; inspects code, runs queries, and answers questions without mutating persistent files.
+- `act` (planned): Direct task execution; follows commands and performs edits immediately without upfront planning cycles.
+- `analyse` (planned): Read-only workspace investigation; inspects code, runs queries, and answers questions without mutating persistent files.
 - `routing` (planned): Uses a classifier model or tool-wrapped LLM to triage user input and dispatch to an appropriate operational mode.
 
 ### Thread
@@ -110,7 +110,19 @@ An isolated Git repository (`session-{session_id}`) created within the agent's G
 An automated Git commit generated whenever a LangGraph checkpointer saves state, committing all new, modified, or deleted files under `data/` and `agent/state/` with the commit message prefix `checkpoint:`. Turn-completion event updates commit with the prefix `state:`.
 
 ### Store Hydration
-The startup process wherein `HarnessStore` discovers organizations (`agent-*`) and repositories (`agent`, `session-*`) on Gitea to reconstruct in-memory domain entities (`Agent`, `Session`, `Thread`) without needing a direct SQL database in the harness backend. Prefixed organizations (such as archived agents) are filtered out during discovery.
+The startup process wherein `HarnessStore` reconstructs in-memory domain entities (`Agent`, `Session`, `Thread`). Once `system_state["sql_backfill_status"]["completed"] == True`, hydration reads directly from the operational SQL database (`hydrate_from_sql()`); otherwise it discovers organizations (`agent-*`) and repositories (`agent`, `session-*`) on Gitea (ignoring prefixed/archived orgs) and runs crash-safe `backfill_store_to_sql()`.
+
+### Transactional Outbox (`git_outbox`)
+A durable SQL write-ahead log table queuing deferred Git/Gitea mutations (branch pushes, config commits, turn-boundary state snapshots, archives, and hard deletes) for asynchronous execution by `GitOutboxWorker`, eliminating Gitea HTTP latency from the inference and delete hot paths.
+
+### WAL Bundle (`unpushed_bundle`)
+A binary Git bundle (`git bundle create - <remote_head_sha>..HEAD`) stored in `git_outbox` alongside pending push jobs so unpushed local commits survive workspace loss or container crashes until `GitOutboxWorker` completes the push to Gitea.
+
+### Git Reconciler (`GitReconciler`)
+A background/pre-turn synchronization helper comparing `git ls-remote` against `git_sync_state.remote_head_sha` to skip unnecessary `git pull --rebase` operations when the remote has not diverged.
+
+### Diff Cache (`diff_cache`)
+An operational SQL table caching locally computed Sync PR diffs (`get_local_sync_diff()`) so `GET .../diff` and `ChangesViewer` polling avoid hitting Gitea REST APIs.
 
 ### Execution Sandbox (`OpenSandbox`)
 An isolated container environment managed by a locally hosted `opensandbox-server` and bridged to DeepAgent via `langchain-sandbox-opensandbox` (`SeamusOpenSandboxBackend`). All agent file operations and shell commands execute inside the sandbox container.
@@ -137,10 +149,10 @@ The explicit human-in-the-loop lifecycle transition triggered by the top bar "Ac
 The deterministic execution phases of an invoked agent tool: `Pending` (arguments preparing / streaming), `WIP` (tool executing within backend sandbox), `Done` (execution finished successfully with output result), and `Failed` (tool execution errored).
 
 ### Artifact
-A structured, declarative UI surface or deliverable component generated by or for the agent, persisted under `<session_workspace>/artifacts/<family>/<uuid>/`, mounted into OpenSandbox containers at `/artifacts` strictly read-only (`readOnly=True`), and committed to Git on session branches.
+A structured, declarative UI surface or deliverable component generated by or for the agent, persisted under `<session_workspace>/artifacts/<family>/<uuid>/`, mounted into OpenSandbox containers at `/artifacts` strictly read-only (`readOnly=True`), and committed to Git on the session repository (`session-{session_id}:main`).
 
 ### A2UI
-Adaptive Agent User Interface; a declarative UI specification (v0.9) structuring user interface lifecycles and component hierarchies. In Seamus, the A2UI basic component schema is used as the canonical declarative UI representation for artifacts (`body.json`), with the runtime event stream generated dynamically in-memory for the web renderer. See the [upstream A2UI specification](https://github.com/a2ui-project/a2ui) and [artifacts.md](./artifacts.md).
+Adaptive Agent User Interface; a declarative UI specification (v1.0) structuring user interface lifecycles and component hierarchies. In Seamus, the A2UI v1.0 basic component schema is used as the canonical declarative UI representation for artifacts (`body.json`), with the runtime event stream generated dynamically in-memory for the web renderer. See the [upstream A2UI specification](https://github.com/a2ui-project/a2ui) and [artifacts.md](./artifacts.md).
 
 ### Questionnaire
 A specialized interactive artifact (`family="questionnaires"`, `exposition="embedded"`, `blocking=true`) presented inline in the chat conversation to collect answers, preferences, or choices via structured chips and inputs. Created atomically via `make_questionnaire`. See [artifacts.md](./artifacts.md).
@@ -167,10 +179,10 @@ The configured behaviour of a steerable instance when its response queue is empt
 The ordered list of scripted assistant turns belonging to a steerable instance, editable live from the Agent Inspector's "Steerable" section. The queue lives in memory in the process-wide steerable registry. It can be exported to a JSON file and imported back; an import either replaces the queue of the target instance or extends it with the uploaded responses.
 
 ### Secret Reference
-A symbolic string interpolation expression (`${secret('/path')}` or `${secret(path='/path', field='value')}`) embedded inside configuration fields (`InferenceConfig`, `AgentConfig`, `ConfigTemplate`). Evaluated strictly in memory against the OpenBao KV v2 vault (`secret/`) so cleartext credentials are never persisted to disk or Git. See [0041-openbao-secrets-vault-integration.md](../decisions/0041-openbao-secrets-vault-integration.md).
+A symbolic string interpolation expression (`${secret('/path')}` or `${secret(path='/path', field='value')}`) embedded inside configuration fields (`InferenceConfig`, `AgentConfig`, `ConfigTemplate`). Evaluated strictly in memory against the OpenBao KV v2 vault (`secret/`) so cleartext credentials are never persisted to disk or Git. See [0041-SUPERSEDED-openbao-secrets-vault-integration.md](../decisions/0041-SUPERSEDED-openbao-secrets-vault-integration.md).
 
 ### Exploded Secret Reference
-The canonical, version-pinned form of a secret reference (`${secret(path='/path', field='value', version=N)}`) written exclusively to on-disk `agent/config/config.json` during checkpoint commits to record the exact OpenBao secret version active prior to that checkpoint while keeping live in-memory session configs unversioned. See [0041-openbao-secrets-vault-integration.md](../decisions/0041-openbao-secrets-vault-integration.md).
+The canonical, version-pinned form of a secret reference (`${secret(path='/path', field='value', version=N)}`) written exclusively to on-disk `agent/config/config.json` during checkpoint commits to record the exact OpenBao secret version active prior to that checkpoint while keeping live in-memory session configs unversioned. See [0041-SUPERSEDED-openbao-secrets-vault-integration.md](../decisions/0041-SUPERSEDED-openbao-secrets-vault-integration.md).
 
 ### External Repository
 A user-configured remote Git repository mounted into an agent session's OpenSandbox environment under `/projects/{mount_name}`. Managed through a multi-tier Gitea topology: a system-wide read-only downstream mirror in the `mirrors` organization, and a writable session-specific fork in the agent's organization (`agent-{agent_id.hex}`). Agents run normal Git commands (`git status`, `git commit`, `git diff`) in their sandbox copy without polluting upstream mirrors or coupling semantic history to Seamus internals.
@@ -182,13 +194,13 @@ A dedicated, system-wide Gitea organization named `mirrors` hosting read-only do
 A read-only downstream pull mirror in Gitea under `mirrors/project-{project_name}-{url_hash_8}` (e.g. `mirrors/project-seamus-a1b2c3d4`) that syncs frequently from upstream (`mirror_interval="10m"`).
 
 ### External Repository Session Fork
-A dedicated writable Git repository created in the agent's organization under `agent-{agent_id.hex}/project-{project_name}-{url_hash_8}-{session_hash_8}` forked from the downstream mirror (or from the parent session's mount fork for branched sessions). Cloned directly into the execution sandbox at `/projects/{mount_name}`. Dual-index checkpoint commits push snapshots (`refs/seamus/checkpoints/...`) directly to this session-specific fork.
+A dedicated writable Git repository created in the agent's organization under `agent-{agent_id.hex}/project-{project_name}-{url_hash_8}-{session_hash_8}` forked from the downstream mirror (or from the parent session's mount fork for branched sessions). Cloned directly into the execution sandbox at `/projects/{mount_name}`. Dual-index checkpoint commits push snapshots (`refs/seamus/sessions/{session_id}/attachments/{id}/checkpoints/{checkpoint_id}`) directly to this session-specific fork.
 
 ### Dual-Index Checkpoint
-An automated filesystem snapshot mechanism that stages the working tree into an isolated, out-of-tree Git index (`.seamus_indexes/{attachment_id}.idx`) via `GIT_INDEX_FILE` and creates snapshot commits pushed to the session fork on Gitea (`refs/seamus/checkpoints/...`). Dual-index checkpointing ensures that Seamus snapshots capture all modified and untracked files (respecting `.gitignore`) without altering the agent's active `.git/index`, `HEAD`, or working tree.
+An automated filesystem snapshot mechanism that stages the working tree into an isolated, out-of-tree Git index (`.seamus_indexes/{attachment_id}.idx`) via `GIT_INDEX_FILE` and creates snapshot commits pushed to the session fork on Gitea (`refs/seamus/sessions/{session_id}/attachments/{id}/checkpoints/{checkpoint_id}`). Dual-index checkpointing ensures that Seamus snapshots capture all modified and untracked files (respecting `.gitignore`) without altering the agent's active `.git/index`, `HEAD`, or working tree.
 
 ### Project Attachment ID
-A unique identifier (`uuid4().hex`) distinguishing a specific repository attachment in a session's configuration (`ExternalRepositoryConfig.id`) from the underlying project identity (`project_id = f"{project_name}-{url_hash_8}"`), allowing independent mount configurations and collision-free index storage.
+A unique 8-character identifier (`uuid4().hex[:8]`) distinguishing a specific repository attachment in a session's configuration (`ExternalRepositoryConfig.id`) from the underlying project identity (`project_id = f"proj-{url_hash_8}"`), allowing independent mount configurations and collision-free index storage.
 
 ### Local Model Provider (Ollama)
 An inference backend running entirely locally (either via the Docker Compose `ollama` service or on the host machine) that does not require external cloud API keys and enables private, offline execution of open-weights models (`InferenceFormat.OLLAMA`).
@@ -206,7 +218,7 @@ A tiered execution setting (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`,
 A designated subset of active skills explicitly carried forward across thread boundaries and Plan Mode phase transitions (`discuss` -> `make` -> `execute`), guaranteeing workflow continuity for core capabilities (e.g. `artifacts`) while dropping ephemeral exploratory skills.
 
 ### Tool Labeling Resource
-The centralized JSON mapping resource (`src/seamus/harness/resources/tool_labeling.json`) defining semantic tool domains (`opensandbox`, `sandbox`, `harness`, `seamus`, `planning`, `artifacts`, `a2ui`, `skills`, `web`, `duckduckgo`) and their associated hex color badges for structured presentation and filtering in the Agent Inspector.
+The centralized JSON mapping resource (`src/seamus/harness/resources/tool_labeling.json`) defining semantic tool domains (`opensandbox`, `sandbox`, `harness`, `seamus`, `deepagents`, `planning`, `artifacts`, `a2ui`, `skills`, `web`, `duckduckgo`) and their associated hex color badges for structured presentation and filtering in the Agent Inspector.
 
 ### Artifacts Implementation
 An enum setting (`none` | `seamus`) on `AgentConfig` governing whether interactive A2UI artifacts, questionnaires, forms, and plan artifacts are enabled for an agent session. When set to `none`, the harness excludes all artifact-related tools (`make_artifact`, `make_questionnaire`, `make_form`, `make_plan`, `update_plan`, `edit_plan`, `wait_for_click`), suppresses discovery of bundled skills (`artifacts`, `a2ui_components`), and sanitizes system prompts of all artifact instructions and `/artifacts` mount paths.
@@ -225,23 +237,23 @@ The maximum number of chat bubbles retained in browser memory before and after t
 
 ## Cross-References
 - [0001-project-initialization.md](../decisions/0001-project-initialization.md)
-- [0002-harness-server-mvp.md](../decisions/0002-harness-server-mvp.md)
-- [0003-react-web-ui.md](../decisions/0003-react-web-ui.md)
+- [0002-SUPERSEDED-harness-server-mvp.md](../decisions/0002-SUPERSEDED-harness-server-mvp.md)
+- [0003-SUPERSEDED-react-web-ui.md](../decisions/0003-SUPERSEDED-react-web-ui.md)
 - [0004-inline-tree-editing-session-status.md](../decisions/0004-inline-tree-editing-session-status.md)
 - [0005-logfire-integration.md](../decisions/0005-logfire-integration.md)
 - [0006-external-system-links.md](../decisions/0006-external-system-links.md)
 - [0007-agui-reasoning-and-trace-messages.md](../decisions/0007-agui-reasoning-and-trace-messages.md)
-- [0008-git-persistence.md](../decisions/0008-git-persistence.md)
+- [0008-SUPERSEDED-git-persistence.md](../decisions/0008-SUPERSEDED-git-persistence.md)
 - [0009-ui-markdown-renderer.md](../decisions/0009-ui-markdown-renderer.md)
-- [0010-opensandbox-filesystem-sandboxing.md](../decisions/0010-opensandbox-filesystem-sandboxing.md)
-- [0011-agent-inspector.md](../decisions/0011-agent-inspector.md)
-- [0012-sync-prs-and-thread-accept.md](../decisions/0012-sync-prs-and-thread-accept.md)
+- [0010-SUPERSEDED-opensandbox-filesystem-sandboxing.md](../decisions/0010-SUPERSEDED-opensandbox-filesystem-sandboxing.md)
+- [0011-SUPERSEDED-agent-inspector.md](../decisions/0011-SUPERSEDED-agent-inspector.md)
+- [0012-SUPERSEDED-sync-prs-and-thread-accept.md](../decisions/0012-SUPERSEDED-sync-prs-and-thread-accept.md)
 - [0013-tool-call-lifecycle-ui.md](../decisions/0013-tool-call-lifecycle-ui.md)
 - [0019-threads-modes-personas-architecture.md](../decisions/0019-threads-modes-personas-architecture.md)
 - [0031-SUPERSEDED-migrate-a2ui-to-adaptive-cards.md](../decisions/0031-SUPERSEDED-migrate-a2ui-to-adaptive-cards.md)
-- [0034-mature-a2ui-artifacts-model.md](../decisions/0034-mature-a2ui-artifacts-model.md)
-- [0041-openbao-secrets-vault-integration.md](../decisions/0041-openbao-secrets-vault-integration.md)
-- [0042-mount-external-git-repositories.md](../decisions/0042-mount-external-git-repositories.md)
+- [0034-SUPERSEDED-mature-a2ui-artifacts-model.md](../decisions/0034-SUPERSEDED-mature-a2ui-artifacts-model.md)
+- [0041-SUPERSEDED-openbao-secrets-vault-integration.md](../decisions/0041-SUPERSEDED-openbao-secrets-vault-integration.md)
+- [0042-SUPERSEDED-mount-external-git-repositories.md](../decisions/0042-SUPERSEDED-mount-external-git-repositories.md)
 - [0044-interactive-web-terminal.md](../decisions/0044-interactive-web-terminal.md)
 - [0045-ollama-local-model-provider.md](../decisions/0045-ollama-local-model-provider.md)
 - [0046-daemons-naming.md](../decisions/0046-daemons-naming.md)

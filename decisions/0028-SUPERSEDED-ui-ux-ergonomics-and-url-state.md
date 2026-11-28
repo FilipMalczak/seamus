@@ -1,3 +1,5 @@
+> Superseded in part by [0074-persistence-performance-and-wal](./0074-persistence-performance-and-wal.md), [0076-ui-config-modularization](./0076-ui-config-modularization.md).
+
 # 0028. UI/UX Ergonomics, URL State Synchronization, Live Refresh, and Verbose Error Diagnostics
 
 Date: 2026-11-03

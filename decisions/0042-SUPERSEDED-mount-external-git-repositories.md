@@ -1,3 +1,5 @@
+> Superseded by [0068-organization-and-session-gitea-layers](./0068-organization-and-session-gitea-layers.md).
+
 # 0042: Mount External Git Repositories into Agent Sandboxes
 
 ## Status

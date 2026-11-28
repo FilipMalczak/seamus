@@ -1,3 +1,5 @@
+> Superseded in part by [0074-persistence-performance-and-wal](./0074-persistence-performance-and-wal.md).
+
 # 0066 — Backlog Batch Fixes
 
 ## Context

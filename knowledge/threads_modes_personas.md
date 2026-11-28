@@ -30,7 +30,7 @@ To balance autonomous execution, safety, and multi-domain versatility, Seamus se
 | Layer | Concept | Cardinality | Primary Question | Persistence Scope |
 | :--- | :--- | :--- | :--- | :--- |
 | **Agent** | **Persona** | 1 per Agent | *What is the agent?* | Baseline identity in `agent/config/config.json` (switching rules TBD) |
-| **Session** | **Workspace** | 1..* per Agent | *Where does it operate?* | Dedicated sandbox container & Git branch (`session/{id}`) |
+| **Session** | **Workspace** | 1..* per Agent | *Where does it operate?* | Dedicated sandbox container & Git repo (`session-{id}` on `main`) |
 | **Thread** | **Mode** | 1..* per Session | *How does it behave right now?* | Checkpoints in `agent/state/threads/{id}/` & event stream |
 
 ---
@@ -44,6 +44,10 @@ A **Persona** defines an agent's enduring identity, domain background, and avail
 - **Open and Extensible**: Personas are not a hardcoded or closed enumeration. While custom persona creation by users is a post-MVP capability, the harness architecture is designed to support arbitrary custom personas.
 - **Near-Term Coder Focus**: While example archetypes illustrate the versatility of the harness, near-term development is focused squarely on the **Coder** persona. The primary upcoming milestone is using Seamus to develop Seamus itself (dogfooding).
 - **Switching Rules TBD**: Exact lifecycle constraints regarding runtime persona switching across sessions or threads remain intentionally TBD.
+
+### Current Implementation vs. Planned Archetypes
+
+`AgentConfig.persona` (default `"coder"`) and `build_persona_identity(persona)` (`src/seamus/harness/prompt.py`) are implemented: `"coder"` injects `build_default_identity()`, while any custom persona string injects a generic two-line `<identity>` template. Currently, `<engineering_discipline>` and the tool suite are shared across all personas; the non-coder archetypes below illustrate planned domain specializations.
 
 ### Example Persona Archetypes
 
@@ -81,8 +85,8 @@ Modes are **open and creatable**—the core list below is an illustrative set, n
 +--------------------------------------------------------------------------------+
 |  MODE     | PRIMARY OBJECTIVE        | WORKSPACE ROLE       | TOOL CONSTRAINTS |
 |-----------+--------------------------+----------------------+------------------|
-| `plan`    | Plan first, then execute | Scratchpad -> Prod   | Read-only -> Mod |
-| `chat`    | Conversational dialogue  | Scratchpad only      | Transient/Temp   |
+| `plan`    | Plan first, then execute | RW -> RO -> RW       | Phase-gated      |
+| `chat`    | Direct dialogue & coding | Production workspace | Full modify/exec |
 | `act`     | Immediate task execution | Production codebase  | Full modify/exec |
 | `analyse` | Workspace investigation  | Immutable reference  | Strict read-only |
 | `routing` | Triage and mode dispatch | None                 | Classifier only  |
@@ -94,16 +98,16 @@ Modes are **open and creatable**—the core list below is an illustrative set, n
 #### `plan`
 - **Objective**: Formulate a structured, verified plan across three sequential phases (**Discuss** -> **Make** -> **Execute**) before modifying production deliverables.
 - **Workflow**:
-  1. *Discuss Phase* (`plan/discuss`): The agent explores `/workspace` (mounted read-write) and clarifies requirements with the user (via `make_questionnaire`, `make_form`, or conversation), recording all findings, specifications, and notes across `/workspace` without directory restrictions. The agent is explicitly constrained from implementing code or writing the plan artifact during Discuss. Calling `plan()` spawns a fresh `plan/make` thread.
-  2. *Make Phase* (`plan/make`): Synthesizes requirements into a session-local Plan artifact (`exposition="tabbed"`, `blocking=false`, `commentable=true`) via `make_plan` with `/workspace` mounted read-only. Clicking the "Proceed" button advances the session to Execute.
+  1. *Discuss Phase* (`plan/discuss`): The agent explores `/workspace` (mounted read-write) and clarifies requirements with the user (via `make_artifact`, `make_questionnaire`, `make_form`, or conversation), recording all findings, specifications, and notes across `/workspace` without directory restrictions. The agent is explicitly constrained from implementing code or writing the plan artifact during Discuss. Calling `plan()` spawns a fresh `plan/make` thread.
+  2. *Make Phase* (`plan/make`): Synthesizes requirements into a session-local Plan artifact (`exposition="tabbed"`, `blocking=false`, `commentable=true`) via `make_plan` (and `update_plan` / `edit_plan` for revisions) with `/workspace` and `/workspace/notes` mounted read-only. Clicking the "Proceed" button advances the session to Execute (or calling `start_executing` when `artifacts_implementation="none"`).
   3. *Execute Phase* (`plan/execute`): Spawns a fresh execution thread with `/workspace` mounted read-write and `/workspace/notes` mounted read-only to implement and test the approved plan.
   4. *Discarding*: Calling `discard()` in any phase discards active plans and returns the session to a fresh `plan/discuss` thread.
 - **Workspace Role**: Mounted read-write in Discuss for unconstrained context gathering and note-taking; mounted read-only in Make for plan formulation; becomes the target of verified changes in Execute.
 
 #### `chat`
-- **Objective**: Conversational discussion, brainstorming, high-level guidance, or explaining concepts without modifying project deliverables.
-- **Workspace Role**: The workspace is not the primary deliverable; it serves strictly as an agent scratchpad for scratch scripts or quick calculations.
-- **Git Impact**: Does not generate production code changes intended for the `main` branch.
+- **Objective**: Direct conversational dialogue, code exploration, and immediate code changes without upfront multi-phase planning rituals.
+- **Workspace Role**: Full read-write operational workspace (`/workspace`) for answering questions, exploring code, and making immediate, well-tested changes.
+- **Git Impact**: File modifications in `/workspace` stage directly into the session's deliverables and Sync PR.
 
 #### `act` (Planned)
 - **Objective**: Direct, prompt task execution.
@@ -135,17 +139,18 @@ When the active thread contains conversational history:
 ```mermaid
 stateDiagram-v2
     [*] --> Thread1_Chat: User initiates in `chat` mode
-    Thread1_Chat --> Thread2_Plan: User requests architecture plan (Switches to `plan` mode)
-    note right of Thread2_Plan
+    Thread1_Chat --> Thread2_PlanDiscuss: Switches to `plan` mode (`plan/discuss`)
+    note right of Thread2_PlanDiscuss
         Thread 1 closes.
-        Thread 2 opens in `plan` mode.
+        Thread 2 opens in `plan/discuss`.
     end note
-    Thread2_Plan --> Thread3_Act: Plan approved (Switches to execution)
-    note right of Thread3_Act
-        Thread 2 closes.
-        Thread 3 opens in `act` mode.
+    Thread2_PlanDiscuss --> Thread3_PlanMake: Agent calls `plan()`
+    Thread3_PlanMake --> Thread4_PlanExecute: User clicks Proceed (or `start_executing`)
+    note right of Thread4_PlanExecute
+        Thread 3 closes.
+        Thread 4 opens in `plan/execute`.
     end note
-    Thread3_Act --> [*]: Thread Accepted (Sync PR merged to main)
+    Thread4_PlanExecute --> [*]: Thread Accepted (Sync PR merged to agent:main)
 ```
 
 ### Mode-Specific Thread Triggers
@@ -166,12 +171,12 @@ While threads serve as isolated checkpoints and mode execution boundaries on the
 
 ## 5. Persistence and Git Integration
 
-- **Per-Thread Checkpoints**: In accordance with [0008-git-persistence.md](../decisions/0008-git-persistence.md), all LangGraph checkpoints and AG-UI event logs are versioned under:
+- **Per-Thread Checkpoints**: In accordance with [0008-SUPERSEDED-git-persistence.md](../decisions/0008-SUPERSEDED-git-persistence.md), all LangGraph checkpoints and AG-UI event logs are versioned under:
   ```
   agent/state/threads/{thread_id}/
   ```
-- **Clean Sync PRs**: When a thread closes, only changes committed under `data/` are reflected in the session's active Sync PR targeting `main`. Threads executed in `analyse` mode or pure `chat` mode leave the production diff untouched.
-- **Thread Acceptance**: When the user clicks "Accept" in the top bar ([0012-sync-prs-and-thread-accept.md](../decisions/0012-sync-prs-and-thread-accept.md)), the active thread closes, the Sync PR is merged into `main`, and a fresh thread is initialized for the next phase of work.
+- **Clean Sync PRs**: Only changes committed under `data/` and `artifacts/` are reflected in the session's active cross-fork Sync PR (`session-{id}:main` targeting `agent:main`).
+- **Thread Acceptance**: When the user clicks "Accept" in the Changes tab ([0012-SUPERSEDED-sync-prs-and-thread-accept.md](../decisions/0012-SUPERSEDED-sync-prs-and-thread-accept.md), [0015-SUPERSEDED-session-changes-diff-tab.md](../decisions/0015-SUPERSEDED-session-changes-diff-tab.md)), the active thread closes, the Sync PR is merged into `agent:main`, and a fresh thread is initialized for the next phase of work.
 
 ---
 
@@ -181,8 +186,8 @@ While threads serve as isolated checkpoints and mode execution boundaries on the
 - [0040-session-level-ui-view-and-unified-thread-feed.md](../decisions/0040-session-level-ui-view-and-unified-thread-feed.md)
 - [0019-threads-modes-personas-architecture.md](../decisions/0019-threads-modes-personas-architecture.md)
 - [0018-dynamic-system-prompt-architecture.md](../decisions/0018-dynamic-system-prompt-architecture.md)
-- [0012-sync-prs-and-thread-accept.md](../decisions/0012-sync-prs-and-thread-accept.md)
-- [0008-git-persistence.md](../decisions/0008-git-persistence.md)
+- [0012-SUPERSEDED-sync-prs-and-thread-accept.md](../decisions/0012-SUPERSEDED-sync-prs-and-thread-accept.md)
+- [0008-SUPERSEDED-git-persistence.md](../decisions/0008-SUPERSEDED-git-persistence.md)
 - [vocabulary.md](./vocabulary.md)
 - [architecture.md](./architecture.md)
 - [invariants.md](./invariants.md)

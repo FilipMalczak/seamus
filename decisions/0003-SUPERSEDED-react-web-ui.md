@@ -1,3 +1,5 @@
+> Superseded in part by [0028-SUPERSEDED-ui-ux-ergonomics-and-url-state](./0028-SUPERSEDED-ui-ux-ergonomics-and-url-state.md), [0076-ui-config-modularization](./0076-ui-config-modularization.md).
+
 # 0003. React Web UI with Navigation Tree and In-Browser JSON Config Editor
 
 Date: 2026-10-30
@@ -51,7 +53,7 @@ With the Seamus MVP backend service exposing `/api/v-alpha/` endpoints for agent
 
 ## Cross-References
 - [0001-project-initialization.md](./0001-project-initialization.md)
-- [0002-harness-server-mvp.md](./0002-harness-server-mvp.md)
+- [0002-SUPERSEDED-harness-server-mvp.md](./0002-SUPERSEDED-harness-server-mvp.md)
 - [../knowledge/architecture.md](../knowledge/architecture.md)
 - [../knowledge/abstractions.md](../knowledge/abstractions.md)
 - [../knowledge/invariants.md](../knowledge/invariants.md)

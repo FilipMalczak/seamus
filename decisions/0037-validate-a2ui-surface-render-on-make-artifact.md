@@ -8,7 +8,7 @@ Accepted
 
 ## Context
 
-In [0034-mature-a2ui-artifacts-model.md](./0034-mature-a2ui-artifacts-model.md), Seamus established the opinionated A2UI subset artifact model, where agents create declarative UI artifacts under `/artifacts/<family>/<uuid>/` via atomic builder tools like `make_artifact`.
+In [0034-SUPERSEDED-mature-a2ui-artifacts-model.md](./0034-SUPERSEDED-mature-a2ui-artifacts-model.md), Seamus established the opinionated A2UI subset artifact model, where agents create declarative UI artifacts under `/artifacts/<family>/<uuid>/` via atomic builder tools like `make_artifact`.
 
 Previously, `make_artifact` immediately persisted the artifact files (`body.json`, `manifest.json`, `state.json`) and broadcast the `ARTIFACT_CREATED` event without verifying whether the proposed components formed a valid, renderable A2UI surface. If an agent produced an invalid component tree (such as unrecognized component types, dangling child component IDs, cycles, duplicate IDs, missing required properties like `text` on `Text`, buttons in `components` not declared in `manifest.buttons`, or malformed action context pointers), the artifact was persisted to the session workspace and announced to the frontend, resulting in client-side `MessageProcessor` render errors or silent interaction failures.
 

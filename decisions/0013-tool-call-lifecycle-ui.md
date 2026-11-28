@@ -55,10 +55,10 @@ Investigation of the end-to-end event stream revealed:
 
 ## Cross-References
 
-- [0002-harness-server-mvp.md](./0002-harness-server-mvp.md)
-- [0003-react-web-ui.md](./0003-react-web-ui.md)
+- [0002-SUPERSEDED-harness-server-mvp.md](./0002-SUPERSEDED-harness-server-mvp.md)
+- [0003-SUPERSEDED-react-web-ui.md](./0003-SUPERSEDED-react-web-ui.md)
 - [0007-agui-reasoning-and-trace-messages.md](./0007-agui-reasoning-and-trace-messages.md)
-- [0010-opensandbox-filesystem-sandboxing.md](./0010-opensandbox-filesystem-sandboxing.md)
+- [0010-SUPERSEDED-opensandbox-filesystem-sandboxing.md](./0010-SUPERSEDED-opensandbox-filesystem-sandboxing.md)
 - [../knowledge/requirements.md](../knowledge/requirements.md)
 - [../knowledge/invariants.md](../knowledge/invariants.md)
 - [../knowledge/architecture.md](../knowledge/architecture.md)

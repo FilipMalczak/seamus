@@ -1,3 +1,5 @@
+> Superseded in part by [0074-persistence-performance-and-wal](./0074-persistence-performance-and-wal.md).
+
 # 0073. Restartability, Atomic Persistence, and Multi-Container Resilience
 
 Date: 2026-11-26
@@ -88,12 +90,12 @@ In long-horizon production sessions (240–415+ LangGraph checkpoints, mounted e
 
 ## Cross-References
 
-- [0008-git-persistence.md](./0008-git-persistence.md)
-- [0010-opensandbox-filesystem-sandboxing.md](./0010-opensandbox-filesystem-sandboxing.md)
-- [0022-branching-out-and-session-lifecycle.md](./0022-branching-out-and-session-lifecycle.md)
-- [0041-openbao-secrets-vault-integration.md](./0041-openbao-secrets-vault-integration.md)
-- [0042-mount-external-git-repositories.md](./0042-mount-external-git-repositories.md)
-- [0065-sandbox-recovery.md](./0065-sandbox-recovery.md)
+- [0008-SUPERSEDED-git-persistence.md](./0008-SUPERSEDED-git-persistence.md)
+- [0010-SUPERSEDED-opensandbox-filesystem-sandboxing.md](./0010-SUPERSEDED-opensandbox-filesystem-sandboxing.md)
+- [0022-SUPERSEDED-branching-out-and-session-lifecycle.md](./0022-SUPERSEDED-branching-out-and-session-lifecycle.md)
+- [0041-SUPERSEDED-openbao-secrets-vault-integration.md](./0041-SUPERSEDED-openbao-secrets-vault-integration.md)
+- [0042-SUPERSEDED-mount-external-git-repositories.md](./0042-SUPERSEDED-mount-external-git-repositories.md)
+- [0065-SUPERSEDED-sandbox-recovery.md](./0065-SUPERSEDED-sandbox-recovery.md)
 - [0067-stale-git-lock-recovery.md](./0067-stale-git-lock-recovery.md)
 - [0068-organization-and-session-gitea-layers.md](./0068-organization-and-session-gitea-layers.md)
 - [0070-autocontinue-daemon.md](./0070-autocontinue-daemon.md)

@@ -1,3 +1,5 @@
+> Superseded in part by [0015-SUPERSEDED-session-changes-diff-tab](./0015-SUPERSEDED-session-changes-diff-tab.md), [0016-SUPERSEDED-sync-pr-data-scope](./0016-SUPERSEDED-sync-pr-data-scope.md), [0068-organization-and-session-gitea-layers](./0068-organization-and-session-gitea-layers.md).
+
 # 0012. Gitea Sync PRs and Thread Acceptance Lifecycle
 
 Date: 2026-10-31
@@ -42,7 +44,7 @@ In Seamus, an agent's persistent workspace and state are tracked in Gitea on ded
 
 ## Cross-References
 
-- [0008-git-persistence.md](./0008-git-persistence.md)
+- [0008-SUPERSEDED-git-persistence.md](./0008-SUPERSEDED-git-persistence.md)
 - [../knowledge/requirements.md](../knowledge/requirements.md)
 - [../knowledge/invariants.md](../knowledge/invariants.md)
 - [../knowledge/backlog.md](../knowledge/backlog.md)

@@ -1,3 +1,5 @@
+> Superseded in part by [0063-inspector-and-mounted-repo-changes](./0063-inspector-and-mounted-repo-changes.md), [0068-organization-and-session-gitea-layers](./0068-organization-and-session-gitea-layers.md).
+
 # 0011. DeepAgent Inspector for Configuration, Runtime & Branch State
 
 Date: 2026-10-31
@@ -50,10 +52,10 @@ Third-party agent evaluation and observability frameworks (e.g. LangSmith, Arize
 
 ## Cross-References
 
-- [0002-harness-server-mvp.md](./0002-harness-server-mvp.md)
-- [0003-react-web-ui.md](./0003-react-web-ui.md)
-- [0008-git-persistence.md](./0008-git-persistence.md)
-- [0010-opensandbox-filesystem-sandboxing.md](./0010-opensandbox-filesystem-sandboxing.md)
+- [0002-SUPERSEDED-harness-server-mvp.md](./0002-SUPERSEDED-harness-server-mvp.md)
+- [0003-SUPERSEDED-react-web-ui.md](./0003-SUPERSEDED-react-web-ui.md)
+- [0008-SUPERSEDED-git-persistence.md](./0008-SUPERSEDED-git-persistence.md)
+- [0010-SUPERSEDED-opensandbox-filesystem-sandboxing.md](./0010-SUPERSEDED-opensandbox-filesystem-sandboxing.md)
 - [../knowledge/requirements.md](../knowledge/requirements.md)
 - [../knowledge/invariants.md](../knowledge/invariants.md)
 - [../knowledge/architecture.md](../knowledge/architecture.md)

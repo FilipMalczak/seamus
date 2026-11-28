@@ -7,7 +7,7 @@
 
 ## Context
 
-In [0031-migrate-a2ui-to-adaptive-cards.md](./0031-migrate-a2ui-to-adaptive-cards.md), Seamus migrated its renderable artifact system from A2UI v0.9 to Microsoft Adaptive Cards v1.5. Interactive artifacts (questionnaires and forms) were transitioned to store user responses in `submission.json` upon submission, while cards are defined in `card.json`.
+In [0031-SUPERSEDED-migrate-a2ui-to-adaptive-cards.md](./0031-SUPERSEDED-migrate-a2ui-to-adaptive-cards.md), Seamus migrated its renderable artifact system from A2UI v0.9 to Microsoft Adaptive Cards v1.5. Interactive artifacts (questionnaires and forms) were transitioned to store user responses in `submission.json` upon submission, while cards are defined in `card.json`.
 
 However, an audit of artifact persistence and prompt generation revealed remnants of A2UI terminology and assumptions:
 1. **Plan Ingestion in Prompt Composer**: In `src/seamus/harness/prompt.py`, the system prompt generator for `plan/execute` phase pointed the agent to read `/artifacts/plans/<plan_id>/updateDataModel.json` under `/plan/content`. Under Adaptive Cards, this file was no longer produced, causing executing agents to look for a non-existent file.
