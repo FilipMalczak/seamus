@@ -15,7 +15,7 @@ import type {
   SystemSettings,
 } from "./api/types";
 import { ArtifactRenderer } from "./components/ArtifactRenderer";
-import { AgentInspector } from "./components/AgentInspector";
+import { AgentInspector, type InspectorSubTab } from "./components/AgentInspector";
 import { ChangesViewer } from "./components/ChangesViewer";
 import { ChatArea } from "./components/ChatArea";
 import { ConfigModal } from "./components/ConfigModal";
@@ -135,6 +135,9 @@ export function App() {
 
   // Modal state
   const [isModalOpen, setIsModalOpen] = useState<boolean>(false);
+  const [modalUiScopeKey, setModalUiScopeKey] = useState<string>("template");
+  const [requestedInspectorSubTab, setRequestedInspectorSubTab] =
+    useState<InspectorSubTab | null>(null);
   const [modalTitle, setModalTitle] = useState<string>("Config Template");
   const [modalConfig, setModalConfig] = useState<AgentConfig>({
     inference: {
@@ -356,6 +359,7 @@ export function App() {
 
   const handleOpenGlobalConfig = () => {
     setModalTitle("Edit Global Config Template");
+    setModalUiScopeKey("template");
     setModalConfig(
       configTemplate || {
         inference: {
@@ -383,9 +387,11 @@ export function App() {
   const handleEditEntityConfig = (
     title: string,
     config: AgentConfig,
-    saveFn: (cfg: AgentConfig) => Promise<void>
+    saveFn: (cfg: AgentConfig) => Promise<void>,
+    uiScopeKey = "template"
   ) => {
     setModalTitle(title);
+    setModalUiScopeKey(uiScopeKey);
     setModalConfig(config);
     setModalSaveFn(() => async (updated: AgentConfig) => {
       await saveFn(updated);
@@ -631,6 +637,8 @@ export function App() {
                 threadId={selectedThreadId}
                 agentName={activeAgent?.name || null}
                 sessionName={activeSession?.name || null}
+                requestedSubTab={requestedInspectorSubTab}
+                onConsumeRequestedSubTab={() => setRequestedInspectorSubTab(null)}
               />
             )}
 
@@ -699,8 +707,15 @@ export function App() {
         isOpen={isModalOpen}
         title={modalTitle}
         initialConfig={modalConfig}
+        uiScopeKey={modalUiScopeKey}
         onClose={() => setIsModalOpen(false)}
         onSave={modalSaveFn}
+        canNavigateToInspector={Boolean(selectedAgentId && selectedSessionId)}
+        onNavigateToInspector={(subTab) => {
+          setIsModalOpen(false);
+          setRequestedInspectorSubTab(subTab);
+          setActiveMainTab("inspector");
+        }}
       />
 
       <SettingsModal

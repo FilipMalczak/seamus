@@ -43,7 +43,12 @@ interface SidebarProps {
   onUpdateThreadName: (agentId: string, sessionId: string, threadId: string, newName: string | null) => Promise<void>;
   onUpdateAgentConfig?: (agentId: string, config: AgentConfig) => Promise<void>;
   onUpdateSessionConfig?: (agentId: string, sessionId: string, config: AgentConfig) => Promise<void>;
-  onEditConfig: (title: string, config: AgentConfig, onSave: (cfg: AgentConfig) => Promise<void>) => void;
+  onEditConfig: (
+    title: string,
+    config: AgentConfig,
+    onSave: (cfg: AgentConfig) => Promise<void>,
+    uiScopeKey?: string
+  ) => void;
   enableDelete?: boolean;
   onArchiveAgent?: (agentId: string) => Promise<void>;
   onDeleteAgent?: (agentId: string) => Promise<void>;
@@ -441,7 +446,8 @@ export function Sidebar({
                             if (onUpdateAgentConfig) {
                               await onUpdateAgentConfig(agent.id, updated);
                             }
-                          }
+                          },
+                          agent.id
                         );
                       }}
                       title="View / Edit Agent Config"
@@ -612,7 +618,8 @@ export function Sidebar({
                                         if (onUpdateSessionConfig) {
                                           await onUpdateSessionConfig(agent.id, session.id, updated);
                                         }
-                                      }
+                                      },
+                                      agent.id
                                     );
                                   }}
                                   title="View / Edit Session Config"

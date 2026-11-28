@@ -4094,6 +4094,279 @@ a.changes-pr-badge:hover {
   border-color: rgba(56, 189, 248, 0.35);
 }
 
+/* Collapsible Config Cards & Quick-Navigation Overview */
+.config-cards-layout {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+}
+
+.config-overview {
+  background: #0f172a;
+  border: 1px solid var(--border-color);
+  border-radius: 0.5rem;
+  padding: 0.65rem 0.75rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.config-overview-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.config-overview-title {
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #94a3b8;
+}
+
+.config-overview-controls {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.config-overview-action {
+  background: transparent;
+  border: 1px solid var(--border-color);
+  border-radius: 0.3rem;
+  padding: 0.15rem 0.5rem;
+  font-size: 0.7rem;
+  color: #94a3b8;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.config-overview-action:hover {
+  color: #f8fafc;
+  border-color: #475569;
+}
+
+.config-overview-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.config-overview-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.28rem 0.6rem;
+  border-radius: 0.35rem;
+  background: #131d31;
+  border: 1px solid var(--border-color);
+  color: #cbd5e1;
+  font-size: 0.75rem;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.config-overview-pill:hover {
+  border-color: #475569;
+  color: #f8fafc;
+}
+
+.config-overview-pill.expanded {
+  border-color: rgba(56, 189, 248, 0.4);
+  background: rgba(56, 189, 248, 0.08);
+}
+
+.config-overview-pill-label {
+  font-weight: 600;
+}
+
+.config-overview-pill-summary {
+  font-size: 0.68rem;
+  color: #64748b;
+  font-family: var(--font-mono);
+  max-width: 14rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.config-cards-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.config-card {
+  border: 1px solid var(--border-color);
+  border-radius: 0.55rem;
+  background: #0d1526;
+  overflow: hidden;
+}
+
+.config-card.readonly {
+  border-style: dashed;
+  background: #0b1220;
+}
+
+.config-card-header {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  padding: 0.65rem 0.85rem;
+  background: #121c30;
+  border: none;
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.config-card-header:hover {
+  background: #17233b;
+}
+
+.config-card-chevron {
+  color: #94a3b8;
+  display: inline-flex;
+  align-items: center;
+}
+
+.config-card-title {
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: #e2e8f0;
+}
+
+.config-card-readonly-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.1rem 0.45rem;
+  border-radius: 999px;
+  font-size: 0.66rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  background: rgba(148, 163, 184, 0.14);
+  color: #94a3b8;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+}
+
+.config-card-summary {
+  margin-left: auto;
+  font-size: 0.72rem;
+  color: #64748b;
+  font-family: var(--font-mono);
+  max-width: 18rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.config-card-body {
+  padding: 0.9rem;
+  border-top: 1px solid var(--border-color);
+}
+
+.config-readonly-content {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.config-readonly-note {
+  margin: 0;
+  font-size: 0.78rem;
+  color: #94a3b8;
+}
+
+.config-readonly-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.config-readonly-pill {
+  padding: 0.2rem 0.55rem;
+  border-radius: 0.3rem;
+  background: #131d31;
+  border: 1px solid var(--border-color);
+  font-size: 0.75rem;
+  color: #cbd5e1;
+}
+
+.config-readonly-kv-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 0.6rem;
+}
+
+.config-readonly-kv {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  padding: 0.5rem 0.65rem;
+  background: #131d31;
+  border: 1px solid var(--border-color);
+  border-radius: 0.35rem;
+}
+
+.config-readonly-kv-full {
+  grid-column: 1 / -1;
+}
+
+.config-readonly-k {
+  font-size: 0.68rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #64748b;
+}
+
+.config-readonly-v {
+  font-size: 0.78rem;
+  color: #e2e8f0;
+  word-break: break-word;
+}
+
+.config-readonly-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+}
+
+.config-readonly-link-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.38rem 0.75rem;
+  border-radius: 0.35rem;
+  background: rgba(56, 189, 248, 0.14);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  color: #38bdf8;
+  font-size: 0.78rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.config-readonly-link-btn:hover:not(:disabled) {
+  background: rgba(56, 189, 248, 0.22);
+}
+
+.config-readonly-link-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.config-readonly-hint {
+  font-size: 0.72rem;
+  color: #64748b;
+}
+
 /* ==========================================================================
    A2UI Artifact Components & Surface Styling
    ========================================================================== */

@@ -357,6 +357,12 @@ Properties and rules that must always hold across the repository.
 - **Justification**: [REQ-055](./requirements.md#req-055-zero-data-loss-atomic-persistence--multi-container-restart-continuity), [0073-restartability-and-container-resilience.md](../decisions/0073-restartability-and-container-resilience.md).
 - **Enforcement**: `src/seamus/harness/store.py`, `src/seamus/persistence/client.py`, `src/seamus/harness/sandbox.py`, `src/seamus/vault/client.py`, `src/seamus/server/app.py`, `openbao/entrypoint.sh`, `ui/nginx.conf`, `docker-compose.yml`, `tests/test_restartability.py`, `tests/e2e/test_restartability_e2e.py`, and `tests/restart/run_restart_suite.sh`.
 
+### INV-069: Single-Draft Synchronization and Ownership Separation in ConfigModal
+- **Statement**: Modularizing `ConfigModal` into collapsible cards and section subcomponents must preserve a single synchronized draft (`jsonText` / `parsedDraft`) shared between the Form view and Raw JSON view. Externally controlled `AgentConfig` fields (`disabled_tools`, `inference.steerable`) must remain read-only inside `ConfigModal` and link to their owning `AgentInspector` subtab, while `SystemSettings` must not be exposed in `ConfigModal`.
+- **Rationale**: Prevents Form/JSON state drift, avoids conflicting edits against live Inspector controls, and keeps `SystemSettings` cleanly separated from `AgentConfig`.
+- **Justification**: [REQ-041](./requirements.md#req-041-configuration-model-and-ui-symmetry-across-scopes), [REQ-056](./requirements.md#req-056-modular-configuration-ui-grouping-overview-navigation-and-read-only-inspector-links), [0076-ui-config-modularization.md](../decisions/0076-ui-config-modularization.md).
+- **Enforcement**: `ui/src/components/ConfigModal.tsx`, `ui/src/components/config/`, `ui/src/components/AgentInspector.tsx`, `ui/tests/configModal.test.mjs`.
+
 ## Cross-References
 - [backlog.md](./backlog.md)
 - [requirements.md](./requirements.md)

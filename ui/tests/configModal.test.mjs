@@ -68,12 +68,13 @@ function makeConfig(overrides = {}) {
  * @returns {Promise<object>} The render handle plus recorded handler calls.
  */
 async function renderConfig(options = {}) {
-  const calls = { saved: [], closed: 0 };
+  const calls = { saved: [], closed: 0, navigated: [] };
   const handle = await renderComponent(
     React.createElement(ConfigModal, {
       title: options.title ?? "Agent Configuration",
       initialConfig: options.initialConfig ?? makeConfig(),
       isOpen: options.isOpen ?? true,
+      uiScopeKey: options.uiScopeKey,
       onClose: () => {
         calls.closed += 1;
       },
@@ -81,6 +82,12 @@ async function renderConfig(options = {}) {
         calls.saved.push(config);
         if (options.saveError) throw new Error(options.saveError);
       },
+      canNavigateToInspector: options.canNavigateToInspector ?? false,
+      onNavigateToInspector:
+        options.onNavigateToInspector ??
+        ((subTab) => {
+          calls.navigated.push(subTab);
+        }),
     })
   );
   return { ...handle, calls };
@@ -463,4 +470,154 @@ test("REQ-041: the JSON editor can reformat the document", async () => {
   assert.match(textarea.value, /\n\s{2}"model_name"/);
 
   await unmount();
+});
+
+test("Model & Inference and Harness & Behavior start expanded while secondary cards start collapsed", async () => {
+  const { container, unmount } = await renderConfig();
+
+  assert.ok(
+    container.querySelector("#config-card-model.expanded .config-card-body"),
+    "Model & Inference starts expanded"
+  );
+  assert.ok(
+    container.querySelector("#config-card-harness.expanded .config-card-body"),
+    "Harness & Behavior starts expanded"
+  );
+  assert.equal(
+    container.querySelector("#config-card-environment .config-card-body"),
+    null,
+    "Environment & Context starts collapsed"
+  );
+  assert.equal(
+    container.querySelector("#config-card-daemons .config-card-body"),
+    null,
+    "Background Daemons starts collapsed"
+  );
+  assert.equal(
+    container.querySelector("#config-card-disabledTools .config-card-body"),
+    null,
+    "Disabled Tools starts collapsed"
+  );
+
+  await unmount();
+});
+
+test("Overview quick-navigation pills expand collapsed cards and Expand/Collapse all toggles all", async () => {
+  const { container, unmount } = await renderConfig();
+
+  const envPill = Array.from(container.querySelectorAll(".config-overview-pill")).find((pill) =>
+    pill.textContent.includes("Environment & Context")
+  );
+  assert.ok(envPill, "overview pill for Environment & Context is rendered");
+  await click(envPill);
+
+  assert.ok(
+    container.querySelector("#config-card-environment.expanded .config-card-body"),
+    "clicking overview pill expands Environment & Context card"
+  );
+
+  await click(buttonByText(container, "Expand all"));
+  assert.ok(container.querySelector("#config-card-daemons .config-card-body"));
+  assert.ok(container.querySelector("#config-card-disabledTools .config-card-body"));
+
+  await click(buttonByText(container, "Collapse all"));
+  assert.equal(container.querySelector("#config-card-model .config-card-body"), null);
+  assert.equal(container.querySelector("#config-card-harness .config-card-body"), null);
+
+  await unmount();
+});
+
+test("Disabled Tools read-only card displays disabled tools and deep-links to Inspector -> Tools", async () => {
+  const { container, unmount, calls } = await renderConfig({
+    initialConfig: makeConfig({ disabled_tools: ["web_search", "execute"] }),
+    canNavigateToInspector: true,
+  });
+
+  const pill = Array.from(container.querySelectorAll(".config-overview-pill")).find((p) =>
+    p.textContent.includes("Disabled Tools")
+  );
+  await click(pill);
+
+  const card = container.querySelector("#config-card-disabledTools");
+  assert.match(card.textContent, /web_search/);
+  assert.match(card.textContent, /execute/);
+
+  const navBtn = buttonByText(card, "Manage in Inspector → Tools");
+  assert.equal(navBtn.disabled, false);
+  await click(navBtn);
+  assert.deepEqual(calls.navigated, ["tools"]);
+
+  await unmount();
+});
+
+test("Steerable read-only card appears for steerable format and deep-links to Inspector -> Steerable", async () => {
+  const { container, unmount, calls } = await renderConfig({
+    initialConfig: makeConfig({
+      inference: {
+        format: "steerable",
+        base_url: "http://localhost",
+        steerable: {
+          empty_queue_strategy: "repeat",
+          wait_timeout: 120,
+          default_response: "Scripted",
+        },
+      },
+    }),
+    canNavigateToInspector: false,
+  });
+
+  const pill = Array.from(container.querySelectorAll(".config-overview-pill")).find((p) =>
+    p.textContent.includes("Steerable Model")
+  );
+  assert.ok(pill);
+  await click(pill);
+
+  const card = container.querySelector("#config-card-steerable");
+  assert.match(card.textContent, /repeat/);
+  assert.match(card.textContent, /120s/);
+  assert.match(card.textContent, /Scripted/);
+  const disabledBtn = buttonByText(card, "Configure in Inspector → Steerable");
+  assert.equal(disabledBtn.disabled, true);
+  assert.equal(calls.navigated.length, 0);
+
+  await unmount();
+});
+
+test("Card expanded/collapsed state persists in localStorage per uiScopeKey", async () => {
+  localStorage.clear();
+
+  // Agent A expands Environment & Context and collapses Model & Inference
+  const first = await renderConfig({ uiScopeKey: "agent-a" });
+  const envHeader = first.container.querySelector("#config-card-environment .config-card-header");
+  const modelHeader = first.container.querySelector("#config-card-model .config-card-header");
+  await click(envHeader);
+  await click(modelHeader);
+  await first.unmount();
+
+  // Reopening for Agent A (e.g. session or page reload) restores the persisted state
+  const second = await renderConfig({ uiScopeKey: "agent-a" });
+  assert.ok(
+    second.container.querySelector("#config-card-environment.expanded .config-card-body"),
+    "Environment & Context stays expanded for agent-a"
+  );
+  assert.equal(
+    second.container.querySelector("#config-card-model .config-card-body"),
+    null,
+    "Model & Inference stays collapsed for agent-a"
+  );
+  await second.unmount();
+
+  // Opening for Agent B or Config Template starts with defaults, isolated from Agent A
+  const other = await renderConfig({ uiScopeKey: "agent-b" });
+  assert.ok(
+    other.container.querySelector("#config-card-model.expanded .config-card-body"),
+    "agent-b uses default expanded state for Model & Inference"
+  );
+  assert.equal(
+    other.container.querySelector("#config-card-environment .config-card-body"),
+    null,
+    "agent-b uses default collapsed state for Environment & Context"
+  );
+  await other.unmount();
+  localStorage.clear();
 });
