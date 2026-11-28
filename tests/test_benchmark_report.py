@@ -12,6 +12,7 @@ from scripts.benchmark_report import (
     load_grouped_samples,
     main,
 )
+from tests.benchmark.conftest import BenchmarkCollector
 
 
 def _write_report(path: Path, mode: str, scenarios: dict[str, list[float]]) -> Path:
@@ -77,3 +78,22 @@ def test_baseline_comparison_csv_output(tmp_path: Path) -> None:
     assert float(docker_row["avg_delta_ms"]) == -20.0
     assert float(docker_row["avg_delta_pct"]) == -20.0
     assert mem_row["baseline_avg_ms"] == ""
+
+
+def test_benchmark_collector_emits_hostname_and_load_averages(tmp_path: Path) -> None:
+    """Verify BenchmarkCollector includes hostname and before/after 1m/5m/15m load averages."""
+    collector = BenchmarkCollector(persistence_mode="in-memory", output_dir=tmp_path)
+    with collector.measure("03_single_turn_chat"):
+        pass
+
+    report_path = collector.write_report()
+    assert report_path is not None
+    assert "-in-memory-" in report_path.name
+
+    data = json.loads(report_path.read_text(encoding="utf-8"))
+    assert isinstance(data["hostname"], str) and data["hostname"]
+    for key in ("load_avg_before", "load_avg_after"):
+        load = data[key]
+        assert isinstance(load, dict)
+        assert set(load.keys()) == {"1m", "5m", "15m"}
+        assert all(isinstance(v, float) for v in load.values())

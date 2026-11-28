@@ -6,6 +6,7 @@ import asyncio
 import json
 import os
 import platform
+import socket
 import subprocess
 import time
 from collections.abc import AsyncIterator, Iterator
@@ -77,12 +78,27 @@ def _git_output(*args: str) -> str:
     return "unknown"
 
 
+def _get_load_avg() -> dict[str, float] | None:
+    """Return 1m/5m/15m system load averages, or None if unavailable."""
+    try:
+        load_1m, load_5m, load_15m = os.getloadavg()
+        return {
+            "1m": round(load_1m, 2),
+            "5m": round(load_5m, 2),
+            "15m": round(load_15m, 2),
+        }
+    except (OSError, AttributeError):
+        return None
+
+
 class BenchmarkCollector:
     """Collects per-scenario elapsed durations (ms) and writes a timestamped JSON report."""
 
     def __init__(self, persistence_mode: str, output_dir: Path) -> None:
         self.persistence_mode = persistence_mode
         self.output_dir = output_dir
+        self.hostname = socket.gethostname()
+        self.load_avg_before = _get_load_avg()
         self.scenarios: dict[str, list[float]] = {}
 
     def record(self, scenario: str, duration_ms: float) -> None:
@@ -112,6 +128,9 @@ class BenchmarkCollector:
 
         payload = {
             "timestamp_utc": now.isoformat(),
+            "hostname": self.hostname,
+            "load_avg_before": self.load_avg_before,
+            "load_avg_after": _get_load_avg(),
             "git_commit": git_sha,
             "git_branch": git_branch,
             "persistence_mode": self.persistence_mode,

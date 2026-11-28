@@ -153,3 +153,52 @@ jobs:
       - name: Run isolated container-lifecycle restartability suite
         run: ./test.sh --restart
 
+  benchmark:
+    name: Benchmark Suite (Docker & In-Memory)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python 3.12
+        run: uv python install 3.12
+
+      - name: Install dependencies
+        run: uv sync --frozen
+
+      - name: Run benchmark suite (in-memory, 10x)
+        run: ./test.sh --benchmark --in-memory --repeat 10
+
+      - name: Run benchmark suite (docker, 10x)
+        run: ./test.sh --benchmark --docker --repeat 10
+
+      - name: Generate CSV reports (with optional baseline comparison)
+        run: |
+          shopt -s nullglob
+          baseline_files=(benchmarks/baseline/*.json)
+          baseline_args=()
+          if [ "${#baseline_files[@]}" -gt 0 ]; then
+            baseline_args=(--baseline "${baseline_files[@]}")
+          fi
+          inmem_reports=(.benchmarks/bench-*-in-memory-*.json)
+          if [ "${#inmem_reports[@]}" -gt 0 ]; then
+            uv run python scripts/benchmark_report.py "${inmem_reports[@]}" "${baseline_args[@]}" -o .benchmarks/benchmark-in-memory.csv
+          fi
+          docker_reports=(.benchmarks/bench-*-docker-*.json)
+          if [ "${#docker_reports[@]}" -gt 0 ]; then
+            uv run python scripts/benchmark_report.py "${docker_reports[@]}" "${baseline_args[@]}" -o .benchmarks/benchmark-docker.csv
+          fi
+
+      - name: Upload benchmark JSON and CSV artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-reports
+          path: .benchmarks/
+

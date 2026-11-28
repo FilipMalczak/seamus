@@ -212,6 +212,12 @@ The issues are not catastrophic yet, but they might escalate soon. We should get
 - **Revisit Trigger**: When custom deployment profiles require stripping down harness capabilities to minimal subsets.
 - **Provenance**: `knowledge/backlog.md`.
 
+### Enforce Benchmark Performance Regression Gates in CI/CD
+- **Description**: Fail the CI/CD `benchmark` job when key latency percentiles (`avg_ms` or `p90_ms`) regress beyond a configured threshold relative to committed baseline reports in `benchmarks/baseline/`.
+- **Why Deferred**: Shared CI runner variance and host load fluctuations must be observed across multiple runs (via `hostname`, `load_avg_before`, and `load_avg_after` metadata) before calibrating reliable regression thresholds that do not cause flaky build failures.
+- **Revisit Trigger**: Once sufficient baseline reports are collected in `benchmarks/baseline/` and acceptable regression thresholds per persistence mode (`docker` / `in-memory`) are established.
+- **Provenance**: [0075-benchmark-suite.md](../decisions/0075-benchmark-suite.md), `.github/workflows/ci.yml`, `scripts/benchmark_report.py`.
+
 ## Technical debt
 
 ### Ambiguity in Git Credentials Selection for Gitea Mirrors vs. Per-Agent Config
