@@ -428,6 +428,11 @@ The issues are not catastrophic yet, but they might escalate soon. We should get
 - **Rationale**: While steerable unit and E2E simulation tests verify the core decision logic and bubble branching, real-world testing against actual LLM providers and live container environments ensures prompt effectiveness, model alignment across smaller daemon models (e.g. gpt-oss-20b vs gpt-oss-120b), and seamless human operator experience during automatic recoveries.
 - **Provenance**: [0070-autocontinue-daemon.md](../decisions/0070-autocontinue-daemon.md), [0072-steerable-model-error-fixtures.md](../decisions/0072-steerable-model-error-fixtures.md), `src/seamus/harness/daemons/autocontinue.py`, `tests/e2e/test_autocontinue_daemon.py`.
 
+### Make Benchmark Measurements More Consequential
+- **Description**: Revisit the `--benchmark` suite ([0075-benchmark-suite.md](../decisions/0075-benchmark-suite.md)) once baseline history accumulates to make measurements more actionable and consequential: (1) calibrate statistical regression thresholds and enable the deferred CI regression gate (`Enforce Benchmark Performance Regression Gates in CI/CD`), (2) expand scenario scale/realism (e.g. larger conversation histories, concurrent sessions, heavier mounted-repo diffs) where current small-scale happy paths hide bottlenecks, and (3) normalize or flag noisy runs using `load_avg_before` / `load_avg_after` and `hostname` metadata.
+- **Rationale**: The initial `--benchmark` suite establishes repeatable timing collection and CSV comparison, but currently only records and prints numbers without enforcing quality bars or stressing high-cardinality state.
+- **Provenance**: [0075-benchmark-suite.md](../decisions/0075-benchmark-suite.md), `tests/benchmark/test_benchmarks.py`, `scripts/benchmark_report.py`, `.github/workflows/ci.yml`.
+
 ## Not formalized
 
 - deep-seamus variant of skills and todos: An intentional hybrid architecture combining DeepAgents execution and middleware mechanics with Seamus LMXML structured prompt composition (rather than raw markdown appending or vanilla prompt injection), intentionally kept outstanding.
