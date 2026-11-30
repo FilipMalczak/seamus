@@ -1221,12 +1221,30 @@ class GitCheckpointSaver(MemorySaver):
         configurable = config.get("configurable", {}) if isinstance(config, dict) else {}
         thread_raw = configurable.get("thread_id")
         thread_uuid = parse_uuid(thread_raw) if thread_raw else self.session_id
-        await asyncio.to_thread(
+        local_sha = await asyncio.to_thread(
             self.workspace_manager.commit_local_data_changes,
             self.agent_id,
             self.session_id,
             thread_uuid or self.session_id,
         )
+        if local_sha is not None:
+            try:
+                from seamus.persistence.db.repository import SqlPersistenceRepository
+                from seamus.persistence.outbox import (
+                    enqueue_session_branch_push,
+                    get_outbox_worker,
+                )
+
+                await enqueue_session_branch_push(
+                    SqlPersistenceRepository(),
+                    agent_id=self.agent_id,
+                    session_id=self.session_id,
+                    session_dir=session_dir,
+                    commit_sha=local_sha,
+                )
+                get_outbox_worker().notify()
+            except Exception:
+                logger.debug("Async mid-turn outbox push enqueue failed", exc_info=True)
         return res
 
     def get_tuple(self, config: RunnableConfig) -> CheckpointTuple | None:

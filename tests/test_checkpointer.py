@@ -71,6 +71,47 @@ async def test_git_checkpoint_saver_aput_triggers_commit() -> None:
     mock_ws.commit_checkpoint_changes.assert_not_called()
 
 
+@pytest.mark.asyncio
+async def test_git_checkpoint_saver_aput_enqueues_push_when_commit_created(tmp_path: Path) -> None:
+    from unittest.mock import AsyncMock, patch
+
+    agent_id = uuid4()
+    session_id = uuid4()
+    thread_id = uuid4()
+
+    mock_ws = MagicMock()
+    mock_ws.load_all_thread_checkpoints.return_value = []
+    mock_ws.get_session_workspace_path.return_value = tmp_path / "ws"
+    mock_ws.commit_local_data_changes.return_value = "deadbeef1234"
+
+    saver = GitCheckpointSaver(
+        agent_id=agent_id,
+        session_id=session_id,
+        workspace_manager=mock_ws,
+    )
+
+    config: RunnableConfig = {"configurable": {"thread_id": thread_id.hex, "checkpoint_ns": ""}}
+    checkpoint = empty_checkpoint()
+
+    mock_worker = MagicMock()
+    with (
+        patch(
+            "seamus.persistence.outbox.enqueue_session_branch_push",
+            new_callable=AsyncMock,
+        ) as mock_enqueue,
+        patch(
+            "seamus.persistence.outbox.get_outbox_worker",
+            return_value=mock_worker,
+        ),
+    ):
+        await saver.aput(config, checkpoint, {}, {})
+
+    mock_enqueue.assert_awaited_once()
+    assert mock_enqueue.call_args.kwargs["commit_sha"] == "deadbeef1234"
+    assert mock_enqueue.call_args.kwargs["session_id"] == session_id
+    mock_worker.notify.assert_called_once()
+
+
 def test_git_checkpoint_saver_disk_reload(tmp_path: Path) -> None:
     agent_id = uuid4()
     session_id = uuid4()

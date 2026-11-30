@@ -10,8 +10,11 @@ import tempfile
 from collections.abc import Awaitable, Callable
 from enum import StrEnum
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncConnection
 
 from seamus.persistence.config import DatabaseSettings, get_database_settings
 from seamus.persistence.db.repository import SqlPersistenceRepository
@@ -535,3 +538,42 @@ def reset_outbox_worker(worker: GitOutboxWorker | None = None) -> None:
     """Reset or override the global GitOutboxWorker singleton."""
     global _GLOBAL_OUTBOX_WORKER
     _GLOBAL_OUTBOX_WORKER = worker
+
+
+async def enqueue_session_branch_push(
+    repo: SqlPersistenceRepository,
+    *,
+    agent_id: UUID,
+    session_id: UUID,
+    session_dir: Path,
+    commit_sha: str,
+    conn: AsyncConnection | None = None,
+) -> None:
+    """Enqueue a non-blocking PUSH_BRANCH outbox job for a local commit."""
+    payload = {
+        "agent_id": str(agent_id),
+        "session_id": str(session_id),
+        "repo_path": str(session_dir),
+    }
+    repo_key = f"session:{session_id}"
+    idempotency_key = f"push:{session_id}:{commit_sha}"
+    if conn is not None:
+        await repo.enqueue_outbox_job(
+            conn,
+            repo_key=repo_key,
+            session_id=session_id,
+            op_type=OutboxOpType.PUSH_BRANCH,
+            idempotency_key=idempotency_key,
+            payload_json=payload,
+        )
+        return
+
+    async with repo.db.transaction() as tx_conn:
+        await repo.enqueue_outbox_job(
+            tx_conn,
+            repo_key=repo_key,
+            session_id=session_id,
+            op_type=OutboxOpType.PUSH_BRANCH,
+            idempotency_key=idempotency_key,
+            payload_json=payload,
+        )
