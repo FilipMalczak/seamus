@@ -339,7 +339,23 @@ class ExternalRepositoryManager:
         if mirror_repo:
             return mirror_name
 
-        # 3. Migrate remote repository as a read-only anonymous pull mirror with frequent sync
+        # 3. Migrate remote repository as a read-only pull mirror with frequent sync
+        auth_token: str | None = None
+        auth_username: str | None = None
+        auth_password: str | None = None
+        if repo_config.credential:
+            from seamus.credentials import get_credential_resolver
+
+            resolved_cred, _ = get_credential_resolver().resolve_git_credential_sync(
+                repo_config.credential
+            )
+            if resolved_cred["type"] == "login_password":
+                auth_username = resolved_cred["username"]
+                auth_password = resolved_cred["password"]
+            elif resolved_cred["type"] == "ssh_key":
+                # Gitea migrate API supports HTTPS token/user+pass; SSH mirrors use fallback
+                pass
+
         logger.info(
             "Provisioning Gitea pull mirror %s in org %s from %s",
             mirror_name,
@@ -352,9 +368,9 @@ class ExternalRepositoryManager:
                 repo_name=mirror_name,
                 repo_owner=MIRRORS_ORG_NAME,
                 mirror_interval="10m",
-                auth_token=None,
-                auth_username=None,
-                auth_password=None,
+                auth_token=auth_token,
+                auth_username=auth_username,
+                auth_password=auth_password,
                 private=True,
             )
         except Exception as exc:
@@ -367,8 +383,8 @@ class ExternalRepositoryManager:
                     "401" in err_str or "404" in err_str or "403" in err_str
                 ):
                     msg = (
-                        f"Failed to mirror '{repo_config.url}': private repositories "
-                        "require Git credentials, which are not yet supported in this release."
+                        f"Failed to mirror '{repo_config.url}': authentication failed or "
+                        "repository is private (configure a login_password or ssh_key credential)."
                     )
                     raise RuntimeError(msg) from exc
                 raise
@@ -453,11 +469,18 @@ class ExternalRepositoryManager:
         auth_clone_url = repo_config.url
 
         try:
-            # Clone bare or single branch
-            self._run_git(
-                temp_dir.parent,
-                ["clone", "--bare", auth_clone_url, temp_dir.name],
-            )
+            # Clone bare using configured credential if present
+            if repo_config.credential:
+                self._run_git_with_credential(
+                    temp_dir.parent,
+                    ["clone", "--bare", auth_clone_url, temp_dir.name],
+                    repo_config.credential,
+                )
+            else:
+                self._run_git(
+                    temp_dir.parent,
+                    ["clone", "--bare", auth_clone_url, temp_dir.name],
+                )
             self._configure_git_identity(temp_dir)
 
             gitea_url = self.client.get_authenticated_clone_url(
@@ -585,9 +608,211 @@ class ExternalRepositoryManager:
         else:
             self.clean_stale_locks(working_copy)
             self._configure_git_identity(working_copy)
-            self._configure_git_identity(working_copy)
 
+        self._strip_git_remote_credentials(working_copy)
         return working_copy
+
+    def _strip_git_remote_credentials(
+        self, repo_dir: Path, *, clean_url: str | None = None
+    ) -> None:
+        """Ensure .git/config in `repo_dir` contains no embedded credentials or auth headers."""
+        if not (repo_dir / ".git").exists():
+            return
+        if clean_url:
+            self._run_git(repo_dir, ["remote", "set-url", "origin", clean_url], check=False)
+        else:
+            res = self._run_git(repo_dir, ["config", "--get", "remote.origin.url"], check=False)
+            raw_url = res.stdout.strip()
+            if raw_url and "://" in raw_url:
+                scheme, rest = raw_url.split("://", 1)
+                if "@" in rest:
+                    _, rest_no_auth = rest.split("@", 1)
+                    stripped = f"{scheme}://{rest_no_auth}"
+                    self._run_git(repo_dir, ["remote", "set-url", "origin", stripped], check=False)
+        self._run_git(repo_dir, ["config", "--unset-all", "http.extraheader"], check=False)
+
+    def _run_git_with_gitea_auth(
+        self,
+        cwd: Path,
+        args: list[str],
+        *,
+        check: bool = True,
+    ) -> subprocess.CompletedProcess[str]:
+        """Execute a git command against Gitea using ephemeral in-memory Basic auth."""
+        if not self.settings.enabled:
+            return self._run_git(cwd, args, check=check)
+        auth_header = self.client.get_gitea_basic_auth_header()
+        env = os.environ.copy()
+        env.update(
+            {
+                "GIT_TERMINAL_PROMPT": "0",
+                "GIT_CONFIG_COUNT": "1",
+                "GIT_CONFIG_KEY_0": "http.extraHeader",
+                "GIT_CONFIG_VALUE_0": auth_header,
+            }
+        )
+        return subprocess.run(
+            ["git", *args],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            check=check,
+            env=env,
+        )
+
+    @staticmethod
+    def _scrub_secrets(text: str, secrets_to_scrub: list[str]) -> str:
+        """Remove any resolved secret material from command output or error strings."""
+        cleaned = text
+        for sec in secrets_to_scrub:
+            if sec and len(sec) >= 3:
+                cleaned = cleaned.replace(sec, "***")
+        return cleaned
+
+    def _run_git_with_credential(
+        self,
+        cwd: Path,
+        args: list[str],
+        credential_id: str,
+    ) -> str:
+        """Execute a host-side git command using a resolved `login_password` or `ssh_key`.
+
+        Secrets are resolved strictly in memory on the host, never written to `.git/config`,
+        and scrubbed from any returned output or raised error message.
+        """
+        import base64
+        import tempfile
+
+        from seamus.credentials import get_credential_resolver
+
+        resolved, _ = get_credential_resolver().resolve_git_credential_sync(credential_id)
+        secrets_to_scrub: list[str] = []
+        env = os.environ.copy()
+        env["GIT_TERMINAL_PROMPT"] = "0"
+        temp_key_path: Path | None = None
+        temp_askpass_path: Path | None = None
+
+        try:
+            if resolved["type"] == "login_password":
+                user = resolved["username"]
+                password = resolved["password"]
+                secrets_to_scrub.append(password)
+                raw_token = base64.b64encode(f"{user}:{password}".encode()).decode("ascii")
+                secrets_to_scrub.append(raw_token)
+                env["GIT_CONFIG_COUNT"] = "1"
+                env["GIT_CONFIG_KEY_0"] = "http.extraHeader"
+                env["GIT_CONFIG_VALUE_0"] = f"Authorization: Basic {raw_token}"
+            else:
+                private_key = resolved["private_key"]
+                secrets_to_scrub.append(private_key)
+                fd, key_name = tempfile.mkstemp(prefix="seamus-ssh-", suffix=".key")
+                os.close(fd)
+                temp_key_path = Path(key_name)
+                temp_key_path.chmod(0o600)
+                key_content = private_key if private_key.endswith("\n") else f"{private_key}\n"
+                temp_key_path.write_text(key_content, encoding="utf-8")
+                env["GIT_SSH_COMMAND"] = (
+                    f"ssh -i {temp_key_path} -o IdentitiesOnly=yes "
+                    "-o StrictHostKeyChecking=accept-new"
+                )
+                passphrase = resolved.get("passphrase")
+                if passphrase:
+                    secrets_to_scrub.append(passphrase)
+                    afd, askpass_name = tempfile.mkstemp(prefix="seamus-askpass-", suffix=".sh")
+                    os.close(afd)
+                    temp_askpass_path = Path(askpass_name)
+                    temp_askpass_path.chmod(0o700)
+                    temp_askpass_path.write_text(
+                        "#!/bin/sh\nprintf '%s\\n' \"$SEAMUS_SSH_PASSPHRASE\"\n",
+                        encoding="utf-8",
+                    )
+                    env["SEAMUS_SSH_PASSPHRASE"] = passphrase
+                    env["SSH_ASKPASS"] = str(temp_askpass_path)
+                    env["SSH_ASKPASS_REQUIRE"] = "force"
+
+            proc = subprocess.run(
+                ["git", *args],
+                cwd=cwd,
+                capture_output=True,
+                text=True,
+                check=False,
+                env=env,
+            )
+            combined = self._scrub_secrets(
+                "\n".join(part for part in (proc.stdout.strip(), proc.stderr.strip()) if part),
+                secrets_to_scrub,
+            )
+            if proc.returncode != 0:
+                raise RuntimeError(
+                    combined or f"git {args[0]} failed with exit code {proc.returncode}"
+                )
+            return combined
+        finally:
+            if temp_key_path is not None and temp_key_path.exists():
+                temp_key_path.unlink(missing_ok=True)
+            if temp_askpass_path is not None and temp_askpass_path.exists():
+                temp_askpass_path.unlink(missing_ok=True)
+
+    def list_local_branches(self, agent_id: UUID, session_id: UUID, mount_name: str) -> list[str]:
+        """List local branch names in the mounted repository working copy."""
+        working_copy = self.get_working_copy_path(agent_id, session_id, mount_name)
+        if not (working_copy / ".git").exists():
+            return []
+        proc = self._run_git(
+            working_copy,
+            ["for-each-ref", "--format=%(refname:short)", "refs/heads/"],
+            check=False,
+        )
+        if proc.returncode != 0:
+            return []
+        return [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+
+    def push_to_upstream(
+        self,
+        agent_id: UUID,
+        session_id: UUID,
+        repo_config: ExternalRepositoryConfig,
+        mount_name: str,
+        *,
+        branches: list[str] | None = None,
+        push_all: bool = False,
+        push_tags: bool = False,
+    ) -> str:
+        """Push selected local branches (or --all / --tags) to the external upstream URL."""
+        if not repo_config.credential:
+            raise ValueError(
+                f"Repository '{repo_config.url}' has no Git credential configured "
+                "for upstream push."
+            )
+        working_copy = self.get_working_copy_path(agent_id, session_id, mount_name)
+        if not (working_copy / ".git").exists():
+            raise ValueError(f"Working copy for '{mount_name}' does not exist.")
+
+        # Ensure Gitea session fork is synced first when persistence is enabled
+        if self.settings.enabled and branches:
+            for b in branches:
+                self._run_git_with_gitea_auth(
+                    working_copy, ["push", "origin", f"refs/heads/{b}:refs/heads/{b}"], check=False
+                )
+        elif self.settings.enabled and push_all:
+            self._run_git_with_gitea_auth(working_copy, ["push", "--all", "origin"], check=False)
+
+        push_args: list[str] = ["push", repo_config.url]
+        if push_all:
+            push_args.append("--all")
+        elif branches:
+            for b in branches:
+                clean_b = b.strip()
+                if not clean_b or clean_b.startswith("-") or ".." in clean_b or " " in clean_b:
+                    raise ValueError(f"Invalid branch name: '{b}'")
+                push_args.append(f"refs/heads/{clean_b}:refs/heads/{clean_b}")
+        else:
+            raise ValueError("Select at least one branch or enable '--all' / '--tags'.")
+
+        if push_tags:
+            push_args.append("--tags")
+
+        return self._run_git_with_credential(working_copy, push_args, repo_config.credential)
 
     def _get_base_commit_file(
         self,
@@ -903,7 +1128,7 @@ class ExternalRepositoryManager:
                     push_refs.append(
                         f"+{semantic_head}:refs/heads/seamus/semantic/{session_id}/{mount_name}"
                     )
-                self._run_git(working_copy, ["push", "origin", *push_refs])
+                self._run_git_with_gitea_auth(working_copy, ["push", "origin", *push_refs])
             except Exception:
                 logger.exception("Failed to push checkpoint ref to Gitea for %s", mount_name)
                 raise
@@ -950,7 +1175,9 @@ class ExternalRepositoryManager:
         # Fetch custom checkpoint refs if on Gitea
         if self.settings.enabled:
             try:
-                self._run_git(working_copy, ["fetch", "origin", "refs/seamus/*:refs/seamus/*"])
+                self._run_git_with_gitea_auth(
+                    working_copy, ["fetch", "origin", "refs/seamus/*:refs/seamus/*"]
+                )
             except Exception:
                 logger.debug("Failed to fetch refs/seamus/* for %s", record.mount_name)
 

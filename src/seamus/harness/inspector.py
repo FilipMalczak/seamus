@@ -179,6 +179,7 @@ class MountedRepoInspectInfo(BaseModel):
     project_id: str = ""
     gitea_repo_name: str | None = None
     gitea_repo_url: str | None = None
+    credential: "CredentialInspectInfo | None" = None
 
 
 class GitInspectInfo(BaseModel):
@@ -282,6 +283,7 @@ class AgentInspectReport(BaseModel):
     history: HistoryInspectInfo
     workspace: WorkspaceInspectInfo
     steerable_models: list[SteerableInspectInfo] = Field(default_factory=list)
+    native_git_shadow_warning: str | None = None
 
 
 _CACHED_DEFAULT_TOOLS: list[ToolInspectInfo] | None = None
@@ -1248,6 +1250,19 @@ def build_agent_inspect_report(
                 if ws_mgr.settings.enabled
                 else None
             )
+            repo_cred_info: CredentialInspectInfo | None = None
+            repo_cred_id = (repo.credential or "").strip()
+            if repo_cred_id:
+                from seamus.credentials import get_credential_resolver, get_credential_store
+
+                r_cred_obj = get_credential_store().get(repo_cred_id)
+                r_status, r_reason = get_credential_resolver().check_status_sync(repo_cred_id)
+                repo_cred_info = CredentialInspectInfo(
+                    id=repo_cred_id,
+                    type=r_cred_obj.type.value if r_cred_obj is not None else "unknown",
+                    status=r_status.value,
+                    reason=r_reason,
+                )
             mounted_repositories.append(
                 MountedRepoInspectInfo(
                     id=repo.id,
@@ -1257,6 +1272,7 @@ def build_agent_inspect_report(
                     project_id=p_id,
                     gitea_repo_name=g_name,
                     gitea_repo_url=g_url,
+                    credential=repo_cred_info,
                 )
             )
 
@@ -1273,6 +1289,10 @@ def build_agent_inspect_report(
         )
         for instance in get_steerable_registry().list_for_session(session.id)
     ]
+
+    sandbox_warning: str | None = None
+    if runner is not None and getattr(runner, "_sandbox_backend", None) is not None:
+        sandbox_warning = getattr(runner._sandbox_backend, "native_git_shadow_warning", None)
 
     return AgentInspectReport(
         agent_id=agent.id,
@@ -1297,4 +1317,5 @@ def build_agent_inspect_report(
         history=history_info,
         workspace=workspace_info,
         steerable_models=steerable_models,
+        native_git_shadow_warning=sandbox_warning,
     )

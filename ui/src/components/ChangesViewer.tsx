@@ -32,6 +32,7 @@ import {
 import { parsePatchFiles, type FileDiffMetadata } from "@pierre/diffs";
 import { FileDiff } from "@pierre/diffs/react";
 import { getSessionDiff, listArtifacts } from "../api/client";
+import { PushToGitPopover } from "./PushToGitPopover";
 import type {
   AgentStatus,
   ArtifactInfo,
@@ -1349,6 +1350,14 @@ export function ChangesViewer({
                                   ? `${entry.repo.uncommitted_files!.length} uncommitted`
                                   : "Uncommitted changes"}
                               </span>
+                            )}
+                            {entry.repo.has_credential && agentId && sessionId && (
+                              <PushToGitPopover
+                                agentId={agentId}
+                                sessionId={sessionId}
+                                repoId={entry.repo.attachment_id}
+                                defaultBranch={entry.repo.current_branch}
+                              />
                             )}
                           </div>
                         </div>

@@ -938,5 +938,38 @@ export async function archiveCredential(credId: string): Promise<CredentialItem>
   return handleResponse<CredentialItem>(res);
 }
 
+export async function listMountedRepoBranches(
+  agentId: string,
+  sessionId: string,
+  repoId: string
+): Promise<{
+  repo_id: string;
+  mount_name: string;
+  branches: string[];
+  has_credential: boolean;
+}> {
+  const res = await fetch(
+    `${BASE_URL}/agent/${encodeURIComponent(agentId)}/session/${encodeURIComponent(sessionId)}/repositories/${encodeURIComponent(repoId)}/branches`
+  );
+  return handleResponse(res);
+}
+
+export async function pushMountedRepoUpstream(
+  agentId: string,
+  sessionId: string,
+  repoId: string,
+  payload: { branches: string[]; all: boolean; tags: boolean }
+): Promise<{ status: string; repo_id: string; output: string }> {
+  const res = await fetch(
+    `${BASE_URL}/agent/${encodeURIComponent(agentId)}/session/${encodeURIComponent(sessionId)}/repositories/${encodeURIComponent(repoId)}/push`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }
+  );
+  return handleResponse(res);
+}
+
 
 

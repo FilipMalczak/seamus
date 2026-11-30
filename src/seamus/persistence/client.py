@@ -703,3 +703,19 @@ class GiteaClient:
         netloc = f"{user}:{password}@{parsed.netloc}"
         path = f"/{repo_owner}/{repo_name}.git"
         return urlunparse((parsed.scheme, netloc, path, "", "", ""))
+
+    def get_credential_free_clone_url(self, repo_name: str, owner: str | None = None) -> str:
+        """Construct Gitea clone URL without embedded username or password."""
+        parsed = urlparse(self.base_url)
+        repo_owner = owner or self.settings.gitea_admin_user
+        path = f"/{repo_owner}/{repo_name}.git"
+        return urlunparse((parsed.scheme, parsed.netloc, path, "", "", ""))
+
+    def get_gitea_basic_auth_header(self) -> str:
+        """Return an HTTP Basic Authorization header value for host-side Gitea git operations."""
+        import base64
+
+        token = base64.b64encode(
+            f"{self.settings.gitea_admin_user}:{self.settings.gitea_admin_password}".encode()
+        ).decode("ascii")
+        return f"Authorization: Basic {token}"

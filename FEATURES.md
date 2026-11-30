@@ -496,6 +496,7 @@ class ExternalRepositoryConfig(BaseModel):
     id: str = Field(default_factory=lambda: uuid4().hex[:8])
     url: str
     branch: str = "main"
+    credential: str | None = None
 
 
 class DaemonNamingConfig(BaseModel):

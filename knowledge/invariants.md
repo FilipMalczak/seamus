@@ -368,6 +368,11 @@ Properties and rules that must always hold across the repository.
 - **Justification**: [REQ-057](./requirements.md#req-057-two-tiered-async-sql--gitgitea-wal-persistence--local-diff-caching), [0074-persistence-performance-and-wal.md](../decisions/0074-persistence-performance-and-wal.md).
 - **Enforcement**: `src/seamus/persistence/db/tables.py`, `src/seamus/persistence/db/repository.py`, `src/seamus/persistence/outbox.py`, `src/seamus/persistence/backfill.py`, `src/seamus/server/app.py`, and `tests/test_sql_persistence.py`.
 
+### INV-071: Zero Secret Exposure to Agent & Governed In-Sandbox Git Shim
+- **Statement**: **<u>The agent CANNOT EVER see any resolved secret.</u>** Credentials may be referenced by ID, but resolved secret values must never be presented to the agent, written to `.git/config` or any sandbox filesystem path, or printed to `stdout`/`stderr` of any command, RPC response, or error message; all secret resolution occurs strictly in-memory on the harness host. The bundled sandbox image (`opensandbox/Dockerfile.sandbox`) omits native `git`; `/opt/seamus/bin/git` has `PATH` priority over any native `git` in custom images (emitting a shadowing warning when detected), blocks `remote`/`config` auth inspection and external URLs, and routes agent `git push` exclusively to the Gitea session fork while user UI **"Push to Git"** pushes from Gitea to the external upstream.
+- **Justification**: [REQ-058](./requirements.md#req-058-zero-secret-exposure-to-agent--governed-git-credentials), [0078-credentials-layer.md](../decisions/0078-credentials-layer.md).
+- **Enforcement**: `seamus.credentials.resolver`, `seamus.persistence.external_repo.ExternalRepositoryManager._strip_git_remote_credentials`, `seamus.harness.git_shim`, `seamus.harness.sandbox.SeamusOpenSandboxBackend._probe_native_git_shadowing`, `tests/test_git_shim_and_push.py`.
+
 ## Cross-References
 - [backlog.md](./backlog.md)
 - [requirements.md](./requirements.md)
@@ -427,4 +432,5 @@ Properties and rules that must always hold across the repository.
 - [0073-SUPERSEDED-restartability-and-container-resilience.md](../decisions/0073-SUPERSEDED-restartability-and-container-resilience.md)
 - [0074-persistence-performance-and-wal.md](../decisions/0074-persistence-performance-and-wal.md)
 - [0076-ui-config-modularization.md](../decisions/0076-ui-config-modularization.md)
+- [0078-credentials-layer.md](../decisions/0078-credentials-layer.md)
 - [persistence.md](./persistence.md)

@@ -6,6 +6,7 @@ import type { CredentialItem, CredentialType } from "../../api/types";
 interface CredentialPickerProps {
   credential: string | null;
   requiredType?: CredentialType;
+  allowedTypes?: CredentialType[];
   label?: string;
   clearBtnLabel?: string;
   placeholder?: string;
@@ -15,27 +16,34 @@ interface CredentialPickerProps {
 export function CredentialPicker({
   credential,
   requiredType = "api_token",
+  allowedTypes,
   label = "API Token Credential",
   clearBtnLabel = "Clear (set null)",
   placeholder = "-- Select credential --",
   onChangeCredential,
 }: CredentialPickerProps) {
+  const effectiveTypes = allowedTypes && allowedTypes.length > 0 ? allowedTypes : [requiredType];
   const [items, setItems] = useState<CredentialItem[]>([]);
   const [loading, setLoading] = useState<boolean>(false);
   const [showCreate, setShowCreate] = useState<boolean>(false);
   const [newId, setNewId] = useState<string>("");
+  const [createType, setCreateType] = useState<CredentialType>(effectiveTypes[0]);
   const [leafMode, setLeafMode] = useState<"secret" | "literal">("secret");
   const [secretPath, setSecretPath] = useState<string>("/api-key/inference/openrouter");
   const [secretField, setSecretField] = useState<string>("value");
   const [literalValue, setLiteralValue] = useState<string>("");
+  const [usernameValue, setUsernameValue] = useState<string>("");
   const [createErr, setCreateErr] = useState<string | null>(null);
   const [creating, setCreating] = useState<boolean>(false);
 
   const loadCredentials = async () => {
     setLoading(true);
     try {
-      const res = await listCredentials({ type: requiredType });
-      setItems(res.credentials || []);
+      const res = await listCredentials(
+        effectiveTypes.length === 1 ? { type: effectiveTypes[0] } : undefined
+      );
+      const filtered = (res.credentials || []).filter((c) => effectiveTypes.includes(c.type));
+      setItems(filtered);
     } catch {
       // Keep existing list on transient error
     } finally {
@@ -45,7 +53,7 @@ export function CredentialPicker({
 
   useEffect(() => {
     void loadCredentials();
-  }, [requiredType]);
+  }, [effectiveTypes.join(",")]);
 
   const handleQuickCreate = async () => {
     const trimmedId = newId.trim();
@@ -56,20 +64,26 @@ export function CredentialPicker({
     setCreateErr(null);
     setCreating(true);
     try {
-      const tokenLeaf =
+      const mainLeaf =
         leafMode === "secret"
           ? { $secret: { path: secretPath.trim(), field: secretField.trim() || "value" } }
           : { $literal: literalValue };
-      const saved = await upsertCredential({
-        id: trimmedId,
-        type: requiredType,
-        token: tokenLeaf,
-      });
+      const payload: Record<string, unknown> = { id: trimmedId, type: createType };
+      if (createType === "api_token") {
+        payload.token = mainLeaf;
+      } else if (createType === "login_password") {
+        payload.username = { $literal: usernameValue.trim() || "git" };
+        payload.password = mainLeaf;
+      } else if (createType === "ssh_key") {
+        payload.private_key = mainLeaf;
+      }
+      const saved = await upsertCredential(payload);
       await loadCredentials();
       onChangeCredential(saved.id);
       setShowCreate(false);
       setNewId("");
       setLiteralValue("");
+      setUsernameValue("");
     } catch (err: any) {
       setCreateErr(err?.message || "Failed to create credential.");
     } finally {
@@ -148,16 +162,40 @@ export function CredentialPicker({
 
       {showCreate && (
         <div className="mt-2 p-2.5 rounded border border-zinc-800 bg-zinc-900/60 space-y-2">
-          <div className="text-xs font-medium text-zinc-200">
-            Create {requiredType} credential
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-zinc-200">
+              Create {effectiveTypes.length === 1 ? createType : "credential"}
+            </span>
+            {effectiveTypes.length > 1 && (
+              <select
+                className="config-select w-auto text-xs"
+                value={createType}
+                onChange={(e) => setCreateType(e.target.value as CredentialType)}
+              >
+                {effectiveTypes.map((t) => (
+                  <option key={t} value={t}>
+                    {t}
+                  </option>
+                ))}
+              </select>
+            )}
           </div>
           <input
             type="text"
             className="config-input"
-            placeholder="Credential ID (e.g. openrouter, openai-prod)"
+            placeholder="Credential ID (e.g. openrouter, github-git)"
             value={newId}
             onChange={(e) => setNewId(e.target.value)}
           />
+          {createType === "login_password" && (
+            <input
+              type="text"
+              className="config-input"
+              placeholder="Username (e.g. git or x-access-token)"
+              value={usernameValue}
+              onChange={(e) => setUsernameValue(e.target.value)}
+            />
+          )}
           <div className="flex items-center gap-3 text-xs text-zinc-300">
             <label className="flex items-center gap-1 cursor-pointer">
               <input

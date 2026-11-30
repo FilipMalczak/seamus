@@ -15,8 +15,10 @@ from seamus.credentials.models import (
     CredentialStatus,
     CredentialType,
     LiteralLeaf,
+    LoginPasswordCredential,
     RunnabilityStatus,
     SecretLeaf,
+    SshKeyCredential,
     collect_credential_ids_from_config,
     iter_credential_leaves,
 )
@@ -186,6 +188,51 @@ class CredentialResolver:
         )
         assert isinstance(cred, ApiTokenCredential)
         return await self._resolve_leaf_async(cred_id, cred.token, vault_client)
+
+    def resolve_git_credential_sync(
+        self,
+        cred_id: str,
+        *,
+        store: CredentialStore | None = None,
+        client: VaultClient | None = None,
+    ) -> tuple[dict[str, str], dict[tuple[str, str], int]]:
+        """Resolve a Git credential (`login_password` or `ssh_key`) strictly in memory.
+
+        Returns `(resolved_dict, version_map)` where `resolved_dict` has `type` plus
+        either `username`/`password` or `private_key`/(optional `passphrase`).
+        """
+        cred_store = store or get_credential_store()
+        vault_client = client or get_default_vault_client()
+        cred = self._validate_credential_record(cred_id, cred_store.get(cred_id))
+        versions: dict[tuple[str, str], int] = {}
+        if isinstance(cred, LoginPasswordCredential):
+            username, v1 = self._resolve_leaf_sync(cred_id, cred.username, vault_client)
+            password, v2 = self._resolve_leaf_sync(cred_id, cred.password, vault_client)
+            versions.update(v1)
+            versions.update(v2)
+            return {
+                "type": CredentialType.LOGIN_PASSWORD.value,
+                "username": username,
+                "password": password,
+            }, versions
+        if isinstance(cred, SshKeyCredential):
+            private_key, v1 = self._resolve_leaf_sync(cred_id, cred.private_key, vault_client)
+            versions.update(v1)
+            result: dict[str, str] = {
+                "type": CredentialType.SSH_KEY.value,
+                "private_key": private_key,
+            }
+            if cred.passphrase is not None:
+                passphrase, v2 = self._resolve_leaf_sync(cred_id, cred.passphrase, vault_client)
+                versions.update(v2)
+                result["passphrase"] = passphrase
+            return result, versions
+        raise CredentialResolutionError(
+            CredentialStatus.TYPE_MISMATCH,
+            cred_id,
+            f"Credential '{cred_id}' has type '{cred.type.value}', "
+            "expected 'login_password' or 'ssh_key' for Git authentication.",
+        )
 
     def check_status_sync(
         self,

@@ -251,4 +251,8 @@ def collect_credential_ids_from_config(config: Any) -> list[str]:
             if provider is not None:
                 _add(getattr(provider, "credential", None))
 
+    repositories = getattr(config, "repositories", None) or ()
+    for repo in repositories:
+        _add(getattr(repo, "credential", None))
+
     return seen

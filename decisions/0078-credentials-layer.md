@@ -37,8 +37,16 @@ Introduce an intermediate, typed **Credentials** layer (`config → credentials 
    - `SettingsModal` adds a **Credentials** tab alongside the existing **Secrets** tab (both remain accessible).
    - `InferenceProviderFields` replaces masked `api_key` inputs with a shared `CredentialPicker` component.
 
+6. **Stage 3 — Git Credentials, In-Sandbox Git RPC Shim & UI Push-to-Git**:
+   - **<u>Non-Negotiable Security Rule</u>**: **<u>The agent CANNOT EVER see any resolved secret.</u>** Credentials may be referenced safely by ID, but resolved secrets must never be presented to the agent, stored on the sandbox filesystem (including `.git/config`), or printed to `stdout`/`stderr` of anything.
+   - `ExternalRepositoryConfig.credential` references a `login_password` or `ssh_key` credential (validated by `CredentialResolver.resolve_git_credential_sync`).
+   - `.git/config` in mounted working copies (`/projects/{mount}`) is stripped of all embedded Gitea/upstream credentials via `_strip_git_remote_credentials`; host-side Gitea operations use ephemeral in-memory `http.extraHeader`.
+   - `opensandbox/Dockerfile.sandbox` omits the native `git` package; `SeamusOpenSandboxBackend` mounts the Seamus Git RPC shim at `/opt/seamus/bin/git` with `PATH` priority and emits a `native_git_shadow_warning` if a custom `sandbox_image` has native `git` installed.
+   - **Two-hop Git topology**: Agent `git push` inside the sandbox pushes to the Gitea session fork/mirror via `/api/v-alpha/internal/git-rpc`; user **"Push to Git"** in `ChangesViewer` (with local branch, `--all`, and `--tags` selection) pushes from Gitea to the external upstream repository.
+   - `prompt.py` explicitly instructs the agent that Git auth and remotes are managed by the harness.
+
 ## Consequences
 
-- **Positive**: Clean separation between public config (`config.json`), operator-managed typed credentials (`credentials.json`), and administrative OpenBao secrets; single-place credential updates affect all referencing sessions; non-terminal blocking prevents transient key issues from killing sessions.
-- **Follow-up**: Stage 3 Git credentials + in-sandbox Git RPC shim + `.git/config` credential removal are tracked under **Deferred** in [backlog.md](../knowledge/backlog.md).
+- **Positive**: Clean separation between public config (`config.json`), operator-managed typed credentials (`credentials.json`), and administrative OpenBao secrets; single-place credential updates affect all referencing sessions; non-terminal blocking prevents transient key issues from killing sessions; zero credential material inside the sandbox.
+- **Follow-up**: UI Pull-from-Git, Git forge credentials (PR creation & review thread interaction), and automated upstream forking are tracked under **Deferred** in [backlog.md](../knowledge/backlog.md).
 

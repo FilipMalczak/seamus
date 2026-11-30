@@ -270,6 +270,10 @@ def build_operating_environment(
         "Each mounted project is an independent, fully functional Git repository with its own "
         "`.git/`. You can execute standard Git commands (`git status`, `git diff`, `git add`, "
         "`git commit`, `git log`, `git branch`, `git switch`) directly inside `/projects/<name>`. "
+        "Git authentication, remotes, and upstream publishing are handled entirely by the Seamus "
+        "harness—do not attempt to configure Git credentials, auth tokens, or remotes yourself. "
+        "`git push` pushes your local commits to the harness-managed session repository; upstream "
+        "pushes to external repositories are triggered separately by the user in the harness UI. "
         "Automatic persistence snapshots capture both staged and working-tree changes according "
         "to the project's `.gitignore` rules."
     )

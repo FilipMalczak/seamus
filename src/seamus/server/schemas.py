@@ -399,6 +399,7 @@ class MountedRepoDiffInfo(BaseModel):
     gitea_semantic_branch_url: str | None = None
     gitea_checkpoint_branch_url: str | None = None
     gitea_compare_url: str | None = None
+    has_credential: bool = False
 
 
 class SessionDiffResponse(BaseModel):

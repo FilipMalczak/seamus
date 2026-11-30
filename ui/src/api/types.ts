@@ -86,6 +86,7 @@ export type ExternalRepositoryConfig = {
   id?: string;
   url: string;
   branch?: string;
+  credential?: string | null;
 };
 
 export type DaemonNamingConfig = {
@@ -406,6 +407,7 @@ export type MountedRepoDiffInfo = {
   gitea_semantic_branch_url?: string | null;
   gitea_checkpoint_branch_url?: string | null;
   gitea_compare_url?: string | null;
+  has_credential?: boolean;
 };
 
 export type SessionDiffResponse = {
@@ -519,6 +521,7 @@ export interface MountedRepoInspectInfo {
   project_id?: string;
   gitea_repo_name?: string | null;
   gitea_repo_url?: string | null;
+  credential?: CredentialInspectInfo | null;
 }
 
 export type SteerableEmptyQueueStrategy = "error" | "wait" | "repeat";
@@ -575,6 +578,7 @@ export interface AgentInspectReport {
   history: HistoryInspectInfo;
   workspace: WorkspaceInspectInfo;
   steerable_models?: SteerableInspectInfo[];
+  native_git_shadow_warning?: string | null;
 }
 
 export interface TerminalStreamRequest {

@@ -969,6 +969,11 @@ export function AgentInspector({
                       )}
                     </span>
                   </div>
+                  {report.native_git_shadow_warning && (
+                    <div className="mt-2 p-2 rounded border border-amber-700/60 bg-amber-950/40 text-amber-200 text-xs">
+                      {report.native_git_shadow_warning}
+                    </div>
+                  )}
                 </div>
               </div>
 

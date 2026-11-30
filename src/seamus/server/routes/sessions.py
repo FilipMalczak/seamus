@@ -695,8 +695,10 @@ async def get_session_diff(
                 for repo_cfg in session.config.repositories
             )
         )
+        repo_by_id = {r.id: r for r in session.config.repositories}
         for changes in changes_list:
             if changes is not None:
+                matched_repo = repo_by_id.get(changes["attachment_id"])
                 mounted_repos.append(
                     MountedRepoDiffInfo(
                         attachment_id=changes["attachment_id"],
@@ -722,6 +724,7 @@ async def get_session_diff(
                         gitea_semantic_branch_url=changes.get("gitea_semantic_branch_url"),
                         gitea_checkpoint_branch_url=changes.get("gitea_checkpoint_branch_url"),
                         gitea_compare_url=changes.get("gitea_compare_url"),
+                        has_credential=bool(matched_repo and matched_repo.credential),
                     )
                 )
 
@@ -889,3 +892,100 @@ async def complete_terminal_input(
         working_directory=payload.working_directory,
     )
     return TerminalCompleteResponse(**result)
+
+
+@router.get("/{session_identifier}/repositories/{repo_id}/branches")
+async def list_mounted_repo_branches(
+    agent_identifier: str,
+    session_identifier: str,
+    repo_id: str,
+) -> dict[str, Any]:
+    """List local (in-sandbox) branches for a mounted external repository."""
+    store = get_harness_store()
+    try:
+        agent = store.resolve_agent(agent_identifier)
+        session = resolve_session(agent, session_identifier)
+    except EntityNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    from seamus.persistence.external_repo import calculate_mount_paths, get_external_repo_manager
+
+    repo_cfg = next((r for r in session.config.repositories if r.id == repo_id), None)
+    if repo_cfg is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Mounted repository '{repo_id}' not found on session.",
+        )
+
+    mounts = calculate_mount_paths(session.config.repositories)
+    mount_name = mounts[repo_id]
+    ext_mgr = get_external_repo_manager()
+    branches = await asyncio.to_thread(
+        ext_mgr.list_local_branches, session.agent_id, session.id, mount_name
+    )
+    return {
+        "repo_id": repo_id,
+        "mount_name": mount_name,
+        "branches": branches,
+        "has_credential": bool(repo_cfg.credential),
+    }
+
+
+@router.post("/{session_identifier}/repositories/{repo_id}/push")
+async def push_mounted_repo_upstream(
+    agent_identifier: str,
+    session_identifier: str,
+    repo_id: str,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    """Push selected local branches (or --all / --tags) from Gitea to external upstream."""
+    store = get_harness_store()
+    try:
+        agent = store.resolve_agent(agent_identifier)
+        session = resolve_session(agent, session_identifier)
+    except EntityNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    from seamus.persistence.external_repo import calculate_mount_paths, get_external_repo_manager
+
+    repo_cfg = next((r for r in session.config.repositories if r.id == repo_id), None)
+    if repo_cfg is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Mounted repository '{repo_id}' not found on session.",
+        )
+    if not repo_cfg.credential:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="No Git credential configured on this repository.",
+        )
+
+    branches = [str(b) for b in (payload.get("branches") or [])]
+    push_all = bool(payload.get("all", False))
+    push_tags = bool(payload.get("tags", False))
+    mounts = calculate_mount_paths(session.config.repositories)
+    mount_name = mounts[repo_id]
+    ext_mgr = get_external_repo_manager()
+
+    try:
+        output = await asyncio.to_thread(
+            ext_mgr.push_to_upstream,
+            session.agent_id,
+            session.id,
+            repo_cfg,
+            mount_name,
+            branches=branches,
+            push_all=push_all,
+            push_tags=push_tags,
+        )
+    except CredentialResolutionError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=exc.message) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Upstream Git push failed: {exc}",
+        ) from exc
+
+    return {"status": "pushed", "repo_id": repo_id, "output": output}

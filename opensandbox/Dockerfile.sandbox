@@ -13,7 +13,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     python3-venv \
     nodejs \
     npm \
-    git \
     ca-certificates \
     curl \
     wget \
@@ -23,6 +22,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     less \
     procps \
     && rm -rf /var/lib/apt/lists/* \
-    && echo '{"image":"seamus-sandbox:latest","base":"ubuntu:24.04","tools":["python3","uv","nodejs","npm","git","curl","wget","jq","tree","build-essential"]}' > /etc/seamus-sandbox.json
+    && echo '{"image":"seamus-sandbox:latest","base":"ubuntu:24.04","tools":["python3","uv","nodejs","npm","curl","wget","jq","tree","build-essential"]}' > /etc/seamus-sandbox.json
 
 COPY Dockerfile.sandbox /etc/seamus-sandbox.dockerfile

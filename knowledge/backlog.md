@@ -151,14 +151,23 @@ Persistent record of work intentionally left outstanding across the project, mai
 - **Revisit Trigger**: When agents are tasked with publishing completed features directly to remote upstream hosts.
 - **Provenance**: [0042-SUPERSEDED-mount-external-git-repositories.md](../decisions/0042-SUPERSEDED-mount-external-git-repositories.md), [0068-organization-and-session-gitea-layers.md](../decisions/0068-organization-and-session-gitea-layers.md).
 
-### Git Credentials and In-Sandbox Git RPC Shim
-- **Description**: Re-introduce Git authentication on top of the typed credentials layer ([0078-credentials-layer.md](../decisions/0078-credentials-layer.md)) and replace the in-sandbox Git client's network operations with a harness-mediated RPC shim/stub that:
-  1. Executes network Git operations (`fetch`, `pull`, `push`, `ls-remote`) on the harness side using `login_password` / `ssh_key` credentials without exposing credential material or remote management to the sandboxed agent, sanitizing CLI output for agentic clarity.
-  2. Strips the internal Gitea admin username/password from `origin.url` in `/projects/{mount}/.git/config` (currently written by `get_authenticated_clone_url`) so no static Gitea credentials exist inside the sandbox.
-  3. Enables harness-UI-governed pulling and pushing without letting the agent push without governance.
-- **Why Deferred**: Stage 1 of [0078-credentials-layer.md](../decisions/0078-credentials-layer.md) intentionally dropped `ExternalRepositoryConfig.credentials` so external repositories clone anonymously while the typed credentials infrastructure and `api_token` inference migration landed first.
-- **Revisit Trigger**: When private upstream Git repositories, governed agent pushes, or sandbox Gitea credential isolation are prioritized.
-- **Provenance**: [0078-credentials-layer.md](../decisions/0078-credentials-layer.md), `src/seamus/persistence/external_repo.py`, `src/seamus/persistence/client.py`.
+### UI "Pull from Git" for Mounted Repositories
+- **Description**: Add a **"Pull from Git"** button and branch/ref picker in the UI for mounted external repositories, mirroring the "Push to Git" workflow: user-triggered UI pull syncs from the external upstream repository into the Gitea mirror/fork using the configured `login_password` / `ssh_key` credential, while agent `git pull` inside the sandbox pulls from Gitea into the sandbox working copy via the Git RPC shim.
+- **Why Deferred**: Stage 3 of [0078-credentials-layer.md](../decisions/0078-credentials-layer.md) prioritized upstream push support and the in-sandbox Git RPC shim first.
+- **Revisit Trigger**: When users need on-demand mid-session upstream pulls from the UI.
+- **Provenance**: [0078-credentials-layer.md](../decisions/0078-credentials-layer.md), `src/seamus/persistence/external_repo.py`, `ui/src/components/ChangesViewer.tsx`.
+
+### Git Forge Credentials & Automated PR Creation / Review Thread Interaction
+- **Description**: Introduce Git forge credentials (e.g. GitHub/GitLab API tokens) to enable automated Pull Request creation from the harness, and provide agent tools/capabilities to read PR review threads and reply to them after making requested code changes.
+- **Why Deferred**: Stage 3 of [0078-credentials-layer.md](../decisions/0078-credentials-layer.md) intentionally scopes Git auth to plain Git transport (`login_password` / `ssh_key`) without forge-specific APIs.
+- **Revisit Trigger**: When implementing end-to-end automated PR creation and review-feedback loops with external Git forges.
+- **Provenance**: [0078-credentials-layer.md](../decisions/0078-credentials-layer.md).
+
+### Automated Upstream Forking via Git Forge Credentials
+- **Description**: Building on **Git Forge Credentials & Automated PR Creation / Review Thread Interaction**, when a user mounts an upstream repository they lack direct push access to (e.g. an open-source GitHub repository), automatically fork it to the user's private space using the configured Git forge credentials so Seamus can push branches and open PRs seamlessly.
+- **Why Deferred**: Depends on Git forge API credentials and automated PR lifecycle support.
+- **Revisit Trigger**: Alongside or immediately after **Git Forge Credentials & Automated PR Creation / Review Thread Interaction**.
+- **Provenance**: [0078-credentials-layer.md](../decisions/0078-credentials-layer.md).
 
 ### Extended Manual Testing of External Git Mounts (Especially Multiple Concurrent Mounts)
 - **Description**: Conduct comprehensive manual end-to-end testing of external repository mounting across edge cases:

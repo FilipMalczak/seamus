@@ -125,6 +125,7 @@ class ExternalRepositoryConfig(BaseModel):
     id: str = Field(default_factory=lambda: uuid4().hex[:8])
     url: str
     branch: str = "main"
+    credential: str | None = None
 
     @field_validator("url")
     @classmethod
@@ -139,7 +140,22 @@ class ExternalRepositoryConfig(BaseModel):
         if "@" in trimmed:
             raise ValueError(
                 "Git repository URL cannot contain embedded credentials ('@'); "
-                "Git authentication is not yet available (anonymous clones only)."
+                "configure a credential reference instead."
+            )
+        return trimmed
+
+    @field_validator("credential")
+    @classmethod
+    def _validate_credential_ref(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        trimmed = v.strip()
+        if not trimmed:
+            return None
+        if "${" in trimmed:
+            raise ValueError(
+                "Secret/template expressions ('${') are not permitted in "
+                "'repositories[].credential'; reference a credential ID instead."
             )
         return trimmed
 
