@@ -436,6 +436,11 @@ Persistent record of work intentionally left outstanding across the project, mai
 
 ## Not formalized
 
+- [HIGH] I think that the exact context (the inference-level message stream) is incorrect after branching off; it happened a bunch of times that after the error, when branched to retry, the agent asked for clarifications on what its supposed to do now (well, more like a confirmation)
+- [MID/HIGH] The retry UI sucks; if session fails and we wanna restart/retry it, we need to branch off and we land with 2 sessions; we should make it easier - if we branch from last succesful bubble (common retry case), we wanna collapse the sessions to indicate that it was a restart
+
+- naming daemon should be called before the first assistant message if the assistant makes more than 5 (arbitrary, put it in settings) tool calls; otherwise (if the agent does a lot of exploration before first response) the naming daemon will be called very late 
+
 - deep-seamus variant of skills and todos: An intentional hybrid architecture combining DeepAgents execution and middleware mechanics with Seamus LMXML structured prompt composition (rather than raw markdown appending or vanilla prompt injection), intentionally kept outstanding.
 - instructional documentation (as in "to achieve this do this")
 - text field (the one for user message) is annoyingly small
@@ -447,4 +452,4 @@ Persistent record of work intentionally left outstanding across the project, mai
 Way ahead:
 - integrate with backlog.md or smth like that (in parallel to todo stack? as a separate todo impl?)
 - add multimodality support
-
+- add decision models support
