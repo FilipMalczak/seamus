@@ -177,18 +177,13 @@ async def test_resolve_secrets_with_versions_leaves_original_config_untouched() 
     async_http = httpx.AsyncClient(transport=transport, base_url="http://openbao:8200")
     vault_client = VaultClient(client=async_http)
 
-    cfg = AgentConfig(
-        inference=InferenceConfig(
-            api_key="${secret('/api-key/inference/openrouter')}",
-        ),
-        model_name="openai/gpt-oss-120b",
-    )
+    cfg = {"inference": {"api_key": "${secret('/api-key/inference/openrouter')}"}}
 
     resolved_cfg, version_map = await resolve_secrets_with_versions(cfg, client=vault_client)
-    assert resolved_cfg.inference.api_key == "sk-live-secret-123"
+    assert resolved_cfg["inference"]["api_key"] == "sk-live-secret-123"
     assert version_map == {("/api-key/inference/openrouter", "value"): 3}
     # Original config remains symbolic
-    assert cfg.inference.api_key == "${secret('/api-key/inference/openrouter')}"
+    assert cfg["inference"]["api_key"] == "${secret('/api-key/inference/openrouter')}"
     await async_http.aclose()
 
 
@@ -217,21 +212,17 @@ async def test_resolve_compound_secret_references_in_template() -> None:
     async_http = httpx.AsyncClient(transport=transport, base_url="http://openbao:8200")
     vault_client = VaultClient(client=async_http)
 
-    cfg = AgentConfig(
-        inference=InferenceConfig(
-            api_key="test-key",
-            base_url=(
-                "postgresql://${secret('/db/user')}:"
-                "${secret(path='/db/credentials', field='password')}"
-                "@internal.db.net:5432/${secret('/db/name')}"
-            ),
-        ),
-        model_name="openai/gpt-oss-120b",
-    )
+    cfg = {
+        "base_url": (
+            "postgresql://${secret('/db/user')}:"
+            "${secret(path='/db/credentials', field='password')}"
+            "@internal.db.net:5432/${secret('/db/name')}"
+        )
+    }
 
     resolved_cfg, version_map = await resolve_secrets_with_versions(cfg, client=vault_client)
     assert (
-        resolved_cfg.inference.base_url
+        resolved_cfg["base_url"]
         == "postgresql://dbadmin:p@ssword:123#@internal.db.net:5432/production"
     )
     assert version_map == {
@@ -258,22 +249,32 @@ def test_resolve_secrets_rejects_non_string_field_value() -> None:
     sync_http = httpx.Client(transport=transport, base_url="http://openbao:8200")
     vault_client = VaultClient(sync_client=sync_http)
 
-    cfg = AgentConfig(
-        inference=InferenceConfig(api_key="${secret('/num/secret')}"),
-        model_name="openai/gpt-oss-120b",
-    )
+    cfg = {"val": "${secret('/num/secret')}"}
     with pytest.raises(VaultError, match="must be a string"):
         resolve_secrets_with_versions_sync(cfg, client=vault_client)
     sync_http.close()
 
 
 def test_runner_per_inference_secret_version_watching_auto_reloads() -> None:
+    from seamus.credentials import (
+        ApiTokenCredential,
+        SecretLeaf,
+        SecretRefPayload,
+        get_credential_store,
+    )
+
+    get_credential_store().upsert(
+        ApiTokenCredential(
+            id="openrouter",
+            token=SecretLeaf(secret=SecretRefPayload(path="/api-key/inference/openrouter")),
+        )
+    )
     session = Session(
         agent_id=uuid4(),
         name="secret-watch-session",
         config=AgentConfig(
             inference=InferenceConfig(
-                api_key="${secret('/api-key/inference/openrouter')}",
+                credential="openrouter",
                 base_url="https://openrouter.ai/api/v1",
             ),
             model_name="openai/gpt-oss-120b",
@@ -315,7 +316,10 @@ def test_runner_per_inference_secret_version_watching_auto_reloads() -> None:
     sync_http = httpx.Client(transport=transport, base_url="http://openbao:8200")
     vault_client = VaultClient(sync_client=sync_http)
 
-    with patch("seamus.harness.runner.get_default_vault_client", return_value=vault_client):
+    with (
+        patch("seamus.harness.runner.get_default_vault_client", return_value=vault_client),
+        patch("seamus.credentials.resolver.get_default_vault_client", return_value=vault_client),
+    ):
         # Case 1: Version in OpenBao is still 1 -> no reload
         reloaded = runner.refresh_secrets_sync()
         assert reloaded is False
@@ -331,16 +335,29 @@ def test_runner_per_inference_secret_version_watching_auto_reloads() -> None:
         assert runner._loaded_secret_versions == {("/api-key/inference/openrouter", "value"): 2}
         assert isinstance(runner._llm.openai_api_key, SecretStr)
         assert runner._llm.openai_api_key.get_secret_value() == "sk-v2-new-secret"
-        # Session config in memory remains symbolic and unversioned
-        assert session.config.inference.api_key == "${secret('/api-key/inference/openrouter')}"
+        # Session config in memory remains unversioned credential reference
+        assert session.config.inference.credential == "openrouter"
 
     sync_http.close()
 
 
 def test_checkpoint_saver_explodes_secret_expressions_on_disk_and_git(tmp_path: Path) -> None:
+    from seamus.credentials import (
+        ApiTokenCredential,
+        SecretLeaf,
+        SecretRefPayload,
+        get_credential_store,
+    )
+
+    get_credential_store().upsert(
+        ApiTokenCredential(
+            id="openrouter",
+            token=SecretLeaf(secret=SecretRefPayload(path="/api-key/inference/openrouter")),
+        )
+    )
     agent_cfg = AgentConfig(
         inference=InferenceConfig(
-            api_key="${secret('/api-key/inference/openrouter')}",
+            credential="openrouter",
             base_url="https://openrouter.ai/api/v1",
         ),
         model_name="openai/gpt-oss-120b",
@@ -372,25 +389,38 @@ def test_checkpoint_saver_explodes_secret_expressions_on_disk_and_git(tmp_path: 
 
     saver.put(config, cp, {"source": "loop", "step": 1, "parents": {}}, {})
 
-    # Verify config.json on disk has the exploded expression with path=, field=, version=5
+    # Verify config.json keeps credential ID and credentials.json has version=5
     session_dir = ws_mgr.get_session_workspace_path(agent.id, session.id)
     config_file = session_dir / "agent" / "config" / "config.json"
+    creds_file = session_dir / "agent" / "config" / "credentials.json"
     disk_data = json.loads(config_file.read_text(encoding="utf-8"))
-    assert (
-        disk_data["config"]["inference"]["api_key"]
-        == "${secret(path='/api-key/inference/openrouter', field='value', version=5)}"
-    )
-
-    # Verify session.config in memory was NOT mutated to include version=5
-    assert session.config.inference.api_key == "${secret('/api-key/inference/openrouter')}"
+    creds_data = json.loads(creds_file.read_text(encoding="utf-8"))
+    assert disk_data["config"]["inference"]["credential"] == "openrouter"
+    assert creds_data["credentials"]["openrouter"]["token"] == {
+        "$secret": {"path": "/api-key/inference/openrouter", "field": "value", "version": 5}
+    }
+    assert session.config.inference.credential == "openrouter"
 
 
 def test_write_session_config_file_explodes_secret_expressions_without_config_dict(
     tmp_path: Path,
 ) -> None:
+    from seamus.credentials import (
+        ApiTokenCredential,
+        SecretLeaf,
+        SecretRefPayload,
+        get_credential_store,
+    )
+
+    get_credential_store().upsert(
+        ApiTokenCredential(
+            id="openrouter",
+            token=SecretLeaf(secret=SecretRefPayload(path="/api-key/inference/openrouter")),
+        )
+    )
     agent_cfg = AgentConfig(
         inference=InferenceConfig(
-            api_key="${secret('/api-key/inference/openrouter')}",
+            credential="openrouter",
             base_url="https://openrouter.ai/api/v1",
         ),
         model_name="openai/gpt-oss-120b",
@@ -412,19 +442,33 @@ def test_write_session_config_file_explodes_secret_expressions_without_config_di
 
     session_dir = ws_mgr.get_session_workspace_path(agent.id, session.id)
     config_file = session_dir / "agent" / "config" / "config.json"
+    creds_file = session_dir / "agent" / "config" / "credentials.json"
     disk_data = json.loads(config_file.read_text(encoding="utf-8"))
-    assert (
-        disk_data["config"]["inference"]["api_key"]
-        == "${secret(path='/api-key/inference/openrouter', field='value', version=7)}"
-    )
-    # Memory config remains unversioned
-    assert session.config.inference.api_key == "${secret('/api-key/inference/openrouter')}"
+    creds_data = json.loads(creds_file.read_text(encoding="utf-8"))
+    assert disk_data["config"]["inference"]["credential"] == "openrouter"
+    assert creds_data["credentials"]["openrouter"]["token"] == {
+        "$secret": {"path": "/api-key/inference/openrouter", "field": "value", "version": 7}
+    }
+    assert session.config.inference.credential == "openrouter"
 
 
 def test_commit_session_config_resolves_vault_version_if_not_cached(tmp_path: Path) -> None:
+    from seamus.credentials import (
+        ApiTokenCredential,
+        SecretLeaf,
+        SecretRefPayload,
+        get_credential_store,
+    )
+
+    get_credential_store().upsert(
+        ApiTokenCredential(
+            id="openrouter",
+            token=SecretLeaf(secret=SecretRefPayload(path="/api-key/inference/openrouter")),
+        )
+    )
     agent_cfg = AgentConfig(
         inference=InferenceConfig(
-            api_key="${secret('/api-key/inference/openrouter')}",
+            credential="openrouter",
             base_url="https://openrouter.ai/api/v1",
         ),
         model_name="openai/gpt-oss-120b",
@@ -459,10 +503,12 @@ def test_commit_session_config_resolves_vault_version_if_not_cached(tmp_path: Pa
 
     session_dir = ws_mgr.get_session_workspace_path(agent.id, session.id)
     config_file = session_dir / "agent" / "config" / "config.json"
+    creds_file = session_dir / "agent" / "config" / "credentials.json"
     disk_data = json.loads(config_file.read_text(encoding="utf-8"))
-    assert (
-        disk_data["config"]["inference"]["api_key"]
-        == "${secret(path='/api-key/inference/openrouter', field='value', version=9)}"
-    )
-    assert session.config.inference.api_key == "${secret('/api-key/inference/openrouter')}"
+    creds_data = json.loads(creds_file.read_text(encoding="utf-8"))
+    assert disk_data["config"]["inference"]["credential"] == "openrouter"
+    assert creds_data["credentials"]["openrouter"]["token"] == {
+        "$secret": {"path": "/api-key/inference/openrouter", "field": "value", "version": 9}
+    }
+    assert session.config.inference.credential == "openrouter"
     sync_http.close()

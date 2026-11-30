@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 
 from seamus.config.models import AgentConfig, OperationalMode
 from seamus.config.settings import SystemSettings
+from seamus.credentials.models import RunnabilityStatus
 from seamus.domain.entities import (
     AgentStatus,
     SessionBranchProvenance,
@@ -225,6 +226,7 @@ class SessionDetailResponse(BaseModel):
     provenance: SessionBranchProvenance | None = None
     lineage: list[SessionBranchProvenance] = Field(default_factory=list)
     threads: list[ThreadResponse]
+    runnability: RunnabilityStatus = Field(default_factory=RunnabilityStatus)
 
 
 class AgentSummaryResponse(BaseModel):
@@ -263,6 +265,7 @@ class TreeSessionResponse(BaseModel):
     provenance: SessionBranchProvenance | None = None
     lineage: list[SessionBranchProvenance] = Field(default_factory=list)
     threads: list[ThreadResponse]
+    runnability: RunnabilityStatus = Field(default_factory=RunnabilityStatus)
 
 
 class AgentTreeResponse(BaseModel):

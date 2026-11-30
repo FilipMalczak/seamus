@@ -123,7 +123,7 @@ async def test_runner_hierarchical_spans(logfire_test_exporter: TestExporter) ->
     config = AgentConfig(
         inference=InferenceConfig(
             base_url="https://api.openai.com/v1",
-            api_key="sk-test",
+            credential="sk-test",
         ),
         model_name="gpt-4o",
     )
@@ -179,7 +179,7 @@ def test_store_entity_lifecycle_spans(logfire_test_exporter: TestExporter) -> No
     config = AgentConfig(
         inference=InferenceConfig(
             base_url="https://api.openai.com/v1",
-            api_key="sk-test",
+            credential="sk-test",
         ),
         model_name="gpt-4o",
     )

@@ -7,6 +7,10 @@ import type {
   ArtifactInfo,
   ClickResult,
   ConfigTemplateResponse,
+  CredentialImpactResponse,
+  CredentialItem,
+  CredentialListResponse,
+  CredentialType,
   PaginatedMessagesResponse,
   SessionDetail,
   SessionDiffResponse,
@@ -884,6 +888,54 @@ export function streamTerminalCommand(
   return () => {
     controller.abort();
   };
+}
+
+export async function listCredentials(options?: {
+  includeArchived?: boolean;
+  type?: CredentialType;
+}): Promise<CredentialListResponse> {
+  const params = new URLSearchParams();
+  if (options?.includeArchived) {
+    params.set("include_archived", "true");
+  }
+  if (options?.type) {
+    params.set("type", options.type);
+  }
+  const qs = params.toString();
+  const res = await fetch(`${BASE_URL}/credentials${qs ? `?${qs}` : ""}`);
+  return handleResponse<CredentialListResponse>(res);
+}
+
+export async function upsertCredential(
+  payload: Record<string, unknown>
+): Promise<CredentialItem> {
+  const res = await fetch(`${BASE_URL}/credentials`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  return handleResponse<CredentialItem>(res);
+}
+
+export async function getCredentialImpact(
+  credId: string
+): Promise<CredentialImpactResponse> {
+  const res = await fetch(`${BASE_URL}/credentials/${encodeURIComponent(credId)}/impact`);
+  return handleResponse<CredentialImpactResponse>(res);
+}
+
+export async function testCredential(credId: string): Promise<CredentialItem> {
+  const res = await fetch(`${BASE_URL}/credentials/${encodeURIComponent(credId)}/test`, {
+    method: "POST",
+  });
+  return handleResponse<CredentialItem>(res);
+}
+
+export async function archiveCredential(credId: string): Promise<CredentialItem> {
+  const res = await fetch(`${BASE_URL}/credentials/${encodeURIComponent(credId)}/archive`, {
+    method: "POST",
+  });
+  return handleResponse<CredentialItem>(res);
 }
 
 

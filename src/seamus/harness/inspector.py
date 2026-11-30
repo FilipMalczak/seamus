@@ -176,7 +176,6 @@ class MountedRepoInspectInfo(BaseModel):
     mount_path: str
     url: str
     branch: str
-    credentials_configured: bool = False
     project_id: str = ""
     gitea_repo_name: str | None = None
     gitea_repo_url: str | None = None
@@ -193,13 +192,22 @@ class GitInspectInfo(BaseModel):
     gitea_url: str | None = None
 
 
+class CredentialInspectInfo(BaseModel):
+    """Credential reference and health status for an inference provider."""
+
+    id: str
+    type: str
+    status: str
+    reason: str | None = None
+
+
 class InferenceInspectInfo(BaseModel):
     """Model and inference runtime configuration."""
 
     model_name: str
     format: str
     base_url: str
-    api_key_configured: bool
+    credential: CredentialInspectInfo | None = None
 
 
 class PromptInspectInfo(BaseModel):
@@ -1004,14 +1012,26 @@ def build_agent_inspect_report(
     )
 
     # Inference Configuration
-    api_key_configured = bool(
-        session.config.inference.api_key and session.config.inference.api_key.strip()
-    )
+    cred_info: CredentialInspectInfo | None = None
+    cred_id = (session.config.inference.credential or "").strip()
+    if cred_id:
+        from seamus.credentials import CredentialType, get_credential_resolver, get_credential_store
+
+        cred_obj = get_credential_store().get(cred_id)
+        cred_status, cred_reason = get_credential_resolver().check_status_sync(
+            cred_id, expected_type=CredentialType.API_TOKEN
+        )
+        cred_info = CredentialInspectInfo(
+            id=cred_id,
+            type=cred_obj.type.value if cred_obj is not None else "unknown",
+            status=cred_status.value,
+            reason=cred_reason,
+        )
     inference_info = InferenceInspectInfo(
         model_name=session.config.model_name,
         format=session.config.inference.format.value,
         base_url=session.config.inference.base_url,
-        api_key_configured=api_key_configured,
+        credential=cred_info,
     )
 
     # System Prompts
@@ -1234,7 +1254,6 @@ def build_agent_inspect_report(
                     mount_path=f"/projects/{mount_name}",
                     url=repo.url,
                     branch=repo.branch,
-                    credentials_configured=bool(repo.credentials and repo.credentials.strip()),
                     project_id=p_id,
                     gitea_repo_name=g_name,
                     gitea_repo_url=g_url,

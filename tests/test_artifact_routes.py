@@ -23,7 +23,7 @@ async def test_artifact_rest_routes(tmp_path: Any, monkeypatch: Any) -> None:
 
     agent_config = AgentConfig(
         model_name="test-model",
-        inference=InferenceConfig(api_key="test-key"),
+        inference=InferenceConfig(credential="test-key"),
     )
     agent = store.create_agent(config=agent_config, name="test-agent")
     session = store.create_session(
@@ -107,7 +107,7 @@ async def test_artifact_click_closes_and_updates_state(tmp_path: Any, monkeypatc
 
     agent_config = AgentConfig(
         model_name="test-model",
-        inference=InferenceConfig(api_key="test-key"),
+        inference=InferenceConfig(credential="test-key"),
     )
     agent = store.create_agent(config=agent_config, name="test-agent")
     session = store.create_session(
@@ -215,7 +215,7 @@ async def test_artifact_routes_corrupted_manifest_deleted_dir_and_quota_exhauste
 
     agent_config = AgentConfig(
         model_name="test-model",
-        inference=InferenceConfig(api_key="test-key"),
+        inference=InferenceConfig(credential="test-key"),
     )
     agent = store.create_agent(config=agent_config, name="test-agent-err")
     session = store.create_session(
@@ -297,7 +297,7 @@ async def test_artifact_routes_session_isolation(tmp_path: Any, monkeypatch: Any
 
     agent_config = AgentConfig(
         model_name="test-model",
-        inference=InferenceConfig(api_key="test-key"),
+        inference=InferenceConfig(credential="test-key"),
     )
     agent = store.create_agent(config=agent_config, name="iso-agent")
     s1 = store.create_session(agent_identifier=str(agent.id), config=agent_config, name="s1")

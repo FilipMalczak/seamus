@@ -339,17 +339,7 @@ class ExternalRepositoryManager:
         if mirror_repo:
             return mirror_name
 
-        # 3. Migrate remote repository as a read-only pull mirror with frequent sync
-        token = self._resolve_credentials_sync(repo_config.credentials)
-        auth_token = None
-        auth_username = None
-        auth_password = None
-        if token:
-            if ":" in token:
-                auth_username, auth_password = token.split(":", 1)
-            else:
-                auth_token = token
-
+        # 3. Migrate remote repository as a read-only anonymous pull mirror with frequent sync
         logger.info(
             "Provisioning Gitea pull mirror %s in org %s from %s",
             mirror_name,
@@ -362,16 +352,25 @@ class ExternalRepositoryManager:
                 repo_name=mirror_name,
                 repo_owner=MIRRORS_ORG_NAME,
                 mirror_interval="10m",
-                auth_token=auth_token,
-                auth_username=auth_username,
-                auth_password=auth_password,
+                auth_token=None,
+                auth_username=None,
+                auth_password=None,
                 private=True,
             )
-        except Exception:
+        except Exception as exc:
             logger.exception(
                 "Failed to migrate pull mirror %s; verifying repo existence", mirror_name
             )
             if not self.client.get_repo(mirror_name, owner=MIRRORS_ORG_NAME):
+                err_str = str(exc)
+                if repo_config.url.startswith("https://") and (
+                    "401" in err_str or "404" in err_str or "403" in err_str
+                ):
+                    msg = (
+                        f"Failed to mirror '{repo_config.url}': private repositories "
+                        "require Git credentials, which are not yet supported in this release."
+                    )
+                    raise RuntimeError(msg) from exc
                 raise
 
         return mirror_name
@@ -440,45 +439,18 @@ class ExternalRepositoryManager:
         canonical_url = canonicalize_git_url(repo_config.url)
         return derive_project_id(canonical_url)
 
-    def _resolve_credentials_sync(self, credentials_ref: str | None) -> str | None:
-        """Resolve OpenBao credential reference synchronously without leaking secrets."""
-        if not credentials_ref or not credentials_ref.strip():
-            return None
-        trimmed = credentials_ref.strip()
-        if not trimmed.startswith("${secret("):
-            return trimmed
-
-        try:
-            from seamus.vault.interpolator import resolve_secret_string_with_versions_sync
-
-            resolved, _ = resolve_secret_string_with_versions_sync(
-                trimmed,
-                client=self.vault_client,
-            )
-            return resolved
-        except Exception:
-            logger.exception("Failed to resolve secret reference for Git credentials")
-            return None
-
     def _mirror_upstream_to_gitea(
         self,
         repo_config: ExternalRepositoryConfig,
         gitea_repo_name: str,
     ) -> None:
-        """Clone upstream repo temporarily and push initial branches to Gitea."""
+        """Clone upstream repo temporarily (anonymously) and push initial branches to Gitea."""
         temp_dir = self.workspace_root / ".temp_mirrors" / gitea_repo_name
         if temp_dir.exists():
             shutil.rmtree(temp_dir, ignore_errors=True)
         temp_dir.parent.mkdir(parents=True, exist_ok=True)
 
-        token = self._resolve_credentials_sync(repo_config.credentials)
-        upstream_url = repo_config.url
-        if token and upstream_url.startswith("https://"):
-            # Insert token into clone URL for temporary fetch
-            clean_url = upstream_url[8:]
-            auth_clone_url = f"https://oauth2:{token}@{clean_url}"
-        else:
-            auth_clone_url = upstream_url
+        auth_clone_url = repo_config.url
 
         try:
             # Clone bare or single branch

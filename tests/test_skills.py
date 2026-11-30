@@ -271,7 +271,7 @@ def test_runner_skills_prompt_and_tool_gating(tmp_path: Path) -> None:
     config = AgentConfig(
         model_name="openai/gpt-4o-mini",
         system_prompt="Custom prompt",
-        inference=InferenceConfig(api_key="sk-test-key"),
+        inference=InferenceConfig(credential="sk-test-key"),
         skills_implementation=SkillsImplementation.SEAMUS,
     )
     agent = store.create_agent(config=config, name="skills-runner-agent")
@@ -311,7 +311,7 @@ def test_skill_stashing_across_thread_creation() -> None:
 
     config = AgentConfig(
         model_name="openai/gpt-4o-mini",
-        inference=InferenceConfig(api_key="sk-test-key"),
+        inference=InferenceConfig(credential="sk-test-key"),
         skills_implementation=SkillsImplementation.SEAMUS,
     )
     agent = store.create_agent(config=config, name="stashing-agent")

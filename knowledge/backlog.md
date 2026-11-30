@@ -151,6 +151,15 @@ Persistent record of work intentionally left outstanding across the project, mai
 - **Revisit Trigger**: When agents are tasked with publishing completed features directly to remote upstream hosts.
 - **Provenance**: [0042-SUPERSEDED-mount-external-git-repositories.md](../decisions/0042-SUPERSEDED-mount-external-git-repositories.md), [0068-organization-and-session-gitea-layers.md](../decisions/0068-organization-and-session-gitea-layers.md).
 
+### Git Credentials and In-Sandbox Git RPC Shim
+- **Description**: Re-introduce Git authentication on top of the typed credentials layer ([0078-credentials-layer.md](../decisions/0078-credentials-layer.md)) and replace the in-sandbox Git client's network operations with a harness-mediated RPC shim/stub that:
+  1. Executes network Git operations (`fetch`, `pull`, `push`, `ls-remote`) on the harness side using `login_password` / `ssh_key` credentials without exposing credential material or remote management to the sandboxed agent, sanitizing CLI output for agentic clarity.
+  2. Strips the internal Gitea admin username/password from `origin.url` in `/projects/{mount}/.git/config` (currently written by `get_authenticated_clone_url`) so no static Gitea credentials exist inside the sandbox.
+  3. Enables harness-UI-governed pulling and pushing without letting the agent push without governance.
+- **Why Deferred**: Stage 1 of [0078-credentials-layer.md](../decisions/0078-credentials-layer.md) intentionally dropped `ExternalRepositoryConfig.credentials` so external repositories clone anonymously while the typed credentials infrastructure and `api_token` inference migration landed first.
+- **Revisit Trigger**: When private upstream Git repositories, governed agent pushes, or sandbox Gitea credential isolation are prioritized.
+- **Provenance**: [0078-credentials-layer.md](../decisions/0078-credentials-layer.md), `src/seamus/persistence/external_repo.py`, `src/seamus/persistence/client.py`.
+
 ### Extended Manual Testing of External Git Mounts (Especially Multiple Concurrent Mounts)
 - **Description**: Conduct comprehensive manual end-to-end testing of external repository mounting across edge cases:
   1. Multiple concurrent mounts in a single session (including naming collisions producing `_0`, `_1` suffixes).
@@ -206,12 +215,18 @@ Persistent record of work intentionally left outstanding across the project, mai
 - **Revisit Trigger**: Once sufficient baseline reports are collected in `benchmarks/baseline/` and acceptable regression thresholds per persistence mode (`docker` / `in-memory`) are established.
 - **Provenance**: [0075-benchmark-suite.md](../decisions/0075-benchmark-suite.md), `.github/workflows/ci.yml`, `scripts/benchmark_report.py`.
 
+### JUnit XML Test Reports in `test.sh` and CI/CD Check Publishing
+- **Description**: Add JUnit-compatible XML report generation to `./test.sh` (one report per category: `backend`, `ui`, `e2e`, `benchmark`, etc.) and publish all reports in GitHub Actions (`.github/workflows/ci.yml`) so individual test suites and results appear as native checks in GitHub.
+- **Why Deferred**: Deferred to a dedicated CI/CD & test-reporting pass outside the credentials layer implementation.
+- **Revisit Trigger**: When improving CI/CD observability and per-suite GitHub check reporting.
+- **Provenance**: `test.sh`, `.github/workflows/ci.yml`.
+
 ## Technical debt
 
 ### Ambiguity in Git Credentials Selection for Gitea Mirrors vs. Per-Agent Config
-- **Current Problem**: Gitea pull mirrors in the system-wide `mirrors` organization may require Git credentials to mirror private upstream repositories. Currently, `credentials_ref` is configured per agent / session in `ExternalRepositoryConfig`. However, mirrors are system-wide downstream copies shared across multiple agents. It is therefore ambiguous which agent's credentials should be used when provisioning or syncing the system-wide mirror, or how credentials should be updated if multiple agents configure the same upstream repository with different or rotating credentials.
-- **Improvement**: Evolve toward a structured, harness-level credentials store where Seamus tracks which credentials to use for specific external systems, Git hosts, and domains, rather than injecting per-agent secret references directly into individual repository configurations.
-- **Provenance**: [0068-organization-and-session-gitea-layers.md](../decisions/0068-organization-and-session-gitea-layers.md), `src/seamus/persistence/external_repo.py`, `src/seamus/config/models.py`.
+- **Current Problem**: Gitea pull mirrors in the system-wide `mirrors` organization will require Git credentials to mirror private upstream repositories once Git authentication is re-introduced (see **Git Credentials and In-Sandbox Git RPC Shim** under **Deferred**). Because mirrors are system-wide downstream copies shared across multiple agents, selecting credentials per agent/session would be ambiguous if multiple agents configure the same upstream repository with different or rotating credentials.
+- **Improvement**: When re-introducing Git credentials on top of the system-level `CredentialStore` ([0078-credentials-layer.md](../decisions/0078-credentials-layer.md)), track host/repository-to-credential bindings at the harness/system level for mirror provisioning rather than relying on ambiguous per-agent overrides.
+- **Provenance**: [0068-organization-and-session-gitea-layers.md](../decisions/0068-organization-and-session-gitea-layers.md), [0078-credentials-layer.md](../decisions/0078-credentials-layer.md), `src/seamus/persistence/external_repo.py`, `src/seamus/credentials/store.py`.
 
 ### Thorough Security Review and Hardening of MVP OpenBao Secrets Integration
 - **Current Problem**: The initial OpenBao integration is an MVP design: `openbao-init` and the self-unsealing `openbao/entrypoint.sh` guardian initialize a single-share unseal key and root token stored in the shared `openbao-auth` volume (`/var/run/seamus-openbao`), the backend authenticates using this root token, and `/api/v-alpha/vault/token` exposes the login token to the UI for convenience.

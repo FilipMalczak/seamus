@@ -40,7 +40,7 @@ def _make_agent_config() -> AgentConfig:
         inference=InferenceConfig(
             format=InferenceFormat.OPENAI,
             base_url="https://api.openai.com/v1",
-            api_key="test-key",
+            credential="test-key",
         ),
         model_name="gpt-4o",
     )

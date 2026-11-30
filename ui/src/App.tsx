@@ -143,7 +143,7 @@ export function App() {
     inference: {
       format: "openai",
       base_url: "https://openrouter.ai/api/v1",
-      api_key: "${secret('/api-key/inference/openrouter')}",
+      credential: "openrouter",
     },
     model_name: "openai/gpt-oss-120b",
     daemons: {
@@ -365,7 +365,7 @@ export function App() {
         inference: {
           format: "openai",
           base_url: "https://openrouter.ai/api/v1",
-          api_key: "${secret('/api-key/inference/openrouter')}",
+          credential: "openrouter",
         },
         model_name: "openai/gpt-oss-120b",
         daemons: {
@@ -550,6 +550,25 @@ export function App() {
                 flexDirection: "column",
               }}
             >
+              {activeSession?.runnability && !activeSession.runnability.ok && (
+                <div
+                  role="alert"
+                  className="mx-3 mt-2 px-3 py-2 rounded border border-amber-700/60 bg-amber-950/40 text-amber-200 text-xs flex items-center justify-between gap-3"
+                >
+                  <span>
+                    <strong>Session blocked:</strong>{" "}
+                    {activeSession.runnability.reason ||
+                      `Credential "${activeSession.runnability.credential_id ?? "unknown"}" is invalid (${activeSession.runnability.credential_status ?? "error"}).`}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn-secondary text-xs px-2 py-1 shrink-0"
+                    onClick={() => setIsSettingsModalOpen(true)}
+                  >
+                    Open Settings
+                  </button>
+                </div>
+              )}
               <ChatArea
                 agentId={selectedAgentId}
                 agentName={activeAgent?.name || null}

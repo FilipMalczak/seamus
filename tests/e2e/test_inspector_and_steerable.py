@@ -56,8 +56,8 @@ async def test_inspect_report_exposes_tools_without_secrets(
     assert report.status_code == 200
     body = report.json()
 
-    # Credentials are reported as a boolean flag only.
-    assert body["inference"]["api_key_configured"] is False
+    # Credentials are reported as structured status without echoing secret material.
+    assert body["inference"]["credential"] is None
     assert "api_key" not in body["inference"]
 
     # Tools carry a JSON schema and a backend.

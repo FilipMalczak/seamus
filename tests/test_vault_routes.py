@@ -28,7 +28,7 @@ def reset_globals() -> None:
         inference=InferenceConfig(
             format=InferenceFormat.OPENAI,
             base_url="https://openrouter.ai/api/v1",
-            api_key="test-api-key",
+            credential="test-api-key",
         ),
         model_name="openai/gpt-oss-120b",
     )
@@ -110,7 +110,7 @@ def test_config_template_rejects_version_in_secret_expression(client: TestClient
             "inference": {
                 "format": "openai",
                 "base_url": "https://openrouter.ai/api/v1",
-                "api_key": (
+                "credential": (
                     "${secret(path='/api-key/inference/openrouter', field='value', version=1)}"
                 ),
             },
@@ -118,4 +118,4 @@ def test_config_template_rejects_version_in_secret_expression(client: TestClient
         },
     )
     assert res.status_code == 422
-    assert "disallowed in user configurations" in res.text
+    assert "not permitted" in res.text

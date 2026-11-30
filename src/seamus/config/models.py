@@ -6,9 +6,6 @@ from uuid import uuid4
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-from seamus.vault.models import SecretSyntaxError
-from seamus.vault.parser import find_secret_references
-
 
 class InferenceFormat(StrEnum):
     """Supported inference API format shapes."""
@@ -88,35 +85,37 @@ class InferenceConfig(BaseModel):
 
     format: InferenceFormat = InferenceFormat.OPENAI
     base_url: str = "https://openrouter.ai/api/v1"
-    api_key: str | None = None
+    credential: str | None = None
     reasoning_effort: ReasoningEffort = ReasoningEffort.DEFAULT
     steerable: SteerableConfig = Field(default_factory=SteerableConfig)
 
     @model_validator(mode="after")
-    def _validate_secret_refs(self) -> Self:
-        for field_name in ("base_url", "api_key"):
-            val = getattr(self, field_name)
-            if isinstance(val, str) and "${" in val:
-                try:
-                    find_secret_references(val, allow_version=False)
-                except SecretSyntaxError as exc:
-                    raise ValueError(str(exc)) from exc
+    def _reject_secret_refs(self) -> Self:
+        if isinstance(self.base_url, str) and "${" in self.base_url:
+            raise ValueError(
+                "Secret/template expressions ('${') are not permitted in 'inference.base_url'."
+            )
+        if isinstance(self.credential, str) and "${" in self.credential:
+            raise ValueError(
+                "Secret/template expressions ('${') are not permitted in 'inference.credential'; "
+                "reference a credential ID instead."
+            )
         return self
 
     def requires_api_key(self) -> bool:
-        """Return True if this inference configuration needs an API key to operate."""
+        """Return True if this inference configuration needs an API token credential."""
         if self.format in (InferenceFormat.STEERABLE, InferenceFormat.OLLAMA):
             return False
         return "11434" not in (self.base_url or "")
 
     def is_complete(self) -> bool:
         """Return True if all required inference fields are present and non-empty."""
-        requires_api_key = self.requires_api_key()
+        requires_cred = self.requires_api_key()
         return bool(
             self.format
             and self.base_url
             and self.base_url.strip()
-            and (not requires_api_key or (self.api_key and self.api_key.strip()))
+            and (not requires_cred or (self.credential and self.credential.strip()))
         )
 
 
@@ -126,7 +125,6 @@ class ExternalRepositoryConfig(BaseModel):
     id: str = Field(default_factory=lambda: uuid4().hex[:8])
     url: str
     branch: str = "main"
-    credentials: str | None = None
 
     @field_validator("url")
     @classmethod
@@ -134,6 +132,15 @@ class ExternalRepositoryConfig(BaseModel):
         trimmed = v.strip()
         if not trimmed:
             raise ValueError("Git repository URL cannot be empty.")
+        if "${" in trimmed:
+            raise ValueError(
+                "Git repository URL cannot contain secret or template expressions ('${')."
+            )
+        if "@" in trimmed:
+            raise ValueError(
+                "Git repository URL cannot contain embedded credentials ('@'); "
+                "Git authentication is not yet available (anonymous clones only)."
+            )
         return trimmed
 
     @field_validator("branch")
@@ -145,17 +152,6 @@ class ExternalRepositoryConfig(BaseModel):
         if trimmed.startswith("-") or ".." in trimmed or " " in trimmed:
             raise ValueError(f"Invalid git branch name: '{trimmed}'")
         return trimmed
-
-    @model_validator(mode="after")
-    def _validate_secret_refs(self) -> Self:
-        for field_name in ("url", "credentials"):
-            val = getattr(self, field_name)
-            if isinstance(val, str) and "${" in val:
-                try:
-                    find_secret_references(val, allow_version=False)
-                except SecretSyntaxError as exc:
-                    raise ValueError(str(exc)) from exc
-        return self
 
 
 class DaemonNamingConfig(BaseModel):
@@ -173,14 +169,11 @@ class DaemonNamingConfig(BaseModel):
         return self
 
     @model_validator(mode="after")
-    def _validate_secret_refs(self) -> Self:
-        for field_name in ("model",):
-            val = getattr(self, field_name)
-            if isinstance(val, str) and "${" in val:
-                try:
-                    find_secret_references(val, allow_version=False)
-                except SecretSyntaxError as exc:
-                    raise ValueError(str(exc)) from exc
+    def _reject_secret_refs(self) -> Self:
+        if isinstance(self.model, str) and "${" in self.model:
+            raise ValueError(
+                "Secret/template expressions ('${') are not permitted in 'daemons.naming.model'."
+            )
         return self
 
 
@@ -201,14 +194,11 @@ class DaemonAutocontinueConfig(BaseModel):
         return self
 
     @model_validator(mode="after")
-    def _validate_secret_refs(self) -> Self:
-        for field_name in ("model",):
-            val = getattr(self, field_name)
-            if isinstance(val, str) and "${" in val:
-                try:
-                    find_secret_references(val, allow_version=False)
-                except SecretSyntaxError as exc:
-                    raise ValueError(str(exc)) from exc
+    def _reject_secret_refs(self) -> Self:
+        if isinstance(self.model, str) and "${" in self.model:
+            raise ValueError(
+                "Secret/template expressions ('${') are not permitted in 'daemons.naming.model'."
+            )
         return self
 
 
@@ -239,14 +229,13 @@ class AgentConfig(BaseModel):
     disabled_tools: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")
-    def _validate_secret_refs(self) -> Self:
+    def _reject_secret_refs(self) -> Self:
         for field_name in ("model_name", "system_prompt", "sandbox_image"):
             val = getattr(self, field_name)
             if isinstance(val, str) and "${" in val:
-                try:
-                    find_secret_references(val, allow_version=False)
-                except SecretSyntaxError as exc:
-                    raise ValueError(str(exc)) from exc
+                raise ValueError(
+                    f"Secret/template expressions ('${{') are not permitted in '{field_name}'."
+                )
         return self
 
     def is_complete(self) -> bool:
@@ -261,12 +250,12 @@ class AgentConfig(BaseModel):
                 missing.append("model_name")
             if not self.inference.base_url or not self.inference.base_url.strip():
                 missing.append("inference.base_url")
-            requires_api_key = self.inference.requires_api_key()
+            requires_cred = self.inference.requires_api_key()
 
-            if requires_api_key and (
-                not self.inference.api_key or not self.inference.api_key.strip()
+            if requires_cred and (
+                not self.inference.credential or not self.inference.credential.strip()
             ):
-                missing.append("inference.api_key")
+                missing.append("inference.credential")
             msg = f"Agent configuration is incomplete. Missing or empty: {', '.join(missing)}"
             raise ValueError(msg)
 

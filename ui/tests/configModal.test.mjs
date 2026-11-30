@@ -48,7 +48,7 @@ function makeConfig(overrides = {}) {
     inference: {
       format: "openai",
       base_url: "https://openrouter.ai/api/v1",
-      api_key: "${secret('/api-key/inference/openrouter')}",
+      credential: "openrouter",
       reasoning_effort: "default",
     },
     daemons: {
@@ -227,7 +227,7 @@ test("REQ-047: the selected reasoning effort is the one from the config", async 
       inference: {
         format: "openai",
         base_url: "https://openrouter.ai/api/v1",
-        api_key: null,
+        credential: null,
         reasoning_effort: "high",
       },
     }),
@@ -254,40 +254,18 @@ test("REQ-047: changing the reasoning effort updates the saved configuration", a
   await unmount();
 });
 
-test("REQ-035: a symbolic secret expression is shown unmasked", async () => {
+test("REQ-035: credential reference is shown in the picker without secret expressions", async () => {
   const { container, unmount } = await renderConfig();
 
-  const apiKeyField = fieldByLabel(container, "API Key");
-  const input = apiKeyField.querySelector(".config-input");
-  assert.equal(input.type, "text", "a symbolic secret must be readable");
-  assert.match(input.value, /\$\{secret\(/);
+  const credField = fieldByLabel(container, "API Token Credential");
+  const select = credField.querySelector("select.config-select");
+  assert.equal(select.value, "openrouter");
+  assert.ok(!select.innerHTML.includes("${secret("));
 
   await unmount();
 });
 
-test("REQ-035: a raw secret stays masked until it is revealed", async () => {
-  const { container, unmount } = await renderConfig({
-    initialConfig: makeConfig({
-      inference: {
-        format: "openai",
-        base_url: "https://openrouter.ai/api/v1",
-        api_key: "sk-raw-secret",
-        reasoning_effort: "default",
-      },
-    }),
-  });
-
-  const apiKeyField = fieldByLabel(container, "API Key");
-  const input = apiKeyField.querySelector(".config-input");
-  assert.equal(input.type, "password");
-
-  await click(buttonByTitle(container, "Show API key"));
-  assert.equal(input.type, "text");
-
-  await unmount();
-});
-
-test("REQ-035: the API key can be cleared back to null", async () => {
+test("REQ-035: the credential reference can be cleared back to null", async () => {
   const { container, unmount, calls } = await renderConfig();
 
   await click(buttonByText(container, "Clear (set null)"));
@@ -295,7 +273,7 @@ test("REQ-035: the API key can be cleared back to null", async () => {
   await settle();
 
   assert.equal(calls.saved.length, 1);
-  assert.equal(calls.saved[0].inference.api_key, null);
+  assert.equal(calls.saved[0].inference.credential, null);
 
   await unmount();
 });

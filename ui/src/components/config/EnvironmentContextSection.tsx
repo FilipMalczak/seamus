@@ -56,7 +56,6 @@ export function EnvironmentContextSection({
                 d.repositories.push({
                   url: "",
                   branch: "main",
-                  credentials: "",
                 });
               })
             }
@@ -65,9 +64,8 @@ export function EnvironmentContextSection({
           </button>
         </div>
         <div className="text-xs text-zinc-400 mb-2">
-          External Git repositories mounted under <code>/projects/&lt;name&gt;</code>.
-          Credentials should reference an OpenBao secret like{" "}
-          <code>{"${secret('/git/token')}"}</code>.
+          External Git repositories mounted under <code>/projects/&lt;name&gt;</code>{" "}
+          (anonymous clones only; Git authentication is not yet available).
         </div>
         {Array.isArray(draft.repositories) && draft.repositories.length > 0 ? (
           <div className="space-y-2 mb-2">
@@ -95,17 +93,6 @@ export function EnvironmentContextSection({
                   onChange={(e) =>
                     updateDraft((d) => {
                       d.repositories[idx].branch = e.target.value;
-                    })
-                  }
-                />
-                <input
-                  type="text"
-                  className="config-input w-48"
-                  placeholder="${secret('/git/token')}"
-                  value={repo.credentials || ""}
-                  onChange={(e) =>
-                    updateDraft((d) => {
-                      d.repositories[idx].credentials = e.target.value || null;
                     })
                   }
                 />

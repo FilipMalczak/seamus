@@ -152,21 +152,17 @@ def test_explode_and_strip_secret_references() -> None:
 
 
 def test_config_models_reject_version_parameter() -> None:
-    # Valid unversioned expressions pass validation
+    # Secret/template expressions are rejected in InferenceConfig and AgentConfig
     cfg = AgentConfig(
-        inference=InferenceConfig(
-            api_key="${secret('/api-key/inference/openrouter')}",
-        ),
+        inference=InferenceConfig(credential="openrouter"),
         model_name="openai/gpt-oss-120b",
     )
-    assert cfg.inference.api_key == "${secret('/api-key/inference/openrouter')}"
+    assert cfg.inference.credential == "openrouter"
 
-    # Versioned expression in InferenceConfig is rejected
-    with pytest.raises(ValidationError, match="disallowed in user configurations"):
+    with pytest.raises(ValidationError, match="not permitted"):
         InferenceConfig(
-            api_key="${secret(path='/api-key/inference/openrouter', field='value', version=1)}"
+            credential="${secret(path='/api-key/inference/openrouter', field='value', version=1)}"
         )
 
-    # Versioned expression in AgentConfig.system_prompt is rejected
-    with pytest.raises(ValidationError, match="disallowed in user configurations"):
+    with pytest.raises(ValidationError, match="not permitted"):
         AgentConfig(system_prompt="Prompt ${secret(path='/foo', field='value', version=1)}")

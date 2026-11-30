@@ -14,6 +14,14 @@ from seamus.config.settings import (
     reset_system_settings_store,
 )
 from seamus.config.template import ConfigTemplateStore, reset_config_template_store
+from seamus.credentials import (
+    ApiTokenCredential,
+    CredentialsFile,
+    CredentialStore,
+    LiteralLeaf,
+    reset_credential_resolver,
+    reset_credential_store,
+)
 from seamus.domain.entities import AgentStatus
 from seamus.harness.runner import (
     SessionAgentRunner,
@@ -28,11 +36,21 @@ from tests.test_runner import FakeAgent
 @pytest.fixture(autouse=True)
 def reset_globals() -> None:
     """Ensure clean isolation between tests."""
+    cred_store = CredentialStore(initial_file=CredentialsFile())
+    cred_store.upsert(
+        ApiTokenCredential(id="test-api-key", token=LiteralLeaf(literal="test-api-key"))
+    )
+    cred_store.upsert(
+        ApiTokenCredential(id="updated-agent-key", token=LiteralLeaf(literal="updated-agent-key"))
+    )
+    reset_credential_store(cred_store)
+    reset_credential_resolver()
+
     template = AgentConfig(
         inference=InferenceConfig(
             format=InferenceFormat.OPENAI,
             base_url="https://openrouter.ai/api/v1",
-            api_key="test-api-key",
+            credential="test-api-key",
         ),
         model_name="openai/gpt-oss-120b",
     )
@@ -129,12 +147,12 @@ def test_config_template_endpoints(client: TestClient) -> None:
     assert data["config"]["model_name"] == "openai/gpt-oss-120b"
     assert data["is_complete"] is True
 
-    # 2. POST template with full object and clearing api_key to null
+    # 2. POST template with full object and clearing credential to null
     update_payload = {
         "inference": {
             "format": "openai",
             "base_url": "https://custom-openrouter.org/v1",
-            "api_key": None,
+            "credential": None,
         },
         "model_name": "custom/model",
     }
@@ -142,7 +160,7 @@ def test_config_template_endpoints(client: TestClient) -> None:
     assert res_post.status_code == 200
     updated_data = res_post.json()
     assert updated_data["config"]["inference"]["base_url"] == "https://custom-openrouter.org/v1"
-    assert updated_data["config"]["inference"]["api_key"] is None
+    assert updated_data["config"]["inference"]["credential"] is None
     assert updated_data["config"]["model_name"] == "custom/model"
     assert updated_data["is_complete"] is False
 
@@ -211,7 +229,7 @@ def test_agent_lifecycle_endpoints(client: TestClient) -> None:
             "inference": {
                 "format": "openai",
                 "base_url": "https://openrouter.ai/api/v1",
-                "api_key": "updated-agent-key",
+                "credential": "updated-agent-key",
             },
             "model_name": "openai/gpt-4o",
         },

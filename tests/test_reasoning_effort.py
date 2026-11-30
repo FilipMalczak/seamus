@@ -36,7 +36,7 @@ NON_DEFAULT_TIERS = [
 def _config(reasoning_effort: ReasoningEffort) -> AgentConfig:
     return AgentConfig(
         inference=InferenceConfig(
-            api_key="mock-key",
+            credential="mock-key",
             base_url="https://openrouter.ai/api/v1",
             reasoning_effort=reasoning_effort,
         ),

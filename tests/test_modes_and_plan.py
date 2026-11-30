@@ -31,7 +31,7 @@ def make_config() -> AgentConfig:
         inference=InferenceConfig(
             format=InferenceFormat.OPENAI,
             base_url="https://api.openai.com/v1",
-            api_key="test-key",
+            credential="test-key",
         ),
         model_name="gpt-4o",
     )
@@ -410,7 +410,7 @@ def test_plan_tool_preconditions_duplicate_plan_and_edit_plan(
     store = HarnessStore()
     config = AgentConfig(
         model_name="gpt-4o",
-        inference=InferenceConfig(api_key="test-key"),
+        inference=InferenceConfig(credential="test-key"),
     )
     agent = store.create_agent(config=config, name="plan-precond-agent")
     session = store.create_session(

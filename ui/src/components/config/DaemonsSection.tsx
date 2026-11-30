@@ -135,7 +135,7 @@ export function DaemonsSection({
                   d.daemons.naming.provider = {
                     format: "openai",
                     base_url: "https://openrouter.ai/api/v1",
-                    api_key: "${secret('/api-key/inference/openrouter')}",
+                    credential: "openrouter",
                   };
                 })
               }
@@ -153,15 +153,13 @@ export function DaemonsSection({
         <InferenceProviderFields
           format={namingProvider?.format ?? "openai"}
           baseUrl={namingProvider?.base_url ?? ""}
-          apiKey={namingProvider?.api_key ?? null}
+          credential={namingProvider?.credential ?? null}
           labels={{
             format: "Daemon Provider Format",
             baseUrl: "Daemon Base URL",
-            apiKey: "Daemon API Key",
+            credential: "Daemon API Token Credential",
             clearBtn: "Clear",
-            apiKeyPlaceholder: "Daemon API key or ${secret('/api-key/...')}",
-            showTitle: "Show daemon API key",
-            hideTitle: "Hide daemon API key",
+            credentialPlaceholder: "-- Inherit from agent --",
           }}
           onChangeFormat={(val) =>
             updateDraft((d) => {
@@ -175,10 +173,10 @@ export function DaemonsSection({
               d.daemons.naming.provider.base_url = val;
             })
           }
-          onChangeApiKey={(val) =>
+          onChangeCredential={(val) =>
             updateDraft((d) => {
               ensureDaemonField(d, "naming", true);
-              d.daemons.naming.provider.api_key = val;
+              d.daemons.naming.provider.credential = val;
             })
           }
         />
@@ -280,7 +278,7 @@ export function DaemonsSection({
                   d.daemons.autocontinue.provider = {
                     format: "openai",
                     base_url: "https://openrouter.ai/api/v1",
-                    api_key: null,
+                    credential: null,
                   };
                 })
               }
@@ -299,15 +297,13 @@ export function DaemonsSection({
         <InferenceProviderFields
           format={autocontinueProvider?.format ?? "openai"}
           baseUrl={autocontinueProvider?.base_url ?? ""}
-          apiKey={autocontinueProvider?.api_key ?? null}
+          credential={autocontinueProvider?.credential ?? null}
           labels={{
             format: "Provider API Format",
             baseUrl: "Provider Base URL",
-            apiKey: "API Key",
+            credential: "API Token Credential",
             clearBtn: "Clear",
-            apiKeyPlaceholder: "Daemon API key or ${secret('/api-key/...')}",
-            showTitle: "Show daemon API key",
-            hideTitle: "Hide daemon API key",
+            credentialPlaceholder: "-- Inherit from agent --",
           }}
           onChangeFormat={(val) =>
             updateDraft((d) => {
@@ -321,10 +317,10 @@ export function DaemonsSection({
               d.daemons.autocontinue.provider.base_url = val;
             })
           }
-          onChangeApiKey={(val) =>
+          onChangeCredential={(val) =>
             updateDraft((d) => {
               ensureDaemonField(d, "autocontinue", true);
-              d.daemons.autocontinue.provider.api_key = val;
+              d.daemons.autocontinue.provider.credential = val;
             })
           }
         />

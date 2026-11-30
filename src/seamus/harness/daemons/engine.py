@@ -78,7 +78,7 @@ async def invoke_daemon(
     instructions: str,
     input_payload: str,
     occupied_slugs: set[str] | None = None,
-    api_key_override: str | None = None,
+    fallback_credential_id: str | None = None,
     steerable_instance_id: str | None = None,
     raw: bool = False,
 ) -> str | None:
@@ -108,19 +108,9 @@ async def invoke_daemon(
             raw=raw,
         )
 
-    api_key = api_key_override or provider.api_key or ""
+    api_key = ""
     base_url = provider.base_url or "https://openrouter.ai/api/v1"
-
-    # If provider contains symbolic vault secret references, resolve them in-memory
-    if ("${" in api_key or "${" in base_url) and not api_key_override:
-        try:
-            from seamus.vault.interpolator import resolve_secrets
-
-            resolved = await resolve_secrets(provider)
-            api_key = resolved.api_key or ""
-            base_url = resolved.base_url or base_url
-        except Exception:
-            logger.debug("Failed in-place secret resolution in invoke_daemon", exc_info=True)
+    cred_id = (provider.credential or fallback_credential_id or "").strip()
 
     if provider.format == InferenceFormat.OLLAMA or "11434" in base_url:
         try:
@@ -128,13 +118,24 @@ async def invoke_daemon(
         except Exception:
             logger.exception("Failed to probe/ensure Ollama model for daemon: %s", model)
             return None
-        if not api_key:
-            api_key = "ollama"
+        api_key = "ollama"
         if not base_url.rstrip("/").endswith("/v1"):
             base_url = f"{base_url.rstrip('/')}/v1"
     else:
-        # Fall back to environment variable if api_key is missing or symbolic
-        if not api_key or "${" in api_key:
+        if cred_id:
+            try:
+                from seamus.credentials import get_credential_resolver
+
+                api_key, _ = await get_credential_resolver().resolve_api_token_async(cred_id)
+            except Exception as exc:
+                logger.warning(
+                    "Daemon invocation skipped for model %s: credential '%s' failed (%s)",
+                    model,
+                    cred_id,
+                    exc,
+                )
+                return None
+        else:
             env_key = (
                 os.getenv("OPENROUTER_API_KEY", "").strip()
                 or os.getenv("OPEN_ROUTER_API_KEY", "").strip()
@@ -143,7 +144,7 @@ async def invoke_daemon(
                 api_key = env_key
             else:
                 logger.warning(
-                    "Daemon invocation skipped for model %s: missing API key for %s",
+                    "Daemon invocation skipped for model %s: missing credential for %s",
                     model,
                     base_url,
                 )

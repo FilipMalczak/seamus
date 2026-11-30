@@ -48,6 +48,13 @@ from seamus.config.models import (
     WebSearchImplementation,
 )
 from seamus.config.settings import get_system_settings_store
+from seamus.credentials import (
+    ApiTokenCredential,
+    CredentialResolutionError,
+    SecretLeaf,
+    get_credential_resolver,
+    get_credential_store,
+)
 from seamus.domain.artifacts import (
     SYNTHETIC_MESSAGE_INDICATOR,
     ArtifactManifest,
@@ -117,12 +124,7 @@ from seamus.persistence import (
     get_external_repo_manager,
     get_workspace_manager,
 )
-from seamus.vault import (
-    collect_secret_references,
-    get_default_vault_client,
-    resolve_secrets_with_versions,
-    resolve_secrets_with_versions_sync,
-)
+from seamus.vault import get_default_vault_client
 
 logger = logging.getLogger(__name__)
 
@@ -751,6 +753,7 @@ class SessionAgentRunner:
         self._pending_retained_skills: list[str] | None = None
         self._pending_clicks: dict[tuple[str, str | None], asyncio.Future[str]] = {}
         self._loaded_secret_versions: dict[tuple[str, str], int] = {}
+        self._blocked_error: CredentialResolutionError | None = None
         self._resolved_system_prompt: str | None = None
         self._llm: ReasoningChatOpenAI | SteerableChatModel | None = None
 
@@ -777,16 +780,37 @@ class SessionAgentRunner:
         except Exception:
             return None
 
+    def _resolve_inference_api_key_sync(self) -> tuple[str, dict[tuple[str, str], int]]:
+        """Resolve the configured inference API token credential synchronously."""
+        inf = self.session.config.inference
+        if not inf.requires_api_key():
+            return "", {}
+        cred_id = (inf.credential or "").strip()
+        if not cred_id:
+            return "", {}
+        return get_credential_resolver().resolve_api_token_sync(cred_id)
+
+    async def _resolve_inference_api_key_async(self) -> tuple[str, dict[tuple[str, str], int]]:
+        """Resolve the configured inference API token credential asynchronously."""
+        inf = self.session.config.inference
+        if not inf.requires_api_key():
+            return "", {}
+        cred_id = (inf.credential or "").strip()
+        if not cred_id:
+            return "", {}
+        return await get_credential_resolver().resolve_api_token_async(cred_id)
+
     def _build_deep_agent(self) -> LangGraphAgent:
         """Instantiate the DeepAgent graph and wrap it in a SeamusLangGraphAgent."""
         self.session.config.validate_complete()
-        resolved_config, version_map = resolve_secrets_with_versions_sync(self.session.config)
+        resolved_config = self.session.config
+        api_key, version_map = self._resolve_inference_api_key_sync()
+        self._blocked_error = None
         self._loaded_secret_versions = dict(version_map)
         self.session.secret_versions = {
             f"{k[0]}:{k[1]}": v for k, v in self._loaded_secret_versions.items()
         }
         self._resolved_system_prompt = resolved_config.system_prompt
-        api_key = resolved_config.inference.api_key or ""
         base_url = resolved_config.inference.base_url
 
         if resolved_config.inference.format == InferenceFormat.OLLAMA or "11434" in base_url:
@@ -1179,15 +1203,17 @@ class SessionAgentRunner:
                 filtered.append(tool_obj)
         return filtered
 
-    def _apply_resolved_config_to_llm(self, resolved_config: Any) -> None:
-        """Update the active ReasoningChatOpenAI instance with newly resolved secret values."""
+    def _apply_resolved_config_to_llm(
+        self, resolved_config: Any, resolved_api_key: str = ""
+    ) -> None:
+        """Update the active ReasoningChatOpenAI instance with newly resolved credential values."""
         self._resolved_system_prompt = resolved_config.system_prompt
         if self._llm is None:
             return
         if isinstance(self._llm, SteerableChatModel):
             # Steerable models have no credentials to refresh.
             return
-        new_api_key = resolved_config.inference.api_key or ""
+        new_api_key = resolved_api_key
         new_base_url = resolved_config.inference.base_url
         new_model = resolved_config.model_name
 
@@ -1226,9 +1252,19 @@ class SessionAgentRunner:
                 if hasattr(fresh_llm, attr):
                     setattr(self._llm, attr, getattr(fresh_llm, attr))
 
+    def _get_watched_secret_refs(self) -> list[tuple[str, str]]:
+        """Return `(normalized_path, field)` pairs for the inference credential."""
+        inf = self.session.config.inference
+        if not inf.requires_api_key() or not inf.credential:
+            return []
+        cred = get_credential_store().get(inf.credential.strip())
+        if isinstance(cred, ApiTokenCredential) and isinstance(cred.token, SecretLeaf):
+            return [(cred.token.secret.path, cred.token.secret.field)]
+        return []
+
     def refresh_secrets_sync(self) -> bool:
         """Check referenced secrets in OpenBao and reload if any version has increased."""
-        refs = collect_secret_references(self.session.config, allow_version=True)
+        refs = self._get_watched_secret_refs()
         if not refs:
             return False
 
@@ -1236,24 +1272,23 @@ class SessionAgentRunner:
         needs_reload = False
         checked_paths: dict[str, int] = {}
 
-        for ref in refs:
-            norm_path = ref.normalized_path
-            loaded_ver = self._loaded_secret_versions.get((norm_path, ref.field))
+        for norm_path, field in refs:
+            loaded_ver = self._loaded_secret_versions.get((norm_path, field))
             if loaded_ver is None:
                 needs_reload = True
                 break
             if norm_path not in checked_paths:
                 try:
-                    meta = client.get_secret_metadata_sync(ref.path)
+                    meta = client.get_secret_metadata_sync(norm_path)
                     checked_paths[norm_path] = int(meta.get("current_version") or 1)
                 except Exception:
                     try:
-                        _, ver = client.get_secret_with_version_sync(ref.path)
+                        _, ver = client.get_secret_with_version_sync(norm_path)
                         checked_paths[norm_path] = ver
                     except Exception:
                         logger.debug(
                             "Failed to check secret version for %s during sync refresh",
-                            ref.path,
+                            norm_path,
                             exc_info=True,
                         )
                         continue
@@ -1265,14 +1300,12 @@ class SessionAgentRunner:
         if not needs_reload:
             return False
 
-        resolved_config, version_map = resolve_secrets_with_versions_sync(
-            self.session.config, client=client
-        )
+        new_api_key, version_map = self._resolve_inference_api_key_sync()
         self._loaded_secret_versions = dict(version_map)
         self.session.secret_versions = {
             f"{k[0]}:{k[1]}": v for k, v in self._loaded_secret_versions.items()
         }
-        self._apply_resolved_config_to_llm(resolved_config)
+        self._apply_resolved_config_to_llm(self.session.config, new_api_key)
         logger.info(
             "Reloaded updated secret versions for session %s: %s",
             self.session.id,
@@ -1282,7 +1315,7 @@ class SessionAgentRunner:
 
     async def refresh_secrets(self) -> bool:
         """Async check referenced secrets in OpenBao and reload if any version increased."""
-        refs = collect_secret_references(self.session.config, allow_version=True)
+        refs = self._get_watched_secret_refs()
         if not refs:
             return False
 
@@ -1290,24 +1323,23 @@ class SessionAgentRunner:
         needs_reload = False
         checked_paths: dict[str, int] = {}
 
-        for ref in refs:
-            norm_path = ref.normalized_path
-            loaded_ver = self._loaded_secret_versions.get((norm_path, ref.field))
+        for norm_path, field in refs:
+            loaded_ver = self._loaded_secret_versions.get((norm_path, field))
             if loaded_ver is None:
                 needs_reload = True
                 break
             if norm_path not in checked_paths:
                 try:
-                    meta = await client.get_secret_metadata(ref.path)
+                    meta = await client.get_secret_metadata(norm_path)
                     checked_paths[norm_path] = int(meta.get("current_version") or 1)
                 except Exception:
                     try:
-                        _, ver = await client.get_secret_with_version(ref.path)
+                        _, ver = await client.get_secret_with_version(norm_path)
                         checked_paths[norm_path] = ver
                     except Exception:
                         logger.debug(
                             "Failed to check secret version for %s during async refresh",
-                            ref.path,
+                            norm_path,
                             exc_info=True,
                         )
                         continue
@@ -1319,14 +1351,12 @@ class SessionAgentRunner:
         if not needs_reload:
             return False
 
-        resolved_config, version_map = await resolve_secrets_with_versions(
-            self.session.config, client=client
-        )
+        new_api_key, version_map = await self._resolve_inference_api_key_async()
         self._loaded_secret_versions = dict(version_map)
         self.session.secret_versions = {
             f"{k[0]}:{k[1]}": v for k, v in self._loaded_secret_versions.items()
         }
-        self._apply_resolved_config_to_llm(resolved_config)
+        self._apply_resolved_config_to_llm(self.session.config, new_api_key)
         logger.info(
             "Reloaded updated secret versions for session %s: %s",
             self.session.id,
@@ -1685,7 +1715,12 @@ class SessionAgentRunner:
                     mount_name = old_mounts.get(rem_id, "repo")
                     ext_mgr.unmount_working_copy(self.session.agent_id, self.session.id, mount_name)
             self.session = session
-        self._agent = self._build_deep_agent()
+        try:
+            self._agent = self._build_deep_agent()
+        except CredentialResolutionError as exc:
+            self._blocked_error = exc
+            self._agent = None
+            raise
 
     def is_awaiting_user(self) -> bool:
         """Check if the session's active thread is currently awaiting user input."""
@@ -3194,13 +3229,21 @@ class RunnerRegistry:
     def __init__(self) -> None:
         self._runners: dict[str, SessionAgentRunner] = {}
 
+    def peek_runner(self, session_id: str) -> SessionAgentRunner | None:
+        """Return the cached SessionAgentRunner for `session_id` without creating one."""
+        return self._runners.get(session_id)
+
     def get_runner(self, session: Session, agent: Agent | None = None) -> SessionAgentRunner:
         """Get or create the SessionAgentRunner for a session."""
         session_key = str(session.id)
         if session_key not in self._runners:
             self._runners[session_key] = SessionAgentRunner(session=session, agent_entity=agent)
-        elif agent is not None and self._runners[session_key]._agent_entity is None:
-            self._runners[session_key]._agent_entity = agent
+        else:
+            runner = self._runners[session_key]
+            if agent is not None and runner._agent_entity is None:
+                runner._agent_entity = agent
+            if runner._agent is None:
+                runner.reload_config(session)
         return self._runners[session_key]
 
     def get_or_create(self, session: Session, agent: Agent | None = None) -> SessionAgentRunner:
@@ -3215,7 +3258,14 @@ class RunnerRegistry:
         """Reload the SessionAgentRunner for a session if currently cached."""
         session_key = str(session.id)
         if session_key in self._runners:
-            self._runners[session_key].reload_config(session)
+            try:
+                self._runners[session_key].reload_config(session)
+            except CredentialResolutionError as exc:
+                logger.warning(
+                    "Session %s runner blocked on reload due to credential error: %s",
+                    session_key,
+                    exc,
+                )
 
 
 _GLOBAL_RUNNER_REGISTRY: RunnerRegistry | None = None

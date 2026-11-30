@@ -29,7 +29,7 @@ def test_config() -> AgentConfig:
         inference=InferenceConfig(
             format=InferenceFormat.OPENAI,
             base_url="https://openrouter.ai/api/v1",
-            api_key="sk-test-key",
+            credential="sk-test-key",
         ),
         model_name="openai/gpt-oss-120b",
     )
@@ -283,7 +283,7 @@ def test_sse_session_stream_heals_stale_index_lock(
     agent_config = AgentConfig(
         model_name="openai/gpt-oss-120b",
         inference=InferenceConfig(
-            api_key="sk-test",
+            credential="sk-test",
             base_url="https://api.openai.com/v1",
         ),
     )

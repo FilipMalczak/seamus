@@ -22,7 +22,7 @@ def reset_globals() -> None:
         inference=InferenceConfig(
             format=InferenceFormat.OPENAI,
             base_url="https://openrouter.ai/api/v1",
-            api_key="test-api-key",
+            credential="test-api-key",
         ),
         model_name="openai/gpt-oss-120b",
     )

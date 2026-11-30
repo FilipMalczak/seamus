@@ -25,7 +25,7 @@ def test_inference_config_defaults() -> None:
     cfg = InferenceConfig()
     assert cfg.format == InferenceFormat.OPENAI
     assert cfg.base_url == "https://openrouter.ai/api/v1"
-    assert cfg.api_key is None
+    assert cfg.credential is None
     assert cfg.is_complete() is False
 
 
@@ -40,7 +40,7 @@ def test_agent_config_completeness() -> None:
         inference=InferenceConfig(
             format=InferenceFormat.OPENAI,
             base_url="https://openrouter.ai/api/v1",
-            api_key="sk-test-key",
+            credential="sk-test-key",
         ),
         model_name="openai/gpt-oss-120b",
     )
@@ -51,7 +51,7 @@ def test_agent_config_completeness() -> None:
 
 def test_agent_config_copy_with_overrides() -> None:
     base = AgentConfig(
-        inference=InferenceConfig(api_key="base-key"),
+        inference=InferenceConfig(credential="base-key"),
         model_name="openai/gpt-oss-120b",
         mode="plan",
         system_prompt="Base prompt",
@@ -60,7 +60,7 @@ def test_agent_config_copy_with_overrides() -> None:
         artifacts_implementation=ArtifactsImplementation.NONE,
     )
     overrides = AgentConfig(
-        inference=InferenceConfig(api_key="overridden-key"),
+        inference=InferenceConfig(credential="overridden-key"),
         model_name="custom/model",
         mode="chat",
         system_prompt="Overridden prompt",
@@ -70,7 +70,7 @@ def test_agent_config_copy_with_overrides() -> None:
     )
     derived = base.copy_with_overrides(overrides)
 
-    assert derived.inference.api_key == "overridden-key"
+    assert derived.inference.credential == "overridden-key"
     assert derived.model_name == "custom/model"
     assert derived.mode == "chat"
     assert derived.system_prompt == "Overridden prompt"
@@ -78,7 +78,7 @@ def test_agent_config_copy_with_overrides() -> None:
     assert derived.skills_implementation == SkillsImplementation.DEEPAGENTS
     assert derived.artifacts_implementation == ArtifactsImplementation.SEAMUS
     # Ensure original base was not mutated
-    assert base.inference.api_key == "base-key"
+    assert base.inference.credential == "base-key"
     assert base.model_name == "openai/gpt-oss-120b"
     assert base.mode == "plan"
     assert base.system_prompt == "Base prompt"
@@ -187,25 +187,25 @@ def test_agent_config_artifacts_implementation_validation() -> None:
 def test_config_template_store_crud() -> None:
     store = ConfigTemplateStore(
         initial_template=AgentConfig(
-            inference=InferenceConfig(api_key="initial-key"),
+            inference=InferenceConfig(credential="initial-key"),
             model_name="test-model",
         )
     )
     current = store.get_template()
-    assert current.inference.api_key == "initial-key"
+    assert current.inference.credential == "initial-key"
     assert current.model_name == "test-model"
 
-    # Update template with full object and clearing api_key
+    # Update template with full object and clearing credential
     new_template = AgentConfig(
         inference=InferenceConfig(
             format=InferenceFormat.OPENAI,
             base_url="https://api.openai.com/v1",
-            api_key=None,
+            credential=None,
         ),
         model_name="gpt-4o",
     )
     updated = store.set_template(new_template)
-    assert updated.inference.api_key is None
+    assert updated.inference.credential is None
     assert updated.inference.base_url == "https://api.openai.com/v1"
     assert updated.model_name == "gpt-4o"
     assert updated.is_complete() is False
@@ -263,6 +263,16 @@ def test_resolve_skill_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
 def test_config_template_load_from_environment_preserves_secret_reference(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from seamus.credentials import (
+        ApiTokenCredential,
+        CredentialsFile,
+        CredentialStore,
+        SecretLeaf,
+        get_credential_store,
+        reset_credential_store,
+    )
+
+    reset_credential_store(CredentialStore(initial_file=CredentialsFile()))
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     monkeypatch.delenv("OPEN_ROUTER_API_KEY", raising=False)
 
@@ -273,7 +283,11 @@ def test_config_template_load_from_environment_preserves_secret_reference(
     )
 
     loaded = ConfigTemplateStore._load_from_environment(env_file=env_file)
-    assert loaded.inference.api_key == "${secret('/api-key/inference/openrouter')}"
+    assert loaded.inference.credential == "openrouter"
+    cred = get_credential_store().get("openrouter")
+    assert isinstance(cred, ApiTokenCredential)
+    assert isinstance(cred.token, SecretLeaf)
+    assert cred.token.secret.path == "/api-key/inference/openrouter"
 
 
 def test_agent_config_sandbox_image() -> None:
@@ -314,8 +328,8 @@ def test_ollama_inference_config_completeness() -> None:
     remote_cfg = InferenceConfig(
         format=InferenceFormat.OPENAI,
         base_url="https://api.openai.com/v1",
-        api_key=None,
+        credential=None,
     )
     assert remote_cfg.is_complete() is False
-    with pytest.raises(ValueError, match="inference.api_key"):
+    with pytest.raises(ValueError, match="inference.credential"):
         AgentConfig(inference=remote_cfg, model_name="gpt-4o").validate_complete()

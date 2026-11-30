@@ -96,7 +96,7 @@ async def test_event_broadcaster() -> None:
 @pytest.mark.asyncio
 async def test_session_agent_runner_execution_and_status() -> None:
     config = AgentConfig(
-        inference=InferenceConfig(api_key="mock-key"),
+        inference=InferenceConfig(credential="mock-key"),
         model_name="mock-model",
         todo_implementation=TodoImplementation.DEEPAGENTS,
     )
@@ -259,7 +259,7 @@ async def test_runner_reasoning_events_and_replay() -> None:
             )
 
     config = AgentConfig(
-        inference=InferenceConfig(api_key="mock-key"),
+        inference=InferenceConfig(credential="mock-key"),
         model_name="mock-model",
         todo_implementation=TodoImplementation.DEEPAGENTS,
     )
@@ -308,7 +308,7 @@ def test_seamus_langgraph_agent_preserves_checkpoint_messages() -> None:
 
 def test_tool_call_lifecycle_status_transitions() -> None:
     config = AgentConfig(
-        inference=InferenceConfig(api_key="mock-key"),
+        inference=InferenceConfig(credential="mock-key"),
         model_name="mock-model",
         todo_implementation=TodoImplementation.DEEPAGENTS,
     )
@@ -375,7 +375,7 @@ def test_session_agent_runner_includes_todo_middleware(monkeypatch: pytest.Monke
     monkeypatch.setattr("seamus.harness.runner.get_workspace_manager", lambda: mock_mgr)
 
     config = AgentConfig(
-        inference=InferenceConfig(api_key="mock-key"),
+        inference=InferenceConfig(credential="mock-key"),
         model_name="mock-model",
         todo_implementation=TodoImplementation.DEEPAGENTS,
     )
@@ -511,7 +511,7 @@ async def test_seamus_todo_middleware_async_invocation() -> None:
 def test_session_agent_runner_todo_implementation_toggle() -> None:
     """Verify that runner graph includes or omits write_todos according to todo_implementation."""
     config_none = AgentConfig(
-        inference=InferenceConfig(api_key="mock-key"),
+        inference=InferenceConfig(credential="mock-key"),
         model_name="mock-model",
         todo_implementation=TodoImplementation.NONE,
     )
@@ -562,7 +562,7 @@ def test_runner_registry_reload_session_runner() -> None:
     """Verify RunnerRegistry.reload_session_runner reconfigures active cached runner."""
     registry = RunnerRegistry()
     config = AgentConfig(
-        inference=InferenceConfig(api_key="mock-key"),
+        inference=InferenceConfig(credential="mock-key"),
         model_name="mock-model",
         todo_implementation=TodoImplementation.NONE,
     )
@@ -602,7 +602,7 @@ def test_session_agent_runner_skills_implementation_toggle(
     monkeypatch.setattr("seamus.harness.runner.create_deep_agent", mock_create_deep_agent)
 
     config = AgentConfig(
-        inference=InferenceConfig(api_key="mock-key"),
+        inference=InferenceConfig(credential="mock-key"),
         model_name="mock-model",
         skills_implementation=SkillsImplementation.DEEPAGENTS,
     )
@@ -638,7 +638,7 @@ def test_session_agent_runner_artifacts_implementation_toggle(
     monkeypatch.setattr("seamus.harness.runner.create_deep_agent", mock_create_deep_agent)
 
     config = AgentConfig(
-        inference=InferenceConfig(api_key="mock-key"),
+        inference=InferenceConfig(credential="mock-key"),
         model_name="mock-model",
         artifacts_implementation=ArtifactsImplementation.SEAMUS,
     )
@@ -684,7 +684,7 @@ def test_handle_start_executing_gating_and_transition(
     monkeypatch.setattr("seamus.harness.runner.create_deep_agent", mock_create_deep_agent)
 
     config = AgentConfig(
-        inference=InferenceConfig(api_key="mock-key"),
+        inference=InferenceConfig(credential="mock-key"),
         model_name="mock-model",
         artifacts_implementation=ArtifactsImplementation.NONE,
     )
@@ -731,7 +731,7 @@ async def test_session_agent_runner_unhandled_error_includes_type_and_traceback(
             raise RuntimeError(msg)
 
     config = AgentConfig(
-        inference=InferenceConfig(api_key="mock-key"),
+        inference=InferenceConfig(credential="mock-key"),
         model_name="mock-model",
     )
     agent = Agent(config=config, name="fail-agent")
@@ -780,7 +780,7 @@ def test_session_agent_runner_recursion_limit_configuration(
     monkeypatch.setattr("seamus.harness.runner.create_deep_agent", mock_create_deep_agent)
 
     config = AgentConfig(
-        inference=InferenceConfig(api_key="mock-key"),
+        inference=InferenceConfig(credential="mock-key"),
         model_name="mock-model",
     )
     agent = Agent(config=config, name="agent-rec")
@@ -858,7 +858,7 @@ def test_seed_thread_overlap() -> None:
     mock_agent.clone.return_value = mock_agent
 
     config = AgentConfig(
-        inference=InferenceConfig(api_key="mock-key"),
+        inference=InferenceConfig(credential="mock-key"),
         model_name="mock-model",
         thread_message_overlap=3,
     )

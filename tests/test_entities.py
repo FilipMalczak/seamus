@@ -42,7 +42,7 @@ def test_thread_lifecycle() -> None:
 
 def test_session_single_open_thread_invariant() -> None:
     complete_config = AgentConfig(
-        inference=InferenceConfig(api_key="test-key"),
+        inference=InferenceConfig(credential="test-key"),
         model_name="test-model",
     )
     agent = Agent(config=complete_config, name="test-agent")
@@ -77,7 +77,7 @@ def test_agent_session_mode_propagation() -> None:
     # 1. Agent configured with mode='chat' propagates to session and initial thread
     chat_agent = Agent(
         config=AgentConfig(
-            inference=InferenceConfig(api_key="test-key"),
+            inference=InferenceConfig(credential="test-key"),
             model_name="test-model",
             mode="chat",
         ),
@@ -92,7 +92,7 @@ def test_agent_session_mode_propagation() -> None:
     # 2. Session created with explicit mode override in session config
     plan_override_session = chat_agent.create_session(
         config=AgentConfig(
-            inference=InferenceConfig(api_key="test-key"),
+            inference=InferenceConfig(credential="test-key"),
             model_name="test-model",
             mode="plan",
         ),

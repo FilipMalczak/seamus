@@ -229,7 +229,7 @@ async def test_dynamic_system_prompt_middleware_async() -> None:
 def test_session_agent_runner_system_prompts() -> None:
     config = AgentConfig(
         model_name="openai/gpt-4o",
-        inference=InferenceConfig(api_key="sk-test", base_url="https://api.openai.com/v1"),
+        inference=InferenceConfig(credential="sk-test", base_url="https://api.openai.com/v1"),
         system_prompt="Custom project instructions.",
     )
     agent = Agent(config=config, name="prompt-test-agent")

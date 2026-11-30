@@ -5,6 +5,7 @@ from fastapi import APIRouter
 from seamus.server.routes.agents import router as agents_router
 from seamus.server.routes.artifacts import router as artifacts_router
 from seamus.server.routes.config import router as config_router
+from seamus.server.routes.credentials import router as credentials_router
 from seamus.server.routes.sessions import router as sessions_router
 from seamus.server.routes.settings import router as settings_router
 from seamus.server.routes.system import router as system_router
@@ -13,6 +14,7 @@ from seamus.server.routes.vault import router as vault_router
 
 api_router = APIRouter(prefix="/api/v-alpha")
 api_router.include_router(config_router)
+api_router.include_router(credentials_router)
 api_router.include_router(settings_router)
 api_router.include_router(agents_router)
 api_router.include_router(sessions_router)

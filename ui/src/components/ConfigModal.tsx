@@ -115,7 +115,7 @@ export function ConfigModal({
       base.inference = {
         format: "openai",
         base_url: "https://openrouter.ai/api/v1",
-        api_key: "${secret('/api-key/inference/openrouter')}",
+        credential: "openrouter",
       };
     }
     updater(base);
@@ -464,7 +464,7 @@ export function ConfigModal({
           ) : (
             <>
               <p className="modal-description">
-                Edit the raw JSON configuration below. Fields such as <code>api_key</code> can be
+                Edit the raw JSON configuration below. Fields such as <code>credential</code> can be
                 set to <code>null</code> to clear or delete their values.
               </p>
 

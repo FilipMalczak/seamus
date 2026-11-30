@@ -98,36 +98,22 @@ async def test_two_repositories_with_the_same_name_get_distinct_mounts(
 
 
 @pytest.mark.asyncio
-async def test_repository_credentials_are_not_exposed(
-    client: httpx.AsyncClient,
-    make_session: Any,
-) -> None:
-    """INV-043: the credentials are reported as a flag, never as a value."""
-    ctx = make_session("external-repo-credentials", mode="chat")
-
-    session = ctx["session"]
-    session.config.repositories = [
+async def test_repository_url_cannot_embed_credentials() -> None:
+    """ExternalRepositoryConfig rejects embedded credentials in URLs."""
+    with pytest.raises(ValueError, match="embedded credentials"):
         ExternalRepositoryConfig(
             id="repo-1",
-            url="https://github.com/example/private.git",
+            url="https://oauth2:ghp_super_secret_token@github.com/example/private.git",
             branch="main",
-            credentials="ghp_super_secret_token",
         )
-    ]
-
-    body = await _inspect(client, ctx)
-    mounted = body["mounted_repositories"][0]
-
-    assert mounted["credentials_configured"] is True
-    assert "ghp_super_secret_token" not in str(body)
 
 
 @pytest.mark.asyncio
-async def test_a_repository_without_credentials_is_reported_as_unconfigured(
+async def test_a_repository_is_reported_in_inspector(
     client: httpx.AsyncClient,
     make_session: Any,
 ) -> None:
-    """INV-043: a public repository reports no credentials."""
+    """INV-043: a public repository is reported in mounted_repositories."""
     ctx = make_session("external-repo-public", mode="chat")
 
     session = ctx["session"]
@@ -141,7 +127,8 @@ async def test_a_repository_without_credentials_is_reported_as_unconfigured(
 
     body = await _inspect(client, ctx)
 
-    assert body["mounted_repositories"][0]["credentials_configured"] is False
+    assert body["mounted_repositories"][0]["url"] == "https://github.com/example/public.git"
+    assert "credentials_configured" not in body["mounted_repositories"][0]
 
 
 @pytest.mark.asyncio

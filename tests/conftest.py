@@ -399,6 +399,14 @@ def configure_test_environment(
 @pytest.fixture(autouse=True)
 def reset_workspace_manager_per_test(tmp_path: Path) -> Generator[None, None, None]:
     """Ensure singleton stores, DB manager, and workspace manager are reset cleanly per test."""
+    from seamus.credentials import (
+        ApiTokenCredential,
+        CredentialsFile,
+        CredentialStore,
+        LiteralLeaf,
+        reset_credential_resolver,
+        reset_credential_store,
+    )
     from seamus.persistence.config import get_database_settings
     from seamus.persistence.db.engine import reset_db_manager
     from seamus.persistence.outbox import reset_outbox_worker
@@ -410,8 +418,27 @@ def reset_workspace_manager_per_test(tmp_path: Path) -> Generator[None, None, No
     reset_workspace_manager(None)
     reset_system_settings_store(None)
     reset_config_template_store(None)
+    test_cred_store = CredentialStore(initial_file=CredentialsFile())
+    for cid in (
+        "openrouter",
+        "test-key",
+        "test-api-key",
+        "sk-test-key",
+        "mock-key",
+        "valid-key",
+        "dummy",
+        "sk-test",
+        "key",
+        "sk-secret-key-12345",
+        "updated-agent-key",
+    ):
+        test_cred_store.upsert(ApiTokenCredential(id=cid, token=LiteralLeaf(literal=cid)))
+    reset_credential_store(test_cred_store)
+    reset_credential_resolver(None)
     get_persistence_settings.cache_clear()
     yield
+    reset_credential_resolver(None)
+    reset_credential_store(None)
     reset_outbox_worker(None)
     reset_db_manager(None)
     get_database_settings.cache_clear()

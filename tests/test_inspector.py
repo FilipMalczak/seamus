@@ -32,7 +32,7 @@ def reset_globals() -> None:
         inference=InferenceConfig(
             format=InferenceFormat.OPENAI,
             base_url="https://openrouter.ai/api/v1",
-            api_key="test-api-key",
+            credential="test-api-key",
         ),
         model_name="openai/gpt-oss-120b",
         system_prompt="You are a specialized code reviewer.",
@@ -97,7 +97,7 @@ def test_build_agent_inspect_report(tmp_path: pytest.MonkeyPatch) -> None:
         inference=InferenceConfig(
             format=InferenceFormat.OPENAI,
             base_url="https://openrouter.ai/api/v1",
-            api_key="sk-secret-key-12345",
+            credential="sk-secret-key-12345",
         ),
         model_name="openai/gpt-oss-120b",
         system_prompt="Always write tests before code.",
@@ -116,7 +116,9 @@ def test_build_agent_inspect_report(tmp_path: pytest.MonkeyPatch) -> None:
     # Verify sensitive inference API key is NOT exposed
     assert report.inference.model_name == "openai/gpt-oss-120b"
     assert report.inference.base_url == "https://openrouter.ai/api/v1"
-    assert report.inference.api_key_configured is True
+    assert report.inference.credential is not None
+    assert report.inference.credential.id == "sk-secret-key-12345"
+    assert report.inference.credential.status == "ok"
 
     # Verify prompt decomposition
     assert "Always write tests before code." in report.prompts.custom
@@ -215,7 +217,7 @@ def test_inspect_extracts_todos_from_workspace() -> None:
         inference=InferenceConfig(
             format=InferenceFormat.OPENAI,
             base_url="https://openrouter.ai/api/v1",
-            api_key="sk-secret-key-12345",
+            credential="sk-secret-key-12345",
         ),
         model_name="openai/gpt-oss-120b",
         todo_implementation=TodoImplementation.DEEPAGENTS,
@@ -257,7 +259,7 @@ def test_extract_thread_todos_from_jsonplus_checkpoints() -> None:
         inference=InferenceConfig(
             format=InferenceFormat.OPENAI,
             base_url="https://openrouter.ai/api/v1",
-            api_key="sk-secret-key-12345",
+            credential="sk-secret-key-12345",
         ),
         model_name="openai/gpt-oss-120b",
         todo_implementation=TodoImplementation.DEEPAGENTS,
@@ -332,7 +334,7 @@ def test_inspector_todo_implementation_toggle() -> None:
     reset_harness_store(store)
 
     config_none = AgentConfig(
-        inference=InferenceConfig(api_key="key"),
+        inference=InferenceConfig(credential="key"),
         model_name="test-model",
         todo_implementation=TodoImplementation.NONE,
     )
@@ -412,7 +414,7 @@ def test_inspector_skills_discovery_and_project_rules(
     ws_mgr = get_workspace_manager()
 
     config = AgentConfig(
-        inference=InferenceConfig(api_key="key"),
+        inference=InferenceConfig(credential="key"),
         model_name="test-model",
         skills_implementation=SkillsImplementation.DEEPAGENTS,
         todo_implementation=TodoImplementation.DEEPAGENTS,
@@ -479,7 +481,7 @@ def test_inspector_and_backend_mounted_project_skills_precedence(tmp_path: Path)
 
     store = get_harness_store()
     config = AgentConfig(
-        inference=InferenceConfig(api_key="key"),
+        inference=InferenceConfig(credential="key"),
         model_name="test-model",
         skills_implementation=SkillsImplementation.DEEPAGENTS,
         todo_implementation=TodoImplementation.DEEPAGENTS,
@@ -619,7 +621,7 @@ def test_inspector_web_search_filtering() -> None:
         inference=InferenceConfig(
             format=InferenceFormat.OPENAI,
             base_url="https://openrouter.ai/api/v1",
-            api_key="sk-secret-key-12345",
+            credential="sk-secret-key-12345",
         ),
         model_name="openai/gpt-oss-120b",
         web_search=WebSearchImplementation.DUCKDUCKGO,
@@ -643,7 +645,7 @@ def test_inspector_web_search_filtering() -> None:
             inference=InferenceConfig(
                 format=InferenceFormat.OPENAI,
                 base_url="https://openrouter.ai/api/v1",
-                api_key="sk-secret-key-12345",
+                credential="sk-secret-key-12345",
             ),
             model_name="openai/gpt-oss-120b",
             web_search=WebSearchImplementation.NONE,

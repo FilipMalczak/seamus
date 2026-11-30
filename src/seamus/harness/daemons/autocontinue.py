@@ -8,7 +8,6 @@ from typing import TYPE_CHECKING, Any
 from seamus.domain.artifacts import SYNTHETIC_MESSAGE_INDICATOR
 from seamus.harness.daemons.engine import invoke_daemon
 from seamus.harness.daemons.formatter import format_thread_history
-from seamus.harness.daemons.naming import _resolve_daemon_api_key
 from seamus.harness.steerable import daemon_instance_id
 
 if TYPE_CHECKING:
@@ -335,7 +334,6 @@ async def execute_autocontinue(
     model = autocontinue_cfg.model
 
     input_payload = _format_autocontinue_payload(runner, thread, exc, err_event)
-    active_key = _resolve_daemon_api_key(runner)
 
     steerable_id = daemon_instance_id(runner.session.id, daemon="autocontinue")
     raw_response = await invoke_daemon(
@@ -343,7 +341,7 @@ async def execute_autocontinue(
         model=model,
         instructions=AUTOCONTINUE_INSTRUCTIONS,
         input_payload=input_payload,
-        api_key_override=active_key if autocontinue_cfg.provider is None else None,
+        fallback_credential_id=runner.session.config.inference.credential,
         steerable_instance_id=steerable_id,
         raw=True,
     )

@@ -9,6 +9,7 @@ from fastapi.responses import StreamingResponse
 
 from seamus.config.models import InferenceFormat, SteerableEmptyQueueStrategy
 from seamus.config.settings import get_system_settings_store
+from seamus.credentials import CredentialResolutionError, get_credential_resolver
 from seamus.domain.resolution import EntityNotFoundError, resolve_session
 from seamus.harness.inspector import (
     AgentInspectReport,
@@ -66,6 +67,7 @@ def _to_session_detail(session: Any) -> SessionDetailResponse:
         )
         for t in sorted(session.threads.values(), key=lambda t: t.created_at)
     ]
+    runnability = get_credential_resolver().evaluate_config_runnability_sync(session.config)
     return SessionDetailResponse(
         id=session.id,
         agent_id=session.agent_id,
@@ -78,6 +80,7 @@ def _to_session_detail(session: Any) -> SessionDetailResponse:
         provenance=session.provenance,
         lineage=session.lineage,
         threads=threads,
+        runnability=runnability,
     )
 
 
@@ -140,9 +143,20 @@ async def stream_session(
     except EntityNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
+    runnability = await get_credential_resolver().evaluate_config_runnability_async(
+        session.config, force=True
+    )
+    if not runnability.ok:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=runnability.reason or "Session cannot run: credential check failed.",
+        )
+
     registry = get_runner_registry()
     try:
         runner = registry.get_runner(session, agent=agent)
+    except CredentialResolutionError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=exc.message) from exc
     except (RuntimeError, ValueError) as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     accept_header = request.headers.get("accept")
@@ -377,9 +391,20 @@ async def post_user_input(
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
+    runnability = await get_credential_resolver().evaluate_config_runnability_async(
+        session.config, force=True
+    )
+    if not runnability.ok:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=runnability.reason or "Session cannot run: credential check failed.",
+        )
+
     registry = get_runner_registry()
     try:
         runner = registry.get_runner(session, agent=agent)
+    except CredentialResolutionError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=exc.message) from exc
     except (RuntimeError, ValueError) as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
@@ -752,9 +777,20 @@ async def stream_terminal_command(
     except EntityNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
+    runnability = await get_credential_resolver().evaluate_config_runnability_async(
+        session.config, force=True
+    )
+    if not runnability.ok:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=runnability.reason or "Session cannot run: credential check failed.",
+        )
+
     registry = get_runner_registry()
     try:
         runner = registry.get_runner(session, agent=agent)
+    except CredentialResolutionError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=exc.message) from exc
     except (RuntimeError, ValueError) as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
@@ -786,9 +822,20 @@ async def get_terminal_info(
     except EntityNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
+    runnability = await get_credential_resolver().evaluate_config_runnability_async(
+        session.config, force=True
+    )
+    if not runnability.ok:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=runnability.reason or "Session cannot run: credential check failed.",
+        )
+
     registry = get_runner_registry()
     try:
         runner = registry.get_runner(session, agent=agent)
+    except CredentialResolutionError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=exc.message) from exc
     except (RuntimeError, ValueError) as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     backend = runner.get_sandbox_backend()
@@ -819,9 +866,20 @@ async def complete_terminal_input(
     except EntityNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
+    runnability = await get_credential_resolver().evaluate_config_runnability_async(
+        session.config, force=True
+    )
+    if not runnability.ok:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=runnability.reason or "Session cannot run: credential check failed.",
+        )
+
     registry = get_runner_registry()
     try:
         runner = registry.get_runner(session, agent=agent)
+    except CredentialResolutionError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=exc.message) from exc
     except (RuntimeError, ValueError) as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
