@@ -82,6 +82,9 @@ async def create_or_update_secret(
 
     try:
         resp = await client.set_secret(clean_path, payload.data)
+        from seamus.credentials import get_credential_resolver
+
+        get_credential_resolver().invalidate_cache()
         version = resp.get("version")
         try:
             meta = await client.get_secret_metadata(clean_path)

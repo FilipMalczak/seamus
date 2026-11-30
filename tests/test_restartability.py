@@ -51,7 +51,7 @@ def _test_agent_config() -> AgentConfig:
         inference=InferenceConfig(
             format=InferenceFormat.OPENAI,
             base_url="https://openrouter.ai/api/v1",
-            api_key="sk-test-key",
+            credential="sk-test-key",
         ),
         model_name="openai/gpt-oss-120b",
     )

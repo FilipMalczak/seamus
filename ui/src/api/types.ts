@@ -16,10 +16,61 @@ export type SteerableConfig = {
 export type InferenceConfig = {
   format: "openai" | "ollama" | "steerable";
   base_url: string;
-  api_key?: string | null;
+  credential?: string | null;
   reasoning_effort?: ReasoningEffort;
   steerable?: SteerableConfig;
 };
+
+export type CredentialType = "api_token" | "login_password" | "ssh_key";
+
+export type CredentialExposure = "never" | "use-only" | "readable";
+
+export type CredentialStatus =
+  | "ok"
+  | "missing_credential"
+  | "archived_credential"
+  | "type_mismatch"
+  | "missing_secret"
+  | "unreachable_vault";
+
+export type CredentialLeafRedacted =
+  | { $literal: true }
+  | { $secret: { path: string; field: string } };
+
+export type CredentialLeafInput =
+  | { $literal: string }
+  | { $secret: { path: string; field: string } };
+
+export interface CredentialItem {
+  id: string;
+  type: CredentialType;
+  description?: string | null;
+  exposure: CredentialExposure;
+  archived: boolean;
+  leaves: Record<string, CredentialLeafRedacted>;
+  status: CredentialStatus;
+  status_reason?: string | null;
+  used_by_count: number;
+}
+
+export interface CredentialListResponse {
+  credentials: CredentialItem[];
+}
+
+export interface CredentialImpactResponse {
+  id: string;
+  template: boolean;
+  agent_ids: string[];
+  session_ids: string[];
+  total_count: number;
+}
+
+export interface RunnabilityStatus {
+  ok: boolean;
+  reason?: string | null;
+  credential_id?: string | null;
+  credential_status?: CredentialStatus | null;
+}
 
 export type TodoImplementation = "none" | "deepagents" | "seamus";
 
@@ -35,7 +86,7 @@ export type ExternalRepositoryConfig = {
   id?: string;
   url: string;
   branch?: string;
-  credentials?: string | null;
+  credential?: string | null;
 };
 
 export type DaemonNamingConfig = {
@@ -143,6 +194,7 @@ export type SessionDetail = {
   provenance?: SessionBranchProvenance | null;
   lineage?: SessionBranchProvenance[];
   threads: ThreadInfo[];
+  runnability?: RunnabilityStatus;
 };
 
 export type AgentSummary = {
@@ -355,6 +407,7 @@ export type MountedRepoDiffInfo = {
   gitea_semantic_branch_url?: string | null;
   gitea_checkpoint_branch_url?: string | null;
   gitea_compare_url?: string | null;
+  has_credential?: boolean;
 };
 
 export type SessionDiffResponse = {
@@ -399,11 +452,18 @@ export interface GitInspectInfo {
   gitea_url: string | null;
 }
 
+export interface CredentialInspectInfo {
+  id: string;
+  type: string;
+  status: string;
+  reason?: string | null;
+}
+
 export interface InferenceInspectInfo {
   model_name: string;
   format: string;
   base_url: string;
-  api_key_configured: boolean;
+  credential?: CredentialInspectInfo | null;
 }
 
 export interface PromptInspectInfo {
@@ -458,10 +518,10 @@ export interface MountedRepoInspectInfo {
   mount_path: string;
   url: string;
   branch: string;
-  credentials_configured: boolean;
   project_id?: string;
   gitea_repo_name?: string | null;
   gitea_repo_url?: string | null;
+  credential?: CredentialInspectInfo | null;
 }
 
 export type SteerableEmptyQueueStrategy = "error" | "wait" | "repeat";
@@ -518,6 +578,7 @@ export interface AgentInspectReport {
   history: HistoryInspectInfo;
   workspace: WorkspaceInspectInfo;
   steerable_models?: SteerableInspectInfo[];
+  native_git_shadow_warning?: string | null;
 }
 
 export interface TerminalStreamRequest {

@@ -128,7 +128,7 @@ def test_bundled_skills_and_tools_in_inspector() -> None:
     cfg = AgentConfig(
         model_name="dummy",
         system_prompt="test",
-        inference=InferenceConfig(api_key="dummy"),
+        inference=InferenceConfig(credential="dummy"),
         skills_implementation=SkillsImplementation.DEEPAGENTS,
     )
     agent = store.create_agent(config=cfg, name=agent_name)
@@ -183,7 +183,7 @@ def test_bundled_skills_excluded_when_artifacts_implementation_none() -> None:
     cfg = AgentConfig(
         model_name="dummy",
         system_prompt="test",
-        inference=InferenceConfig(api_key="dummy"),
+        inference=InferenceConfig(credential="dummy"),
         skills_implementation=SkillsImplementation.DEEPAGENTS,
         artifacts_implementation=ArtifactsImplementation.NONE,
     )

@@ -222,7 +222,7 @@ def test_format_thread_history() -> None:
 async def test_execute_thread_naming_single_thread_session() -> None:
     agent_id = uuid4()
     cfg = AgentConfig(
-        inference=InferenceConfig(api_key="test-key"),
+        inference=InferenceConfig(credential="test-key"),
         model_name="openai/gpt-oss-120b",
         daemons=DaemonsConfig(naming=DaemonNamingConfig(enabled=True, model="openai/gpt-4o-mini")),
     )
@@ -260,7 +260,7 @@ async def test_execute_thread_naming_single_thread_session() -> None:
 async def test_execute_session_naming_multi_thread() -> None:
     agent_id = uuid4()
     cfg = AgentConfig(
-        inference=InferenceConfig(api_key="test-key"),
+        inference=InferenceConfig(credential="test-key"),
         model_name="openai/gpt-oss-120b",
         daemons=DaemonsConfig(naming=DaemonNamingConfig(enabled=True, model="openai/gpt-4o-mini")),
     )
@@ -310,19 +310,19 @@ async def test_invoke_daemon_api_key_override_and_fallback(monkeypatch: pytest.M
 
     monkeypatch.setattr("seamus.harness.runner.ReasoningChatOpenAI", DummyChat)
 
-    # 1. With active api_key_override
-    cfg = InferenceConfig(api_key="${secret('/api-key/openrouter')}")
+    # 1. With fallback_credential_id
+    cfg = InferenceConfig(credential=None)
     slug = await invoke_daemon(
         provider=cfg,
         model="openai/gpt-4o-mini",
         instructions="Instructions",
         input_payload="Input",
-        api_key_override="resolved-runner-key",
+        fallback_credential_id="test-key",
     )
     assert slug == "test-slug-output"
-    assert captured_kwargs["api_key"] == SecretStr("resolved-runner-key")
+    assert captured_kwargs["api_key"] == SecretStr("test-key")
 
-    # 2. Without override, falls back to env var if symbolic
+    # 2. Without credential, falls back to env var
     monkeypatch.setenv("OPENROUTER_API_KEY", "env-openrouter-key")
     slug = await invoke_daemon(
         provider=cfg,

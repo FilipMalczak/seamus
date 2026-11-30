@@ -521,6 +521,14 @@ class GitWorkspaceManager:
             }
             atomic_write_json(config_dir / "config.json", config_payload)
 
+            from seamus.credentials.resolver import build_credential_snapshot
+
+            snapshot = build_credential_snapshot(agent.config)
+            atomic_write_json(
+                config_dir / "credentials.json",
+                snapshot.model_dump(mode="json", by_alias=True),
+            )
+
             self._run_git(agent_dir, ["add", "-A"])
             self._run_git(
                 agent_dir,
@@ -555,6 +563,14 @@ class GitWorkspaceManager:
                 "config": agent.config.model_dump(),
             }
             atomic_write_json(config_dir / "config.json", config_payload)
+
+            from seamus.credentials.resolver import build_credential_snapshot
+
+            snapshot = build_credential_snapshot(agent.config)
+            atomic_write_json(
+                config_dir / "credentials.json",
+                snapshot.model_dump(mode="json", by_alias=True),
+            )
 
             status = self._run_git(agent_dir, ["status", "--porcelain", "agent/config/"])
             if status.stdout.strip():
@@ -706,6 +722,42 @@ class GitWorkspaceManager:
                 if status.stdout.strip():
                     self._run_git(system_dir, ["add", "config-template.json"])
                     self._run_git(system_dir, ["commit", "-m", "config: update template"])
+                    self._push_branch_best_effort(system_dir, "main")
+
+    def read_system_credentials(self) -> dict[str, Any] | None:
+        """Read and deserialize credentials.json from the system repository."""
+        system_dir = self.get_system_workspace_path()
+        creds_file = system_dir / "credentials.json"
+        if not creds_file.exists():
+            if self.settings.enabled and not (system_dir / ".git").exists():
+                self.initialize_system_repo()
+            if not creds_file.exists():
+                return None
+        try:
+            data = json.loads(creds_file.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else None
+        except Exception:
+            logger.exception("Failed to parse credentials.json from %s", creds_file)
+            return None
+
+    def commit_system_credentials(self, credentials_dict: dict[str, Any]) -> None:
+        """Persist, commit, and push updated system credentials.json."""
+        system_dir = self.get_system_workspace_path()
+        if not (system_dir / ".git").exists() and self.settings.enabled:
+            self.initialize_system_repo()
+        else:
+            system_dir.mkdir(parents=True, exist_ok=True)
+
+        with get_repo_lock(system_dir):
+            creds_file = system_dir / "credentials.json"
+            atomic_write_json(creds_file, credentials_dict)
+
+            if self.settings.enabled and (system_dir / ".git").exists():
+                clean_stale_locks(system_dir)
+                status = self._run_git(system_dir, ["status", "--porcelain", "credentials.json"])
+                if status.stdout.strip():
+                    self._run_git(system_dir, ["add", "credentials.json"])
+                    self._run_git(system_dir, ["commit", "-m", "credentials: update credentials"])
                     self._push_branch_best_effort(system_dir, "main")
 
     def create_session_workspace(
@@ -879,28 +931,22 @@ class GitWorkspaceManager:
 
         raw_config = config_dict if config_dict is not None else session.config.model_dump()
 
-        from seamus.vault.interpolator import (
-            collect_secret_references,
-            explode_secret_references,
-            get_secret_versions_for_references_sync,
-        )
+        v_map: dict[Any, int] = dict(secret_versions or {})
+        if not v_map and getattr(session, "secret_versions", None):
+            v_map.update(session.secret_versions)
+        if not v_map:
+            try:
+                from seamus.harness.runner import get_runner_registry
 
-        refs = collect_secret_references(raw_config, allow_version=True)
-        if refs:
-            v_map = dict(secret_versions or {})
-            if not v_map and getattr(session, "secret_versions", None):
-                v_map.update(session.secret_versions)
-            if not v_map:
-                try:
-                    from seamus.harness.runner import get_runner_registry
+                runner = get_runner_registry().peek_runner(str(session.id))
+                if runner and getattr(runner, "_loaded_secret_versions", None):
+                    v_map.update(runner._loaded_secret_versions)
+            except Exception:
+                pass
 
-                    runner = get_runner_registry().get_runner(session)
-                    if runner and getattr(runner, "_loaded_secret_versions", None):
-                        v_map.update(runner._loaded_secret_versions)
-                except Exception:
-                    pass
-            resolved_versions = get_secret_versions_for_references_sync(refs, version_map=v_map)
-            raw_config = explode_secret_references(raw_config, resolved_versions)
+        from seamus.credentials.resolver import build_credential_snapshot
+
+        snapshot = build_credential_snapshot(session.config, version_map=v_map)
 
         config_payload = {
             "id": str(session.id),
@@ -933,8 +979,10 @@ class GitWorkspaceManager:
             ],
         }
         config_file = config_dir / "config.json"
+        creds_file = config_dir / "credentials.json"
         with get_repo_lock(session_dir):
             atomic_write_json(config_file, config_payload)
+            atomic_write_json(creds_file, snapshot.model_dump(mode="json", by_alias=True))
         return config_file
 
     def commit_session_config(

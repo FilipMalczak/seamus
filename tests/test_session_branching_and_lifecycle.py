@@ -26,7 +26,7 @@ from seamus.server.app import create_app
 
 def make_complete_config() -> AgentConfig:
     return AgentConfig(
-        inference=InferenceConfig(api_key="valid-key"),
+        inference=InferenceConfig(credential="valid-key"),
         model_name="test-model",
     )
 

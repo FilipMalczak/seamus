@@ -18,10 +18,10 @@ export function ModelInferenceSection({
     draft.inference?.format ?? initialConfig.inference?.format ?? "openai";
   const currentBaseUrl =
     draft.inference?.base_url ?? initialConfig.inference?.base_url ?? "";
-  const currentApiKey =
-    draft.inference?.api_key !== undefined
-      ? draft.inference.api_key
-      : initialConfig.inference?.api_key ?? null;
+  const currentCredential =
+    draft.inference?.credential !== undefined
+      ? draft.inference.credential
+      : initialConfig.inference?.credential ?? null;
   const currentReasoningEffort =
     draft.inference?.reasoning_effort ??
     initialConfig.inference?.reasoning_effort ??
@@ -94,7 +94,7 @@ export function ModelInferenceSection({
       <InferenceProviderFields
         format={currentFormat}
         baseUrl={currentBaseUrl}
-        apiKey={currentApiKey}
+        credential={currentCredential}
         onChangeFormat={(val) =>
           updateDraft((d) => {
             d.inference.format = val;
@@ -105,9 +105,9 @@ export function ModelInferenceSection({
             d.inference.base_url = val;
           })
         }
-        onChangeApiKey={(val) =>
+        onChangeCredential={(val) =>
           updateDraft((d) => {
-            d.inference.api_key = val;
+            d.inference.credential = val;
           })
         }
       />

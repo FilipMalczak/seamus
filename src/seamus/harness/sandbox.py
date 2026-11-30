@@ -192,6 +192,7 @@ class SeamusOpenSandboxBackend(OpenSandboxBackend):  # type: ignore[misc]
         self.skill_directories = skill_directories if skill_directories is not None else []
         self.repositories = list(repositories) if repositories else []
         self._active_sandbox: SandboxSync | None = sandbox
+        self.native_git_shadow_warning: str | None = None
         if workspace_root is not None:
             self.workspace_root = workspace_root
         else:
@@ -482,14 +483,33 @@ class SeamusOpenSandboxBackend(OpenSandboxBackend):  # type: ignore[misc]
             bundled_volume = self.build_bundled_skill_volume()
             skill_volumes = self.build_skill_volumes()
             repository_volumes = self.build_repository_volumes()
+            from seamus.harness.git_shim import (
+                GIT_SHIM_MOUNT_DIR,
+                ensure_git_shim_dir,
+                issue_git_rpc_token,
+            )
+
+            shim_host_dir = ensure_git_shim_dir()
+            shim_volume = Volume(
+                name="seamus-git-shim",
+                host=Host(path=str(shim_host_dir)),
+                mountPath=GIT_SHIM_MOUNT_DIR,
+                readOnly=True,
+            )
             all_volumes = [
                 workspace_volume,
                 artifact_volume,
+                shim_volume,
                 *([notes_volume] if notes_volume is not None else []),
                 *([bundled_volume] if bundled_volume is not None else []),
                 *skill_volumes,
                 *repository_volumes,
             ]
+            rpc_url = os.environ.get(
+                "SEAMUS_GIT_RPC_URL",
+                "http://seamus-harness:8000/api/v-alpha/internal/git-rpc",
+            )
+            rpc_token = issue_git_rpc_token(self.agent_id, self.session_id)
             logger.info(
                 "Creating OpenSandbox (image=%s, domain=%s, workdir=%s, repos=%d) for session %s",
                 self.settings.image,
@@ -505,6 +525,14 @@ class SeamusOpenSandboxBackend(OpenSandboxBackend):  # type: ignore[misc]
                         self.settings.image,
                         connection_config=connection_config,
                         volumes=all_volumes,
+                        env={
+                            "PATH": (
+                                f"{GIT_SHIM_MOUNT_DIR}:/usr/local/sbin:/usr/local/bin:"
+                                "/usr/sbin:/usr/bin:/sbin:/bin"
+                            ),
+                            "SEAMUS_GIT_RPC_URL": rpc_url,
+                            "SEAMUS_GIT_RPC_TOKEN": rpc_token,
+                        },
                         timeout=timedelta(seconds=self.settings.sandbox_timeout),
                         metadata={
                             "seamus.agent_id": str(self.agent_id),
@@ -523,8 +551,33 @@ class SeamusOpenSandboxBackend(OpenSandboxBackend):  # type: ignore[misc]
                     raise
             if self._active_sandbox is None and last_create_exc is not None:
                 raise last_create_exc
+            self._probe_native_git_shadowing()
         assert self._active_sandbox is not None
         return self._active_sandbox
+
+    def _probe_native_git_shadowing(self) -> None:
+        """Detect if a custom sandbox image includes native `git` and emit a shadowing warning."""
+        default_image = os.getenv("OPENSANDBOX_IMAGE", "seamus-sandbox:latest")
+        if self._active_sandbox is None or self.settings.image == default_image:
+            self.native_git_shadow_warning = None
+            return
+        try:
+            probe = super().execute(
+                "which -a git 2>/dev/null | grep -v '^/opt/seamus/bin/git$' || true",
+                timeout=10,
+            )
+            found = (probe.output or "").strip()
+            if found:
+                msg = (
+                    f"Custom sandbox image '{self.settings.image}' has native git installed "
+                    f"({found}); the Seamus Git shim at /opt/seamus/bin/git shadows it."
+                )
+                self.native_git_shadow_warning = msg
+                logger.warning(msg)
+            else:
+                self.native_git_shadow_warning = None
+        except Exception:
+            logger.debug("Native git shadowing probe failed", exc_info=True)
 
     def _reset_stale_sandbox(self, *, destroy_zombie: bool = False) -> None:
         """Close local transport (and destroy zombie record if needed) and clear cached sandbox."""
@@ -592,6 +645,9 @@ class SeamusOpenSandboxBackend(OpenSandboxBackend):  # type: ignore[misc]
 
     def destroy(self) -> None:
         """Terminate the remote sandbox container and release local HTTP resources."""
+        from seamus.harness.git_shim import revoke_git_rpc_token
+
+        revoke_git_rpc_token(self.session_id)
         if self._active_sandbox is not None:
             try:
                 self._active_sandbox.destroy()

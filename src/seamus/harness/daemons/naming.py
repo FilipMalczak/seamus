@@ -55,25 +55,6 @@ def is_stepback_trigger(count: int) -> bool:
     return count > 0 and ((count + 1) & count) == 0
 
 
-def _resolve_daemon_api_key(runner: SessionAgentRunner) -> str | None:
-    """Extract resolved active API key from the runner's LLM if available and not symbolic."""
-    from seamus.harness.steerable import SteerableChatModel
-
-    if isinstance(runner._llm, SteerableChatModel):
-        return None
-    if runner._llm and runner._llm.openai_api_key:
-        from pydantic import SecretStr
-
-        key = (
-            runner._llm.openai_api_key.get_secret_value()
-            if isinstance(runner._llm.openai_api_key, SecretStr)
-            else str(runner._llm.openai_api_key or "")
-        )
-        if key and "${" not in key:
-            return key
-    return None
-
-
 async def execute_thread_naming(runner: SessionAgentRunner, thread: Thread) -> str | None:
     """Execute thread naming daemon and update thread.daemon_name if enabled and triggered."""
     naming_cfg = runner.session.config.daemons.naming
@@ -91,14 +72,13 @@ async def execute_thread_naming(runner: SessionAgentRunner, thread: Thread) -> s
     occupied_str = "\n".join(f"- {s}" for s in sorted(occupied)) if occupied else "(none)"
     input_payload = f"Occupied Slugs:\n{occupied_str}\n\nMessages:\n{history_text}"
 
-    active_key = _resolve_daemon_api_key(runner)
     slug = await invoke_daemon(
         provider=provider,
         model=model,
         instructions=THREAD_NAMING_INSTRUCTIONS,
         input_payload=input_payload,
         occupied_slugs=occupied,
-        api_key_override=active_key if naming_cfg.provider is None else None,
+        fallback_credential_id=runner.session.config.inference.credential,
         steerable_instance_id=daemon_instance_id(runner.session.id),
     )
     if not slug:
@@ -200,14 +180,13 @@ async def execute_session_naming(runner: SessionAgentRunner) -> str | None:
     threads_str = "\n".join(f"- {s}" for s in thread_slugs) if thread_slugs else "(none)"
     input_payload = f"Occupied Session Slugs:\n{occupied_str}\n\nThreads in Session:\n{threads_str}"
 
-    active_key = _resolve_daemon_api_key(runner)
     slug = await invoke_daemon(
         provider=provider,
         model=model,
         instructions=SESSION_NAMING_INSTRUCTIONS,
         input_payload=input_payload,
         occupied_slugs=occupied,
-        api_key_override=active_key if naming_cfg.provider is None else None,
+        fallback_credential_id=runner.session.config.inference.credential,
         steerable_instance_id=daemon_instance_id(runner.session.id),
     )
     if not slug:

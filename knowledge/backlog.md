@@ -151,6 +151,30 @@ Persistent record of work intentionally left outstanding across the project, mai
 - **Revisit Trigger**: When agents are tasked with publishing completed features directly to remote upstream hosts.
 - **Provenance**: [0042-SUPERSEDED-mount-external-git-repositories.md](../decisions/0042-SUPERSEDED-mount-external-git-repositories.md), [0068-organization-and-session-gitea-layers.md](../decisions/0068-organization-and-session-gitea-layers.md).
 
+### UI "Pull from Git" for Mounted Repositories
+- **Description**: Add a **"Pull from Git"** button and branch/ref picker in the UI for mounted external repositories, mirroring the "Push to Git" workflow: user-triggered UI pull syncs from the external upstream repository into the Gitea mirror/fork using the configured `login_password` / `ssh_key` credential, while agent `git pull` inside the sandbox pulls from Gitea into the sandbox working copy via the Git RPC shim.
+- **Why Deferred**: Stage 3 of [0078-credentials-layer.md](../decisions/0078-credentials-layer.md) prioritized upstream push support and the in-sandbox Git RPC shim first.
+- **Revisit Trigger**: When users need on-demand mid-session upstream pulls from the UI.
+- **Provenance**: [0078-credentials-layer.md](../decisions/0078-credentials-layer.md), `src/seamus/persistence/external_repo.py`, `ui/src/components/ChangesViewer.tsx`.
+
+### Git Forge Credentials & Automated PR Creation / Review Thread Interaction
+- **Description**: Introduce Git forge credentials (e.g. GitHub/GitLab API tokens) to enable automated Pull Request creation from the harness, and provide agent tools/capabilities to read PR review threads and reply to them after making requested code changes.
+- **Why Deferred**: Stage 3 of [0078-credentials-layer.md](../decisions/0078-credentials-layer.md) intentionally scopes Git auth to plain Git transport (`login_password` / `ssh_key`) without forge-specific APIs.
+- **Revisit Trigger**: When implementing end-to-end automated PR creation and review-feedback loops with external Git forges.
+- **Provenance**: [0078-credentials-layer.md](../decisions/0078-credentials-layer.md).
+
+### Automated Upstream Forking via Git Forge Credentials
+- **Description**: Building on **Git Forge Credentials & Automated PR Creation / Review Thread Interaction**, when a user mounts an upstream repository they lack direct push access to (e.g. an open-source GitHub repository), automatically fork it to the user's private space using the configured Git forge credentials so Seamus can push branches and open PRs seamlessly.
+- **Why Deferred**: Depends on Git forge API credentials and automated PR lifecycle support.
+- **Revisit Trigger**: Alongside or immediately after **Git Forge Credentials & Automated PR Creation / Review Thread Interaction**.
+- **Provenance**: [0078-credentials-layer.md](../decisions/0078-credentials-layer.md).
+
+### Comprehensive End-to-End Testing of Credentials Layer, Git Shim & Upstream Push
+- **Description**: Circle back to execute comprehensive end-to-end and manual/integration testing of the typed credentials layer (`api_token`, `login_password`, `ssh_key`), OpenBao secret rotation, non-terminal session blocking/recovery, the in-sandbox Git RPC shim (including custom sandbox image shadowing warnings and `.git/config` credential absence), and UI **Push to Git** workflows (`--all`, `--tags`, branch selection).
+- **Why Deferred**: Unit/API tests and UI component tests/builds pass, but full end-to-end verification is blocked by an unrelated bug elsewhere in the system.
+- **Revisit Trigger**: Immediately once the blocking bug elsewhere is resolved.
+- **Provenance**: [0078-credentials-layer.md](../decisions/0078-credentials-layer.md), `tests/test_credentials.py`, `tests/test_git_shim_and_push.py`.
+
 ### Extended Manual Testing of External Git Mounts (Especially Multiple Concurrent Mounts)
 - **Description**: Conduct comprehensive manual end-to-end testing of external repository mounting across edge cases:
   1. Multiple concurrent mounts in a single session (including naming collisions producing `_0`, `_1` suffixes).
@@ -206,12 +230,18 @@ Persistent record of work intentionally left outstanding across the project, mai
 - **Revisit Trigger**: Once sufficient baseline reports are collected in `benchmarks/baseline/` and acceptable regression thresholds per persistence mode (`docker` / `in-memory`) are established.
 - **Provenance**: [0075-benchmark-suite.md](../decisions/0075-benchmark-suite.md), `.github/workflows/ci.yml`, `scripts/benchmark_report.py`.
 
+### JUnit XML Test Reports in `test.sh` and CI/CD Check Publishing
+- **Description**: Add JUnit-compatible XML report generation to `./test.sh` (one report per category: `backend`, `ui`, `e2e`, `benchmark`, etc.) and publish all reports in GitHub Actions (`.github/workflows/ci.yml`) so individual test suites and results appear as native checks in GitHub.
+- **Why Deferred**: Deferred to a dedicated CI/CD & test-reporting pass outside the credentials layer implementation.
+- **Revisit Trigger**: When improving CI/CD observability and per-suite GitHub check reporting.
+- **Provenance**: `test.sh`, `.github/workflows/ci.yml`.
+
 ## Technical debt
 
 ### Ambiguity in Git Credentials Selection for Gitea Mirrors vs. Per-Agent Config
-- **Current Problem**: Gitea pull mirrors in the system-wide `mirrors` organization may require Git credentials to mirror private upstream repositories. Currently, `credentials_ref` is configured per agent / session in `ExternalRepositoryConfig`. However, mirrors are system-wide downstream copies shared across multiple agents. It is therefore ambiguous which agent's credentials should be used when provisioning or syncing the system-wide mirror, or how credentials should be updated if multiple agents configure the same upstream repository with different or rotating credentials.
-- **Improvement**: Evolve toward a structured, harness-level credentials store where Seamus tracks which credentials to use for specific external systems, Git hosts, and domains, rather than injecting per-agent secret references directly into individual repository configurations.
-- **Provenance**: [0068-organization-and-session-gitea-layers.md](../decisions/0068-organization-and-session-gitea-layers.md), `src/seamus/persistence/external_repo.py`, `src/seamus/config/models.py`.
+- **Current Problem**: Gitea pull mirrors in the system-wide `mirrors` organization will require Git credentials to mirror private upstream repositories once Git authentication is re-introduced (see **Git Credentials and In-Sandbox Git RPC Shim** under **Deferred**). Because mirrors are system-wide downstream copies shared across multiple agents, selecting credentials per agent/session would be ambiguous if multiple agents configure the same upstream repository with different or rotating credentials.
+- **Improvement**: When re-introducing Git credentials on top of the system-level `CredentialStore` ([0078-credentials-layer.md](../decisions/0078-credentials-layer.md)), track host/repository-to-credential bindings at the harness/system level for mirror provisioning rather than relying on ambiguous per-agent overrides.
+- **Provenance**: [0068-organization-and-session-gitea-layers.md](../decisions/0068-organization-and-session-gitea-layers.md), [0078-credentials-layer.md](../decisions/0078-credentials-layer.md), `src/seamus/persistence/external_repo.py`, `src/seamus/credentials/store.py`.
 
 ### Thorough Security Review and Hardening of MVP OpenBao Secrets Integration
 - **Current Problem**: The initial OpenBao integration is an MVP design: `openbao-init` and the self-unsealing `openbao/entrypoint.sh` guardian initialize a single-share unseal key and root token stored in the shared `openbao-auth` volume (`/var/run/seamus-openbao`), the backend authenticates using this root token, and `/api/v-alpha/vault/token` exposes the login token to the UI for convenience.

@@ -77,19 +77,12 @@ def test_external_repository_config_validation() -> None:
     with pytest.raises(ValueError, match="Invalid git branch name"):
         ExternalRepositoryConfig(url="https://example.com/repo", branch="-starts-with-dash")
 
-    # Disallowed version in user secret expressions
-    with pytest.raises(ValueError, match="disallowed in user configurations"):
-        ExternalRepositoryConfig(
-            url="https://example.com/repo",
-            credentials="${secret(path='/git/creds', version=2)}",
-        )
+    # Disallowed embedded credentials or secret expressions in repo URLs
+    with pytest.raises(ValueError, match="embedded credentials"):
+        ExternalRepositoryConfig(url="https://user:pass@example.com/repo")
 
-    # Valid secret expression
-    cfg = ExternalRepositoryConfig(
-        url="https://example.com/repo",
-        credentials="${secret('/git/creds')}",
-    )
-    assert cfg.credentials == "${secret('/git/creds')}"
+    with pytest.raises(ValueError, match="template expressions"):
+        ExternalRepositoryConfig(url="https://${secret('/git/url')}/repo")
 
 
 def test_agent_config_repositories_copy_with_overrides() -> None:

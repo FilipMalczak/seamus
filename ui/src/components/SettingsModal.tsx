@@ -22,6 +22,7 @@ import {
   listVaultSecrets,
 } from "../api/client";
 import type { SystemSettings, VaultSecretItem } from "../api/types";
+import { CredentialsTab } from "./CredentialsTab";
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -49,7 +50,7 @@ export function SettingsModal({
   const [memoryBatchSize, setMemoryBatchSize] = useState<number>(300);
   const [newDirectory, setNewDirectory] = useState<string>("");
   const [rawJson, setRawJson] = useState<string>("");
-  const [activeTab, setActiveTab] = useState<"paths" | "secrets" | "json">("paths");
+  const [activeTab, setActiveTab] = useState<"paths" | "credentials" | "secrets" | "json">("paths");
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<boolean>(false);
   const [saving, setSaving] = useState<boolean>(false);
@@ -152,7 +153,7 @@ export function SettingsModal({
     setRawJson(JSON.stringify({ skill_directories: updated }, null, 2));
   };
 
-  const handleSwitchTab = (tab: "paths" | "secrets" | "json") => {
+  const handleSwitchTab = (tab: "paths" | "credentials" | "secrets" | "json") => {
     if (activeTab === "json" && tab !== "json") {
       try {
         const parsed = JSON.parse(rawJson);
@@ -413,6 +414,26 @@ export function SettingsModal({
             >
               <List size={14} />
               <span>Skill Directories</span>
+            </button>
+            <button
+              type="button"
+              className={`btn-secondary ${activeTab === "credentials" ? "active" : ""}`}
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: "4px",
+                padding: "4px 10px",
+                fontSize: "0.8rem",
+                borderRadius: "4px",
+                border: "1px solid var(--border-color)",
+                background: activeTab === "credentials" ? "var(--bg-tertiary)" : "transparent",
+                color: activeTab === "credentials" ? "#38bdf8" : "var(--text-secondary)",
+                cursor: "pointer",
+              }}
+              onClick={() => handleSwitchTab("credentials")}
+            >
+              <KeyRound size={14} />
+              <span>Credentials</span>
             </button>
             <button
               type="button"
@@ -1058,6 +1079,8 @@ export function SettingsModal({
               )}
             </div>
           )}
+
+          {activeTab === "credentials" && <CredentialsTab />}
 
           {activeTab === "json" && (
             <div className="editor-wrapper">

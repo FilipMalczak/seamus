@@ -937,13 +937,30 @@ export function AgentInspector({
                     </span>
                   </div>
                   <div className="property-row">
-                    <span className="prop-name">API Key Status</span>
+                    <span className="prop-name">Credential</span>
                     <span className="prop-val">
-                      {report.inference.api_key_configured ? (
-                        <span className="badge-ok">
-                          <ShieldCheck className="size-3.5 text-emerald-400" />
-                          <span>Configured</span>
-                        </span>
+                      {report.inference.credential ? (
+                        report.inference.credential.status === "ok" ? (
+                          <span
+                            className="badge-ok"
+                            title={report.inference.credential.reason ?? undefined}
+                          >
+                            <ShieldCheck className="size-3.5 text-emerald-400" />
+                            <span>
+                              {report.inference.credential.id} ({report.inference.credential.type}, ok)
+                            </span>
+                          </span>
+                        ) : (
+                          <span
+                            className="badge-warn"
+                            title={report.inference.credential.reason ?? undefined}
+                          >
+                            <AlertCircle className="size-3.5 text-amber-400" />
+                            <span>
+                              {report.inference.credential.id} ({report.inference.credential.status})
+                            </span>
+                          </span>
+                        )
                       ) : (
                         <span className="badge-warn">
                           <AlertCircle className="size-3.5 text-amber-400" />
@@ -952,6 +969,11 @@ export function AgentInspector({
                       )}
                     </span>
                   </div>
+                  {report.native_git_shadow_warning && (
+                    <div className="mt-2 p-2 rounded border border-amber-700/60 bg-amber-950/40 text-amber-200 text-xs">
+                      {report.native_git_shadow_warning}
+                    </div>
+                  )}
                 </div>
               </div>
 

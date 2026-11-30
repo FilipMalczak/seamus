@@ -487,16 +487,16 @@ class SteerableConfig(BaseModel):
 class InferenceConfig(BaseModel):
     format: InferenceFormat = InferenceFormat.OPENAI
     base_url: str = "https://openrouter.ai/api/v1"
-    api_key: str | None = None
+    credential: str | None = None
     reasoning_effort: ReasoningEffort = ReasoningEffort.DEFAULT
     steerable: SteerableConfig = Field(default_factory=SteerableConfig)
 
 
 class ExternalRepositoryConfig(BaseModel):
-    id: str = Field(default_factory=lambda: uuid4().hex)
+    id: str = Field(default_factory=lambda: uuid4().hex[:8])
     url: str
     branch: str = "main"
-    credentials_ref: str | None = None
+    credential: str | None = None
 
 
 class DaemonNamingConfig(BaseModel):

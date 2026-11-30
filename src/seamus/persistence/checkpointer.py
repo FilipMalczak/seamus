@@ -48,7 +48,6 @@ from seamus.persistence.external_repo import (
 )
 from seamus.persistence.git_lock import get_repo_lock
 from seamus.persistence.workspace import GitWorkspaceManager, get_workspace_manager
-from seamus.vault.interpolator import explode_secret_references
 
 logger = logging.getLogger(__name__)
 
@@ -1071,13 +1070,9 @@ class GitCheckpointSaver(MemorySaver):
                         if self.secret_versions_provider is not None
                         else {}
                     )
-                    exploded_cfg = explode_secret_references(
-                        self.session.config.model_dump(),
-                        version_map,
-                    )
                     self.workspace_manager.write_session_config_file(
                         self.session,
-                        config_dict=exploded_cfg,
+                        secret_versions=version_map,
                     )
         except Exception:
             logger.exception("Failed to save checkpoint to disk for session %s", self.session_id)

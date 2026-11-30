@@ -60,7 +60,7 @@ function makeReport(overrides = {}) {
       model_name: "openai/gpt-oss-120b",
       format: "openai",
       base_url: "https://openrouter.ai/api/v1",
-      api_key_configured: true,
+      credential: { id: "openrouter", type: "api_token", status: "ok" },
     },
     prompts: {
       composite: "<scaffolding>composite prompt</scaffolding>",
@@ -391,7 +391,7 @@ test("INV-021: the credential status is reported without echoing the credential"
 
   await click(tab(container, "Inference & Runtime"));
 
-  assert.match(container.textContent, /Configured/);
+  assert.match(container.textContent, /openrouter \(api_token, ok\)/);
   assert.doesNotMatch(container.textContent, /sk-/);
 
   await unmount();

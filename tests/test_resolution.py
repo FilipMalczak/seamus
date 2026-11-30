@@ -23,7 +23,7 @@ def test_parse_uuid() -> None:
 
 def test_resolve_session_and_thread() -> None:
     config = AgentConfig(
-        inference=InferenceConfig(api_key="key"),
+        inference=InferenceConfig(credential="key"),
         model_name="model",
     )
     agent = Agent(config=config, name="agent-one")

@@ -194,7 +194,7 @@ def test_session_agent_runner_builds_deep_agent_with_opensandbox_and_prompt(
     get_persistence_settings.cache_clear()
 
     config = AgentConfig(
-        inference=InferenceConfig(api_key="test-key", base_url="https://openrouter.ai/api/v1"),
+        inference=InferenceConfig(credential="test-key", base_url="https://openrouter.ai/api/v1"),
         model_name="openai/gpt-oss-120b",
         skills_implementation=SkillsImplementation.DEEPAGENTS,
     )
@@ -230,7 +230,7 @@ def test_session_agent_runner_uses_configured_sandbox_image(
     get_persistence_settings.cache_clear()
 
     config = AgentConfig(
-        inference=InferenceConfig(api_key="test-key"),
+        inference=InferenceConfig(credential="test-key"),
         sandbox_image="custom-agent-sandbox:v2",
     )
     agent = Agent(config=config, name="sandboxed-agent")
@@ -272,7 +272,7 @@ def test_session_agent_runner_includes_resolved_system_skills(
     )
 
     config = AgentConfig(
-        inference=InferenceConfig(api_key="test-key", base_url="https://openrouter.ai/api/v1"),
+        inference=InferenceConfig(credential="test-key", base_url="https://openrouter.ai/api/v1"),
         model_name="openai/gpt-oss-120b",
         skills_implementation=SkillsImplementation.DEEPAGENTS,
     )

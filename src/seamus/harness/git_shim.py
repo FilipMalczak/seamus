@@ -1,0 +1,344 @@
+"""In-sandbox Git RPC shim script, session token registry, and harness-side executor."""
+
+from __future__ import annotations
+
+import logging
+import os
+import secrets
+import subprocess
+from pathlib import Path
+from typing import Any
+from uuid import UUID
+
+from seamus.persistence.external_repo import (
+    canonicalize_git_url,
+    get_external_repo_manager,
+)
+from seamus.persistence.workspace import get_workspace_manager
+
+logger = logging.getLogger(__name__)
+
+GIT_SHIM_MOUNT_DIR = "/opt/seamus/bin"
+
+GIT_SHIM_SCRIPT = """#!/usr/bin/env python3
+\"\"\"Seamus in-sandbox Git shim: proxies Git invocations to the harness RPC.\"\"\"
+import json
+import os
+import sys
+import urllib.error
+import urllib.request
+
+
+def main() -> int:
+    rpc_url = os.environ.get("SEAMUS_GIT_RPC_URL", "").strip()
+    rpc_token = os.environ.get("SEAMUS_GIT_RPC_TOKEN", "").strip()
+    if not rpc_url or not rpc_token:
+        sys.stderr.write(
+            "seamus-git-shim: Git RPC is not configured in this environment.\\n"
+        )
+        return 1
+
+    payload = json.dumps({"cwd": os.getcwd(), "args": sys.argv[1:]}).encode("utf-8")
+    req = urllib.request.Request(
+        rpc_url,
+        data=payload,
+        headers={
+            "Content-Type": "application/json",
+            "X-Seamus-Git-Token": rpc_token,
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="replace")
+        sys.stderr.write(f"seamus-git-shim: RPC error ({exc.code}): {body}\\n")
+        return 1
+    except Exception as exc:
+        sys.stderr.write(f"seamus-git-shim: failed to reach harness RPC: {exc}\\n")
+        return 1
+
+    if data.get("stdout"):
+        sys.stdout.write(data["stdout"])
+    if data.get("stderr"):
+        sys.stderr.write(data["stderr"])
+    return int(data.get("returncode", 1))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+"""
+
+_BLOCKED_REMOTE_SUBCOMMANDS = frozenset({"add", "set-url", "remove", "rm", "rename", "get-url"})
+_LOCAL_ALLOWED_VERBS = frozenset(
+    {
+        "add",
+        "am",
+        "apply",
+        "archive",
+        "bisect",
+        "blame",
+        "branch",
+        "cat-file",
+        "check-ignore",
+        "checkout",
+        "cherry-pick",
+        "clean",
+        "commit",
+        "diff",
+        "for-each-ref",
+        "grep",
+        "init",
+        "log",
+        "ls-files",
+        "merge",
+        "merge-base",
+        "mv",
+        "notes",
+        "rebase",
+        "reflog",
+        "reset",
+        "restore",
+        "rev-list",
+        "rev-parse",
+        "rm",
+        "shortlog",
+        "show",
+        "stash",
+        "status",
+        "switch",
+        "symbolic-ref",
+        "tag",
+        "worktree",
+    }
+)
+
+# Maps opaque session token -> (agent_id, session_id)
+_SESSION_GIT_TOKENS: dict[str, tuple[UUID, UUID]] = {}
+
+
+def issue_git_rpc_token(agent_id: UUID, session_id: UUID) -> str:
+    """Issue (or return existing) opaque Git RPC token for a session."""
+    for tok, (aid, sid) in _SESSION_GIT_TOKENS.items():
+        if aid == agent_id and sid == session_id:
+            return tok
+    token = secrets.token_urlsafe(32)
+    _SESSION_GIT_TOKENS[token] = (agent_id, session_id)
+    return token
+
+
+def resolve_git_rpc_token(token: str) -> tuple[UUID, UUID] | None:
+    """Resolve an opaque Git RPC token to `(agent_id, session_id)`."""
+    return _SESSION_GIT_TOKENS.get(token.strip())
+
+
+def revoke_git_rpc_token(session_id: UUID) -> None:
+    """Revoke any Git RPC tokens issued for `session_id`."""
+    to_del = [tok for tok, (_, sid) in _SESSION_GIT_TOKENS.items() if sid == session_id]
+    for tok in to_del:
+        _SESSION_GIT_TOKENS.pop(tok, None)
+
+
+def ensure_git_shim_dir(base_dir: Path | None = None) -> Path:
+    """Materialize the executable `git` shim script on the host for sandbox bind-mounting."""
+    target_dir = (
+        base_dir
+        if base_dir is not None
+        else Path(os.environ.get("SEAMUS_GIT_SHIM_DIR", "/tmp/seamus-git-shim"))
+    )
+    target_dir.mkdir(parents=True, exist_ok=True)
+    shim_file = target_dir / "git"
+    if not shim_file.exists() or shim_file.read_text(encoding="utf-8") != GIT_SHIM_SCRIPT:
+        shim_file.write_text(GIT_SHIM_SCRIPT, encoding="utf-8")
+    shim_file.chmod(0o755)
+    return target_dir
+
+
+def _map_sandbox_cwd_to_host(agent_id: UUID, session_id: UUID, sandbox_cwd: str) -> Path:
+    """Map `/projects/<mount>/...` or `/workspace/...` to the host workspace path."""
+    norm = Path(sandbox_cwd).as_posix()
+    ws_mgr = get_workspace_manager()
+    ext_mgr = get_external_repo_manager()
+
+    if norm == "/workspace" or norm.startswith("/workspace/"):
+        rel = norm[len("/workspace") :].lstrip("/")
+        host_base = ws_mgr.get_session_workspace_path(agent_id, session_id).resolve()
+        candidate = (host_base / rel).resolve()
+        if candidate != host_base and host_base not in candidate.parents:
+            raise ValueError("Path escapes /workspace boundary.")
+        return candidate
+
+    if norm.startswith("/projects/"):
+        rest = norm[len("/projects/") :]
+        parts = rest.split("/", 1)
+        mount_name = parts[0]
+        rel = parts[1] if len(parts) > 1 else ""
+        host_base = ext_mgr.get_working_copy_path(agent_id, session_id, mount_name).resolve()
+        candidate = (host_base / rel).resolve()
+        if candidate != host_base and host_base not in candidate.parents:
+            raise ValueError("Path escapes /projects mount boundary.")
+        return candidate
+
+    raise ValueError(
+        f"Git operations are only permitted inside /workspace or /projects/<name> "
+        f"(got '{sandbox_cwd}')."
+    )
+
+
+def _extract_verb_and_args(args: list[str]) -> tuple[str | None, list[str]]:
+    """Find the primary Git subcommand, skipping leading `-C` / `-c` / `--git-dir` flags."""
+    idx = 0
+    while idx < len(args):
+        arg = args[idx]
+        if arg in ("-C", "-c", "--git-dir", "--work-tree"):
+            idx += 2
+            continue
+        if arg.startswith("-"):
+            idx += 1
+            continue
+        return arg, args[idx + 1 :]
+    return None, []
+
+
+def _sanitize_output(text: str, *, gitea_password: str | None = None) -> str:
+    """Scrub internal URLs, userinfo, and any Gitea password from Git output."""
+    if not text:
+        return ""
+    cleaned = text
+    if gitea_password and len(gitea_password) >= 3:
+        cleaned = cleaned.replace(gitea_password, "***")
+    # Strip any http(s)://user:pass@host patterns
+    lines = []
+    for line in cleaned.splitlines(keepends=True):
+        if "://" in line and "@" in line:
+            tokens = line.split(" ")
+            tokens = [canonicalize_git_url(t) if "://" in t and "@" in t else t for t in tokens]
+            line = " ".join(tokens)
+        lines.append(line)
+    return "".join(lines)
+
+
+def execute_git_rpc(
+    agent_id: UUID,
+    session_id: UUID,
+    cwd: str,
+    args: list[str],
+) -> dict[str, Any]:
+    """Execute a governed Git command on the harness host on behalf of a sandboxed session."""
+    try:
+        host_cwd = _map_sandbox_cwd_to_host(agent_id, session_id, cwd)
+    except ValueError as exc:
+        return {"returncode": 1, "stdout": "", "stderr": f"seamus-git: {exc}\n"}
+
+    if not host_cwd.exists():
+        return {
+            "returncode": 1,
+            "stdout": "",
+            "stderr": f"seamus-git: directory does not exist: {cwd}\n",
+        }
+
+    verb, rest = _extract_verb_and_args(args)
+    if verb is None:
+        return {
+            "returncode": 0,
+            "stdout": "seamus-git (harness-mediated git shim)\n",
+            "stderr": "",
+        }
+
+    # Block external URLs in any argument
+    if any("://" in a or a.startswith("git@") for a in args):
+        return {
+            "returncode": 1,
+            "stdout": "",
+            "stderr": (
+                "seamus-git: external repository URLs are managed by the Seamus harness; "
+                "use the UI to configure remotes or push upstream.\n"
+            ),
+        }
+
+    # Govern `remote`
+    if verb == "remote":
+        sub = rest[0] if rest else ""
+        if sub in _BLOCKED_REMOTE_SUBCOMMANDS:
+            return {
+                "returncode": 1,
+                "stdout": "",
+                "stderr": (
+                    f"seamus-git: 'git remote {sub}' is disabled; "
+                    "remotes are managed by the Seamus harness.\n"
+                ),
+            }
+        return {"returncode": 0, "stdout": "origin\n", "stderr": ""}
+
+    # Govern `config` (protect remote URLs and credential helpers)
+    if verb == "config":
+        joined = " ".join(rest).lower()
+        if any(k in joined for k in ("remote.", "credential", "http.extraheader", "url.")):
+            return {
+                "returncode": 1,
+                "stdout": "",
+                "stderr": (
+                    "seamus-git: reading or modifying Git remote/auth config is disabled; "
+                    "Git authentication is managed by the Seamus harness.\n"
+                ),
+            }
+
+    # Govern `clone`, `fetch`, `pull`, `ls-remote`
+    if verb in ("clone", "fetch", "pull", "ls-remote"):
+        return {
+            "returncode": 1,
+            "stdout": "",
+            "stderr": (
+                f"seamus-git: 'git {verb}' is not permitted from the sandbox; "
+                "upstream synchronization is handled by the Seamus harness.\n"
+            ),
+        }
+
+    ext_mgr = get_external_repo_manager()
+    gitea_pw = ext_mgr.settings.gitea_admin_password
+
+    # Agent `git push` -> pushes sandbox working copy to Gitea session fork/mirror
+    if verb == "push":
+        try:
+            proc = ext_mgr._run_git_with_gitea_auth(host_cwd, args, check=False)
+            return {
+                "returncode": proc.returncode,
+                "stdout": _sanitize_output(proc.stdout, gitea_password=gitea_pw),
+                "stderr": _sanitize_output(proc.stderr, gitea_password=gitea_pw),
+            }
+        except Exception as exc:
+            return {
+                "returncode": 1,
+                "stdout": "",
+                "stderr": _sanitize_output(
+                    f"seamus-git: push failed: {exc}\n", gitea_password=gitea_pw
+                ),
+            }
+
+    if verb not in _LOCAL_ALLOWED_VERBS:
+        return {
+            "returncode": 1,
+            "stdout": "",
+            "stderr": (
+                f"seamus-git: unsupported or restricted git command '{verb}'. "
+                "Local git commands (status, diff, log, add, commit, branch, switch, etc.) "
+                "and 'git push' (to the harness session repository) are supported.\n"
+            ),
+        }
+
+    env = os.environ.copy()
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    proc = subprocess.run(
+        ["git", *args],
+        cwd=host_cwd,
+        capture_output=True,
+        text=True,
+        check=False,
+        env=env,
+    )
+    return {
+        "returncode": proc.returncode,
+        "stdout": _sanitize_output(proc.stdout, gitea_password=gitea_pw),
+        "stderr": _sanitize_output(proc.stderr, gitea_password=gitea_pw),
+    }

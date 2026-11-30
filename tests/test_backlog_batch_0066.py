@@ -38,7 +38,7 @@ def api_client(monkeypatch: pytest.MonkeyPatch, tmp_path: pytest.TempPathFactory
 
 
 def _complete_config() -> dict[str, object]:
-    return AgentConfig(inference=InferenceConfig(api_key="test-key")).model_dump(mode="json")
+    return AgentConfig(inference=InferenceConfig(credential="test-key")).model_dump(mode="json")
 
 
 def test_inspector_tool_toggle_and_runner_filtering(api_client: TestClient) -> None:

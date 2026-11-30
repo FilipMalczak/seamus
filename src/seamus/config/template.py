@@ -71,13 +71,40 @@ class ConfigTemplateStore:
         else:
             load_dotenv(override=False, interpolate=False)
 
-        api_key = os.getenv("OPENROUTER_API_KEY", "").strip()
-        if not api_key:
-            api_key = os.getenv("OPEN_ROUTER_API_KEY", "").strip()
-        if api_key.startswith("$${"):
-            api_key = api_key[1:]
-        if not api_key:
-            api_key = "${secret('/api-key/inference/openrouter')}"
+        default_cred_id = os.getenv("SEAMUS_DEFAULT_CREDENTIAL", "").strip() or "openrouter"
+        raw_api_key = os.getenv("OPENROUTER_API_KEY", "").strip()
+        if not raw_api_key:
+            raw_api_key = os.getenv("OPEN_ROUTER_API_KEY", "").strip()
+        if raw_api_key.startswith("$${"):
+            raw_api_key = raw_api_key[1:]
+
+        try:
+            from seamus.credentials import (
+                ApiTokenCredential,
+                LiteralLeaf,
+                SecretLeaf,
+                get_credential_store,
+            )
+
+            cred_store = get_credential_store()
+            if cred_store.get(default_cred_id) is None:
+                if raw_api_key and "${" not in raw_api_key:
+                    leaf: LiteralLeaf | SecretLeaf = LiteralLeaf.model_validate(
+                        {"$literal": raw_api_key}
+                    )
+                else:
+                    leaf = SecretLeaf.model_validate(
+                        {"$secret": {"path": "/api-key/inference/openrouter", "field": "value"}}
+                    )
+                cred_store.upsert(
+                    ApiTokenCredential(
+                        id=default_cred_id,
+                        description="Default OpenRouter API token",
+                        token=leaf,
+                    )
+                )
+        except Exception:
+            logger.debug("Skipped seeding default credential '%s'", default_cred_id, exc_info=True)
 
         base_url = os.getenv("OPENROUTER_BASE_URL", "").strip() or "https://openrouter.ai/api/v1"
         model_name = (
@@ -97,7 +124,7 @@ class ConfigTemplateStore:
             inference=InferenceConfig(
                 format=InferenceFormat.OPENAI,
                 base_url=base_url,
-                api_key=api_key if api_key else None,
+                credential=default_cred_id,
             ),
             model_name=model_name,
             mode=mode,
