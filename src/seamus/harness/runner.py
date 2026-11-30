@@ -8,6 +8,7 @@ import traceback
 import urllib.error
 import urllib.request
 from collections.abc import AsyncGenerator, Mapping, Sequence
+from pathlib import Path
 from typing import Any, Literal, cast
 from uuid import uuid4
 
@@ -996,7 +997,7 @@ class SessionAgentRunner:
             description=(
                 "Transition the session from the Discuss phase to the Make phase in a new "
                 "thread. Call only after recording organized requirement notes in "
-                "`/workspace/notes`."
+                "`/workspace` (e.g. `/workspace/notes`)."
             ),
             func=self.handle_plan,
             args_schema=PlanTransitionInput,
@@ -1956,6 +1957,55 @@ class SessionAgentRunner:
             thread.append_event(art_event)
         return inst_uuid
 
+    @staticmethod
+    def _read_interaction_click(artifact_id: str, button_id: str, path: Path) -> str | None:
+        """Read the latest recorded click from a .jsonl or legacy .json interaction file."""
+        try:
+            raw_text = path.read_text(encoding="utf-8")
+            if path.suffix == ".jsonl":
+                lines = [ln for ln in raw_text.splitlines() if ln.strip()]
+                if not lines:
+                    return None
+                record = json.loads(lines[-1])
+                if not isinstance(record, dict):
+                    return None
+                if "event" in record or "timestamp" in record:
+                    event_val = record.get("event")
+                    ctx_val = record.get("context")
+                    data_val = record.get("data")
+                    comments_val = record.get("comments")
+                    ts_val = record.get("timestamp")
+                    eff_ts: str | float = (
+                        float(ts_val)
+                        if isinstance(ts_val, int | float)
+                        else (ts_val if isinstance(ts_val, str) else path.stat().st_mtime)
+                    )
+                    return ClickResult(
+                        artifact_id=artifact_id,
+                        button_id=button_id,
+                        event=event_val if isinstance(event_val, str) else "",
+                        timestamp=eff_ts,
+                        context=ctx_val if isinstance(ctx_val, dict) else {},
+                        data=data_val if isinstance(data_val, dict) else {},
+                        comments=comments_val if isinstance(comments_val, list) else [],
+                    ).model_dump_json()
+                return ClickResult(
+                    artifact_id=artifact_id,
+                    button_id=button_id,
+                    context=record,
+                    timestamp=path.stat().st_mtime,
+                ).model_dump_json()
+
+            ctx = json.loads(raw_text)
+            return ClickResult(
+                artifact_id=artifact_id,
+                button_id=button_id,
+                context=ctx if isinstance(ctx, dict) else {},
+                timestamp=path.stat().st_mtime,
+            ).model_dump_json()
+        except Exception:
+            return None
+
     async def handle_wait_for_click(
         self,
         artifact_id: str,
@@ -1979,39 +2029,29 @@ class SessionAgentRunner:
         if not fresh and interactions_dir.is_dir():
             if button_id:
                 norm_id = button_id.replace("-", "_")
-                btn_file = interactions_dir / f"{button_id}.json"
-                if not btn_file.is_file() and norm_id != button_id:
-                    btn_file = interactions_dir / f"{norm_id}.json"
-                if btn_file.is_file():
-                    try:
-                        ctx = json.loads(btn_file.read_text(encoding="utf-8"))
-                        mtime = btn_file.stat().st_mtime
-                        return ClickResult(
-                            artifact_id=artifact_id,
-                            button_id=button_id,
-                            context=ctx if isinstance(ctx, dict) else {},
-                            timestamp=mtime,
-                        ).model_dump_json()
-                    except Exception:
-                        pass
+                candidate_ids = [button_id] if norm_id == button_id else [button_id, norm_id]
+                for ext in (".jsonl", ".json"):
+                    for cid in candidate_ids:
+                        btn_file = interactions_dir / f"{cid}{ext}"
+                        if btn_file.is_file():
+                            result = self._read_interaction_click(artifact_id, button_id, btn_file)
+                            if result is not None:
+                                return result
             else:
+                jsonl_files = sorted(
+                    interactions_dir.glob("*.jsonl"),
+                    key=lambda p: p.stat().st_mtime,
+                    reverse=True,
+                )
                 json_files = sorted(
                     interactions_dir.glob("*.json"),
                     key=lambda p: p.stat().st_mtime,
                     reverse=True,
                 )
-                if json_files:
-                    latest = json_files[0]
-                    try:
-                        ctx = json.loads(latest.read_text(encoding="utf-8"))
-                        return ClickResult(
-                            artifact_id=artifact_id,
-                            button_id=latest.stem,
-                            context=ctx if isinstance(ctx, dict) else {},
-                            timestamp=latest.stat().st_mtime,
-                        ).model_dump_json()
-                    except Exception:
-                        pass
+                for latest in (*jsonl_files, *json_files):
+                    result = self._read_interaction_click(artifact_id, latest.stem, latest)
+                    if result is not None:
+                        return result
 
         # We must suspend waiting for a user click
         thread = self.session.get_open_thread()
