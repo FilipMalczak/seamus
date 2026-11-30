@@ -7,6 +7,7 @@ interface PushToGitPopoverProps {
   sessionId: string;
   repoId: string;
   defaultBranch: string;
+  onPushed?: () => void;
 }
 
 export function PushToGitPopover({
@@ -14,6 +15,7 @@ export function PushToGitPopover({
   sessionId,
   repoId,
   defaultBranch,
+  onPushed,
 }: PushToGitPopoverProps) {
   const [isOpen, setIsOpen] = useState<boolean>(false);
   const [loadingBranches, setLoadingBranches] = useState<boolean>(false);
@@ -65,6 +67,7 @@ export function PushToGitPopover({
         tags: pushTags,
       });
       setResultMsg(res.output || "Pushed successfully.");
+      onPushed?.();
     } catch (err: any) {
       setError(err?.message || "Push failed.");
     } finally {

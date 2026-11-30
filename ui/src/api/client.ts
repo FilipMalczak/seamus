@@ -14,6 +14,7 @@ import type {
   PaginatedMessagesResponse,
   SessionDetail,
   SessionDiffResponse,
+  SessionGitDetailsResponse,
   SteerableEmptyQueueStrategy,
   SteerableInspectInfo,
   SteerableResponse,
@@ -962,6 +963,50 @@ export async function pushMountedRepoUpstream(
 ): Promise<{ status: string; repo_id: string; output: string }> {
   const res = await fetch(
     `${BASE_URL}/agent/${encodeURIComponent(agentId)}/session/${encodeURIComponent(sessionId)}/repositories/${encodeURIComponent(repoId)}/push`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }
+  );
+  return handleResponse(res);
+}
+
+export async function getSessionGitDetails(
+  agentId: string,
+  sessionId: string
+): Promise<SessionGitDetailsResponse> {
+  const res = await fetch(
+    `${BASE_URL}/agent/${encodeURIComponent(agentId)}/session/${encodeURIComponent(sessionId)}/git-details`
+  );
+  return handleResponse<SessionGitDetailsResponse>(res);
+}
+
+export async function pushMountedRepoToGitea(
+  agentId: string,
+  sessionId: string,
+  repoId: string,
+  payload: { branches: string[]; all: boolean; tags: boolean }
+): Promise<{ status: string; repo_id: string; output: string }> {
+  const res = await fetch(
+    `${BASE_URL}/agent/${encodeURIComponent(agentId)}/session/${encodeURIComponent(sessionId)}/repositories/${encodeURIComponent(repoId)}/gitea/push`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }
+  );
+  return handleResponse(res);
+}
+
+export async function pullMountedRepoFromGitea(
+  agentId: string,
+  sessionId: string,
+  repoId: string,
+  payload: { branch?: string } = {}
+): Promise<{ status: string; repo_id: string; output: string }> {
+  const res = await fetch(
+    `${BASE_URL}/agent/${encodeURIComponent(agentId)}/session/${encodeURIComponent(sessionId)}/repositories/${encodeURIComponent(repoId)}/gitea/pull`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },

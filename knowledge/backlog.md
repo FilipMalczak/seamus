@@ -54,11 +54,11 @@ Persistent record of work intentionally left outstanding across the project, mai
 - **Revisit Trigger**: When multi-agent collaboration, fine-grained access control, or strict branch protection policies on `agent` and `session-*` repos are implemented.
 - **Provenance**: [0068-organization-and-session-gitea-layers.md](../decisions/0068-organization-and-session-gitea-layers.md).
 
-### Project Sync for Mounted External Repositories
-- **Description**: Add a project sync workflow for external mounted repositories that: (1) triggers a manual pull mirror sync from upstream to `mirrors/project-{name}-{hash}`, (2) pulls new commits from mirror to the session-specific fork (`agent-{hex}/project-{name}-{hash}-{session_hash}`), and (3) pulls from the fork into the sandbox working copy `/projects/{mount_name}`.
+### Project Sync for Mounted External Repositories (Downstream Upstream → Gitea Pull)
+- **Description**: Add a project sync workflow for external mounted repositories that: (1) triggers a manual pull mirror sync from upstream to `mirrors/project-{name}-{hash}`, (2) pulls new commits from mirror to the session-specific fork (`agent-{hex}/project-{name}-{hash}-{session_hash}`), and (3) surfaces a downstream **Pull from Upstream** action in the **GIT details** tab alongside the existing Sandbox ↔ Gitea and Gitea → Upstream controls.
 - **Why Deferred**: Background automatic pull mirror syncs (`mirror_interval: "10m"`) keep mirrors up to date without manual intervention. On-demand sync requires triggering Gitea mirror sync API (`/repos/{owner}/{repo}/mirror-sync`) followed by Git fetch/merge between mirror and fork.
-- **Revisit Trigger**: When an agent or user explicitly requests fetching the latest upstream commits into an active session working copy mid-session.
-- **Provenance**: [0068-organization-and-session-gitea-layers.md](../decisions/0068-organization-and-session-gitea-layers.md), `src/seamus/persistence/external_repo.py`.
+- **Revisit Trigger**: When an agent or user explicitly requests fetching the latest upstream commits into Gitea / an active session working copy mid-session.
+- **Provenance**: [0068-organization-and-session-gitea-layers.md](../decisions/0068-organization-and-session-gitea-layers.md), [0080-git-details-tab.md](../decisions/0080-git-details-tab.md), `src/seamus/persistence/external_repo.py`.
 
 ### Unarchiving Features for Agents and Sessions
 - **Description**: Support reversing archived agents and sessions (unarchiving in Gitea by renaming `archived-agent-...` back to `agent-...` or clearing `archived: false` on session repositories and mount forks, and re-hydrating into active store).
@@ -408,6 +408,11 @@ Persistent record of work intentionally left outstanding across the project, mai
 - **Description**: Extend the "Rendered" view mode in the Changes tab to support type-specific visual rendering: render A2UI `body.json` as live UI components, `manifest.json` as UI plus state inspection, and `.md` files as formatted markdown.
 - **Rationale**: Diff inspections for UI surfaces and structured documentation are much more productive when viewed in their rendered form rather than raw JSON/Markdown diffs.
 - **Provenance**: `ui/src/components/ChangesViewer.tsx`, [0015-SUPERSEDED-session-changes-diff-tab.md](../decisions/0015-SUPERSEDED-session-changes-diff-tab.md).
+
+### Large Changelog Rendering Performance and Page Crash in Changes Tab
+- **Description**: When a session or mounted repository accumulates a large diff/changelog, `ChangesViewer` fetches and renders the entire monolithic diff payload at once, causing the browser tab to become unresponsive or crash. Paginate, virtualize, or lazily fetch per-file diffs (and cap/stream oversized patches) so the Changes tab remains responsive on large repositories.
+- **Rationale**: Git details and push/pull controls were separated into the dedicated **GIT details** tab ([0080-git-details-tab.md](../decisions/0080-git-details-tab.md)) so Git management is never blocked by large diffs, but the Changes tab itself still needs scalable diff rendering.
+- **Provenance**: [0080-git-details-tab.md](../decisions/0080-git-details-tab.md), `ui/src/components/ChangesViewer.tsx`, `src/seamus/server/routes/sessions.py`.
 
 ### Holistic Contextual Grounding for Plan Review Comments
 - **Description**: When delivering user plan review feedback back to the agent in Plan/Make phase, structure the injected prompt to instruct the agent to evaluate line-anchored comments within the context of the entire implementation plan and architectural intent, rather than making myopic isolated edits.

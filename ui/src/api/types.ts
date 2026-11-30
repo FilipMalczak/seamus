@@ -422,6 +422,54 @@ export type SessionDiffResponse = {
   mounted_repos?: MountedRepoDiffInfo[];
 };
 
+export type GitDetailsSandboxBranch = {
+  name: string;
+  short_sha: string;
+  is_current: boolean;
+  exists_on_gitea: boolean;
+  ahead_of_gitea: number | null;
+  behind_gitea: number | null;
+};
+
+export type GitDetailsGiteaBranch = {
+  name: string;
+  short_sha: string;
+  is_internal: boolean;
+  exists_in_sandbox: boolean;
+  ahead_of_sandbox: number | null;
+  behind_sandbox: number | null;
+};
+
+export type MountedRepoGitDetails = {
+  attachment_id: string;
+  mount_name: string;
+  mount_path: string;
+  url: string;
+  configured_branch: string;
+  current_branch: string;
+  branch_changed: boolean;
+  base_commit: string;
+  head_commit: string;
+  has_uncommitted_changes: boolean;
+  uncommitted_files_count: number;
+  has_credential: boolean;
+  credential_id?: string | null;
+  gitea_enabled: boolean;
+  gitea_repo_url?: string | null;
+  gitea_mirror_url?: string | null;
+  gitea_semantic_branch_url?: string | null;
+  gitea_checkpoint_branch_url?: string | null;
+  gitea_compare_url?: string | null;
+  sandbox_branches: GitDetailsSandboxBranch[];
+  gitea_branches: GitDetailsGiteaBranch[];
+};
+
+export type SessionGitDetailsResponse = {
+  agent_id: string;
+  session_id: string;
+  repositories: MountedRepoGitDetails[];
+};
+
 export interface ToolLabelInfo {
   title: string;
   color: string;

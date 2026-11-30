@@ -31,11 +31,13 @@ from seamus.server.schemas import (
     MountedRepoBranchInfo,
     MountedRepoCommitInfo,
     MountedRepoDiffInfo,
+    MountedRepoGitDetails,
     MountedRepoUncommittedFile,
     PaginatedMessagesResponse,
     SessionCreateRequest,
     SessionDetailResponse,
     SessionDiffResponse,
+    SessionGitDetailsResponse,
     SessionModeSwitchRequest,
     SessionUpdateRequest,
     SteerableResponseRequest,
@@ -1024,3 +1026,152 @@ async def push_mounted_repo_upstream(
         ) from exc
 
     return {"status": "pushed", "repo_id": repo_id, "output": output}
+
+
+@router.get(
+    "/{session_identifier}/git-details",
+    response_model=SessionGitDetailsResponse,
+)
+async def get_session_git_details(
+    agent_identifier: str,
+    session_identifier: str,
+) -> SessionGitDetailsResponse:
+    """Return remote topology, sandbox/Gitea branches, and ahead/behind counts."""
+    store = get_harness_store()
+    try:
+        agent = store.resolve_agent(agent_identifier)
+        session = resolve_session(agent, session_identifier)
+    except EntityNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    repositories: list[MountedRepoGitDetails] = []
+    if session.config.repositories:
+        from seamus.persistence.external_repo import (
+            calculate_mount_paths,
+            get_external_repo_manager,
+        )
+
+        ext_mgr = get_external_repo_manager()
+        mount_paths = calculate_mount_paths(session.config.repositories)
+        details_list = await asyncio.gather(
+            *(
+                asyncio.to_thread(
+                    ext_mgr.get_git_details,
+                    session.agent_id,
+                    session.id,
+                    repo_cfg,
+                    mount_paths.get(repo_cfg.id, "repo"),
+                )
+                for repo_cfg in session.config.repositories
+            )
+        )
+        for item in details_list:
+            if item is not None:
+                repositories.append(MountedRepoGitDetails(**item))
+
+    return SessionGitDetailsResponse(
+        agent_id=agent.id,
+        session_id=session.id,
+        repositories=repositories,
+    )
+
+
+@router.post("/{session_identifier}/repositories/{repo_id}/gitea/push")
+async def push_mounted_repo_to_gitea(
+    agent_identifier: str,
+    session_identifier: str,
+    repo_id: str,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    """Push selected sandbox branches (or --all / --tags) to the Gitea session fork."""
+    store = get_harness_store()
+    try:
+        agent = store.resolve_agent(agent_identifier)
+        session = resolve_session(agent, session_identifier)
+    except EntityNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    from seamus.persistence.external_repo import calculate_mount_paths, get_external_repo_manager
+
+    repo_cfg = next((r for r in session.config.repositories if r.id == repo_id), None)
+    if repo_cfg is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Mounted repository '{repo_id}' not found on session.",
+        )
+
+    branches = [str(b) for b in (payload.get("branches") or [])]
+    push_all = bool(payload.get("all", False))
+    push_tags = bool(payload.get("tags", False))
+    mounts = calculate_mount_paths(session.config.repositories)
+    mount_name = mounts[repo_id]
+    ext_mgr = get_external_repo_manager()
+
+    try:
+        output = await asyncio.to_thread(
+            ext_mgr.push_to_gitea,
+            session.agent_id,
+            session.id,
+            mount_name,
+            branches=branches,
+            push_all=push_all,
+            push_tags=push_tags,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Gitea push failed: {exc}",
+        ) from exc
+
+    return {"status": "pushed", "repo_id": repo_id, "output": output}
+
+
+@router.post("/{session_identifier}/repositories/{repo_id}/gitea/pull")
+async def pull_mounted_repo_from_gitea(
+    agent_identifier: str,
+    session_identifier: str,
+    repo_id: str,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    """Fetch from the Gitea session fork and update the target branch in the sandbox."""
+    store = get_harness_store()
+    try:
+        agent = store.resolve_agent(agent_identifier)
+        session = resolve_session(agent, session_identifier)
+    except EntityNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    from seamus.persistence.external_repo import calculate_mount_paths, get_external_repo_manager
+
+    repo_cfg = next((r for r in session.config.repositories if r.id == repo_id), None)
+    if repo_cfg is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Mounted repository '{repo_id}' not found on session.",
+        )
+
+    raw_branch = payload.get("branch")
+    branch = str(raw_branch) if raw_branch is not None else None
+    mounts = calculate_mount_paths(session.config.repositories)
+    mount_name = mounts[repo_id]
+    ext_mgr = get_external_repo_manager()
+
+    try:
+        output = await asyncio.to_thread(
+            ext_mgr.pull_from_gitea,
+            session.agent_id,
+            session.id,
+            mount_name,
+            branch=branch,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Gitea pull failed: {exc}",
+        ) from exc
+
+    return {"status": "pulled", "repo_id": repo_id, "output": output}

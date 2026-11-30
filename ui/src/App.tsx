@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Eye, FileText, GitPullRequest, MessageSquare, Terminal as TerminalIcon, X } from "lucide-react";
+import { Eye, FileText, GitBranch, GitPullRequest, MessageSquare, Terminal as TerminalIcon, X } from "lucide-react";
 import {
   getConfigTemplate,
   getSystemInfo,
@@ -19,6 +19,7 @@ import { AgentInspector, type InspectorSubTab } from "./components/AgentInspecto
 import { ChangesViewer } from "./components/ChangesViewer";
 import { ChatArea } from "./components/ChatArea";
 import { ConfigModal } from "./components/ConfigModal";
+import { GitDetailsView } from "./components/GitDetailsView";
 import { Header } from "./components/Header";
 import { SettingsModal } from "./components/SettingsModal";
 import { Sidebar } from "./components/Sidebar";
@@ -34,6 +35,7 @@ function parseTabFromSearch(search: string): string {
   if (
     tab === "inspector" ||
     tab === "changes" ||
+    tab === "git-details" ||
     tab === "terminal" ||
     tab === "chat" ||
     (tab && tab.startsWith("artifact:"))
@@ -483,6 +485,14 @@ export function App() {
             </button>
             <button
               type="button"
+              className={`main-tab ${activeMainTab === "git-details" ? "active" : ""}`}
+              onClick={() => setActiveMainTab("git-details")}
+            >
+              <GitBranch className="size-4" />
+              <span>GIT details</span>
+            </button>
+            <button
+              type="button"
               className={`main-tab ${activeMainTab === "terminal" ? "active" : ""}`}
               onClick={() => setActiveMainTab("terminal")}
             >
@@ -679,6 +689,13 @@ export function App() {
                     setActiveMainTab("chat");
                   }
                 }}
+              />
+            )}
+
+            {activeMainTab === "git-details" && (
+              <GitDetailsView
+                agentId={selectedAgentId}
+                sessionId={selectedSessionId}
               />
             )}
 

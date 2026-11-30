@@ -415,6 +415,62 @@ class SessionDiffResponse(BaseModel):
     mounted_repos: list[MountedRepoDiffInfo] = Field(default_factory=list)
 
 
+class GitDetailsSandboxBranch(BaseModel):
+    """Branch state in the sandbox working copy with divergence against Gitea."""
+
+    name: str
+    short_sha: str
+    is_current: bool = False
+    exists_on_gitea: bool = False
+    ahead_of_gitea: int | None = None
+    behind_gitea: int | None = None
+
+
+class GitDetailsGiteaBranch(BaseModel):
+    """Branch state on the Gitea session fork with divergence against the sandbox."""
+
+    name: str
+    short_sha: str
+    is_internal: bool = False
+    exists_in_sandbox: bool = False
+    ahead_of_sandbox: int | None = None
+    behind_sandbox: int | None = None
+
+
+class MountedRepoGitDetails(BaseModel):
+    """Full Git remote, branch, divergence, and sync metadata for a mounted repository."""
+
+    attachment_id: str
+    mount_name: str
+    mount_path: str
+    url: str
+    configured_branch: str
+    current_branch: str
+    branch_changed: bool = False
+    base_commit: str
+    head_commit: str
+    has_uncommitted_changes: bool = False
+    uncommitted_files_count: int = 0
+    has_credential: bool = False
+    credential_id: str | None = None
+    gitea_enabled: bool = False
+    gitea_repo_url: str | None = None
+    gitea_mirror_url: str | None = None
+    gitea_semantic_branch_url: str | None = None
+    gitea_checkpoint_branch_url: str | None = None
+    gitea_compare_url: str | None = None
+    sandbox_branches: list[GitDetailsSandboxBranch] = Field(default_factory=list)
+    gitea_branches: list[GitDetailsGiteaBranch] = Field(default_factory=list)
+
+
+class SessionGitDetailsResponse(BaseModel):
+    """Response model for the session GIT details tab."""
+
+    agent_id: UUID
+    session_id: UUID
+    repositories: list[MountedRepoGitDetails] = Field(default_factory=list)
+
+
 class TerminalStreamRequest(BaseModel):
     """Request payload for streaming shell command execution inside the agent sandbox."""
 

@@ -353,3 +353,160 @@ def test_sandbox_git_shim_pvc_volume_and_default_rpc_url(
     assert shim_vols[0].pvc is not None
     assert shim_vols[0].pvc.claim_name == "seamus-workspaces"
     assert shim_vols[0].sub_path == "git_shim"
+
+
+def test_git_details_and_sandbox_gitea_push_pull(tmp_path: Path) -> None:
+    ws_root = tmp_path / "workspaces"
+    bare_origin = tmp_path / "gitea-origin.git"
+    subprocess.run(["git", "init", "--bare", "-b", "main", str(bare_origin)], check=True)
+
+    ws_settings = PersistenceSettings(
+        enabled=False,
+        workspace_dir=ws_root,
+    )
+    settings = PersistenceSettings(
+        enabled=True,
+        workspace_dir=ws_root,
+        gitea_url="http://gitea.local:3000",
+        gitea_external_url="http://localhost:3001",
+    )
+    ws_mgr = GitWorkspaceManager(settings=ws_settings)
+    reset_workspace_manager(ws_mgr)
+    ext_mgr = ExternalRepositoryManager(workspace_root=ws_root, settings=settings)
+    reset_external_repo_manager(ext_mgr)
+
+    store = CredentialStore(initial_file=CredentialsFile())
+    store.upsert(ApiTokenCredential(id="test-key", token=LiteralLeaf(literal="test-key")))
+    reset_credential_store(store)
+    harness = HarnessStore()
+    reset_harness_store(harness)
+
+    repo_cfg = ExternalRepositoryConfig(
+        id="repo-1",
+        url="https://github.com/org/repo.git",
+        branch="main",
+    )
+    agent = harness.create_agent(
+        name="git-details-agent",
+        config=AgentConfig(
+            inference=InferenceConfig(credential="test-key"),
+            repositories=[repo_cfg],
+        ),
+    )
+    session = list(agent.sessions.values())[0]
+
+    working_copy = ext_mgr.get_working_copy_path(agent.id, session.id, "repo")
+    subprocess.run(["git", "clone", str(bare_origin), str(working_copy)], check=True)
+    subprocess.run(["git", "checkout", "-b", "main"], cwd=working_copy, check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=working_copy, check=True)
+    subprocess.run(["git", "config", "user.email", "t@t.local"], cwd=working_copy, check=True)
+    (working_copy / "README.md").write_text("base\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=working_copy, check=True)
+    subprocess.run(["git", "commit", "-m", "base"], cwd=working_copy, check=True)
+    subprocess.run(["git", "push", "-u", "origin", "main"], cwd=working_copy, check=True)
+
+    # Create a local commit ahead of origin/main
+    (working_copy / "README.md").write_text("ahead\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=working_copy, check=True)
+    subprocess.run(["git", "commit", "-m", "ahead commit"], cwd=working_copy, check=True)
+
+    client = TestClient(create_app())
+    with patch.object(
+        ext_mgr,
+        "_run_git_with_gitea_auth",
+        side_effect=lambda cwd, args, check=True: ext_mgr._run_git(cwd, args, check=check),
+    ):
+        resp = client.get(f"/api/v-alpha/agent/{agent.id}/session/{session.id}/git-details")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert len(body["repositories"]) == 1
+        repo_info = body["repositories"][0]
+        assert repo_info["url"] == "https://github.com/org/repo.git"
+        assert repo_info["gitea_mirror_url"] is not None
+        assert repo_info["gitea_repo_url"] is not None
+        sb_main = next(b for b in repo_info["sandbox_branches"] if b["name"] == "main")
+        assert sb_main["ahead_of_gitea"] == 1
+        assert sb_main["behind_gitea"] == 0
+
+        # Push from sandbox -> Gitea
+        push_resp = client.post(
+            f"/api/v-alpha/agent/{agent.id}/session/{session.id}/repositories/repo-1/gitea/push",
+            json={"branches": ["main"], "all": False, "tags": False},
+        )
+        assert push_resp.status_code == 200
+
+        # Verify now in sync
+        resp2 = client.get(f"/api/v-alpha/agent/{agent.id}/session/{session.id}/git-details")
+        assert resp2.status_code == 200
+        sb_main2 = next(
+            b for b in resp2.json()["repositories"][0]["sandbox_branches"] if b["name"] == "main"
+        )
+        assert sb_main2["ahead_of_gitea"] == 0
+        assert sb_main2["behind_gitea"] == 0
+
+        # Advance bare_origin from a second clone, then pull from Gitea -> sandbox
+        other_clone = tmp_path / "other"
+        subprocess.run(["git", "clone", str(bare_origin), str(other_clone)], check=True)
+        subprocess.run(["git", "config", "user.name", "Other"], cwd=other_clone, check=True)
+        subprocess.run(["git", "config", "user.email", "o@t.local"], cwd=other_clone, check=True)
+        (other_clone / "REMOTE.txt").write_text("from gitea\n", encoding="utf-8")
+        subprocess.run(["git", "add", "."], cwd=other_clone, check=True)
+        subprocess.run(["git", "commit", "-m", "remote commit"], cwd=other_clone, check=True)
+        subprocess.run(["git", "push", "origin", "main"], cwd=other_clone, check=True)
+
+        resp3 = client.get(f"/api/v-alpha/agent/{agent.id}/session/{session.id}/git-details")
+        sb_main3 = next(
+            b for b in resp3.json()["repositories"][0]["sandbox_branches"] if b["name"] == "main"
+        )
+        assert sb_main3["behind_gitea"] == 1
+
+        pull_resp = client.post(
+            f"/api/v-alpha/agent/{agent.id}/session/{session.id}/repositories/repo-1/gitea/pull",
+            json={"branch": "main"},
+        )
+        assert pull_resp.status_code == 200
+        assert (working_copy / "REMOTE.txt").read_text(encoding="utf-8") == "from gitea\n"
+
+        # Create a Gitea-only branch on bare_origin and verify it appears in /branches
+        subprocess.run(["git", "checkout", "-b", "gitea-only"], cwd=other_clone, check=True)
+        (other_clone / "GITEA_ONLY.txt").write_text("only on gitea\n", encoding="utf-8")
+        subprocess.run(["git", "add", "."], cwd=other_clone, check=True)
+        subprocess.run(["git", "commit", "-m", "gitea only"], cwd=other_clone, check=True)
+        subprocess.run(["git", "push", "origin", "gitea-only"], cwd=other_clone, check=True)
+
+        # Fetch into working_copy's origin/* without creating refs/heads/gitea-only
+        ext_mgr._run_git(working_copy, ["fetch", "origin", "--prune"])
+        branches_resp = client.get(
+            f"/api/v-alpha/agent/{agent.id}/session/{session.id}/repositories/repo-1/branches"
+        )
+        assert branches_resp.status_code == 200
+        assert "gitea-only" in branches_resp.json()["branches"]
+
+        # Verify push_to_upstream can push a Gitea-only branch via refs/remotes/origin/gitea-only
+        upstream_bare = tmp_path / "upstream.git"
+        subprocess.run(["git", "init", "--bare", str(upstream_bare)], check=True)
+        repo_cfg_up = ExternalRepositoryConfig(
+            id="repo-1",
+            url=str(upstream_bare),
+            branch="main",
+            credential="gh-push",
+        )
+        with patch.object(
+            ext_mgr,
+            "_run_git_with_credential",
+            side_effect=lambda cwd, args, cred: ext_mgr._run_git(cwd, args).stdout,
+        ):
+            ext_mgr.push_to_upstream(
+                agent.id,
+                session.id,
+                repo_cfg_up,
+                "repo",
+                branches=["gitea-only"],
+            )
+        ls_up = subprocess.run(
+            ["git", "ls-remote", "--heads", str(upstream_bare), "gitea-only"],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        assert "refs/heads/gitea-only" in ls_up.stdout

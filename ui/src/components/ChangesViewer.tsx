@@ -32,7 +32,6 @@ import {
 import { parsePatchFiles, type FileDiffMetadata } from "@pierre/diffs";
 import { FileDiff } from "@pierre/diffs/react";
 import { getSessionDiff, listArtifacts } from "../api/client";
-import { PushToGitPopover } from "./PushToGitPopover";
 import type {
   AgentStatus,
   ArtifactInfo,
@@ -1307,20 +1306,7 @@ export function ChangesViewer({
                         <div className="changes-diff-group-header changes-mounted-repo-header">
                           <div className="changes-mounted-repo-title">
                             <FolderGit2 className="size-4 text-emerald-400" />
-                            {entry.repo.gitea_repo_url ? (
-                              <a
-                                href={entry.repo.gitea_repo_url}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="changes-mounted-repo-link"
-                                title="Open mirror repository in Gitea"
-                              >
-                                <span>{entry.repo.mount_name}</span>
-                                <ExternalLink className="size-3" />
-                              </a>
-                            ) : (
-                              <span>{entry.repo.mount_name}</span>
-                            )}
+                            <span>{entry.repo.mount_name}</span>
                             <code className="changes-mounted-repo-path">{entry.repo.mount_path}</code>
                             <span className="changes-diff-group-count">
                               ({entry.filteredFiles.length} file{entry.filteredFiles.length === 1 ? "" : "s"})
@@ -1351,77 +1337,8 @@ export function ChangesViewer({
                                   : "Uncommitted changes"}
                               </span>
                             )}
-                            {entry.repo.has_credential && agentId && sessionId && (
-                              <PushToGitPopover
-                                agentId={agentId}
-                                sessionId={sessionId}
-                                repoId={entry.repo.attachment_id}
-                                defaultBranch={entry.repo.current_branch}
-                              />
-                            )}
                           </div>
                         </div>
-
-                        {(entry.repo.gitea_compare_url ||
-                          entry.repo.gitea_semantic_branch_url ||
-                          entry.repo.gitea_checkpoint_branch_url) && (
-                          <div className="changes-mounted-gitea-links">
-                            {entry.repo.gitea_compare_url && (
-                              <a
-                                href={entry.repo.gitea_compare_url}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="changes-gitea-link-pill"
-                                title="Compare changes since initial mount in Gitea"
-                              >
-                                <span>Compare in Gitea</span>
-                                <ExternalLink className="size-3" />
-                              </a>
-                            )}
-                            {entry.repo.gitea_semantic_branch_url && (
-                              <a
-                                href={entry.repo.gitea_semantic_branch_url}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="changes-gitea-link-pill"
-                                title="Browse semantic branch in Gitea"
-                              >
-                                <GitBranch className="size-3" />
-                                <span>Semantic Branch</span>
-                                <ExternalLink className="size-3" />
-                              </a>
-                            )}
-                            {entry.repo.gitea_checkpoint_branch_url && (
-                              <a
-                                href={entry.repo.gitea_checkpoint_branch_url}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="changes-gitea-link-pill"
-                                title="Browse checkpoint snapshots in Gitea"
-                              >
-                                <span>Checkpoints</span>
-                                <ExternalLink className="size-3" />
-                              </a>
-                            )}
-                          </div>
-                        )}
-
-                        {(entry.repo.local_branches?.length ?? 0) > 1 && (
-                          <div className="changes-mounted-branches-strip">
-                            <span className="changes-mounted-strip-label">Local branches:</span>
-                            {entry.repo.local_branches!.map((b) => (
-                              <span
-                                key={b.name}
-                                className={`changes-mounted-local-branch ${b.is_current ? "current" : ""}`}
-                                title={`HEAD at ${b.short_sha}`}
-                              >
-                                <GitBranch className="size-3" />
-                                <span>{b.name}</span>
-                                <code>{b.short_sha}</code>
-                              </span>
-                            ))}
-                          </div>
-                        )}
 
                         {entry.repo.commits.length > 0 && (
                           <div className="changes-mounted-commits-list">

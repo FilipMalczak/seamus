@@ -761,18 +761,47 @@ class ExternalRepositoryManager:
                 temp_askpass_path.unlink(missing_ok=True)
 
     def list_local_branches(self, agent_id: UUID, session_id: UUID, mount_name: str) -> list[str]:
-        """List local branch names in the mounted repository working copy."""
+        """List pushable branch names across the sandbox working copy and Gitea session fork."""
         working_copy = self.get_working_copy_path(agent_id, session_id, mount_name)
         if not (working_copy / ".git").exists():
             return []
+        branches: list[str] = []
+        seen: set[str] = set()
         proc = self._run_git(
             working_copy,
             ["for-each-ref", "--format=%(refname:short)", "refs/heads/"],
             check=False,
         )
-        if proc.returncode != 0:
-            return []
-        return [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+        if proc.returncode == 0:
+            for line in proc.stdout.splitlines():
+                name = line.strip()
+                if name and name not in seen:
+                    seen.add(name)
+                    branches.append(name)
+
+        origin_proc = self._run_git(
+            working_copy,
+            ["for-each-ref", "--format=%(refname:short)", "refs/remotes/origin/"],
+            check=False,
+        )
+        if origin_proc.returncode == 0:
+            for line in origin_proc.stdout.splitlines():
+                ref = line.strip()
+                if ref in ("origin", "origin/HEAD") or not ref.startswith("origin/"):
+                    continue
+                name = ref[len("origin/") :]
+                if name.startswith("seamus/"):
+                    continue
+                if name not in seen:
+                    seen.add(name)
+                    branches.append(name)
+        return branches
+
+    def _ref_exists(self, working_copy: Path, full_ref: str) -> bool:
+        proc = self._run_git(
+            working_copy, ["rev-parse", "--verify", "--quiet", full_ref], check=False
+        )
+        return proc.returncode == 0
 
     def push_to_upstream(
         self,
@@ -785,7 +814,7 @@ class ExternalRepositoryManager:
         push_all: bool = False,
         push_tags: bool = False,
     ) -> str:
-        """Push selected local branches (or --all / --tags) to the external upstream URL."""
+        """Push selected branches (from sandbox or Gitea, or --all / --tags) to upstream URL."""
         if not repo_config.credential:
             raise ValueError(
                 f"Repository '{repo_config.url}' has no Git credential configured "
@@ -795,24 +824,44 @@ class ExternalRepositoryManager:
         if not (working_copy / ".git").exists():
             raise ValueError(f"Working copy for '{mount_name}' does not exist.")
 
-        # Ensure Gitea session fork is synced first when persistence is enabled
-        if self.settings.enabled and branches:
-            for b in branches:
-                self._run_git_with_gitea_auth(
-                    working_copy, ["push", "origin", f"refs/heads/{b}:refs/heads/{b}"], check=False
-                )
-        elif self.settings.enabled and push_all:
-            self._run_git_with_gitea_auth(working_copy, ["push", "--all", "origin"], check=False)
-
         push_args: list[str] = ["push", repo_config.url]
         if push_all:
+            if self.settings.enabled:
+                self._run_git_with_gitea_auth(
+                    working_copy, ["push", "--all", "origin"], check=False
+                )
             push_args.append("--all")
+            # Also push any non-internal Gitea-only branches not present in refs/heads/
+            origin_proc = self._run_git(
+                working_copy,
+                ["for-each-ref", "--format=%(refname:short)", "refs/remotes/origin/"],
+                check=False,
+            )
+            if origin_proc.returncode == 0:
+                for line in origin_proc.stdout.splitlines():
+                    ref = line.strip()
+                    if ref in ("origin", "origin/HEAD") or not ref.startswith("origin/"):
+                        continue
+                    b_name = ref[len("origin/") :]
+                    if b_name.startswith("seamus/"):
+                        continue
+                    if not self._ref_exists(working_copy, f"refs/heads/{b_name}"):
+                        push_args.append(f"refs/remotes/origin/{b_name}:refs/heads/{b_name}")
         elif branches:
             for b in branches:
-                clean_b = b.strip()
-                if not clean_b or clean_b.startswith("-") or ".." in clean_b or " " in clean_b:
-                    raise ValueError(f"Invalid branch name: '{b}'")
-                push_args.append(f"refs/heads/{clean_b}:refs/heads/{clean_b}")
+                clean_b = self._validate_branch_name(b)
+                if self._ref_exists(working_copy, f"refs/heads/{clean_b}"):
+                    if self.settings.enabled:
+                        self._run_git_with_gitea_auth(
+                            working_copy,
+                            ["push", "origin", f"refs/heads/{clean_b}:refs/heads/{clean_b}"],
+                            check=False,
+                        )
+                    push_args.append(f"refs/heads/{clean_b}:refs/heads/{clean_b}")
+                elif self._ref_exists(working_copy, f"refs/remotes/origin/{clean_b}"):
+                    push_args.append(f"refs/remotes/origin/{clean_b}:refs/heads/{clean_b}")
+                else:
+                    raise ValueError(f"Branch '{clean_b}' not found in sandbox or Gitea.")
         else:
             raise ValueError("Select at least one branch or enable '--all' / '--tags'.")
 
@@ -820,6 +869,319 @@ class ExternalRepositoryManager:
             push_args.append("--tags")
 
         return self._run_git_with_credential(working_copy, push_args, repo_config.credential)
+
+    @staticmethod
+    def _validate_branch_name(branch: str) -> str:
+        clean_b = branch.strip()
+        if not clean_b or clean_b.startswith("-") or ".." in clean_b or " " in clean_b:
+            raise ValueError(f"Invalid branch name: '{branch}'")
+        return clean_b
+
+    def _rev_list_ahead_behind(
+        self, working_copy: Path, left_ref: str, right_ref: str
+    ) -> tuple[int, int] | None:
+        """Return `(ahead, behind)` commit counts comparing `left_ref` against `right_ref`."""
+        proc = self._run_git(
+            working_copy,
+            ["rev-list", "--left-right", "--count", f"{left_ref}...{right_ref}"],
+            check=False,
+        )
+        if proc.returncode != 0:
+            return None
+        parts = proc.stdout.strip().split()
+        if len(parts) != 2:
+            return None
+        try:
+            return int(parts[0]), int(parts[1])
+        except ValueError:
+            return None
+
+    def push_to_gitea(
+        self,
+        agent_id: UUID,
+        session_id: UUID,
+        mount_name: str,
+        *,
+        branches: list[str] | None = None,
+        push_all: bool = False,
+        push_tags: bool = False,
+    ) -> str:
+        """Push selected sandbox branches (or --all / --tags) to the Gitea session fork."""
+        if not self.settings.enabled:
+            raise ValueError("Gitea persistence is disabled.")
+        working_copy = self.get_working_copy_path(agent_id, session_id, mount_name)
+        if not (working_copy / ".git").exists():
+            raise ValueError(f"Working copy for '{mount_name}' does not exist.")
+
+        push_args: list[str] = ["push", "origin"]
+        if push_all:
+            push_args.append("--all")
+        elif branches:
+            for b in branches:
+                clean_b = self._validate_branch_name(b)
+                push_args.append(f"refs/heads/{clean_b}:refs/heads/{clean_b}")
+        else:
+            raise ValueError("Select at least one branch or enable '--all' / '--tags'.")
+
+        if push_tags:
+            push_args.append("--tags")
+
+        from seamus.persistence.git_lock import get_repo_lock
+
+        with get_repo_lock(working_copy):
+            proc = self._run_git_with_gitea_auth(working_copy, push_args, check=False)
+        output = "\n".join(part for part in (proc.stdout.strip(), proc.stderr.strip()) if part)
+        cleaned = self._scrub_secrets(output, [self.settings.gitea_admin_password])
+        if proc.returncode != 0:
+            raise RuntimeError(cleaned or f"git push to Gitea failed (exit {proc.returncode}).")
+        return cleaned or "Pushed to Gitea."
+
+    def pull_from_gitea(
+        self,
+        agent_id: UUID,
+        session_id: UUID,
+        mount_name: str,
+        *,
+        branch: str | None = None,
+    ) -> str:
+        """Fetch from Gitea session fork and update the target local branch in the sandbox."""
+        if not self.settings.enabled:
+            raise ValueError("Gitea persistence is disabled.")
+        working_copy = self.get_working_copy_path(agent_id, session_id, mount_name)
+        if not (working_copy / ".git").exists():
+            raise ValueError(f"Working copy for '{mount_name}' does not exist.")
+
+        from seamus.persistence.git_lock import get_repo_lock
+
+        with get_repo_lock(working_copy):
+            cur_res = self._run_git(working_copy, ["symbolic-ref", "--short", "HEAD"], check=False)
+            current_branch = cur_res.stdout.strip() if cur_res.returncode == 0 else ""
+
+            target_branch = (
+                self._validate_branch_name(branch)
+                if branch is not None and branch.strip()
+                else current_branch
+            )
+            if not target_branch:
+                raise ValueError("HEAD is detached; specify a branch to pull.")
+
+            fetch_proc = self._run_git_with_gitea_auth(
+                working_copy, ["fetch", "origin", "--prune"], check=False
+            )
+            if fetch_proc.returncode != 0:
+                msg = self._scrub_secrets(
+                    fetch_proc.stderr.strip() or fetch_proc.stdout.strip(),
+                    [self.settings.gitea_admin_password],
+                )
+                raise RuntimeError(msg or "Failed to fetch from Gitea.")
+
+            verify_proc = self._run_git(
+                working_copy,
+                ["rev-parse", "--verify", f"refs/remotes/origin/{target_branch}"],
+                check=False,
+            )
+            if verify_proc.returncode != 0:
+                raise ValueError(f"Branch '{target_branch}' does not exist on Gitea.")
+
+            if target_branch == current_branch:
+                status_proc = self._run_git(working_copy, ["status", "--porcelain"], check=False)
+                if status_proc.stdout.strip():
+                    raise ValueError(
+                        "Working copy has uncommitted changes; commit or stash them before pulling."
+                    )
+                merge_proc = self._run_git(
+                    working_copy,
+                    ["merge", "--ff-only", f"origin/{target_branch}"],
+                    check=False,
+                )
+                if merge_proc.returncode != 0:
+                    merge_proc = self._run_git(
+                        working_copy,
+                        ["merge", "--no-edit", f"origin/{target_branch}"],
+                        check=False,
+                    )
+                    if merge_proc.returncode != 0:
+                        self._run_git(working_copy, ["merge", "--abort"], check=False)
+                        err = (merge_proc.stderr or merge_proc.stdout or "").strip()
+                        raise RuntimeError(f"Merge conflict pulling '{target_branch}': {err}")
+                output = (merge_proc.stdout or merge_proc.stderr or "").strip()
+                return output or f"Pulled '{target_branch}' from Gitea."
+
+            update_proc = self._run_git_with_gitea_auth(
+                working_copy,
+                ["fetch", "origin", f"refs/heads/{target_branch}:refs/heads/{target_branch}"],
+                check=False,
+            )
+            if update_proc.returncode != 0:
+                err = self._scrub_secrets(
+                    (update_proc.stderr or update_proc.stdout or "").strip(),
+                    [self.settings.gitea_admin_password],
+                )
+                raise RuntimeError(err or f"Failed to update branch '{target_branch}' from Gitea.")
+            return f"Updated local branch '{target_branch}' from Gitea."
+
+    def get_git_details(
+        self,
+        agent_id: UUID,
+        session_id: UUID,
+        repo_config: ExternalRepositoryConfig,
+        mount_name: str,
+    ) -> dict[str, Any] | None:
+        """Return remotes, sandbox & Gitea branches, and ahead/behind counts without diffing."""
+        working_copy = self.get_working_copy_path(agent_id, session_id, mount_name)
+        if not (working_copy / ".git").exists():
+            return None
+
+        from seamus.persistence.git_lock import get_repo_lock
+
+        with get_repo_lock(working_copy):
+            if self.settings.enabled:
+                self._run_git_with_gitea_auth(
+                    working_copy, ["fetch", "origin", "--prune"], check=False
+                )
+
+            head_res = self._run_git(working_copy, ["rev-parse", "HEAD"], check=False)
+            head_commit = head_res.stdout.strip() if head_res.returncode == 0 else ""
+            base_commit = self._resolve_base_commit(
+                agent_id, session_id, repo_config, working_copy, head_commit
+            )
+            if not head_commit:
+                head_commit = base_commit
+
+            branch_res = self._run_git(
+                working_copy, ["symbolic-ref", "--short", "HEAD"], check=False
+            )
+            current_branch = (
+                branch_res.stdout.strip() if branch_res.returncode == 0 else head_commit[:7]
+            )
+            branch_changed = current_branch != repo_config.branch
+
+            status_res = self._run_git(working_copy, ["status", "--porcelain"], check=False)
+            dirty_lines = [line for line in status_res.stdout.splitlines() if line.strip()]
+
+            # Collect Gitea remote branches (refs/remotes/origin/*)
+            gitea_refs: dict[str, str] = {}
+            origin_res = self._run_git(
+                working_copy,
+                [
+                    "for-each-ref",
+                    "--format=%(refname:short) %(objectname:short)",
+                    "refs/remotes/origin/",
+                ],
+                check=False,
+            )
+            if origin_res.returncode == 0:
+                for line in origin_res.stdout.splitlines():
+                    parts = line.strip().split(None, 1)
+                    if len(parts) != 2:
+                        continue
+                    ref_name, short_sha = parts
+                    if ref_name in ("origin", "origin/HEAD") or not ref_name.startswith("origin/"):
+                        continue
+                    gitea_refs[ref_name[len("origin/") :]] = short_sha
+
+            # Collect sandbox local branches (refs/heads/*)
+            sandbox_refs: dict[str, str] = {}
+            local_res = self._run_git(
+                working_copy,
+                ["for-each-ref", "--format=%(refname:short) %(objectname:short)", "refs/heads/"],
+                check=False,
+            )
+            if local_res.returncode == 0:
+                for line in local_res.stdout.splitlines():
+                    parts = line.strip().split(None, 1)
+                    if len(parts) == 2:
+                        sandbox_refs[parts[0]] = parts[1]
+
+            sandbox_branches: list[dict[str, Any]] = []
+            for b_name, short_sha in sandbox_refs.items():
+                exists_on_gitea = b_name in gitea_refs
+                ahead_gitea: int | None = None
+                behind_gitea: int | None = None
+                if exists_on_gitea:
+                    counts = self._rev_list_ahead_behind(
+                        working_copy, f"refs/heads/{b_name}", f"refs/remotes/origin/{b_name}"
+                    )
+                    if counts is not None:
+                        ahead_gitea, behind_gitea = counts
+                sandbox_branches.append(
+                    {
+                        "name": b_name,
+                        "short_sha": short_sha,
+                        "is_current": b_name == current_branch,
+                        "exists_on_gitea": exists_on_gitea,
+                        "ahead_of_gitea": ahead_gitea,
+                        "behind_gitea": behind_gitea,
+                    }
+                )
+
+            gitea_branches: list[dict[str, Any]] = []
+            for b_name, short_sha in gitea_refs.items():
+                exists_in_sandbox = b_name in sandbox_refs
+                ahead_sandbox: int | None = None
+                behind_sandbox: int | None = None
+                if exists_in_sandbox:
+                    counts = self._rev_list_ahead_behind(
+                        working_copy, f"refs/remotes/origin/{b_name}", f"refs/heads/{b_name}"
+                    )
+                    if counts is not None:
+                        ahead_sandbox, behind_sandbox = counts
+                gitea_branches.append(
+                    {
+                        "name": b_name,
+                        "short_sha": short_sha,
+                        "is_internal": b_name.startswith("seamus/"),
+                        "exists_in_sandbox": exists_in_sandbox,
+                        "ahead_of_sandbox": ahead_sandbox,
+                        "behind_sandbox": behind_sandbox,
+                    }
+                )
+
+        gitea_base: str | None = None
+        gitea_mirror_url: str | None = None
+        if self.settings.enabled and self.settings.gitea_external_url:
+            ext_base = self.settings.gitea_external_url.rstrip("/")
+            agent_org = f"agent-{agent_id.hex}"
+            fork_name = self.get_session_fork_repo_name(repo_config.url, session_id)
+            mirror_name = self.get_mirror_repo_name(repo_config.url)
+            gitea_base = f"{ext_base}/{agent_org}/{fork_name}"
+            gitea_mirror_url = f"{ext_base}/mirrors/{mirror_name}"
+
+        return {
+            "attachment_id": repo_config.id,
+            "mount_name": mount_name,
+            "mount_path": f"/projects/{mount_name}",
+            "url": repo_config.url,
+            "configured_branch": repo_config.branch,
+            "current_branch": current_branch,
+            "branch_changed": branch_changed,
+            "base_commit": base_commit,
+            "head_commit": head_commit,
+            "has_uncommitted_changes": bool(dirty_lines),
+            "uncommitted_files_count": len(dirty_lines),
+            "has_credential": bool(repo_config.credential),
+            "credential_id": repo_config.credential,
+            "gitea_enabled": bool(self.settings.enabled),
+            "gitea_repo_url": gitea_base,
+            "gitea_mirror_url": gitea_mirror_url,
+            "gitea_semantic_branch_url": (
+                f"{gitea_base}/src/branch/seamus/semantic/{session_id}/{mount_name}"
+                if gitea_base
+                else None
+            ),
+            "gitea_checkpoint_branch_url": (
+                f"{gitea_base}/src/branch/seamus/checkpoints/{session_id}/{mount_name}"
+                if gitea_base
+                else None
+            ),
+            "gitea_compare_url": (
+                f"{gitea_base}/compare/{base_commit}...{head_commit}"
+                if gitea_base and base_commit != head_commit
+                else None
+            ),
+            "sandbox_branches": sandbox_branches,
+            "gitea_branches": gitea_branches,
+        }
 
     def _get_base_commit_file(
         self,
