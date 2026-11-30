@@ -14,6 +14,7 @@ from seamus.persistence.external_repo import (
     canonicalize_git_url,
     get_external_repo_manager,
 )
+from seamus.persistence.git_lock import get_repo_lock
 from seamus.persistence.workspace import get_workspace_manager
 
 logger = logging.getLogger(__name__)
@@ -196,8 +197,10 @@ def ensure_git_shim_dir(base_dir: Path | None = None) -> Path:
     return target_dir
 
 
-def _map_sandbox_cwd_to_host(agent_id: UUID, session_id: UUID, sandbox_cwd: str) -> Path:
-    """Map `/projects/<mount>/...` or `/workspace/...` to the host workspace path."""
+def _map_sandbox_cwd_to_host(
+    agent_id: UUID, session_id: UUID, sandbox_cwd: str
+) -> tuple[Path, Path]:
+    """Map `/projects/<mount>/...` or `/workspace/...` to `(host_cwd, repo_root)`."""
     norm = Path(sandbox_cwd).as_posix()
     ws_mgr = get_workspace_manager()
     ext_mgr = get_external_repo_manager()
@@ -208,7 +211,7 @@ def _map_sandbox_cwd_to_host(agent_id: UUID, session_id: UUID, sandbox_cwd: str)
         candidate = (host_base / rel).resolve()
         if candidate != host_base and host_base not in candidate.parents:
             raise ValueError("Path escapes /workspace boundary.")
-        return candidate
+        return candidate, host_base
 
     if norm.startswith("/projects/"):
         rest = norm[len("/projects/") :]
@@ -219,7 +222,7 @@ def _map_sandbox_cwd_to_host(agent_id: UUID, session_id: UUID, sandbox_cwd: str)
         candidate = (host_base / rel).resolve()
         if candidate != host_base and host_base not in candidate.parents:
             raise ValueError("Path escapes /projects mount boundary.")
-        return candidate
+        return candidate, host_base
 
     raise ValueError(
         f"Git operations are only permitted inside /workspace or /projects/<name> "
@@ -268,7 +271,7 @@ def execute_git_rpc(
 ) -> dict[str, Any]:
     """Execute a governed Git command on the harness host on behalf of a sandboxed session."""
     try:
-        host_cwd = _map_sandbox_cwd_to_host(agent_id, session_id, cwd)
+        host_cwd, repo_root = _map_sandbox_cwd_to_host(agent_id, session_id, cwd)
     except ValueError as exc:
         return {"returncode": 1, "stdout": "", "stderr": f"seamus-git: {exc}\n"}
 
@@ -342,7 +345,8 @@ def execute_git_rpc(
     # Agent `git push` -> pushes sandbox working copy to Gitea session fork/mirror
     if verb == "push":
         try:
-            proc = ext_mgr._run_git_with_gitea_auth(host_cwd, args, check=False)
+            with get_repo_lock(repo_root):
+                proc = ext_mgr._run_git_with_gitea_auth(host_cwd, args, check=False)
             return {
                 "returncode": proc.returncode,
                 "stdout": _sanitize_output(proc.stdout, gitea_password=gitea_pw),
@@ -370,14 +374,15 @@ def execute_git_rpc(
 
     env = os.environ.copy()
     env["GIT_TERMINAL_PROMPT"] = "0"
-    proc = subprocess.run(
-        ["git", *args],
-        cwd=host_cwd,
-        capture_output=True,
-        text=True,
-        check=False,
-        env=env,
-    )
+    with get_repo_lock(repo_root):
+        proc = subprocess.run(
+            ["git", *args],
+            cwd=host_cwd,
+            capture_output=True,
+            text=True,
+            check=False,
+            env=env,
+        )
     return {
         "returncode": proc.returncode,
         "stdout": _sanitize_output(proc.stdout, gitea_password=gitea_pw),

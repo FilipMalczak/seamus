@@ -149,6 +149,10 @@ def clean_stale_locks(
     indexes_dir = repo_dir / ".seamus_indexes"
     if indexes_dir.is_dir():
         target_dirs.append(indexes_dir)
+    elif repo_dir.parent.name == "projects":
+        session_indexes_dir = repo_dir.parent.parent / ".seamus_indexes"
+        if session_indexes_dir.is_dir():
+            target_dirs.append(session_indexes_dir)
 
     if not target_dirs:
         return []

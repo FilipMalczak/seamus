@@ -277,6 +277,13 @@ class ExternalRepositoryManager:
                         )
                         time.sleep(0.05)
                         continue
+                    logger.error(
+                        "Git command failed in %s (rc=%d): %s%s",
+                        cwd,
+                        exc.returncode,
+                        " ".join(cmd),
+                        f"\nstderr: {stderr.strip()}" if stderr.strip() else "",
+                    )
                     raise
             raise RuntimeError(
                 f"Git command unexpectedly terminated without result: {' '.join(cmd)}"
@@ -1053,59 +1060,74 @@ class ExternalRepositoryManager:
         if not (working_copy / ".git").exists():
             raise FileNotFoundError(f"Repository working copy not found at {working_copy}")
 
-        self.clean_stale_locks(working_copy)
+        from seamus.persistence.git_lock import get_repo_lock
 
-        canonical_url = canonicalize_git_url(repo_config.url)
-        project_id = derive_project_id(canonical_url)
+        with get_repo_lock(working_copy):
+            self.clean_stale_locks(working_copy)
 
-        # 1. Capture the ordinary index state (staged files)
-        staged_tree_res = self._run_git(working_copy, ["write-tree"])
-        staged_tree = staged_tree_res.stdout.strip()
+            canonical_url = canonicalize_git_url(repo_config.url)
+            project_id = derive_project_id(canonical_url)
 
-        # 2. Capture semantic HEAD and active branch
-        head_res = self._run_git(working_copy, ["rev-parse", "HEAD"])
-        semantic_head = head_res.stdout.strip()
+            # 1. Capture the ordinary index state (staged files)
+            staged_tree_res = self._run_git(working_copy, ["write-tree"])
+            staged_tree = staged_tree_res.stdout.strip()
 
-        branch_res = self._run_git(working_copy, ["symbolic-ref", "--short", "HEAD"], check=False)
-        semantic_branch = branch_res.stdout.strip() if branch_res.returncode == 0 else semantic_head
+            # 2. Capture semantic HEAD and active branch
+            head_res = self._run_git(working_copy, ["rev-parse", "HEAD"])
+            semantic_head = head_res.stdout.strip()
 
-        # 3. Capture working tree contents into alternate index
-        indexes_dir = self.get_session_indexes_dir(agent_id, session_id)
-        indexes_dir.mkdir(parents=True, exist_ok=True)
-        alt_index = indexes_dir / f"{repo_config.id}.idx"
+            branch_res = self._run_git(
+                working_copy, ["symbolic-ref", "--short", "HEAD"], check=False
+            )
+            semantic_branch = (
+                branch_res.stdout.strip() if branch_res.returncode == 0 else semantic_head
+            )
 
-        env = {"GIT_INDEX_FILE": str(alt_index.resolve())}
-        # Initialize alternate index from semantic HEAD
-        self._run_git(working_copy, ["read-tree", semantic_head], env=env)
-        # Stage all working-tree changes (respecting .gitignore natively)
-        self._run_git(working_copy, ["add", "-A", "--", "."], env=env)
-        # Write the full working tree snapshot
-        snapshot_tree_res = self._run_git(working_copy, ["write-tree"], env=env)
-        snapshot_tree = snapshot_tree_res.stdout.strip()
+            # 3. Capture working tree contents into alternate index
+            indexes_dir = self.get_session_indexes_dir(agent_id, session_id)
+            indexes_dir.mkdir(parents=True, exist_ok=True)
+            alt_index = indexes_dir / f"{repo_config.id}.idx"
+            alt_index_lock = alt_index.with_name(f"{alt_index.name}.lock")
+            alt_index_lock.unlink(missing_ok=True)
 
-        # 4. Check for idempotency against previous record
-        if (
-            prev_record is not None
-            and prev_record.snapshot_tree == snapshot_tree
-            and prev_record.staged_tree == staged_tree
-            and prev_record.semantic_head == semantic_head
-        ):
-            return prev_record
+            env = {"GIT_INDEX_FILE": str(alt_index.resolve())}
+            # Initialize alternate index from semantic HEAD
+            try:
+                self._run_git(working_copy, ["read-tree", semantic_head], env=env)
+            except subprocess.CalledProcessError:
+                # Recover if the alternate index or its lock was left in a bad state
+                alt_index_lock.unlink(missing_ok=True)
+                alt_index.unlink(missing_ok=True)
+                self._run_git(working_copy, ["read-tree", semantic_head], env=env)
+            # Stage all working-tree changes (respecting .gitignore natively)
+            self._run_git(working_copy, ["add", "-A", "--", "."], env=env)
+            # Write the full working tree snapshot
+            snapshot_tree_res = self._run_git(working_copy, ["write-tree"], env=env)
+            snapshot_tree = snapshot_tree_res.stdout.strip()
 
-        # 5. Create a snapshot commit with separate ancestry
-        prev_parent: list[str] = []
-        if prev_record and prev_record.checkpoint_sha:
-            prev_parent = ["-p", prev_record.checkpoint_sha]
+            # 4. Check for idempotency against previous record
+            if (
+                prev_record is not None
+                and prev_record.snapshot_tree == snapshot_tree
+                and prev_record.staged_tree == staged_tree
+                and prev_record.semantic_head == semantic_head
+            ):
+                return prev_record
 
-        commit_msg = (
-            f"checkpoint: [session={session_id} attachment={repo_config.id} "
-            f"checkpoint={checkpoint_id} head={semantic_head}]"
-        )
-        cp_commit_res = self._run_git(
-            working_copy,
-            ["commit-tree", snapshot_tree, *prev_parent, "-m", commit_msg],
-        )
-        checkpoint_sha = cp_commit_res.stdout.strip()
+            # 5. Create a snapshot commit with separate ancestry
+            prev_parent: list[str] = []
+            if prev_record and prev_record.checkpoint_sha:
+                prev_parent = ["-p", prev_record.checkpoint_sha]
+
+            commit_msg = (
+                f"checkpoint: [session={session_id} attachment={repo_config.id} "
+                f"checkpoint={checkpoint_id} head={semantic_head}]"
+            )
+            cp_commit_res = self._run_git(
+                working_copy,
+                ["commit-tree", snapshot_tree, *prev_parent, "-m", commit_msg],
+            )
+            checkpoint_sha = cp_commit_res.stdout.strip()
 
         # 6. Push checkpoint commit and session branch to durable Gitea storage
         repo_name = self.get_session_fork_repo_name(repo_config.url, session_id)

@@ -320,3 +320,69 @@ def test_sse_session_stream_heals_stale_index_lock(
     assert response.headers["content-type"].startswith("text/event-stream")
     # Verify stale lock was cleaned
     assert not stale_lock.exists()
+
+
+def test_clean_stale_locks_cleans_session_indexes_from_project_dir(tmp_path: Path) -> None:
+    session_dir = tmp_path / "session"
+    project_dir = session_dir / "projects" / "my-repo"
+    (project_dir / ".git").mkdir(parents=True)
+    indexes_dir = session_dir / ".seamus_indexes"
+    indexes_dir.mkdir(parents=True)
+
+    stale_idx_lock = indexes_dir / "repo1.idx.lock"
+    stale_idx_lock.write_text("")
+
+    removed = clean_stale_locks(project_dir, force=True)
+    assert stale_idx_lock in removed
+    assert not stale_idx_lock.exists()
+
+
+def test_checkpoint_working_copy_recovers_from_stale_alt_index_lock(tmp_path: Path) -> None:
+    from uuid import uuid4
+
+    from seamus.config.models import ExternalRepositoryConfig
+    from seamus.persistence.external_repo import (
+        ExternalRepositoryManager,
+        reset_external_repo_manager,
+    )
+
+    ws_root = tmp_path / "workspaces"
+    settings = PersistenceSettings(enabled=False, workspace_dir=ws_root)
+    ext_mgr = ExternalRepositoryManager(workspace_root=ws_root, settings=settings)
+    reset_external_repo_manager(ext_mgr)
+
+    agent_id = uuid4()
+    session_id = uuid4()
+    mount_name = "repo"
+    working_copy = ext_mgr.get_working_copy_path(agent_id, session_id, mount_name)
+    working_copy.mkdir(parents=True)
+
+    subprocess.run(["git", "init", "-b", "main"], cwd=working_copy, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=working_copy, check=True)
+    subprocess.run(["git", "config", "user.email", "test@test.local"], cwd=working_copy, check=True)
+    (working_copy / "README.md").write_text("hello\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=working_copy, check=True)
+    subprocess.run(
+        ["git", "commit", "-m", "init"], cwd=working_copy, check=True, capture_output=True
+    )
+
+    # Plant a stale lock for the alternate index file
+    indexes_dir = ext_mgr.get_session_indexes_dir(agent_id, session_id)
+    indexes_dir.mkdir(parents=True, exist_ok=True)
+    stale_lock = indexes_dir / "repo-1.idx.lock"
+    stale_lock.write_text("", encoding="utf-8")
+
+    repo_cfg = ExternalRepositoryConfig(
+        id="repo-1",
+        url="https://github.com/org/repo.git",
+        branch="main",
+    )
+    rec = ext_mgr.checkpoint_working_copy(
+        agent_id=agent_id,
+        session_id=session_id,
+        repo_config=repo_cfg,
+        mount_name=mount_name,
+        checkpoint_id="cp-1",
+    )
+    assert rec.checkpoint_sha
+    assert not stale_lock.exists()
