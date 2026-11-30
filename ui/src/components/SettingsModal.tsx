@@ -48,6 +48,7 @@ export function SettingsModal({
   const [apiBatchSize, setApiBatchSize] = useState<number>(50);
   const [uiBatchSize, setUiBatchSize] = useState<number>(200);
   const [memoryBatchSize, setMemoryBatchSize] = useState<number>(300);
+  const [recursionLimit, setRecursionLimit] = useState<number>(5000);
   const [newDirectory, setNewDirectory] = useState<string>("");
   const [rawJson, setRawJson] = useState<string>("");
   const [activeTab, setActiveTab] = useState<"paths" | "credentials" | "secrets" | "json">("paths");
@@ -110,6 +111,11 @@ export function SettingsModal({
         typeof initialSettings.memory_batch_size === "number"
           ? initialSettings.memory_batch_size
           : 300
+      );
+      setRecursionLimit(
+        typeof initialSettings.recursion_limit === "number"
+          ? initialSettings.recursion_limit
+          : 5000
       );
       setRawJson(JSON.stringify(initialSettings, null, 2));
       setNewDirectory("");
@@ -179,6 +185,7 @@ export function SettingsModal({
             api_batch_size: apiBatchSize,
             ui_batch_size: uiBatchSize,
             memory_batch_size: memoryBatchSize,
+            recursion_limit: recursionLimit,
           },
           null,
           2
@@ -226,6 +233,7 @@ export function SettingsModal({
       let finalApiBatchSize = apiBatchSize;
       let finalUiBatchSize = uiBatchSize;
       let finalMemoryBatchSize = memoryBatchSize;
+      let finalRecursionLimit = recursionLimit;
 
       if (activeTab === "json") {
         const parsed = JSON.parse(rawJson);
@@ -243,6 +251,9 @@ export function SettingsModal({
         }
         if (typeof parsed.memory_batch_size === "number") {
           finalMemoryBatchSize = Math.max(1, Math.floor(parsed.memory_batch_size));
+        }
+        if (typeof parsed.recursion_limit === "number") {
+          finalRecursionLimit = Math.max(1, Math.floor(parsed.recursion_limit));
         }
       }
 
@@ -264,6 +275,7 @@ export function SettingsModal({
         api_batch_size: finalApiBatchSize,
         ui_batch_size: finalUiBatchSize,
         memory_batch_size: finalMemoryBatchSize,
+        recursion_limit: finalRecursionLimit,
       });
       setSuccess(true);
       setTimeout(() => {
@@ -413,7 +425,7 @@ export function SettingsModal({
               onClick={() => handleSwitchTab("paths")}
             >
               <List size={14} />
-              <span>Skill Directories</span>
+              <span>General</span>
             </button>
             <button
               type="button"
@@ -677,6 +689,24 @@ export function SettingsModal({
                   onChange={(e) => {
                     const val = Math.max(1, Number.parseInt(e.target.value || "1", 10) || 1);
                     setMemoryBatchSize(val);
+                  }}
+                />
+              </div>
+
+              <div className="form-group" style={{ marginTop: "10px" }}>
+                <label className="form-label" htmlFor="recursion-limit-input">
+                  Graph recursion limit (max LangGraph supersteps per turn)
+                </label>
+                <input
+                  id="recursion-limit-input"
+                  type="number"
+                  min={1}
+                  step={100}
+                  className="form-input"
+                  value={recursionLimit}
+                  onChange={(e) => {
+                    const val = Math.max(1, Number.parseInt(e.target.value || "1", 10) || 1);
+                    setRecursionLimit(val);
                   }}
                 />
               </div>

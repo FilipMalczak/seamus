@@ -206,7 +206,7 @@ services:
       - OPENSANDBOX_WORKSPACE_VOLUME=${SEAMUS_WORKSPACES_VOLUME:-seamus-workspaces}
       - SEAMUS_OPENSANDBOX_KEY_FILE=/var/run/seamus-opensandbox/api_key
       - SEAMUS_HOST_HOME=${HOME:-}
-      - SEAMUS_RECURSION_LIMIT=${SEAMUS_RECURSION_LIMIT:-750}
+      - SEAMUS_RECURSION_LIMIT=${SEAMUS_RECURSION_LIMIT:-5000}
       - OPENBAO_URL=${OPENBAO_URL:-http://openbao:8200}
       - OPENBAO_EXTERNAL_URL=${OPENBAO_EXTERNAL_URL:-http://localhost:8200}
       - OPENBAO_TOKEN_FILE=/var/run/seamus-openbao/root_token

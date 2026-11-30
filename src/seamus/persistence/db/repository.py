@@ -441,6 +441,40 @@ class SqlPersistenceRepository:
             )
             return int(res.scalar_one()) > 0
 
+    async def has_pending_for_session(self, session_id: UUID) -> bool:
+        """Return True if any PENDING or IN_PROGRESS outbox jobs exist for session_id."""
+        repo_key = f"session:{session_id}"
+        async with self.db.connection() as conn:
+            res = await conn.execute(
+                select(func.count())
+                .select_from(git_outbox_table)
+                .where(
+                    and_(
+                        (git_outbox_table.c.session_id == session_id)
+                        | (git_outbox_table.c.repo_key == repo_key),
+                        git_outbox_table.c.status.in_(["PENDING", "IN_PROGRESS"]),
+                    )
+                )
+            )
+            return int(res.scalar_one()) > 0
+
+    async def make_session_outbox_due_now(self, session_id: UUID) -> None:
+        """Reset next_retry_at to now for PENDING outbox jobs of session_id."""
+        repo_key = f"session:{session_id}"
+        now = datetime.now(UTC)
+        async with self.db.transaction() as conn:
+            await conn.execute(
+                update(git_outbox_table)
+                .where(
+                    and_(
+                        (git_outbox_table.c.session_id == session_id)
+                        | (git_outbox_table.c.repo_key == repo_key),
+                        git_outbox_table.c.status == "PENDING",
+                    )
+                )
+                .values(next_retry_at=now)
+            )
+
     async def fetch_due_outbox_jobs(self, limit: int = 50) -> list[dict[str, Any]]:
         """Fetch due PENDING jobs while preserving per-repo head-of-line ordering."""
         now = datetime.now(UTC)

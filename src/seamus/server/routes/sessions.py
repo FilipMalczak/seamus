@@ -350,6 +350,24 @@ async def branch_session(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
     try:
+        agent = store.resolve_agent(agent_identifier)
+        parent_session = resolve_session(agent, session_identifier)
+    except EntityNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    from seamus.persistence.backfill import persist_entities_to_sql
+    from seamus.persistence.db.repository import SqlPersistenceRepository
+    from seamus.persistence.outbox import OutboxOpType, get_outbox_worker
+
+    try:
+        await get_outbox_worker().flush_session(parent_session.id, timeout_s=30.0)
+    except TimeoutError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Git outbox for session '{parent_session.id}' is not yet drained: {exc}",
+        ) from exc
+
+    try:
         new_session = store.branch_session(
             agent_identifier=agent_identifier,
             session_identifier=session_identifier,
@@ -365,6 +383,23 @@ async def branch_session(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    await persist_entities_to_sql(agent, new_session, list(new_session.threads.values()))
+    if getattr(new_session, "_needs_sync_pr_outbox", False):
+        sql_repo = SqlPersistenceRepository()
+        async with sql_repo.db.transaction() as conn:
+            await sql_repo.enqueue_outbox_job(
+                conn,
+                repo_key=f"session:{new_session.id}",
+                session_id=new_session.id,
+                op_type=OutboxOpType.OPEN_SYNC_PR,
+                idempotency_key=f"open-sync-pr:{new_session.id}",
+                payload_json={
+                    "agent_id": str(agent.id),
+                    "session_id": str(new_session.id),
+                },
+            )
+        get_outbox_worker().notify()
 
     return _to_session_detail(new_session)
 

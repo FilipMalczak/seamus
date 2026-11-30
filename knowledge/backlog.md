@@ -318,6 +318,11 @@ Persistent record of work intentionally left outstanding across the project, mai
 
 ## TODO
 
+### Reconfiguration When Branching Off a Session
+- **Description**: Allow reconfiguring a newly branched session (for example, changing the model, inference provider, or other session config fields) before resuming execution on the new branch. Today, `branch_session` immediately resumes execution when branching from a resumable point (`should_resume=True`) using a deep copy of the parent session's config.
+- **Rationale**: When a session produces unsatisfactory results or is killed and the user wants to branch from a recent point and retry with a different model or configuration, they need a way to edit the new branch's config before the first inference/tool step runs on it.
+- **Provenance**: [0054-granular-bidirectional-session-branching.md](../decisions/0054-granular-bidirectional-session-branching.md), `src/seamus/harness/store.py`, `src/seamus/server/routes/sessions.py`.
+
 ### Gitea Repository Feature Flags, Healthchecks, Protection Rules, and Merge Styles
 - **Description**: Review and configure repository-level capabilities across the multi-layer Gitea topology:
   1. For downstream pull mirrors in the `mirrors` organization: explicitly disable the issue tracker (`has_issues=false`), time tracking (`has_track_times=false`), and wiki (`has_wiki=false`) via Gitea API.

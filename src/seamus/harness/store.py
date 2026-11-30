@@ -954,20 +954,28 @@ class HarnessStore:
         if not events:
             return None
 
-        # Resolve synthetic ChatMessageResponse wrapper IDs (e.g. "asst-3" from messages.py)
-        # to the concrete first/last part ID of that assistant message before matching.
+        # Resolve synthetic ChatMessageResponse wrapper IDs (e.g. "asst-3" or "asst-3-reasoning")
+        # to the concrete part ID of that assistant message before matching.
         if target_id.startswith("asst-") and not is_legacy_call and not retry_inference:
             from seamus.harness.messages import aggregate_events_to_chat_messages
 
             chat_msgs = aggregate_events_to_chat_messages(events)
+            is_reasoning_alias = target_id.endswith("-reasoning")
+            base_msg_id = target_id[: -len("-reasoning")] if is_reasoning_alias else target_id
             matched_msg = next(
-                (m for m in chat_msgs if m.id == target_id and m.role == "assistant"),
+                (m for m in chat_msgs if m.id == base_msg_id and m.role == "assistant"),
                 None,
             )
             if matched_msg is not None and matched_msg.parts:
-                chosen_part = (
-                    matched_msg.parts[0] if position == "before" else matched_msg.parts[-1]
-                )
+                if is_reasoning_alias:
+                    chosen_part = next(
+                        (p for p in matched_msg.parts if p.type == "reasoning"),
+                        matched_msg.parts[0],
+                    )
+                else:
+                    chosen_part = (
+                        matched_msg.parts[0] if position == "before" else matched_msg.parts[-1]
+                    )
                 if chosen_part.id:
                     target_id = chosen_part.id
 
@@ -1007,329 +1015,118 @@ class HarnessStore:
             if is_legacy_call:
                 return None
 
-        # 1. Parse Tool Calls
-        tool_records: list[dict[str, Any]] = []
-        tool_by_id: dict[str, dict[str, Any]] = {}
-        for idx, ev in enumerate(events):
-            t_type = str(ev_attr(ev, "type") or "").upper()
-            tcid = ev_attr(ev, "tool_call_id") or (
-                ev_attr(ev, "id") if t_type.startswith("TOOL_CALL") else None
+        # 1. Unified full-bubble matching aligned with UI aggregation
+        from seamus.harness.messages import extract_branchable_bubbles
+
+        bubbles = extract_branchable_bubbles(
+            events, synthetic_indicator=SYNTHETIC_MESSAGE_INDICATOR
+        )
+        matched_bubble = next(
+            (
+                b
+                for b in bubbles
+                if (not item_type or b.item_type == item_type)
+                and (target_id in b.associated_ids or target_id == b.rep_id)
+            ),
+            None,
+        )
+        if matched_bubble is None:
+            matched_bubble = next(
+                (b for b in bubbles if target_id in b.associated_ids or target_id == b.rep_id),
+                None,
             )
-            if tcid:
-                tcid_str = str(tcid)
-                if tcid_str not in tool_by_id:
-                    rec = {
-                        "tool_call_id": tcid_str,
-                        "start_idx": idx,
-                        "end_idx": idx,
-                        "result_idx": None,
-                        "associated_ids": {tcid_str, f"call-{tcid_str}"},
-                    }
-                    tool_by_id[tcid_str] = rec
-                    tool_records.append(rec)
-                else:
-                    rec = tool_by_id[tcid_str]
 
-                if t_type == "TOOL_CALL_RESULT":
-                    rec["result_idx"] = idx
-                else:
-                    rec["end_idx"] = idx
-
-        # Cluster tool records into inference groups
-        tool_groups: list[list[dict[str, Any]]] = []
-        for trec in tool_records:
-            if not tool_groups:
-                tool_groups.append([trec])
-            else:
-                last_group = tool_groups[-1]
-                prev_res = last_group[-1].get("result_idx")
-                if prev_res is None or trec["start_idx"] <= prev_res:
-                    last_group.append(trec)
-                else:
-                    prev_end = max(
-                        t["result_idx"] if t["result_idx"] is not None else t["end_idx"]
-                        for t in last_group
-                    )
-                    has_intervening = any(
-                        str(ev_attr(events[k], "type") or "").upper()
-                        in ("RUN_FINISHED", "USER_MESSAGE")
-                        or str(ev_attr(events[k], "role") or "").lower() == "user"
-                        for k in range(prev_end + 1, trec["start_idx"])
-                    )
-                    if not has_intervening:
-                        last_group.append(trec)
-                    else:
-                        tool_groups.append([trec])
-
-        # Check Tool Call / Group match
-        for group in tool_groups:
-            group_all_ids: set[str] = set()
-            for t in group:
-                group_all_ids.update(t["associated_ids"])
-                group_all_ids.add(t["tool_call_id"])
-                group_all_ids.add(f"group-{t['tool_call_id']}")
-
-            if target_id in group_all_ids or any(target_id == t["tool_call_id"] for t in group):
-                rep_tcid = group[0]["tool_call_id"]
-                results = [t["result_idx"] for t in group if t["result_idx"] is not None]
-                group_end = max(t["end_idx"] for t in group)
-
+        if matched_bubble is not None:
+            b = matched_bubble
+            if b.item_type == "tool_call":
                 if position == "before":
-                    # Branch before tools were executed: restart all tools in the group
-                    first_res = min(results) if results else (group_end + 1)
+                    first_res = (
+                        min(b.tool_result_indices) if b.tool_result_indices else (b.end_idx + 1)
+                    )
                     return _BranchSliceResult(
                         slice_index=first_res,
-                        rep_id=rep_tcid,
+                        rep_id=b.rep_id,
                         item_type="tool_call",
                         should_resume=True,
                         status=AgentStatus.AWAITING_LLM,
                     )
-                else:
-                    # Branch after tools were executed: include all results in the group
-                    last_res = max(results) if results else group_end
-                    return _BranchSliceResult(
-                        slice_index=last_res + 1,
-                        rep_id=rep_tcid,
-                        item_type="tool_call",
-                        should_resume=True,
-                        status=AgentStatus.AWAITING_LLM,
-                    )
-
-        # 2. Parse User Messages and System Events
-        user_records: list[dict[str, Any]] = []
-        curr_user: dict[str, Any] | None = None
-
-        for idx, ev in enumerate(events):
-            e_type = str(ev_attr(ev, "type") or "").upper()
-            role = str(ev_attr(ev, "role") or "").lower()
-
-            is_user_start = (
-                e_type in ("USER_INPUT",)
-                or (role == "user" and e_type in ("TEXT_MESSAGE_START",))
-                or (
-                    role == "user"
-                    and not curr_user
-                    and e_type not in ("RUN_STARTED", "RUN_FINISHED")
+                last_res = max(b.tool_result_indices) if b.tool_result_indices else b.end_idx
+                return _BranchSliceResult(
+                    slice_index=last_res + 1,
+                    rep_id=b.rep_id,
+                    item_type="tool_call",
+                    should_resume=True,
+                    status=AgentStatus.AWAITING_LLM,
                 )
-            )
 
-            if is_user_start:
-                if curr_user is not None:
-                    user_records.append(curr_user)
-                mid = ev_attr(ev, "message_id") or ev_attr(ev, "id") or f"user-{len(user_records)}"
-                mid_str = str(mid)
-                delta = str(
-                    ev_attr(ev, "delta") or ev_attr(ev, "text") or ev_attr(ev, "content") or ""
-                )
-                curr_user = {
-                    "message_id": mid_str,
-                    "start_idx": idx,
-                    "end_idx": idx,
-                    "text": delta,
-                    "is_synthetic": SYNTHETIC_MESSAGE_INDICATOR in delta,
-                    "associated_ids": {
-                        mid_str,
-                        f"user-{len(user_records)}",
-                        f"user-msg-{len(user_records)}",
-                    },
-                }
-                eid = ev_attr(ev, "id")
-                if eid:
-                    curr_user["associated_ids"].add(str(eid))
-                continue
-
-            if curr_user is not None:
-                curr_mid = str(ev_attr(ev, "message_id") or "")
-                if curr_mid == curr_user["message_id"] or role == "user":
-                    curr_user["end_idx"] = idx
-                    delta = str(
-                        ev_attr(ev, "delta") or ev_attr(ev, "text") or ev_attr(ev, "content") or ""
-                    )
-                    if delta:
-                        curr_user["text"] += delta
-                        if SYNTHETIC_MESSAGE_INDICATOR in delta:
-                            curr_user["is_synthetic"] = True
-                elif e_type in ("RUN_STARTED", "TEXT_MESSAGE_START") or role in (
-                    "assistant",
-                    "system",
-                ):
-                    user_records.append(curr_user)
-                    curr_user = None
-
-        if curr_user is not None:
-            user_records.append(curr_user)
-
-        # Check User Message / System Event match
-        for urec in user_records:
-            if target_id in urec["associated_ids"] or target_id == urec["message_id"]:
-                mid = urec["message_id"]
-                itype = "system_event" if urec["is_synthetic"] else "user_message"
+            if b.item_type in ("user_message", "system_event"):
                 if position == "before":
-                    # Branch before user message: wait for user, message not sent yet
                     return _BranchSliceResult(
-                        slice_index=urec["start_idx"],
-                        rep_id=mid,
-                        item_type=itype,
+                        slice_index=b.start_idx,
+                        rep_id=b.rep_id,
+                        item_type=b.item_type,
                         should_resume=False,
                         status=AgentStatus.AWAITING_USER,
                     )
-                else:
-                    # Branch after user message: start from inference
-                    user_msg = UserMessage(
-                        id=mid,
-                        role="user",
-                        content=[TextInputContent(text=urec["text"])],
-                    )
-                    return _BranchSliceResult(
-                        slice_index=urec["end_idx"] + 1,
-                        rep_id=mid,
-                        item_type=itype,
-                        should_resume=True,
-                        status=AgentStatus.AWAITING_LLM,
-                        user_message_to_dispatch=user_msg,
-                    )
-
-        # 3. Parse Reasoning / Bot Thinking Blocks
-        reasoning_records: list[dict[str, Any]] = []
-        curr_reasoning: dict[str, Any] | None = None
-        for idx, ev in enumerate(events):
-            e_type = str(ev_attr(ev, "type") or "").upper()
-            if "REASONING" in e_type:
-                rid = (
-                    ev_attr(ev, "message_id")
-                    or ev_attr(ev, "id")
-                    or f"reasoning-{len(reasoning_records)}"
+                user_msg = UserMessage(
+                    id=b.rep_id,
+                    role="user",
+                    content=[TextInputContent(text=b.user_text)],
                 )
-                rid_str = str(rid)
-                if curr_reasoning is None:
-                    curr_reasoning = {
-                        "id": rid_str,
-                        "start_idx": idx,
-                        "end_idx": idx,
-                        "associated_ids": {
-                            rid_str,
-                            f"reasoning-{len(reasoning_records)}",
-                            f"{rid_str}-reasoning",
-                        },
-                    }
-                else:
-                    curr_reasoning["end_idx"] = idx
-                    curr_reasoning["associated_ids"].add(rid_str)
-                    curr_reasoning["associated_ids"].add(f"{rid_str}-reasoning")
-            else:
-                if curr_reasoning is not None:
-                    reasoning_records.append(curr_reasoning)
-                    curr_reasoning = None
-        if curr_reasoning is not None:
-            reasoning_records.append(curr_reasoning)
+                return _BranchSliceResult(
+                    slice_index=b.end_idx + 1,
+                    rep_id=b.rep_id,
+                    item_type=b.item_type,
+                    should_resume=True,
+                    status=AgentStatus.AWAITING_LLM,
+                    user_message_to_dispatch=user_msg,
+                )
 
-        # Check Reasoning match
-        for rrec in reasoning_records:
-            if (
-                target_id in rrec["associated_ids"]
-                or target_id == rrec["id"]
-                or target_id.endswith("-reasoning")
-            ):
-                rid = rrec["id"]
+            if b.item_type == "bot_thinking":
+                slice_idx = b.start_idx if position == "before" else b.end_idx + 1
+                return _BranchSliceResult(
+                    slice_index=slice_idx,
+                    rep_id=b.rep_id,
+                    item_type="bot_thinking",
+                    should_resume=True,
+                    status=AgentStatus.AWAITING_LLM,
+                )
+
+            if b.item_type == "bot_message":
                 if position == "before":
                     return _BranchSliceResult(
-                        slice_index=rrec["start_idx"],
-                        rep_id=rid,
-                        item_type="bot_thinking",
-                        should_resume=True,
-                        status=AgentStatus.AWAITING_LLM,
-                    )
-                else:
-                    return _BranchSliceResult(
-                        slice_index=rrec["end_idx"] + 1,
-                        rep_id=rid,
-                        item_type="bot_thinking",
-                        should_resume=True,
-                        status=AgentStatus.AWAITING_LLM,
-                    )
-
-        # 4. Parse Bot Text Messages
-        bot_text_records: list[dict[str, Any]] = []
-        curr_bot: dict[str, Any] | None = None
-        for idx, ev in enumerate(events):
-            e_type = str(ev_attr(ev, "type") or "").upper()
-            role = str(ev_attr(ev, "role") or "").lower()
-            mid = str(ev_attr(ev, "message_id") or ev_attr(ev, "id") or "")
-
-            if role == "assistant" and "TEXT_MESSAGE" in e_type:
-                mid_str = mid or f"asst-text-{len(bot_text_records)}"
-                if curr_bot is not None and curr_bot["message_id"] != mid_str:
-                    bot_text_records.append(curr_bot)
-                    curr_bot = None
-                if curr_bot is None:
-                    curr_bot = {
-                        "message_id": mid_str,
-                        "start_idx": idx,
-                        "end_idx": idx,
-                        "associated_ids": {
-                            mid_str,
-                            f"asst-text-{len(bot_text_records)}",
-                            f"text-{mid_str}",
-                        },
-                    }
-                else:
-                    curr_bot["end_idx"] = idx
-            elif curr_bot is not None:
-                if mid == curr_bot["message_id"] or "TEXT_MESSAGE" in e_type:
-                    curr_bot["end_idx"] = idx
-                elif e_type == "RUN_FINISHED":
-                    curr_bot["end_idx"] = idx
-                    bot_text_records.append(curr_bot)
-                    curr_bot = None
-                else:
-                    bot_text_records.append(curr_bot)
-                    curr_bot = None
-        if curr_bot is not None:
-            bot_text_records.append(curr_bot)
-
-        # Check Bot Text Message match
-        for brec in bot_text_records:
-            if target_id in brec["associated_ids"] or target_id == brec["message_id"]:
-                mid = brec["message_id"]
-                if position == "before":
-                    return _BranchSliceResult(
-                        slice_index=brec["start_idx"],
-                        rep_id=mid,
+                        slice_index=b.start_idx,
+                        rep_id=b.rep_id,
                         item_type="bot_message",
                         should_resume=True,
                         status=AgentStatus.AWAITING_LLM,
                     )
-                else:
-                    slice_idx = brec["end_idx"] + 1
-                    # Check if subsequent events in turn contain tool calls
-                    subsequent_events = events[slice_idx:]
-                    has_tools_following = any(
-                        "TOOL_CALL" in str(ev_attr(sev, "type") or "").upper()
-                        for sev in subsequent_events
+                slice_idx = b.end_idx + 1
+                subsequent_events = events[slice_idx:]
+                has_tools_following = any(
+                    "TOOL_CALL" in str(ev_attr(sev, "type") or "").upper()
+                    for sev in subsequent_events
+                )
+                if not has_tools_following:
+                    if (
+                        slice_idx < len(events)
+                        and str(ev_attr(events[slice_idx], "type") or "").upper() == "RUN_FINISHED"
+                    ):
+                        slice_idx += 1
+                    return _BranchSliceResult(
+                        slice_index=slice_idx,
+                        rep_id=b.rep_id,
+                        item_type="bot_message",
+                        should_resume=False,
+                        status=AgentStatus.AWAITING_USER,
                     )
-                    if not has_tools_following:
-                        # Message was already sent and turn finished
-                        if (
-                            slice_idx < len(events)
-                            and str(ev_attr(events[slice_idx], "type") or "").upper()
-                            == "RUN_FINISHED"
-                        ):
-                            slice_idx += 1
-                        return _BranchSliceResult(
-                            slice_index=slice_idx,
-                            rep_id=mid,
-                            item_type="bot_message",
-                            should_resume=False,
-                            status=AgentStatus.AWAITING_USER,
-                        )
-                    else:
-                        return _BranchSliceResult(
-                            slice_index=slice_idx,
-                            rep_id=mid,
-                            item_type="bot_message",
-                            should_resume=True,
-                            status=AgentStatus.AWAITING_LLM,
-                        )
+                return _BranchSliceResult(
+                    slice_index=slice_idx,
+                    rep_id=b.rep_id,
+                    item_type="bot_message",
+                    should_resume=True,
+                    status=AgentStatus.AWAITING_LLM,
+                )
 
         # 5. Final Legacy Assistant Turn Fallback
         legacy_res = HarnessStore._find_assistant_turn(
@@ -1714,11 +1511,22 @@ class HarnessStore:
             ):
                 try:
                     branch_from = branch_commit or "origin/main"
-                    ws_mgr.create_session_workspace(new_session, agent, branch_from=branch_from)
+                    session_dir = ws_mgr.create_session_workspace(
+                        new_session, agent, branch_from=branch_from
+                    )
                     ws_mgr.save_thread_events(
                         agent.id, new_session.id, new_thread.id, new_thread.events
                     )
-                    ws_mgr.open_sync_pr(new_session, agent)
+                    pr = ws_mgr.open_sync_pr(new_session, agent)
+                    if pr is None and ws_mgr.settings.enabled:
+                        if (session_dir / ".git").exists():
+                            ws_mgr._push_branch_best_effort(session_dir, "main", set_upstream=True)
+                        pr = ws_mgr.open_sync_pr(new_session, agent)
+                    if pr is None and ws_mgr.settings.enabled:
+                        from seamus.persistence.outbox import OutboxOpType
+
+                        new_session._needs_sync_pr_outbox = True  # type: ignore[attr-defined]
+                        _ = OutboxOpType.OPEN_SYNC_PR
 
                     # Restore or provision mounted external repositories for the branched session
                     if new_session.config.repositories:

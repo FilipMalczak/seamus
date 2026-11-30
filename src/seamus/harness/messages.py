@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Literal
 
@@ -577,3 +578,223 @@ def get_cached_thread_messages(thread_id: str, events: list[Any]) -> list[ChatMe
         _THREAD_MSG_CACHE.clear()
     _THREAD_MSG_CACHE[thread_id] = (ev_len, aggregated)
     return list(aggregated)
+
+
+@dataclass
+class BranchableBubble:
+    """Span of raw AG-UI events corresponding to a single UI conversation bubble."""
+
+    item_type: Literal["user_message", "system_event", "bot_thinking", "bot_message", "tool_call"]
+    rep_id: str
+    start_idx: int
+    end_idx: int
+    associated_ids: set[str] = field(default_factory=set)
+    tool_result_indices: list[int] = field(default_factory=list)
+    user_text: str = ""
+
+
+def _extract_event_text(ev: dict[str, Any]) -> str:
+    """Extract plain text from USER_MESSAGE / TEXT_MESSAGE_* event payloads."""
+    for key in ("delta", "text"):
+        val = ev.get(key)
+        if isinstance(val, str) and val:
+            return val
+    content = ev.get("content")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for item in content:
+            if isinstance(item, dict) and item.get("text"):
+                parts.append(str(item["text"]))
+            elif hasattr(item, "text") and item.text:
+                parts.append(str(item.text))
+        return "".join(parts)
+    return ""
+
+
+def extract_branchable_bubbles(
+    events: list[Any],
+    *,
+    synthetic_indicator: str = "",
+) -> list[BranchableBubble]:
+    """Extract ordered UI-aligned bubble spans from raw AG-UI events.
+
+    Adjacent chunks of the same bubble kind (e.g. multi-chunk reasoning, multi-chunk
+    assistant text, or grouped consecutive tool calls) are merged into one span even
+    when interleaved with non-bubble metadata events such as STEP_STARTED/STEP_FINISHED.
+    """
+    bubbles: list[BranchableBubble] = []
+    curr: BranchableBubble | None = None
+    user_count = 0
+    reasoning_count = 0
+    bot_text_count = 0
+
+    def _flush() -> None:
+        nonlocal curr
+        if curr is not None:
+            bubbles.append(curr)
+            curr = None
+
+    for idx, raw_ev in enumerate(events):
+        if hasattr(raw_ev, "model_dump"):
+            try:
+                ev = raw_ev.model_dump(mode="json")
+            except Exception:
+                ev = raw_ev.model_dump()
+        elif isinstance(raw_ev, dict):
+            ev = raw_ev
+        else:
+            continue
+
+        raw_type = ev.get("type") or ev.get("event")
+        if hasattr(raw_type, "value"):
+            raw_type = raw_type.value
+        if not raw_type:
+            continue
+        ev_type = str(raw_type).upper()
+        if ev_type.startswith("EVENTTYPE."):
+            ev_type = ev_type[len("EVENTTYPE.") :]
+
+        ev_role = ev.get("role")
+        if hasattr(ev_role, "value"):
+            ev_role = ev_role.value
+        role = str(ev_role or "").lower()
+
+        if ev_type in ("RUN_FINISHED", "THREAD_TRANSITION"):
+            _flush()
+            continue
+
+        if ev_type in (
+            "RUN_STARTED",
+            "STEP_STARTED",
+            "STEP_FINISHED",
+            "RAW",
+            "CUSTOM",
+            "RUN_ERROR",
+        ):
+            if curr is not None and curr.item_type in ("user_message", "system_event"):
+                _flush()
+            continue
+
+        # 1. User / synthetic system messages
+        is_user_start = ev_type in ("USER_MESSAGE", "USER_INPUT") or (
+            ev_type == "TEXT_MESSAGE_START" and role == "user"
+        )
+        if is_user_start:
+            _flush()
+            mid = str(
+                ev.get("message_id") or ev.get("messageId") or ev.get("id") or f"user-{user_count}"
+            )
+            text = _extract_event_text(ev)
+            is_synth = bool(synthetic_indicator and synthetic_indicator in text)
+            assoc = {mid, f"user-{user_count}", f"user-msg-{user_count}"}
+            if ev.get("id"):
+                assoc.add(str(ev["id"]))
+            curr = BranchableBubble(
+                item_type="system_event" if is_synth else "user_message",
+                rep_id=mid,
+                start_idx=idx,
+                end_idx=idx,
+                associated_ids=assoc,
+                user_text=text,
+            )
+            user_count += 1
+            if ev_type in ("USER_MESSAGE", "USER_INPUT"):
+                # USER_MESSAGE is a single self-contained event unless followed by user chunks
+                pass
+            continue
+
+        if curr is not None and curr.item_type in ("user_message", "system_event"):
+            curr_mid = str(ev.get("message_id") or ev.get("messageId") or "")
+            if ev_type in ("TEXT_MESSAGE_CONTENT", "TEXT_MESSAGE_CHUNK", "TEXT_MESSAGE_END") and (
+                curr_mid == curr.rep_id or role == "user"
+            ):
+                curr.end_idx = idx
+                delta = _extract_event_text(ev)
+                if delta:
+                    curr.user_text += delta
+                    if synthetic_indicator and synthetic_indicator in curr.user_text:
+                        curr.item_type = "system_event"
+                if ev_type == "TEXT_MESSAGE_END":
+                    _flush()
+                continue
+            _flush()
+
+        # 2. Tool calls (grouped consecutively within the same assistant turn)
+        if ev_type.startswith("TOOL_CALL"):
+            tcid = str(
+                ev.get("tool_call_id") or ev.get("toolCallId") or ev.get("id") or f"call-{idx}"
+            )
+            if curr is not None and curr.item_type == "tool_call":
+                curr.end_idx = idx
+                curr.associated_ids.update({tcid, f"call-{tcid}", f"group-{tcid}"})
+            else:
+                _flush()
+                curr = BranchableBubble(
+                    item_type="tool_call",
+                    rep_id=tcid,
+                    start_idx=idx,
+                    end_idx=idx,
+                    associated_ids={tcid, f"call-{tcid}", f"group-{tcid}"},
+                )
+            if ev_type == "TOOL_CALL_RESULT":
+                curr.tool_result_indices.append(idx)
+            continue
+
+        # 3. Reasoning / thinking blocks
+        if "REASONING" in ev_type:
+            rid = str(
+                ev.get("message_id")
+                or ev.get("messageId")
+                or ev.get("id")
+                or f"reasoning-{reasoning_count}"
+            )
+            if curr is not None and curr.item_type == "bot_thinking":
+                curr.end_idx = idx
+                curr.associated_ids.update({rid, f"{rid}-reasoning"})
+            else:
+                _flush()
+                curr = BranchableBubble(
+                    item_type="bot_thinking",
+                    rep_id=rid,
+                    start_idx=idx,
+                    end_idx=idx,
+                    associated_ids={
+                        rid,
+                        f"reasoning-{reasoning_count}",
+                        f"{rid}-reasoning",
+                    },
+                )
+                reasoning_count += 1
+            continue
+
+        # 4. Assistant text messages
+        if "TEXT_MESSAGE" in ev_type and role != "user":
+            mid = str(
+                ev.get("message_id")
+                or ev.get("messageId")
+                or ev.get("id")
+                or f"asst-text-{bot_text_count}"
+            )
+            if curr is not None and curr.item_type == "bot_message":
+                curr.end_idx = idx
+                curr.associated_ids.update({mid, f"text-{mid}"})
+            else:
+                _flush()
+                curr = BranchableBubble(
+                    item_type="bot_message",
+                    rep_id=mid,
+                    start_idx=idx,
+                    end_idx=idx,
+                    associated_ids={
+                        mid,
+                        f"asst-text-{bot_text_count}",
+                        f"text-{mid}",
+                    },
+                )
+                bot_text_count += 1
+            continue
+
+    _flush()
+    return bubbles

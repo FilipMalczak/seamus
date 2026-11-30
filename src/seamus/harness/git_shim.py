@@ -142,11 +142,16 @@ def revoke_git_rpc_token(session_id: UUID) -> None:
 
 def ensure_git_shim_dir(base_dir: Path | None = None) -> Path:
     """Materialize the executable `git` shim script on the host for sandbox bind-mounting."""
-    target_dir = (
-        base_dir
-        if base_dir is not None
-        else Path(os.environ.get("SEAMUS_GIT_SHIM_DIR", "/tmp/seamus-git-shim"))
-    )
+    if base_dir is not None:
+        target_dir = base_dir
+    elif env_dir := os.environ.get("SEAMUS_GIT_SHIM_DIR"):
+        target_dir = Path(env_dir)
+    else:
+        default_dir = Path("/tmp/seamus-git-shim")
+        if default_dir.exists() and not os.access(default_dir, os.W_OK):
+            target_dir = Path(f"/tmp/seamus-git-shim-{os.getuid()}")
+        else:
+            target_dir = default_dir
     target_dir.mkdir(parents=True, exist_ok=True)
     shim_file = target_dir / "git"
     if not shim_file.exists() or shim_file.read_text(encoding="utf-8") != GIT_SHIM_SCRIPT:

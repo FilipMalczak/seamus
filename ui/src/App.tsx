@@ -160,6 +160,7 @@ export function App() {
   // Settings modal state
   const [systemSettings, setSystemSettings] = useState<SystemSettings>({
     skill_directories: ["~/.seamus/skills", "~/.skills"],
+    recursion_limit: 5000,
   });
   const [isSettingsModalOpen, setIsSettingsModalOpen] = useState<boolean>(false);
 

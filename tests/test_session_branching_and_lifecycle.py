@@ -982,3 +982,128 @@ def test_branch_from_unknown_target_and_isolated_runtime_state() -> None:
         json={"target_id": "nonexistent-msg-id", "position": "after"},
     )
     assert bad_res.status_code in (400, 404)
+
+
+def test_branch_after_multi_chunk_reasoning_and_text_slices_full_bubble() -> None:
+    """Branching after a multi-chunk bubble must include all chunks, not just the first."""
+    store = HarnessStore()
+    config = make_complete_config()
+    agent = store.create_agent(config=config, name="chunk-branch-agent")
+    session = store.create_session(str(agent.id), name="chunk-parent")
+    thread = session.get_open_thread()
+
+    thread.append_event({"type": "USER_MESSAGE", "id": "u-raw-1", "content": "Explain"})
+    thread.append_event({"type": "RUN_STARTED"})
+    thread.append_event({"type": "REASONING_START", "message_id": "r-1"})
+    thread.append_event(
+        {"type": "REASONING_MESSAGE_CONTENT", "message_id": "r-1", "delta": "Chunk 1 "}
+    )
+    thread.append_event({"type": "STEP_FINISHED", "step_name": "think-1"})
+    thread.append_event({"type": "STEP_STARTED", "step_name": "think-2"})
+    thread.append_event(
+        {"type": "REASONING_MESSAGE_CONTENT", "message_id": "r-2", "delta": "Chunk 2"}
+    )
+    thread.append_event({"type": "REASONING_END", "message_id": "r-2"})
+    thread.append_event(TextMessageStartEvent(message_id="t-1", role="assistant"))
+    thread.append_event(TextMessageContentEvent(message_id="t-1", delta="Part A "))
+    thread.append_event({"type": "STEP_FINISHED", "step_name": "say-1"})
+    thread.append_event(TextMessageContentEvent(message_id="t-2", delta="Part B"))
+    thread.append_event(TextMessageEndEvent(message_id="t-2"))
+    thread.append_event({"type": "RUN_FINISHED"})
+
+    # Branch after the reasoning bubble using the first chunk's ID (what the UI passes)
+    child_r = store.branch_session(
+        str(agent.id),
+        str(session.id),
+        target_id="r-1",
+        position="after",
+        item_type="bot_thinking",
+    )
+    r_events = child_r.get_open_thread().events
+    # User message + both reasoning chunks + REASONING_END must be present
+    assert any(
+        (getattr(e, "id", None) or (e.get("id") if isinstance(e, dict) else None)) == "u-raw-1"
+        for e in r_events
+    )
+    reasoning_deltas = [
+        e.get("delta")
+        for e in r_events
+        if isinstance(e, dict) and e.get("type") == "REASONING_MESSAGE_CONTENT"
+    ]
+    assert reasoning_deltas == ["Chunk 1 ", "Chunk 2"]
+
+    # Branch after the text bubble using the first chunk's ID
+    child_t = store.branch_session(
+        str(agent.id),
+        str(session.id),
+        target_id="t-1",
+        position="after",
+        item_type="bot_message",
+    )
+    t_events = child_t.get_open_thread().events
+    text_deltas = [
+        getattr(e, "delta", None) or (e.get("delta") if isinstance(e, dict) else None)
+        for e in t_events
+        if (getattr(e, "type", None) or (e.get("type") if isinstance(e, dict) else None))
+        == "TEXT_MESSAGE_CONTENT"
+    ]
+    assert text_deltas == ["Part A ", "Part B"]
+
+    # Branch after USER_MESSAGE preserves user message in new session
+    child_u = store.branch_session(
+        str(agent.id),
+        str(session.id),
+        target_id="u-raw-1",
+        position="after",
+        item_type="user_message",
+    )
+    u_events = child_u.get_open_thread().events
+    assert any(
+        isinstance(e, dict) and e.get("type") == "USER_MESSAGE" and e.get("id") == "u-raw-1"
+        for e in u_events
+    )
+
+
+def test_branch_session_api_flushes_outbox_before_branching(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """POST /branch must flush the parent session's git_outbox before branching."""
+    from typing import Any
+    from unittest.mock import AsyncMock, MagicMock
+
+    store = HarnessStore()
+    reset_harness_store(store)
+    reset_runner_registry()
+    config = make_complete_config()
+    agent = store.create_agent(config=config, name="flush-agent")
+    parent = store.create_session(str(agent.id), name="flush-parent")
+    t = parent.get_open_thread()
+    t.append_event(TextMessageStartEvent(message_id="u1", role="user"))
+    t.append_event(TextMessageContentEvent(message_id="u1", delta="Hi"))
+    t.append_event(TextMessageEndEvent(message_id="u1"))
+
+    call_order: list[str] = []
+    mock_worker = MagicMock()
+
+    async def _fake_flush(sid: Any, *, timeout_s: float = 30.0) -> None:
+        assert sid == parent.id
+        call_order.append("flush")
+
+    mock_worker.flush_session = AsyncMock(side_effect=_fake_flush)
+    orig_branch = store.branch_session
+
+    def _wrapped_branch(*args: Any, **kwargs: Any) -> Any:
+        call_order.append("branch")
+        return orig_branch(*args, **kwargs)
+
+    monkeypatch.setattr("seamus.persistence.outbox.get_outbox_worker", lambda: mock_worker)
+    monkeypatch.setattr(store, "branch_session", _wrapped_branch)
+
+    app = create_app()
+    client = TestClient(app)
+    res = client.post(
+        f"/api/v-alpha/agent/{agent.id}/session/{parent.id}/branch",
+        json={"target_id": "u1", "position": "before"},
+    )
+    assert res.status_code == 201
+    assert call_order == ["flush", "branch"]
