@@ -7,8 +7,12 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
 from seamus.credentials.models import (
+    ApiTokenCredential,
     Credential,
     CredentialsFile,
+    LiteralLeaf,
+    LoginPasswordCredential,
+    SecretLeaf,
     collect_credential_ids_from_config,
 )
 
@@ -16,6 +20,40 @@ if TYPE_CHECKING:
     from seamus.persistence.workspace import GitWorkspaceManager
 
 logger = logging.getLogger(__name__)
+
+DEFAULT_OPENROUTER_CREDENTIAL_ID = "openrouter"
+DEFAULT_GITHUB_CREDENTIAL_ID = "github-seamus"
+
+
+def build_default_credentials(
+    *,
+    default_cred_id: str = DEFAULT_OPENROUTER_CREDENTIAL_ID,
+    openrouter_api_key: str | None = None,
+) -> list[Credential]:
+    """Return the default credentials seeded for fresh Seamus installations."""
+    raw_key = (openrouter_api_key or "").strip()
+    if raw_key and "${" not in raw_key:
+        token_leaf: LiteralLeaf | SecretLeaf = LiteralLeaf.model_validate({"$literal": raw_key})
+    else:
+        token_leaf = SecretLeaf.model_validate(
+            {"$secret": {"path": "/api-key/inference/openrouter", "field": "value"}}
+        )
+
+    return [
+        ApiTokenCredential(
+            id=default_cred_id,
+            description="Default OpenRouter API token",
+            token=token_leaf,
+        ),
+        LoginPasswordCredential(
+            id=DEFAULT_GITHUB_CREDENTIAL_ID,
+            description=None,
+            username=LiteralLeaf.model_validate({"$literal": "filip.malczak"}),
+            password=SecretLeaf.model_validate(
+                {"$secret": {"path": "/github/pat/seamus", "field": "value"}}
+            ),
+        ),
+    ]
 
 
 class CredentialStore:
@@ -46,8 +84,17 @@ class CredentialStore:
             if raw is not None:
                 return CredentialsFile.model_validate(raw)
         except Exception:
-            logger.exception("Failed to load credentials.json from system repo; starting empty")
-        return CredentialsFile()
+            logger.exception("Failed to load credentials.json from system repo; seeding defaults")
+
+        seeded = CredentialsFile(
+            credentials={cred.id: cred for cred in build_default_credentials()}
+        )
+        try:
+            ws_mgr = self._get_workspace_manager()
+            ws_mgr.commit_system_credentials(seeded.model_dump(mode="json", by_alias=True))
+        except Exception:
+            logger.debug("Skipped persisting seeded default credentials", exc_info=True)
+        return seeded
 
     def _persist(self) -> None:
         try:

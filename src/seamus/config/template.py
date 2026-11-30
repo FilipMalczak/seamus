@@ -11,6 +11,8 @@ from dotenv import load_dotenv
 
 from seamus.config.models import (
     AgentConfig,
+    ArtifactsImplementation,
+    ExternalRepositoryConfig,
     InferenceConfig,
     InferenceFormat,
     OperationalMode,
@@ -79,43 +81,29 @@ class ConfigTemplateStore:
             raw_api_key = raw_api_key[1:]
 
         try:
-            from seamus.credentials import (
-                ApiTokenCredential,
-                LiteralLeaf,
-                SecretLeaf,
-                get_credential_store,
-            )
+            from seamus.credentials import get_credential_store
+            from seamus.credentials.store import build_default_credentials
 
             cred_store = get_credential_store()
-            if cred_store.get(default_cred_id) is None:
-                if raw_api_key and "${" not in raw_api_key:
-                    leaf: LiteralLeaf | SecretLeaf = LiteralLeaf.model_validate(
-                        {"$literal": raw_api_key}
-                    )
-                else:
-                    leaf = SecretLeaf.model_validate(
-                        {"$secret": {"path": "/api-key/inference/openrouter", "field": "value"}}
-                    )
-                cred_store.upsert(
-                    ApiTokenCredential(
-                        id=default_cred_id,
-                        description="Default OpenRouter API token",
-                        token=leaf,
-                    )
-                )
+            for default_cred in build_default_credentials(
+                default_cred_id=default_cred_id,
+                openrouter_api_key=raw_api_key,
+            ):
+                if cred_store.get(default_cred.id) is None:
+                    cred_store.upsert(default_cred)
         except Exception:
-            logger.debug("Skipped seeding default credential '%s'", default_cred_id, exc_info=True)
+            logger.debug("Skipped seeding default credentials", exc_info=True)
 
         base_url = os.getenv("OPENROUTER_BASE_URL", "").strip() or "https://openrouter.ai/api/v1"
         model_name = (
             os.getenv("OPENROUTER_MODEL", "").strip()
             or os.getenv("MODEL_NAME", "").strip()
-            or "openai/gpt-oss-120b"
+            or "deepseek/deepseek-v4.1-flash-1017"
         )
         mode = (
             os.getenv("DEFAULT_MODE", "").strip()
             or os.getenv("SEAMUS_MODE", "").strip()
-            or OperationalMode.PLAN.value
+            or OperationalMode.CHAT.value
         )
         overlap_str = os.getenv("SEAMUS_THREAD_MESSAGE_OVERLAP", "").strip()
         thread_message_overlap = int(overlap_str) if overlap_str.isdigit() else 5
@@ -128,7 +116,16 @@ class ConfigTemplateStore:
             ),
             model_name=model_name,
             mode=mode,
+            artifacts_implementation=ArtifactsImplementation.NONE,
             thread_message_overlap=thread_message_overlap,
+            repositories=[
+                ExternalRepositoryConfig(
+                    id="df4a09ec",
+                    url="https://github.com/FilipMalczak/seamus",
+                    branch="master",
+                    credential="github-seamus",
+                )
+            ],
         )
 
     def get_template(self) -> AgentConfig:
