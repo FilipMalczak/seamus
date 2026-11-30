@@ -433,3 +433,36 @@ async def test_sql_first_startup_hydration_reconstructs_store(
     assert restored_s.name == "sql-session"
     assert len(restored_s.threads[t.id].events) == 1
     assert restored_s.threads[t.id].events[0]["id"] == "u1"
+
+
+async def test_enqueue_session_branch_push_deduplicates_by_sha(
+    sql_repo: SqlPersistenceRepository,
+    tmp_path: Path,
+) -> None:
+    from seamus.persistence.outbox import enqueue_session_branch_push
+
+    agent_id = uuid4()
+    session_id = uuid4()
+    sha = "abc123def456"
+
+    await enqueue_session_branch_push(
+        sql_repo,
+        agent_id=agent_id,
+        session_id=session_id,
+        session_dir=tmp_path / "ws",
+        commit_sha=sha,
+    )
+    # Second enqueue for the same SHA is idempotent.
+    await enqueue_session_branch_push(
+        sql_repo,
+        agent_id=agent_id,
+        session_id=session_id,
+        session_dir=tmp_path / "ws",
+        commit_sha=sha,
+    )
+
+    jobs = await sql_repo.fetch_due_outbox_jobs()
+    assert len(jobs) == 1
+    assert jobs[0]["op_type"] == OutboxOpType.PUSH_BRANCH
+    assert jobs[0]["repo_key"] == f"session:{session_id}"
+    assert jobs[0]["idempotency_key"] == f"push:{session_id}:{sha}"

@@ -2880,6 +2880,10 @@ class SessionAgentRunner:
                                 from seamus.persistence.db.repository import (
                                     SqlPersistenceRepository,
                                 )
+                                from seamus.persistence.outbox import (
+                                    enqueue_session_branch_push,
+                                    get_outbox_worker,
+                                )
 
                                 _ev_repo = SqlPersistenceRepository()
                                 async with _ev_repo.db.transaction() as _conn:
@@ -2896,6 +2900,19 @@ class SessionAgentRunner:
                                         thread_id=thread.id,
                                         status=thread.status.value,
                                     )
+                                    if git_sha is not None:
+                                        await enqueue_session_branch_push(
+                                            _ev_repo,
+                                            agent_id=self.session.agent_id,
+                                            session_id=self.session.id,
+                                            session_dir=ws_mgr.get_session_workspace_path(
+                                                self.session.agent_id, self.session.id
+                                            ),
+                                            commit_sha=git_sha,
+                                            conn=_conn,
+                                        )
+                                if git_sha is not None:
+                                    get_outbox_worker().notify()
                             except Exception:
                                 logger.debug("Async SQL event append failed", exc_info=True)
                             await self.broadcaster.broadcast(event)
