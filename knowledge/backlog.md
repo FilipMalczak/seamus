@@ -169,6 +169,12 @@ Persistent record of work intentionally left outstanding across the project, mai
 - **Revisit Trigger**: Alongside or immediately after **Git Forge Credentials & Automated PR Creation / Review Thread Interaction**.
 - **Provenance**: [0078-credentials-layer.md](../decisions/0078-credentials-layer.md).
 
+### Comprehensive End-to-End Testing of Credentials Layer, Git Shim & Upstream Push
+- **Description**: Circle back to execute comprehensive end-to-end and manual/integration testing of the typed credentials layer (`api_token`, `login_password`, `ssh_key`), OpenBao secret rotation, non-terminal session blocking/recovery, the in-sandbox Git RPC shim (including custom sandbox image shadowing warnings and `.git/config` credential absence), and UI **Push to Git** workflows (`--all`, `--tags`, branch selection).
+- **Why Deferred**: Unit/API tests and UI component tests/builds pass, but full end-to-end verification is blocked by an unrelated bug elsewhere in the system.
+- **Revisit Trigger**: Immediately once the blocking bug elsewhere is resolved.
+- **Provenance**: [0078-credentials-layer.md](../decisions/0078-credentials-layer.md), `tests/test_credentials.py`, `tests/test_git_shim_and_push.py`.
+
 ### Extended Manual Testing of External Git Mounts (Especially Multiple Concurrent Mounts)
 - **Description**: Conduct comprehensive manual end-to-end testing of external repository mounting across edge cases:
   1. Multiple concurrent mounts in a single session (including naming collisions producing `_0`, `_1` suffixes).
