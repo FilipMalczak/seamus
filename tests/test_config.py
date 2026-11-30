@@ -9,6 +9,7 @@ from seamus.config.models import (
     ArtifactsImplementation,
     InferenceConfig,
     InferenceFormat,
+    OperationalMode,
     SkillsImplementation,
     TodoImplementation,
     WebSearchImplementation,
@@ -288,6 +289,72 @@ def test_config_template_load_from_environment_preserves_secret_reference(
     assert isinstance(cred, ApiTokenCredential)
     assert isinstance(cred.token, SecretLeaf)
     assert cred.token.secret.path == "/api-key/inference/openrouter"
+
+
+def test_config_template_load_from_environment_fresh_defaults(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from seamus.credentials import (
+        ApiTokenCredential,
+        CredentialsFile,
+        CredentialStore,
+        LiteralLeaf,
+        LoginPasswordCredential,
+        SecretLeaf,
+        get_credential_store,
+        reset_credential_store,
+    )
+
+    reset_credential_store(CredentialStore(initial_file=CredentialsFile()))
+    for var in (
+        "OPENROUTER_API_KEY",
+        "OPEN_ROUTER_API_KEY",
+        "OPENROUTER_MODEL",
+        "MODEL_NAME",
+        "DEFAULT_MODE",
+        "SEAMUS_MODE",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+    env_file = tmp_path / ".env"
+    env_file.write_text("", encoding="utf-8")
+
+    loaded = ConfigTemplateStore._load_from_environment(env_file=env_file)
+    assert loaded.inference.format == InferenceFormat.OPENAI
+    assert loaded.inference.base_url == "https://openrouter.ai/api/v1"
+    assert loaded.inference.credential == "openrouter"
+    assert loaded.model_name == "deepseek/deepseek-v4.1-flash-1017"
+    assert loaded.mode == OperationalMode.CHAT.value
+    assert loaded.persona == "coder"
+    assert loaded.todo_implementation == TodoImplementation.SEAMUS
+    assert loaded.skills_implementation == SkillsImplementation.SEAMUS
+    assert loaded.web_search == WebSearchImplementation.DUCKDUCKGO
+    assert loaded.artifacts_implementation == ArtifactsImplementation.NONE
+    assert loaded.thread_message_overlap == 5
+    assert len(loaded.repositories) == 1
+    assert loaded.repositories[0].id == "df4a09ec"
+    assert loaded.repositories[0].url == "https://github.com/FilipMalczak/seamus"
+    assert loaded.repositories[0].branch == "master"
+    assert loaded.repositories[0].credential == "github-seamus"
+    assert loaded.daemons.naming.enabled is True
+    assert loaded.daemons.naming.model == "openai/gpt-oss-20b"
+    assert loaded.daemons.autocontinue.enabled is True
+    assert loaded.daemons.autocontinue.model == "openai/gpt-oss-120b"
+
+    cred_store = get_credential_store()
+    openrouter_cred = cred_store.get("openrouter")
+    assert isinstance(openrouter_cred, ApiTokenCredential)
+    assert isinstance(openrouter_cred.token, SecretLeaf)
+    assert openrouter_cred.token.secret.path == "/api-key/inference/openrouter"
+    assert openrouter_cred.token.secret.field == "value"
+
+    github_cred = cred_store.get("github-seamus")
+    assert isinstance(github_cred, LoginPasswordCredential)
+    assert isinstance(github_cred.username, LiteralLeaf)
+    assert github_cred.username.literal == "filip.malczak"
+    assert isinstance(github_cred.password, SecretLeaf)
+    assert github_cred.password.secret.path == "/github/pat/seamus"
+    assert github_cred.password.secret.field == "value"
 
 
 def test_agent_config_sandbox_image() -> None:

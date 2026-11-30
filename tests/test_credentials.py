@@ -260,3 +260,30 @@ def test_credentials_api_endpoints_and_blocked_turn_409(tmp_path: Path) -> None:
 
     reset_credential_store(None)
     reset_credential_resolver(None)
+
+
+def test_credential_store_seeds_defaults_on_fresh_install() -> None:
+    from unittest.mock import MagicMock
+
+    ws_mgr = MagicMock()
+    ws_mgr.read_system_credentials.return_value = None
+
+    store = CredentialStore(workspace_manager=ws_mgr)
+    creds = {c.id: c for c in store.list_credentials()}
+
+    assert set(creds.keys()) == {"openrouter", "github-seamus"}
+    openrouter = creds["openrouter"]
+    assert isinstance(openrouter, ApiTokenCredential)
+    assert isinstance(openrouter.token, SecretLeaf)
+    assert openrouter.token.secret.path == "/api-key/inference/openrouter"
+    assert openrouter.token.secret.field == "value"
+
+    github = creds["github-seamus"]
+    assert isinstance(github, LoginPasswordCredential)
+    assert isinstance(github.username, LiteralLeaf)
+    assert github.username.literal == "filip.malczak"
+    assert isinstance(github.password, SecretLeaf)
+    assert github.password.secret.path == "/github/pat/seamus"
+    assert github.password.secret.field == "value"
+
+    ws_mgr.commit_system_credentials.assert_called_once()

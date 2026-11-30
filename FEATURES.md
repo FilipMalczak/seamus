@@ -402,9 +402,9 @@ Seamus reads environment variables from the host environment and your local `.en
 | `OPENROUTER_API_KEY` | `string` | `${secret('/api-key/inference/openrouter')}` | Primary API key for model inference. Can be a raw key or a symbolic OpenBao secret reference. |
 | `OPEN_ROUTER_API_KEY` | `string` | `""` | Alternative fallback variable name for `OPENROUTER_API_KEY`. |
 | `OPENROUTER_BASE_URL` | `string` | `https://openrouter.ai/api/v1` | Base URL for OpenAI-compatible inference endpoints. |
-| `OPENROUTER_MODEL` | `string` | `openai/gpt-oss-120b` | Default model identifier passed to inference providers. |
+| `OPENROUTER_MODEL` | `string` | `deepseek/deepseek-v4.1-flash-1017` | Default model identifier passed to inference providers. |
 | `MODEL_NAME` | `string` | `""` | Alternative fallback variable name for `OPENROUTER_MODEL`. |
-| `DEFAULT_MODE` | `string` | `plan` | Default operational mode for new agents and sessions (`chat` or `plan`). |
+| `DEFAULT_MODE` | `string` | `chat` | Default operational mode for new agents and sessions (`chat` or `plan`). |
 | `SEAMUS_MODE` | `string` | `""` | Alternative fallback variable name for `DEFAULT_MODE`. |
 | `SEAMUS_THREAD_MESSAGE_OVERLAP` | `integer` | `5` | Number of previous thread messages copied into a newly spawned thread for conversational continuity. |
 | `SEAMUS_RECURSION_LIMIT` | `integer` | `5000` | Default maximum recursion / turn limit for LangGraph execution loops before raising a recursion exception (also configurable at runtime via `SystemSettings.recursion_limit` in Settings → General). |
