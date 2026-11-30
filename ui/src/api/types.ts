@@ -136,6 +136,7 @@ export type SystemSettings = {
   api_batch_size?: number;
   ui_batch_size?: number;
   memory_batch_size?: number;
+  recursion_limit?: number;
 };
 
 export type SystemSettingsResponse = {

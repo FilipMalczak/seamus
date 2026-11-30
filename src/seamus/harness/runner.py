@@ -128,7 +128,7 @@ from seamus.vault import get_default_vault_client
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_RECURSION_LIMIT: int = 250
+DEFAULT_RECURSION_LIMIT: int = 5000
 
 
 def _extract_reasoning_text(payload: Mapping[str, Any]) -> str | None:
@@ -736,11 +736,7 @@ class SessionAgentRunner:
         recursion_limit: int | None = None,
     ) -> None:
         self.session = session
-        self.recursion_limit = (
-            recursion_limit
-            if recursion_limit is not None
-            else int(os.environ.get("SEAMUS_RECURSION_LIMIT", str(DEFAULT_RECURSION_LIMIT)))
-        )
+        self._explicit_recursion_limit = recursion_limit
         self.broadcaster = EventBroadcaster()
         self._lock = asyncio.Lock()
         self._active_task: asyncio.Task[None] | None = None
@@ -766,6 +762,16 @@ class SessionAgentRunner:
                     self._agent.config = agent_cfg
         else:
             self._agent = self._build_deep_agent()
+
+    @property
+    def recursion_limit(self) -> int:
+        """Resolve effective LangGraph recursion limit from override or SystemSettings."""
+        if self._explicit_recursion_limit is not None:
+            return self._explicit_recursion_limit
+        try:
+            return get_system_settings_store().get_settings().recursion_limit
+        except Exception:
+            return int(os.environ.get("SEAMUS_RECURSION_LIMIT", str(DEFAULT_RECURSION_LIMIT)))
 
     def _resolve_agent_entity(self) -> Agent | None:
         """Resolve the parent Agent entity if not already provided."""

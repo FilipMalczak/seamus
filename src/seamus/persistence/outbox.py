@@ -257,6 +257,28 @@ class GitOutboxWorker:
         counts = await asyncio.gather(*(_process_repo(k, v) for k, v in by_repo.items()))
         return sum(counts)
 
+    async def flush_session(self, session_id: UUID, *, timeout_s: float = 30.0) -> None:
+        """Wait until all git_outbox jobs for session_id are drained and SQL/Git are aligned."""
+        if not await self.repo.has_pending_for_session(session_id):
+            return
+
+        await self.repo.make_session_outbox_due_now(session_id)
+        self.notify()
+
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + max(0.1, timeout_s)
+        while await self.repo.has_pending_for_session(session_id):
+            if loop.time() >= deadline:
+                msg = (
+                    f"Timed out waiting for git_outbox to drain for session {session_id} "
+                    f"after {timeout_s}s"
+                )
+                raise TimeoutError(msg)
+            await self.repo.make_session_outbox_due_now(session_id)
+            await self.drain_once()
+            if await self.repo.has_pending_for_session(session_id):
+                await asyncio.sleep(0.05)
+
 
 class GitReconciler:
     """Detects external commits in Gitea and reconciles them into local Git & SQL."""
@@ -403,6 +425,21 @@ async def default_outbox_executor(job: dict[str, Any]) -> str | None:
             session = agent.sessions.get(session_id) if agent is not None else None
             if agent is not None and session is not None:
                 ws_mgr.close_sync_pr(session, agent)
+            return None, None
+
+        if op_type == OutboxOpType.OPEN_SYNC_PR and agent_id and session_id:
+            from seamus.harness.store import get_harness_store
+
+            agent = get_harness_store()._agents.get(agent_id)
+            session = agent.sessions.get(session_id) if agent is not None else None
+            if agent is not None and session is not None:
+                session_dir = ws_mgr.get_session_workspace_path(agent_id, session_id)
+                if (session_dir / ".git").exists():
+                    with get_repo_lock(session_dir):
+                        ws_mgr._push_branch_best_effort(session_dir, "main", set_upstream=True)
+                pr = ws_mgr.open_sync_pr(session, agent)
+                if pr is None:
+                    raise RuntimeError(f"Failed to open Sync PR for session {session_id}")
             return None, None
 
         if op_type == OutboxOpType.COMMIT_STATE_SNAPSHOT and agent_id and session_id and thread_id:

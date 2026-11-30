@@ -407,7 +407,7 @@ Seamus reads environment variables from the host environment and your local `.en
 | `DEFAULT_MODE` | `string` | `plan` | Default operational mode for new agents and sessions (`chat` or `plan`). |
 | `SEAMUS_MODE` | `string` | `""` | Alternative fallback variable name for `DEFAULT_MODE`. |
 | `SEAMUS_THREAD_MESSAGE_OVERLAP` | `integer` | `5` | Number of previous thread messages copied into a newly spawned thread for conversational continuity. |
-| `SEAMUS_RECURSION_LIMIT` | `integer` | `250` | Maximum recursion / turn limit for LangGraph execution loops before raising a recursion exception. |
+| `SEAMUS_RECURSION_LIMIT` | `integer` | `5000` | Default maximum recursion / turn limit for LangGraph execution loops before raising a recursion exception (also configurable at runtime via `SystemSettings.recursion_limit` in Settings → General). |
 
 #### 3. OpenBao Secrets Vault
 

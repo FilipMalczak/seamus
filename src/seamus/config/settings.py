@@ -64,6 +64,11 @@ class SystemSettings(BaseModel):
         ge=1,
         description="Number of message bubbles retained in memory before/after viewport",
     )
+    recursion_limit: int = Field(
+        default_factory=lambda: int(os.environ.get("SEAMUS_RECURSION_LIMIT", "5000")),
+        ge=1,
+        description="Maximum LangGraph supersteps (recursion limit) per agent turn",
+    )
 
     @model_validator(mode="after")
     def _validate_batch_sizes(self) -> Self:

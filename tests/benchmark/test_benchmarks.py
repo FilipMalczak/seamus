@@ -329,3 +329,59 @@ async def test_bench_11_config_update_and_archive_lifecycle(
             f"/api/v-alpha/agent/{ctx['agent_id']}/archive",
         )
         assert r4.status_code == 204
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bubble_count", [10, 50, 200])
+async def test_bench_12_branch_off_different_bubbles_and_lengths(
+    bench_client: httpx.AsyncClient,
+    make_bench_session: Any,
+    benchmark_collector: BenchmarkCollector,
+    bench_iteration: int,
+    bubble_count: int,
+) -> None:
+    """Scenario 12: Branching latency across bubble types and conversation lengths."""
+    ctx = make_bench_session(f"branch-len-{bubble_count}")
+    session = ctx["session"]
+    thread = session.get_open_thread()
+
+    last_user_id = "u-0"
+    last_reason_id = "r-0"
+    last_tool_id = "tc-0"
+    last_text_id = "t-0"
+    for idx in range(bubble_count):
+        uid = f"u-{idx}"
+        rid = f"r-{idx}"
+        tcid = f"tc-{idx}"
+        tid = f"t-{idx}"
+        last_user_id, last_reason_id, last_tool_id, last_text_id = uid, rid, tcid, tid
+        thread.append_event({"type": "USER_MESSAGE", "id": uid, "content": f"Prompt {idx}"})
+        thread.append_event({"type": "RUN_STARTED"})
+        thread.append_event({"type": "REASONING_START", "message_id": rid})
+        thread.append_event(
+            {"type": "REASONING_MESSAGE_CONTENT", "message_id": rid, "delta": f"Thinking {idx}"}
+        )
+        thread.append_event({"type": "REASONING_END", "message_id": rid})
+        thread.append_event(
+            {"type": "TOOL_CALL_START", "tool_call_id": tcid, "tool_call_name": "echo"}
+        )
+        thread.append_event({"type": "TOOL_CALL_RESULT", "tool_call_id": tcid, "content": "ok"})
+        thread.append_event({"type": "TEXT_MESSAGE_START", "message_id": tid, "role": "assistant"})
+        thread.append_event(
+            {"type": "TEXT_MESSAGE_CONTENT", "message_id": tid, "delta": f"Answer {idx}"}
+        )
+        thread.append_event({"type": "TEXT_MESSAGE_END", "message_id": tid})
+        thread.append_event({"type": "RUN_FINISHED"})
+
+    for item_type, target_id, pos in [
+        ("user_message", last_user_id, "before"),
+        ("bot_thinking", last_reason_id, "after"),
+        ("tool_call", last_tool_id, "after"),
+        ("bot_message", last_text_id, "after"),
+    ]:
+        with benchmark_collector.measure(f"12_branch_{item_type}_len_{bubble_count}"):
+            res = await bench_client.post(
+                f"/api/v-alpha/agent/{ctx['agent_id']}/session/{ctx['session_id']}/branch",
+                json={"target_id": target_id, "position": pos, "item_type": item_type},
+            )
+            assert res.status_code == 201

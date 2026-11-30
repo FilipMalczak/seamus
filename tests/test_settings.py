@@ -42,3 +42,44 @@ def test_system_settings_store_update() -> None:
     )
     assert updated.api_batch_size == 40
     assert store.get_settings().ui_batch_size == 150
+
+
+def test_system_settings_recursion_limit_default_and_runner_resolution() -> None:
+    """SystemSettings exposes recursion_limit (default 5000) and runner reads it dynamically."""
+    from unittest.mock import MagicMock
+    from uuid import uuid4
+
+    from seamus.config.models import AgentConfig, InferenceConfig, InferenceFormat
+    from seamus.config.settings import reset_system_settings_store
+    from seamus.domain.entities import Session
+    from seamus.harness.runner import SessionAgentRunner
+
+    defaults = SystemSettings()
+    assert defaults.recursion_limit == 5000
+
+    with pytest.raises(ValidationError):
+        SystemSettings(recursion_limit=0)
+
+    ws_mgr = MagicMock()
+    ws_mgr.settings.enabled = False
+    ws_mgr.read_system_settings.return_value = None
+
+    store = SystemSettingsStore(
+        initial_settings=SystemSettings(recursion_limit=2500), workspace_manager=ws_mgr
+    )
+    reset_system_settings_store(store)
+    try:
+        cfg = AgentConfig(
+            inference=InferenceConfig(
+                format=InferenceFormat.STEERABLE, base_url="http://steerable"
+            ),
+            model_name="test-model",
+        )
+        session = Session(agent_id=uuid4(), config=cfg)
+        runner = SessionAgentRunner(session=session, agent=MagicMock())
+        assert runner.recursion_limit == 2500
+
+        store.set_settings(SystemSettings(recursion_limit=8000))
+        assert runner.recursion_limit == 8000
+    finally:
+        reset_system_settings_store(None)

@@ -786,23 +786,34 @@ def test_session_agent_runner_recursion_limit_configuration(
     agent = Agent(config=config, name="agent-rec")
     session = agent.create_session(name="sess-rec")
 
-    # 1. Default recursion limit (250)
+    # 1. Default recursion limit (5000)
     runner_default = SessionAgentRunner(session=session)
-    assert runner_default.recursion_limit == 250
-    assert runner_default.agent.config == {"recursion_limit": 250}
+    assert runner_default.recursion_limit == 5000
+    assert runner_default.agent.config == {"recursion_limit": 5000}
     cloned = runner_default.agent.clone()
-    assert cloned.config == {"recursion_limit": 250}
+    assert cloned.config == {"recursion_limit": 5000}
 
     # 2. Explicit recursion limit override
     runner_custom = SessionAgentRunner(session=session, recursion_limit=500)
     assert runner_custom.recursion_limit == 500
     assert runner_custom.agent.config == {"recursion_limit": 500}
 
-    # 3. Environment variable override
+    # 3. Environment variable override (initializes SystemSettings default)
+    from seamus.config.settings import (
+        SystemSettings,
+        SystemSettingsStore,
+        reset_system_settings_store,
+    )
+
     monkeypatch.setenv("SEAMUS_RECURSION_LIMIT", "350")
-    runner_env = SessionAgentRunner(session=session)
-    assert runner_env.recursion_limit == 350
-    assert runner_env.agent.config == {"recursion_limit": 350}
+    reset_system_settings_store(SystemSettingsStore(initial_settings=SystemSettings()))
+    try:
+        runner_env = SessionAgentRunner(session=session)
+        assert runner_env.recursion_limit == 350
+        assert runner_env.agent.config == {"recursion_limit": 350}
+    finally:
+        monkeypatch.delenv("SEAMUS_RECURSION_LIMIT", raising=False)
+        reset_system_settings_store(None)
 
     # 4. Provided agent without recursion_limit receives configured limit
     from ag_ui_langgraph import LangGraphAgent
