@@ -204,7 +204,11 @@ def build_operating_environment(
         persistence = (
             "You run inside an isolated sandbox container.\n"
             f"Your Git-tracked operational directory at `{workdir}` is currently mounted "
-            "READ-ONLY for this phase, with the exception of `/workspace/notes`.\n"
+            + (
+                "READ-ONLY for this phase, with the exception of `/workspace/notes`.\n"
+                if notes_access == "read-write"
+                else "READ-ONLY for this phase.\n"
+            )
             + (
                 (
                     "Your persistent session notes directory at `/workspace/notes` is mounted "
@@ -359,8 +363,8 @@ def build_operational_mode_section(
                     "and implement requested changes in `/workspace`."
                 ),
                 (
-                    "Use `ask` when you are genuinely blocked on a user preference or requirement "
-                    "that cannot be inferred from the codebase."
+                    "Use `make_questionnaire` when you are genuinely blocked on a user preference "
+                    "or requirement that cannot be inferred from the codebase."
                     if artifacts_enabled
                     else (
                         "Ask the user directly when you are genuinely blocked on a user preference "
@@ -424,10 +428,10 @@ def build_operational_mode_section(
             "before calling `plan()`."
             if phase_desc.name == PlanPhase.DISCUSS.value
             else (
-                "Synthesize the organized notes in `/workspace/notes` and inspect the read-only "
-                "`/workspace` to author and present the session's Markdown implementation plan, "
-                "await user approval in chat, and call `start_executing()` to transition to "
-                "Execute."
+                "Synthesize the organized notes across `/workspace` (including `/workspace/notes`) "
+                "and inspect the read-only `/workspace` to author and present the session's "
+                "Markdown implementation plan, await user approval in chat, and call "
+                "`start_executing()` to transition to Execute."
                 if phase_desc.name == PlanPhase.MAKE.value
                 else (
                     "Implement and verify the approved plan with full read-write access to "
@@ -447,8 +451,8 @@ def build_operational_mode_section(
             ),
             (
                 "Clarify ambiguities, requirements, user preferences, and design trade-offs "
-                "using blocking questionnaires (`ask`), non-blocking tabbed forms (`form`), "
-                "or conversational discussion."
+                "using blocking questionnaires (`make_questionnaire`), non-blocking tabbed forms "
+                "(`make_form`), or conversational discussion."
                 if artifacts_enabled
                 else "Clarify ambiguities, requirements, user preferences, and design trade-offs "
                 "using conversational discussion."

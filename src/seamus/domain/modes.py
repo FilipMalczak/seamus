@@ -126,10 +126,10 @@ PLAN_MAKE_PHASE = PhaseDescriptor(
     name=PlanPhase.MAKE.value,
     title="Make",
     description=(
-        "Synthesize the organized notes in `/workspace/notes` and inspect the read-only "
-        "`/workspace` to author and refine the session's Markdown implementation plan artifact via "
-        "`make_plan`, `update_plan`, and `edit_plan`, then await user approval via the "
-        "plan's Proceed action."
+        "Synthesize the organized notes across `/workspace` (including `/workspace/notes`) and "
+        "inspect the read-only `/workspace` to author and refine the session's Markdown "
+        "implementation plan artifact via `make_plan`, `update_plan`, and `edit_plan`, then "
+        "await user approval via the plan's Proceed action."
     ),
     mount_policy=MountPolicy(
         workspace_readonly=True,
@@ -143,8 +143,8 @@ PLAN_EXECUTE_PHASE = PhaseDescriptor(
     name=PlanPhase.EXECUTE.value,
     title="Execute",
     description=(
-        "Implement and verify the approved plan from `/artifacts/plans/` and `/workspace/notes` "
-        "with full read-write access to `/workspace`."
+        "Implement and verify the approved plan from `/artifacts/plans/` and workspace notes in "
+        "`/workspace` (including `/workspace/notes`) with full read-write access to `/workspace`."
     ),
     mount_policy=MountPolicy(
         workspace_readonly=False,

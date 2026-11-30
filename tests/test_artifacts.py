@@ -1586,20 +1586,36 @@ async def test_wait_for_click_nonexistent_fresh_and_button_filter(
 
     interactions_dir = artifacts_dir / "custom" / art_uuid / "interactions"
     interactions_dir.mkdir(parents=True, exist_ok=True)
-    (interactions_dir / "btn_alpha.json").write_text(
-        json.dumps({"choice": "one"}), encoding="utf-8"
+    # Multi-line JSONL written by dispatch_button_click; fresh=False returns the latest entry
+    first_line = json.dumps(
+        {"event": "click", "timestamp": "2026-01-01T00:00:00Z", "context": {"choice": "old"}}
+    )
+    second_line = json.dumps(
+        {
+            "event": "click",
+            "timestamp": "2026-01-01T00:01:00Z",
+            "context": {"choice": "one"},
+            "data": {"q1": "one"},
+        }
+    )
+    (interactions_dir / "btn_alpha.jsonl").write_text(
+        f"{first_line}\n{second_line}\n",
+        encoding="utf-8",
     )
 
     thread = session.get_open_thread()
     assert thread is not None
     thread.status = AgentStatus.EXECUTING_TOOL
 
-    # U-W-003: fresh=False returns existing click without suspending
+    # U-W-003: fresh=False returns latest JSONL click without suspending
     res_raw = await runner.handle_wait_for_click(art_uuid, fresh=False)
     res = json.loads(res_raw)
     assert res["artifact_id"] == art_uuid
     assert res["button_id"] == "btn_alpha"
+    assert res["event"] == "click"
+    assert res["timestamp"] == "2026-01-01T00:01:00Z"
     assert res["context"] == {"choice": "one"}
+    assert res["data"] == {"q1": "one"}
     assert thread.status == AgentStatus.EXECUTING_TOOL
 
     # U-W-006: fresh=False with matching button_id (including hyphen/underscore normalization)
@@ -1609,6 +1625,16 @@ async def test_wait_for_click_nonexistent_fresh_and_button_filter(
     assert res_filtered["button_id"] == "btn-alpha"
     assert res_filtered["context"] == {"choice": "one"}
     assert thread.status == AgentStatus.EXECUTING_TOOL
+
+    # Legacy .json fallback still works when no .jsonl exists for that button
+    (interactions_dir / "btn_legacy.json").write_text(
+        json.dumps({"legacy": True}), encoding="utf-8"
+    )
+    res_legacy = json.loads(
+        await runner.handle_wait_for_click(art_uuid, button_id="btn_legacy", fresh=False)
+    )
+    assert res_legacy["button_id"] == "btn_legacy"
+    assert res_legacy["context"] == {"legacy": True}
 
     # U-W-006: fresh=False with different button_id does not match and suspends (times out)
     with pytest.raises(TimeoutError):

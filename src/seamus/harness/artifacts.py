@@ -12,6 +12,7 @@ from uuid import uuid4
 from pydantic import AliasChoices, BaseModel, Field
 
 from seamus.domain.artifacts import (
+    ArtifactCorruptedError,
     ArtifactInfo,
     ArtifactManifest,
     ArtifactState,
@@ -978,10 +979,6 @@ def seed_default_artifacts(artifacts_dir: Path) -> None:
     """Seed default artifact family directories under /artifacts/."""
     for kind in ("questionnaires", "forms", "plans"):
         (artifacts_dir / kind).mkdir(parents=True, exist_ok=True)
-
-
-class ArtifactCorruptedError(Exception):
-    """Raised when an artifact has a manifest but is missing body.json (INV-ART-003)."""
 
 
 class A2UISurfaceValidationError(Exception):

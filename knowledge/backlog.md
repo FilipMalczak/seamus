@@ -414,26 +414,6 @@ Persistent record of work intentionally left outstanding across the project, mai
 - **Rationale**: The initial `--benchmark` suite establishes repeatable timing collection and CSV comparison, but currently only records and prints numbers without enforcing quality bars or stressing high-cardinality state.
 - **Provenance**: [0075-benchmark-suite.md](../decisions/0075-benchmark-suite.md), `tests/benchmark/test_benchmarks.py`, `scripts/benchmark_report.py`, `.github/workflows/ci.yml`.
 
-### Fix `handle_wait_for_click(fresh=False)` Reading `.json` Instead of `.jsonl`
-- **Description**: `SessionAgentRunner.handle_wait_for_click` (`src/seamus/harness/runner.py`) checks `interactions/<button_id>.json` and `interactions_dir.glob("*.json")` when `fresh=False`, whereas `dispatch_button_click` (`src/seamus/harness/artifacts.py`) writes append-only JSONL to `interactions/<button_id>.jsonl`. Update `handle_wait_for_click` to read the last entry from `.jsonl` interaction files (with optional `.json` legacy fallback).
-- **Rationale**: Prevents `wait_for_click(fresh=False)` from missing already-recorded button clicks and hanging indefinitely.
-- **Provenance**: `src/seamus/harness/runner.py`, `src/seamus/harness/artifacts.py`, [0053-artifact-event-snapshots-and-static-context.md](../decisions/0053-artifact-event-snapshots-and-static-context.md).
-
-### Fix Stale Tool Names (`ask`, `form`) in System Prompt Prose
-- **Description**: `src/seamus/harness/prompt.py` still instructs the agent to use `` `ask` `` (Chat mode) and `` `ask` `` / `` `form` `` (Plan/Discuss) instead of the actual registered tool names `make_questionnaire` and `make_form`.
-- **Rationale**: Eliminates tool-name hallucination when models follow system prompt instructions literally.
-- **Provenance**: `src/seamus/harness/prompt.py`, [0052-backlog-low-hanging-fruits.md](../decisions/0052-backlog-low-hanging-fruits.md).
-
-### Align Stale `/workspace/notes` References in Mode & Tool Descriptions
-- **Description**: `PLAN_MAKE_PHASE.description`, `PLAN_EXECUTE_PHASE.description` (`src/seamus/domain/modes.py`), `prompt.py`, and the `plan` tool description (`src/seamus/harness/runner.py`) still refer to `/workspace/notes`, even though `plan/discuss` allows organizing notes anywhere in `/workspace`. Align the descriptions and mount policy consistently.
-- **Rationale**: Prevents conflicting instructions between Discuss (unconstrained `/workspace`) and Make/Execute (`/workspace/notes`).
-- **Provenance**: `src/seamus/domain/modes.py`, `src/seamus/harness/prompt.py`, `src/seamus/harness/runner.py`, [0030-operational-modes-and-plan-mode.md](../decisions/0030-operational-modes-and-plan-mode.md).
-
-### Deduplicate `ArtifactCorruptedError` Class Definitions
-- **Description**: `ArtifactCorruptedError` is currently defined twice as separate exception classes in `src/seamus/domain/artifacts.py` and `src/seamus/harness/artifacts.py`. Consolidate onto a single canonical definition in `seamus.domain.artifacts` and re-export where needed.
-- **Rationale**: Prevents `except ArtifactCorruptedError` handlers from silently missing exceptions raised from the other module.
-- **Provenance**: `src/seamus/domain/artifacts.py`, `src/seamus/harness/artifacts.py`.
-
 ## Not formalized
 
 - [HIGH] I think that the exact context (the inference-level message stream) is incorrect after branching off; it happened a bunch of times that after the error, when branched to retry, the agent asked for clarifications on what its supposed to do now (well, more like a confirmation)
