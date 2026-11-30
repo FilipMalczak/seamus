@@ -248,3 +248,108 @@ def test_push_to_upstream_scrubs_secrets_and_bundled_image_has_no_git(tmp_path: 
         assert resp.status_code == 200
         assert resp.json()["status"] == "pushed"
         mock_push.assert_called_once()
+
+
+def test_git_shim_script_falls_back_to_gateway_ip(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import importlib.machinery
+    import importlib.util
+    import json
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    captured_tokens: list[str | None] = []
+
+    class _Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:  # noqa: N802
+            captured_tokens.append(self.headers.get("X-Seamus-Git-Token"))
+            length = int(self.headers.get("Content-Length", "0"))
+            _ = self.rfile.read(length)
+            body = json.dumps({"returncode": 0, "stdout": "On branch main\n", "stderr": ""}).encode(
+                "utf-8"
+            )
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+            return
+
+    server = HTTPServer(("127.0.0.1", 0), _Handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        shim_dir = ensure_git_shim_dir(tmp_path / "shim")
+        shim_path = shim_dir / "git"
+        loader = importlib.machinery.SourceFileLoader("seamus_git_shim_mod", str(shim_path))
+        spec = importlib.util.spec_from_loader("seamus_git_shim_mod", loader)
+        assert spec is not None
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+
+        monkeypatch.setattr(mod, "_default_gateway_ip", lambda: "127.0.0.1")
+        monkeypatch.setenv(
+            "SEAMUS_GIT_RPC_URL",
+            f"http://seamus-harness.invalid:{port}/api/v-alpha/internal/git-rpc",
+        )
+        monkeypatch.setenv("SEAMUS_GIT_RPC_TOKEN", "tok-123")
+        monkeypatch.setattr("sys.argv", ["git", "status"])
+
+        rc = mod.main()
+        assert rc == 0
+        assert captured_tokens == ["tok-123"]
+        assert "On branch main" in capsys.readouterr().out
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_sandbox_git_shim_pvc_volume_and_default_rpc_url(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import MagicMock
+    from uuid import uuid4
+
+    from seamus.harness.sandbox import SandboxSettings, SeamusOpenSandboxBackend
+
+    agent_id = uuid4()
+    session_id = uuid4()
+    ws_root = tmp_path / "workspaces"
+    data_dir = ws_root / str(agent_id) / str(session_id) / "data"
+    data_dir.mkdir(parents=True)
+
+    monkeypatch.delenv("SEAMUS_GIT_RPC_URL", raising=False)
+    monkeypatch.delenv("PORT", raising=False)
+
+    mock_sandbox = MagicMock()
+    mock_create = MagicMock(return_value=mock_sandbox)
+    monkeypatch.setattr("seamus.harness.sandbox.SandboxSync.create", mock_create)
+
+    settings = SandboxSettings(workspace_volume="seamus-workspaces")
+    backend = SeamusOpenSandboxBackend(
+        agent_id=agent_id,
+        session_id=session_id,
+        data_dir=data_dir,
+        settings=settings,
+        workspace_root=ws_root,
+    )
+    monkeypatch.setattr(backend, "_probe_native_git_shadowing", lambda: None)
+
+    backend._ensure_sandbox()
+
+    assert (ws_root / "git_shim" / "git").is_file()
+    call_kwargs = mock_create.call_args.kwargs
+    env = call_kwargs["env"]
+    assert (
+        env["SEAMUS_GIT_RPC_URL"] == "http://host.docker.internal:8000/api/v-alpha/internal/git-rpc"
+    )
+
+    shim_vols = [v for v in call_kwargs["volumes"] if v.name == "seamus-git-shim"]
+    assert len(shim_vols) == 1
+    assert shim_vols[0].pvc is not None
+    assert shim_vols[0].pvc.claim_name == "seamus-workspaces"
+    assert shim_vols[0].sub_path == "git_shim"

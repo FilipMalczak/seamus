@@ -24,9 +24,37 @@ GIT_SHIM_SCRIPT = """#!/usr/bin/env python3
 \"\"\"Seamus in-sandbox Git shim: proxies Git invocations to the harness RPC.\"\"\"
 import json
 import os
+import socket
+import struct
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
+
+
+def _default_gateway_ip() -> str | None:
+    \"\"\"Return the container's default IPv4 gateway from /proc/net/route, if available.\"\"\"
+    try:
+        with open("/proc/net/route", encoding="utf-8") as fh:
+            next(fh, None)
+            for line in fh:
+                fields = line.strip().split()
+                if len(fields) >= 3 and fields[1] == "00000000" and fields[2] != "00000000":
+                    return socket.inet_ntoa(struct.pack("<L", int(fields[2], 16)))
+    except OSError:
+        return None
+    return None
+
+
+def _candidate_rpc_urls(rpc_url: str) -> list[str]:
+    \"\"\"Build ordered candidate RPC URLs, falling back to the Docker bridge gateway.\"\"\"
+    candidates = [rpc_url]
+    parsed = urllib.parse.urlparse(rpc_url)
+    gw_ip = _default_gateway_ip()
+    if gw_ip and parsed.hostname and gw_ip != parsed.hostname:
+        netloc = f"{gw_ip}:{parsed.port}" if parsed.port else gw_ip
+        candidates.append(parsed._replace(netloc=netloc).geturl())
+    return candidates
 
 
 def main() -> int:
@@ -39,24 +67,32 @@ def main() -> int:
         return 1
 
     payload = json.dumps({"cwd": os.getcwd(), "args": sys.argv[1:]}).encode("utf-8")
-    req = urllib.request.Request(
-        rpc_url,
-        data=payload,
-        headers={
-            "Content-Type": "application/json",
-            "X-Seamus-Git-Token": rpc_token,
-        },
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        body = exc.read().decode("utf-8", errors="replace")
-        sys.stderr.write(f"seamus-git-shim: RPC error ({exc.code}): {body}\\n")
-        return 1
-    except Exception as exc:
-        sys.stderr.write(f"seamus-git-shim: failed to reach harness RPC: {exc}\\n")
+    headers = {
+        "Content-Type": "application/json",
+        "X-Seamus-Git-Token": rpc_token,
+    }
+    data = None
+    last_exc: Exception | None = None
+    for candidate_url in _candidate_rpc_urls(rpc_url):
+        req = urllib.request.Request(
+            candidate_url,
+            data=payload,
+            headers=headers,
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            break
+        except urllib.error.HTTPError as exc:
+            body = exc.read().decode("utf-8", errors="replace")
+            sys.stderr.write(f"seamus-git-shim: RPC error ({exc.code}): {body}\\n")
+            return 1
+        except Exception as exc:
+            last_exc = exc
+
+    if data is None:
+        sys.stderr.write(f"seamus-git-shim: failed to reach harness RPC: {last_exc}\\n")
         return 1
 
     if data.get("stdout"):

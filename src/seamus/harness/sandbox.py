@@ -489,13 +489,27 @@ class SeamusOpenSandboxBackend(OpenSandboxBackend):  # type: ignore[misc]
                 issue_git_rpc_token,
             )
 
-            shim_host_dir = ensure_git_shim_dir()
-            shim_volume = Volume(
-                name="seamus-git-shim",
-                host=Host(path=str(shim_host_dir)),
-                mountPath=GIT_SHIM_MOUNT_DIR,
-                readOnly=True,
-            )
+            if self.settings.workspace_volume:
+                ensure_git_shim_dir(self.workspace_root / "git_shim")
+                shim_volume = Volume(
+                    name="seamus-git-shim",
+                    mountPath=GIT_SHIM_MOUNT_DIR,
+                    readOnly=True,
+                    pvc=PVC(
+                        claimName=self.settings.workspace_volume,
+                        createIfNotExists=True,
+                        deleteOnSandboxTermination=False,
+                    ),
+                    subPath="git_shim",
+                )
+            else:
+                shim_host_dir = ensure_git_shim_dir()
+                shim_volume = Volume(
+                    name="seamus-git-shim",
+                    host=Host(path=str(shim_host_dir)),
+                    mountPath=GIT_SHIM_MOUNT_DIR,
+                    readOnly=True,
+                )
             all_volumes = [
                 workspace_volume,
                 artifact_volume,
@@ -505,9 +519,10 @@ class SeamusOpenSandboxBackend(OpenSandboxBackend):  # type: ignore[misc]
                 *skill_volumes,
                 *repository_volumes,
             ]
+            port = os.environ.get("PORT", "8000").strip() or "8000"
             rpc_url = os.environ.get(
                 "SEAMUS_GIT_RPC_URL",
-                "http://seamus-harness:8000/api/v-alpha/internal/git-rpc",
+                f"http://host.docker.internal:{port}/api/v-alpha/internal/git-rpc",
             )
             rpc_token = issue_git_rpc_token(self.agent_id, self.session_id)
             logger.info(
