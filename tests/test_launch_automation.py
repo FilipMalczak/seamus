@@ -196,9 +196,12 @@ def test_run_script_clean_preserves_openbao_secrets(run_script: str) -> None:
 
     assert "openbao-auth" not in clean_block
     assert "openbao-data" not in clean_block
-    # ...but the Gitea and workspace state is reset.
+    assert '"openbao"' not in clean_block
+    # ...but Gitea, Seamus DB, sandbox containers, and workspace state are reset.
     assert "gitea-data" in clean_block
     assert "seamus-workspaces" in clean_block
+    assert '"seamus"' in clean_block
+    assert "name=^sandbox-" in clean_block
 
 
 def test_run_script_restart_preserves_persistent_data(run_script: str) -> None:

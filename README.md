@@ -57,9 +57,10 @@ Ensure the entire application stack is running and open it in your default brows
   - Waits for service health checks and opens the UI in your browser.
 
 - **Clean (`-c`, `--clean`)**:
-  - Performs a complete reset to a fresh state.
-  - Tears down all running containers and removes anonymous and named persistent Docker volumes via `docker compose down -v --remove-orphans`.
-  - Deletes all local filesystem clone directories (`${SEAMUS_WORKSPACE_DIR:-.seamus/workspaces}`) and runtime auth state (`.seamus/opensandbox`).
+  - Performs a reset to a fresh state while preserving OpenBao secrets and downloaded Ollama models.
+  - Stops and removes application/Gitea containers (`frontend`, `backend`, `opensandbox`, `gitea`, `gitea-init`) and orphaned `sandbox-*` containers, and removes `gitea-data`, `seamus-workspaces`, `opensandbox-data`, and `opensandbox-auth` volumes.
+  - Drops all tables and sequences in both the `gitea` and `seamus` PostgreSQL databases while keeping the `openbao` database, `openbao-auth`, and `ollama-data` intact.
+  - Deletes local filesystem clone directories (`${SEAMUS_WORKSPACE_DIR:-.seamus/workspaces}`) and runtime auth state (`.seamus/opensandbox`).
   - Rebuilds and launches all services from scratch (`docker compose up -d --build`).
   - Waits for health checks, provisions the default Gitea admin user, and opens the UI in your browser.
 

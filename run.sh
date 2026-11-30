@@ -21,7 +21,7 @@ Ensure Seamus services (FastAPI backend, React UI, OpenSandbox, Gitea, OpenBao, 
 Options:
   -r, --restart    Restart application containers for which we own the image (backend, frontend, opensandbox, sandbox-image)
                    and rebuild to update code while preserving data and infrastructure containers
-  -c, --clean      Reset Gitea, workspaces, and sandbox state while preserving OpenBao secrets, and start fresh
+  -c, --clean      Reset Gitea, Seamus DB, workspaces, and sandbox state while preserving OpenBao secrets, and start fresh
   -h, --help       Show this help message and exit
 EOF
 }
@@ -76,8 +76,9 @@ open_in_browser() {
 echo "Checking Seamus service status..."
 
 if [ "$CLEAN" = true ]; then
-  echo "Clean start requested. Resetting Gitea, workspaces, and sandbox state while preserving OpenBao secrets..."
+  echo "Clean start requested. Resetting Gitea, Seamus DB, workspaces, and sandbox state while preserving OpenBao secrets..."
   docker compose rm -f -s -v frontend backend opensandbox gitea gitea-init >/dev/null 2>&1 || true
+  docker ps -aq --filter "name=^sandbox-" | xargs -r docker rm -f >/dev/null 2>&1 || true
 
   project_name="${COMPOSE_PROJECT_NAME:-$(basename "$(pwd)" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9_-]//g')}"
   docker volume rm -f \
@@ -91,27 +92,31 @@ if [ "$CLEAN" = true ]; then
   until docker compose exec -T postgres pg_isready -U "${POSTGRES_USER:-gitea}" -d "${POSTGRES_DB:-gitea}" >/dev/null 2>&1; do
     sleep 1
   done
-  docker compose exec -T postgres psql -U "${POSTGRES_USER:-gitea}" -d "${POSTGRES_DB:-gitea}" -c "
-  DO \$\$ DECLARE
-      r RECORD;
-  BEGIN
-      FOR r IN (
-          SELECT tablename
-          FROM pg_tables
-          WHERE schemaname = 'public'
-            AND tablename NOT IN ('vault_kv_store', 'vault_ha_locks')
-      ) LOOP
-          EXECUTE 'DROP TABLE IF EXISTS public.' || quote_ident(r.tablename) || ' CASCADE';
-      END LOOP;
-      FOR r IN (
-          SELECT sequencename
-          FROM pg_sequences
-          WHERE schemaname = 'public'
-      ) LOOP
-          EXECUTE 'DROP SEQUENCE IF EXISTS public.' || quote_ident(r.sequencename) || ' CASCADE';
-      END LOOP;
-  END \$\$;
-  " >/dev/null
+  for db in "${POSTGRES_DB:-gitea}" "seamus"; do
+    if docker compose exec -T postgres psql -U "${POSTGRES_USER:-gitea}" -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname = '$db'" | grep -q 1; then
+      docker compose exec -T postgres psql -U "${POSTGRES_USER:-gitea}" -d "$db" -c "
+      DO \$\$ DECLARE
+          r RECORD;
+      BEGIN
+          FOR r IN (
+              SELECT tablename
+              FROM pg_tables
+              WHERE schemaname = 'public'
+                AND tablename NOT IN ('vault_kv_store', 'vault_ha_locks')
+          ) LOOP
+              EXECUTE 'DROP TABLE IF EXISTS public.' || quote_ident(r.tablename) || ' CASCADE';
+          END LOOP;
+          FOR r IN (
+              SELECT sequencename
+              FROM pg_sequences
+              WHERE schemaname = 'public'
+          ) LOOP
+              EXECUTE 'DROP SEQUENCE IF EXISTS public.' || quote_ident(r.sequencename) || ' CASCADE';
+          END LOOP;
+      END \$\$;
+      " >/dev/null
+    fi
+  done
 
   echo "Starting all services from clean state..."
   docker compose up -d --build
