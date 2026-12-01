@@ -76,27 +76,27 @@ export function PushToGitPopover({
   };
 
   return (
-    <div className="relative inline-block">
+    <div className="git-push-popover-wrapper">
       <button
         type="button"
         className="changes-gitea-link-pill"
         onClick={() => (isOpen ? setIsOpen(false) : void openPicker())}
         title="Push local branches to external upstream repository"
       >
-        <Upload className="size-3" />
+        <Upload className="git-icon-xs" />
         <span>Push to Git</span>
       </button>
 
       {isOpen && (
-        <div className="mt-2 p-3 rounded border border-zinc-700 bg-zinc-900 shadow-lg space-y-2.5 min-w-[260px]">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-zinc-100">Push to Upstream</span>
+        <div className="git-push-popover">
+          <div className="git-push-popover-header">
+            <span className="git-push-popover-title">Push to Upstream</span>
             <button
               type="button"
-              className="icon-btn text-zinc-400 hover:text-zinc-200"
+              className="icon-btn"
               onClick={() => setIsOpen(false)}
             >
-              <X className="size-3.5" />
+              <X className="git-icon-sm" />
             </button>
           </div>
 

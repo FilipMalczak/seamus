@@ -103,22 +103,22 @@ export function CredentialPicker({
             ({credential === null ? "null / unset" : selectedItem ? selectedItem.status : "configured"})
           </span>
         </label>
-        <div className="flex items-center gap-2">
+        <div className="config-inline-actions">
           <button
             type="button"
             className="config-clear-btn"
             onClick={() => void loadCredentials()}
             title="Refresh credentials"
           >
-            <RefreshCw className={`size-3 inline ${loading ? "animate-spin" : ""}`} />
+            <RefreshCw className={`config-btn-icon ${loading ? "animate-spin" : ""}`} />
           </button>
           <button
             type="button"
             className="config-clear-btn"
             onClick={() => setShowCreate((prev) => !prev)}
           >
-            <Plus className="size-3 inline mr-0.5" />
-            {showCreate ? "Cancel" : "New"}
+            <Plus className="config-btn-icon" />
+            <span>{showCreate ? "Cancel" : "New"}</span>
           </button>
           {credential !== null && (
             <button
@@ -154,21 +154,21 @@ export function CredentialPicker({
       </select>
 
       {selectedItem && selectedItem.status !== "ok" && (
-        <div className="text-xs text-amber-400 mt-1">
+        <div className="config-warning-text">
           Credential &ldquo;{selectedItem.id}&rdquo; status: {selectedItem.status}
           {selectedItem.status_reason ? ` — ${selectedItem.status_reason}` : ""}
         </div>
       )}
 
       {showCreate && (
-        <div className="mt-2 p-2.5 rounded border border-zinc-800 bg-zinc-900/60 space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-medium text-zinc-200">
+        <div className="config-subcard">
+          <div className="config-label-row">
+            <span className="config-label">
               Create {effectiveTypes.length === 1 ? createType : "credential"}
             </span>
             {effectiveTypes.length > 1 && (
               <select
-                className="config-select w-auto text-xs"
+                className="config-select config-select-compact"
                 value={createType}
                 onChange={(e) => setCreateType(e.target.value as CredentialType)}
               >

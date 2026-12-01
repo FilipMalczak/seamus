@@ -6,6 +6,13 @@ interface EnvironmentContextSectionProps {
   updateDraft: (updater: (draft: Record<string, any>) => void) => void;
 }
 
+function deriveMountName(url: string | undefined): string | null {
+  if (!url) return null;
+  const cleaned = url.trim().replace(/\/+$/, "").replace(/\.git$/, "");
+  const last = cleaned.split(/[/:]/).pop();
+  return last && last.length > 0 ? last : null;
+}
+
 export function EnvironmentContextSection({
   draft,
   updateDraft,
@@ -43,7 +50,7 @@ export function EnvironmentContextSection({
         />
       </div>
 
-      <div className="config-field">
+      <div className="config-field config-section-divider">
         <div className="config-label-row">
           <label className="config-label">Mounted Git Repositories (/projects/)</label>
           <button
@@ -64,76 +71,84 @@ export function EnvironmentContextSection({
             + Add Repository
           </button>
         </div>
-        <div className="text-xs text-zinc-400 mb-2">
+        <div className="config-help-text">
           External Git repositories mounted under <code>/projects/&lt;name&gt;</code>. Assign a{" "}
           <code>login_password</code> or <code>ssh_key</code> credential to enable private mirrors
           and UI upstream pushes.
         </div>
         {Array.isArray(draft.repositories) && draft.repositories.length > 0 ? (
-          <div className="space-y-2 mb-2">
-            {draft.repositories.map((repo: any, idx: number) => (
-              <div
-                key={repo.id || idx}
-                className="space-y-2 bg-zinc-900/60 p-2 rounded border border-zinc-800"
-              >
-                <div className="flex items-center gap-2">
-                  <input
-                    type="text"
-                    className="config-input flex-1"
-                    placeholder="Git URL (e.g. https://github.com/org/repo.git)"
-                    value={repo.url || ""}
-                    onChange={(e) =>
-                      updateDraft((d) => {
-                        d.repositories[idx].url = e.target.value;
-                      })
-                    }
-                  />
-                  <input
-                    type="text"
-                    className="config-input w-28"
-                    placeholder="Branch"
-                    value={repo.branch || "main"}
-                    onChange={(e) =>
-                      updateDraft((d) => {
-                        d.repositories[idx].branch = e.target.value;
-                      })
-                    }
-                  />
-                  <button
-                    type="button"
-                    className="icon-btn text-rose-400 hover:text-rose-300"
-                    title="Remove repository"
-                    onClick={() =>
-                      updateDraft((d) => {
-                        d.repositories.splice(idx, 1);
-                      })
-                    }
-                  >
-                    <X className="size-4" />
-                  </button>
+          <div className="config-item-list">
+            {draft.repositories.map((repo: any, idx: number) => {
+              const mountName = deriveMountName(repo.url);
+              return (
+                <div key={repo.id || idx} className="config-item-card">
+                  <div className="config-item-card-header">
+                    <div className="config-item-card-title">
+                      <span className="config-item-index">Repository #{idx + 1}</span>
+                      {mountName && (
+                        <code className="config-item-mount-pill">/projects/{mountName}</code>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      className="config-item-remove-btn"
+                      title="Remove repository"
+                      onClick={() =>
+                        updateDraft((d) => {
+                          d.repositories.splice(idx, 1);
+                        })
+                      }
+                    >
+                      <X className="config-btn-icon" />
+                    </button>
+                  </div>
+                  <div className="config-repo-inputs-row">
+                    <input
+                      type="text"
+                      className="config-input config-repo-url-input"
+                      placeholder="Git URL (e.g. https://github.com/org/repo.git)"
+                      value={repo.url || ""}
+                      onChange={(e) =>
+                        updateDraft((d) => {
+                          d.repositories[idx].url = e.target.value;
+                        })
+                      }
+                    />
+                    <input
+                      type="text"
+                      className="config-input config-repo-branch-input"
+                      placeholder="Branch"
+                      value={repo.branch || "main"}
+                      onChange={(e) =>
+                        updateDraft((d) => {
+                          d.repositories[idx].branch = e.target.value;
+                        })
+                      }
+                    />
+                  </div>
+                  <div className="config-item-subdivider">
+                    <CredentialPicker
+                      credential={repo.credential ?? null}
+                      allowedTypes={["login_password", "ssh_key"]}
+                      label="Git Credential (optional)"
+                      placeholder="-- Anonymous (public repo) --"
+                      onChangeCredential={(val) =>
+                        updateDraft((d) => {
+                          d.repositories[idx].credential = val;
+                        })
+                      }
+                    />
+                  </div>
                 </div>
-                <CredentialPicker
-                  credential={repo.credential ?? null}
-                  allowedTypes={["login_password", "ssh_key"]}
-                  label="Git Credential (optional)"
-                  placeholder="-- Anonymous (public repo) --"
-                  onChangeCredential={(val) =>
-                    updateDraft((d) => {
-                      d.repositories[idx].credential = val;
-                    })
-                  }
-                />
-              </div>
-            ))}
+              );
+            })}
           </div>
         ) : (
-          <div className="text-xs text-zinc-500 italic mb-2">
-            No external repositories mounted.
-          </div>
+          <div className="config-empty-note">No external repositories mounted.</div>
         )}
       </div>
 
-      <div className="config-field">
+      <div className="config-field config-section-divider">
         <div className="config-label-row">
           <label className="config-label">Rules &amp; Context Patterns (rules_patterns)</label>
           <button
@@ -151,21 +166,18 @@ export function EnvironmentContextSection({
             + Add Pattern
           </button>
         </div>
-        <div className="text-xs text-zinc-400 mb-2">
+        <div className="config-help-text">
           Glob patterns searched in <code>/workspace</code> and mounted{" "}
           <code>/projects/*</code>, injected into dynamic prompt{" "}
           <code>&lt;discovered_context&gt;</code>.
         </div>
         {Array.isArray(draft.rules_patterns) && draft.rules_patterns.length > 0 ? (
-          <div className="space-y-2 mb-2">
+          <div className="config-pattern-list">
             {draft.rules_patterns.map((pat: string, idx: number) => (
-              <div
-                key={idx}
-                className="flex items-center gap-2 bg-zinc-900/60 p-2 rounded border border-zinc-800"
-              >
+              <div key={idx} className="config-pattern-row">
                 <input
                   type="text"
-                  className="config-input flex-1"
+                  className="config-input config-pattern-input"
                   placeholder="e.g. AGENTS.md or .seamus/rules/**"
                   value={pat || ""}
                   onChange={(e) =>
@@ -176,7 +188,7 @@ export function EnvironmentContextSection({
                 />
                 <button
                   type="button"
-                  className="icon-btn text-rose-400 hover:text-rose-300"
+                  className="config-item-remove-btn"
                   title="Remove pattern"
                   onClick={() =>
                     updateDraft((d) => {
@@ -184,13 +196,13 @@ export function EnvironmentContextSection({
                     })
                   }
                 >
-                  <X className="size-4" />
+                  <X className="config-btn-icon" />
                 </button>
               </div>
             ))}
           </div>
         ) : (
-          <div className="text-xs text-zinc-500 italic mb-2">
+          <div className="config-empty-note">
             No rules patterns defined (defaults to AGENTS.md and .seamus/rules/**).
           </div>
         )}

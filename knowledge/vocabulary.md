@@ -235,6 +235,9 @@ The maximum number of chat bubbles rendered into the browser DOM before and afte
 ### Memory Batch Size
 The maximum number of chat bubbles retained in browser memory before and after the active viewport anchor (`memory_batch_size`, default 300) as lightweight JSON objects, avoiding network requests during localized scrolling while strictly bounding JavaScript heap consumption.
 
+### Strengthen Visual Organization
+A UI refinement directive meaning: improve readability and component delineation in views where items or sections visually merge together, by introducing structured cards, subtle outlines/borders, section dividers, shaded headers, responsive grids, and clear spacing/badges—without overdoing visual noise. In the Seamus Web UI, styling must be implemented with semantic CSS classes in `ui/src/App.css` using the app's CSS custom properties (the UI does not use Tailwind CSS, so unbacked utility classes are ignored at runtime).
+
 ## Cross-References
 - [0001-project-initialization.md](../decisions/0001-project-initialization.md)
 - [0002-SUPERSEDED-harness-server-mvp.md](../decisions/0002-SUPERSEDED-harness-server-mvp.md)
