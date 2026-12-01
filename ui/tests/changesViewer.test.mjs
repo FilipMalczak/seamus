@@ -416,7 +416,7 @@ index 1111111..2222222 100644
   await unmount();
 });
 
-test("mounted repo Gitea links, merge badges, branches, and uncommitted breakdown render", async () => {
+test("mounted repo merge badges and uncommitted breakdown render without moved GIT details", async () => {
   const { container, unmount } = await renderChanges({
     diff: "",
     mountedRepos: [
@@ -461,11 +461,11 @@ test("mounted repo Gitea links, merge badges, branches, and uncommitted breakdow
   });
   await settle();
 
-  assert.match(container.textContent, /Compare in Gitea/);
-  assert.match(container.textContent, /Semantic Branch/);
-  assert.match(container.textContent, /Checkpoints/);
+  assert.doesNotMatch(container.textContent, /Compare in Gitea/);
+  assert.doesNotMatch(container.textContent, /Semantic Branch/);
+  assert.doesNotMatch(container.textContent, /Checkpoints/);
   assert.match(container.textContent, /Merge/);
-  assert.match(container.textContent, /Local branches:/);
+  assert.doesNotMatch(container.textContent, /Local branches:/);
   assert.match(container.textContent, /wip\.py/);
   assert.match(container.textContent, /1 uncommitted/);
 

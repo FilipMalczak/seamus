@@ -151,11 +151,11 @@ Persistent record of work intentionally left outstanding across the project, mai
 - **Revisit Trigger**: When agents are tasked with publishing completed features directly to remote upstream hosts.
 - **Provenance**: [0042-SUPERSEDED-mount-external-git-repositories.md](../decisions/0042-SUPERSEDED-mount-external-git-repositories.md), [0068-organization-and-session-gitea-layers.md](../decisions/0068-organization-and-session-gitea-layers.md).
 
-### UI "Pull from Git" for Mounted Repositories
-- **Description**: Add a **"Pull from Git"** button and branch/ref picker in the UI for mounted external repositories, mirroring the "Push to Git" workflow: user-triggered UI pull syncs from the external upstream repository into the Gitea mirror/fork using the configured `login_password` / `ssh_key` credential, while agent `git pull` inside the sandbox pulls from Gitea into the sandbox working copy via the Git RPC shim.
-- **Why Deferred**: Stage 3 of [0078-credentials-layer.md](../decisions/0078-credentials-layer.md) prioritized upstream push support and the in-sandbox Git RPC shim first.
+### UI "Pull from Git" (Upstream → Gitea) for Mounted Repositories
+- **Description**: Add a **"Pull from Git"** action in the **GIT details** tab for syncing from the external upstream repository into the Gitea mirror/fork using the configured `login_password` / `ssh_key` credential (mirroring the "Push to Git" upstream workflow), while agent `git pull` inside the sandbox pulls from Gitea via the Git RPC shim. Sandbox ↔ Gitea pull (`pull_from_gitea`) is already implemented in **GIT details** ([0080-git-details-tab.md](../decisions/0080-git-details-tab.md)).
+- **Why Deferred**: Stage 3 of [0078-credentials-layer.md](../decisions/0078-credentials-layer.md) and [0080-git-details-tab.md](../decisions/0080-git-details-tab.md) prioritized upstream push and Sandbox ↔ Gitea sync first.
 - **Revisit Trigger**: When users need on-demand mid-session upstream pulls from the UI.
-- **Provenance**: [0078-credentials-layer.md](../decisions/0078-credentials-layer.md), `src/seamus/persistence/external_repo.py`, `ui/src/components/ChangesViewer.tsx`.
+- **Provenance**: [0078-credentials-layer.md](../decisions/0078-credentials-layer.md), [0080-git-details-tab.md](../decisions/0080-git-details-tab.md), `src/seamus/persistence/external_repo.py`, `ui/src/components/GitDetailsView.tsx`.
 
 ### Git Forge Credentials & Automated PR Creation / Review Thread Interaction
 - **Description**: Introduce Git forge credentials (e.g. GitHub/GitLab API tokens) to enable automated Pull Request creation from the harness, and provide agent tools/capabilities to read PR review threads and reply to them after making requested code changes.
