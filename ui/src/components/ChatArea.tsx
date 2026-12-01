@@ -13,6 +13,8 @@ import {
   Clock,
   Copy,
   Loader2,
+  Maximize2,
+  Minimize2,
   Sparkles,
   Square,
   Wrench,
@@ -29,6 +31,7 @@ import {
 } from "../api/types";
 import { useThreadStream } from "../hooks/useThreadStream";
 import { useInteractionNotifications } from "../hooks/useInteractionNotifications";
+import { useAutoGrowTextarea } from "../hooks/useAutoGrowTextarea";
 import { computeBubbleSequenceIndices, extractBubblesFromMessages } from "../utils/sequence";
 import {
   MessageItem,
@@ -109,9 +112,13 @@ export function ChatArea({
   onOpenArtifactTab,
 }: ChatAreaProps) {
   const [inputText, setInputText] = useState<string>("");
+  const [composerExpanded, setComposerExpanded] = useState<boolean>(false);
   const viewportRef = useRef<HTMLDivElement>(null);
   const viewportEndRef = useRef<HTMLDivElement>(null);
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const { textareaRef } = useAutoGrowTextarea({
+    value: inputText,
+    expanded: composerExpanded,
+  });
   const [isAtBottom, setIsAtBottom] = useState<boolean>(true);
   const isAtBottomRef = useRef<boolean>(true);
   const prevMessagesCountRef = useRef<number>(0);
@@ -941,6 +948,25 @@ export function ChatArea({
             rows={2}
             autoFocus
           />
+
+          <button
+            type="button"
+            className="composer-expand-btn"
+            onClick={() => setComposerExpanded((prev) => !prev)}
+            disabled={!isOpen}
+            aria-pressed={composerExpanded}
+            title={
+              composerExpanded
+                ? "Collapse the composer to its normal size"
+                : "Expand the composer for a long draft"
+            }
+          >
+            {composerExpanded ? (
+              <Minimize2 className="size-4" />
+            ) : (
+              <Maximize2 className="size-4" />
+            )}
+          </button>
 
           <button
             type="button"

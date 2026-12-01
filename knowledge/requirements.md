@@ -356,6 +356,17 @@ Requirements, rationale, provenance, and stable IDs.
 - **Provenance**: [0078-credentials-layer.md](../decisions/0078-credentials-layer.md), `src/seamus/credentials/`, `src/seamus/harness/git_shim.py`, `src/seamus/persistence/external_repo.py`.
 - **Linked Invariants**: [INV-071](./invariants.md#inv-071-zero-secret-exposure-to-agent--governed-in-sandbox-git-shim).
 
+### REQ-059: Content-Aware Composer Growth & Expand Toggle
+- **Description**: The chat message composer must size itself to the draft instead of staying a fixed two-row box:
+  1. The field grows line by line from a two-row floor up to a ten-row cap, then scrolls its own overflow rather than pushing the conversation viewport off screen.
+  2. An expand toggle raises both the floor and the cap (ten to twenty-four rows) so unusually long drafts remain readable; the collapsed cap is also the expanded floor, so toggling visibly enlarges even a short draft.
+  3. The field is additionally capped at half the window height, and that ceiling must never shrink the field below its row floor.
+  4. Without usable layout metrics (detached or hidden element, engine without a layout pass) the field must fall back to its `rows` attribute rather than receiving a guessed inline height.
+  5. Growth must stay correct across draft edits, sending (which clears the draft), expand/collapse toggling, and window resizes.
+- **Rationale**: Users composing multi-paragraph prompts, code snippets, or structured instructions could previously see only two lines of their own draft and had to arrow through it blind, which made long-form steering of an autonomous agent error-prone.
+- **Provenance**: [0081-composer-auto-grow-textarea.md](../decisions/0081-composer-auto-grow-textarea.md), `ui/src/utils/composer.ts`, `ui/src/hooks/useAutoGrowTextarea.ts`, `ui/src/components/ChatArea.tsx`, `ui/src/App.css`, `ui/tests/composerAutoGrow.test.mjs`.
+- **Linked Invariants**: [INV-072](./invariants.md#inv-072-composer-height-plan-bounds-and-graceful-degradation).
+
 ## Cross-References
 - [backlog.md](./backlog.md)
 - [invariants.md](./invariants.md)
@@ -412,4 +423,5 @@ Requirements, rationale, provenance, and stable IDs.
 - [0074-persistence-performance-and-wal.md](../decisions/0074-persistence-performance-and-wal.md)
 - [0075-benchmark-suite.md](../decisions/0075-benchmark-suite.md)
 - [0076-ui-config-modularization.md](../decisions/0076-ui-config-modularization.md)
+- [0081-composer-auto-grow-textarea.md](../decisions/0081-composer-auto-grow-textarea.md)
 - [persistence.md](./persistence.md)
