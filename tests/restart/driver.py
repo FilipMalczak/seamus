@@ -236,6 +236,17 @@ def main() -> None:
     )
     assert sec_res.status_code == 201, sec_res.text
 
+    cred_res = httpx.post(
+        f"{FRONTEND_URL}/api/v-alpha/credentials",
+        json={
+            "id": "restart-test-key",
+            "type": "api_token",
+            "token": {"$secret": {"path": "/test/provider_key", "field": "value"}},
+        },
+        timeout=10.0,
+    )
+    assert cred_res.status_code == 200, cred_res.text
+
     ext_repo_url = _seed_external_master_repo_in_gitea()
 
     agent_payload = {
@@ -244,7 +255,7 @@ def main() -> None:
             "inference": {
                 "format": "steerable",
                 "base_url": "https://openrouter.ai/api/v1",
-                "api_key": '${secret("test/provider_key", field="value")}',
+                "credential": "restart-test-key",
                 "steerable": {
                     "empty_queue_strategy": "repeat",
                     "default_response": "Default steerable recovery response.",

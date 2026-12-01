@@ -283,13 +283,16 @@ class AgentConfig(BaseModel):
         if overrides is None:
             return self.model_copy(deep=True)
 
-        merged_inference = self.inference.model_copy(
-            update={
-                k: v
-                for k, v in overrides.inference.model_dump().items()
-                if v is not None or k in overrides.inference.model_fields_set
-            }
-        )
+        inf_updates: dict[str, object] = {}
+        for k in overrides.inference.model_fields_set:
+            val = getattr(overrides.inference, k)
+            if k == "steerable" and isinstance(val, SteerableConfig):
+                inf_updates[k] = self.inference.steerable.model_copy(
+                    update={sk: getattr(val, sk) for sk in val.model_fields_set}
+                )
+            else:
+                inf_updates[k] = val
+        merged_inference = self.inference.model_copy(update=inf_updates)
         return self.model_copy(
             update={
                 "inference": merged_inference,
