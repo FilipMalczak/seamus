@@ -20,9 +20,14 @@ Previously, all mounted external repository Git metadata (Gitea links, local bra
      - Working tree status (`current_branch`, `branch_changed`, `base_commit`, `head_commit`, `has_uncommitted_changes`, `uncommitted_files_count`).
 
 3. **Sandbox ↔ Gitea Push/Pull & Gitea → Upstream Push**:
-   - Add `POST /api/v-alpha/agent/{agent_id}/session/{session_id}/repositories/{repo_id}/gitea/push` (`push_to_gitea`) and `POST /api/v-alpha/agent/{agent_id}/session/{session_id}/repositories/{repo_id}/gitea/pull` (`pull_from_gitea`) for bidirectional sync between the sandbox working copy and the Gitea session fork.
-   - Keep `POST .../repositories/{repo_id}/push` (`push_to_upstream`) for pushing from Gitea to the external upstream URL.
+   - Add `POST /api/v-alpha/agent/{agent_id}/session/{session_id}/repositories/{repo_id}/gitea/push` (`push_to_gitea`) and `POST /api/v-alpha/agent/{agent_id}/session/{session_id}/repositories/{repo_id}/gitea/pull` (`pull_from_gitea`) for bidirectional sync between the sandbox working copy and the Gitea session fork (including per-branch **Pull** buttons on non-internal Gitea branches in `GitDetailsView`).
+   - Keep `POST .../repositories/{repo_id}/push` (`push_to_upstream`) for pushing from Gitea to the external upstream URL, and extend `list_local_branches` / `push_to_upstream` to include non-internal Gitea-only branches (`refs/remotes/origin/*`, excluding `seamus/*`) in addition to sandbox `refs/heads/*`.
    - Defer downstream **Upstream → Gitea** manual pull/mirror sync to [backlog.md](../knowledge/backlog.md).
+
+4. **Git Shim & Checkpoint Reliability Fixes**:
+   - Default `SEAMUS_GIT_RPC_URL` in `SeamusOpenSandboxBackend` to `http://host.docker.internal:{PORT}/api/v-alpha/internal/git-rpc` (instead of `seamus-harness`), mount the shim via the shared `workspace_volume` (`subPath="git_shim"`) when configured, and fall back to the container's default IPv4 gateway from `/proc/net/route` on DNS/connection errors in `GIT_SHIM_SCRIPT`.
+   - Serialize `execute_git_rpc` and `checkpoint_working_copy` with `get_repo_lock`, clean `<session_dir>/.seamus_indexes/*.lock` in `clean_stale_locks`, and recover from corrupt/locked alternate index files on `git read-tree`.
+   - Preserve `SteerableConfig` instances in `AgentConfig.copy_with_overrides` instead of coercing `inference.steerable` to a plain `dict`.
 
 ## Consequences
 
