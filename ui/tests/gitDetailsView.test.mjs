@@ -99,8 +99,62 @@ test("GitDetailsView renders remotes, sandbox & Gitea branches, ahead/behind, an
                   behind_sandbox: null,
                 },
               ],
+              branch_matrix: [
+                {
+                  branch: "master",
+                  is_initial: true,
+                  is_current: false,
+                  is_internal: false,
+                  in_upstream: true,
+                  in_mirror: true,
+                  in_fork: true,
+                  in_sandbox: true,
+                  upstream_mirror: { ahead: 0, behind: 1, can_push: true, can_pull: true },
+                  mirror_fork: { ahead: 0, behind: 0, can_push: true, can_pull: true },
+                  fork_sandbox: { ahead: 0, behind: 0, can_push: true, can_pull: true },
+                },
+                {
+                  branch: "0077-ui-green-accent-color-scheme",
+                  is_initial: false,
+                  is_current: true,
+                  is_internal: false,
+                  in_upstream: false,
+                  in_mirror: false,
+                  in_fork: true,
+                  in_sandbox: true,
+                  upstream_mirror: { ahead: null, behind: null, can_push: false, can_pull: false },
+                  mirror_fork: { ahead: null, behind: null, can_push: true, can_pull: false },
+                  fork_sandbox: { ahead: 2, behind: 0, can_push: true, can_pull: true },
+                },
+                {
+                  branch: "seamus/checkpoints/s/seamus",
+                  is_initial: false,
+                  is_current: false,
+                  is_internal: true,
+                  in_upstream: false,
+                  in_mirror: false,
+                  in_fork: true,
+                  in_sandbox: false,
+                  upstream_mirror: { ahead: null, behind: null, can_push: false, can_pull: false },
+                  mirror_fork: { ahead: null, behind: null, can_push: false, can_pull: false },
+                  fork_sandbox: { ahead: null, behind: null, can_push: false, can_pull: false },
+                },
+              ],
             },
           ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }
+    if (String(url).includes("/matrix/sync")) {
+      return new Response(
+        JSON.stringify({
+          status: "synced",
+          repo_id: "att-1",
+          edge: "fork_sandbox",
+          direction: "push",
+          branch: "0077-ui-green-accent-color-scheme",
+          output: "Pushed to Fork.",
         }),
         { status: 200, headers: { "Content-Type": "application/json" } }
       );
@@ -162,15 +216,42 @@ test("GitDetailsView renders remotes, sandbox & Gitea branches, ahead/behind, an
   ).filter((b) => b.textContent?.trim() === "Pull");
   assert.equal(branchCardPullButtons.length, 0);
 
-  // Matrix is collapsible
-  assert.ok(container.querySelector(".git-matrix-placeholder"));
+  // Matrix renders with columns, rows, internal toggle, and is collapsible
+  assert.ok(container.querySelector(".git-matrix-table"));
+  assert.match(container.textContent, /Upstream ← Mirror/);
+  assert.match(container.textContent, /Mirror ← Fork/);
+  assert.match(container.textContent, /Fork ← Sandbox/);
+  assert.match(container.textContent, /2 commits ahead/);
+  assert.match(container.textContent, /1 commit behind/);
+  assert.match(container.textContent, /Push moves changes to the left/);
+  assert.equal(container.querySelector(".git-matrix-row-internal"), null);
+
+  const matrixShowInternalBtn = container.querySelector(".git-matrix-card .git-internal-toggle-btn");
+  assert.ok(matrixShowInternalBtn);
+  click(matrixShowInternalBtn);
+  await settle();
+  const internalMatrixRow = container.querySelector(".git-matrix-row-internal");
+  assert.ok(internalMatrixRow);
+  const internalButtons = Array.from(internalMatrixRow.querySelectorAll("button"));
+  assert.ok(internalButtons.length === 6);
+  assert.ok(internalButtons.every((b) => b.disabled));
+
+  // Trigger matrix sync button click
+  const matrixPushBtn = container.querySelector(
+    'button[title="Push \'0077-ui-green-accent-color-scheme\' from Sandbox to Fork"]'
+  );
+  assert.ok(matrixPushBtn);
+  click(matrixPushBtn);
+  await settle();
+  assert.ok(calls.some((c) => c.url.includes("/matrix/sync") && c.method === "POST"));
+
   const matrixToggleBtn = container.querySelector(
     'button[aria-label="Collapse seamus repo/branch matrix"]'
   );
   assert.ok(matrixToggleBtn);
   click(matrixToggleBtn);
   await settle();
-  assert.equal(container.querySelector(".git-matrix-placeholder"), null);
+  assert.equal(container.querySelector(".git-matrix-table"), null);
 
   // Per-repo card is collapsible
   const repoToggleBtn = container.querySelector(

@@ -7419,3 +7419,155 @@ a.changes-pr-badge:hover {
   font-size: 0.75rem;
   color: var(--text-secondary);
 }
+
+.git-matrix-wrapper {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.git-matrix-scroll {
+  overflow-x: auto;
+  border: 1px solid rgba(51, 65, 85, 0.8);
+  border-radius: 0.4rem;
+}
+
+.git-matrix-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.75rem;
+  background: #0b1222;
+}
+
+.git-matrix-table th,
+.git-matrix-table td {
+  border-bottom: 1px solid rgba(51, 65, 85, 0.7);
+  border-right: 1px solid rgba(51, 65, 85, 0.6);
+  padding: 0.5rem 0.65rem;
+  vertical-align: middle;
+}
+
+.git-matrix-table th:last-child,
+.git-matrix-table td:last-child {
+  border-right: none;
+}
+
+.git-matrix-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.git-matrix-table thead th {
+  background: #10192d;
+  text-align: left;
+  font-weight: 600;
+  color: #e2e8f0;
+}
+
+.git-matrix-th-branch {
+  min-width: 170px;
+}
+
+.git-matrix-th-edge {
+  text-align: center !important;
+  min-width: 245px;
+}
+
+.git-matrix-edge-title {
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: #f1f5f9;
+}
+
+.git-matrix-edge-subtitle {
+  font-size: 0.66rem;
+  font-weight: 400;
+  color: var(--text-secondary);
+  margin-top: 0.1rem;
+}
+
+.git-matrix-td-branch {
+  background: rgba(15, 23, 42, 0.45);
+}
+
+.git-matrix-branch-cell {
+  display: flex;
+  align-items: center;
+  gap: 0.38rem;
+  min-width: 0;
+}
+
+.git-matrix-row-internal {
+  background: rgba(15, 23, 42, 0.35);
+}
+
+.git-matrix-cell {
+  display: grid;
+  grid-template-columns: auto minmax(95px, 1fr) auto;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.git-matrix-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.26rem 0.5rem;
+  border-radius: 0.3rem;
+  border: 1px solid rgba(71, 85, 105, 0.75);
+  background: #131e36;
+  color: #e2e8f0;
+  font-size: 0.71rem;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.git-matrix-action-btn:hover:not(:disabled) {
+  background: #1b2a4a;
+  border-color: rgba(148, 163, 184, 0.55);
+  color: #ffffff;
+}
+
+.git-matrix-action-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.git-matrix-status {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  line-height: 1.25;
+}
+
+.git-matrix-status-north {
+  font-size: 0.69rem;
+  color: var(--text-secondary);
+}
+
+.git-matrix-status-north.has-diff {
+  color: #e2e8f0;
+  font-weight: 600;
+}
+
+.git-matrix-status-center {
+  min-height: 0.35rem;
+}
+
+.git-matrix-status-south {
+  font-size: 0.69rem;
+  color: var(--text-secondary);
+}
+
+.git-matrix-status-south.has-diff {
+  color: #fbbf24;
+  font-weight: 600;
+}
+
+.git-matrix-footer {
+  font-size: 0.7rem;
+  color: var(--text-secondary);
+  padding-top: 0.15rem;
+}

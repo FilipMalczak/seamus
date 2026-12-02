@@ -16,8 +16,14 @@ import {
   getSessionGitDetails,
   pullMountedRepoFromGitea,
   pushMountedRepoToGitea,
+  syncMountedRepoMatrix,
 } from "../api/client";
-import type { MountedRepoGitDetails } from "../api/types";
+import type {
+  GitDetailsMatrixDirection,
+  GitDetailsMatrixEdge,
+  MountedRepoGitDetails,
+} from "../api/types";
+import { BranchSyncMatrix } from "./BranchSyncMatrix";
 import { PushToGitPopover } from "./PushToGitPopover";
 
 interface GitDetailsViewProps {
@@ -68,6 +74,7 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [actionMsg, setActionMsg] = useState<Record<string, { ok: boolean; text: string }>>({});
   const [showInternal, setShowInternal] = useState<Record<string, boolean>>({});
+  const [showMatrixInternal, setShowMatrixInternal] = useState<Record<string, boolean>>({});
   const [collapsedRepos, setCollapsedRepos] = useState<Record<string, boolean>>({});
   const [collapsedMatrix, setCollapsedMatrix] = useState<Record<string, boolean>>({});
 
@@ -151,6 +158,41 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
     }
   };
 
+  const handleMatrixSync = async (
+    repo: MountedRepoGitDetails,
+    edge: GitDetailsMatrixEdge,
+    direction: GitDetailsMatrixDirection,
+    branch: string
+  ) => {
+    if (!agentId || !sessionId) return;
+    const key = `${repo.attachment_id}:matrix:${edge}:${direction}:${branch}`;
+    setBusyKey(key);
+    setActionMsg((prev) => {
+      const next = { ...prev };
+      delete next[repo.attachment_id];
+      return next;
+    });
+    try {
+      const res = await syncMountedRepoMatrix(agentId, sessionId, repo.attachment_id, {
+        edge,
+        direction,
+        branch,
+      });
+      setActionMsg((prev) => ({
+        ...prev,
+        [repo.attachment_id]: { ok: true, text: res.output || "Synchronized." },
+      }));
+      await loadDetails();
+    } catch (err: any) {
+      setActionMsg((prev) => ({
+        ...prev,
+        [repo.attachment_id]: { ok: false, text: err?.message || "Matrix sync failed." },
+      }));
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
   if (!agentId || !sessionId) {
     return (
       <div className="git-details-empty-state">
@@ -200,8 +242,11 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
         repos.map((repo) => {
           const msg = actionMsg[repo.attachment_id];
           const isInternalShown = Boolean(showInternal[repo.attachment_id]);
+          const isMatrixInternalShown = Boolean(showMatrixInternal[repo.attachment_id]);
           const isRepoCollapsed = Boolean(collapsedRepos[repo.attachment_id]);
           const isMatrixCollapsed = Boolean(collapsedMatrix[repo.attachment_id]);
+          const matrixRows = repo.branch_matrix || [];
+          const internalMatrixCount = matrixRows.filter((r) => r.is_internal).length;
           const userGiteaBranches = repo.gitea_branches.filter((b) => !b.is_internal);
           const internalGiteaBranches = repo.gitea_branches.filter((b) => b.is_internal);
           const displayedGiteaBranches = isInternalShown
@@ -566,7 +611,7 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
                   </div>
                 </div>
 
-                {/* Repo / Branch Matrix (placeholder) */}
+                {/* Repo / Branch Matrix */}
                 <div className="git-matrix-card">
                   <div className="git-branches-card-header">
                     <div className="git-matrix-header-group">
@@ -599,11 +644,31 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
                       </button>
                       <div className="git-branches-card-title">Repo / Branch Matrix</div>
                     </div>
+                    {internalMatrixCount > 0 && (
+                      <button
+                        type="button"
+                        className="git-internal-toggle-btn"
+                        onClick={() =>
+                          setShowMatrixInternal((prev) => ({
+                            ...prev,
+                            [repo.attachment_id]: !isMatrixInternalShown,
+                          }))
+                        }
+                      >
+                        {isMatrixInternalShown ? "Hide internal" : "Show internal"}
+                      </button>
+                    )}
                   </div>
                   {!isMatrixCollapsed && (
-                    <div className="git-matrix-placeholder">
-                      Repo / branch matrix placeholder — will display branch alignment and ordered push/pull actions across upstream, mirror, session fork, and sandbox.
-                    </div>
+                    <BranchSyncMatrix
+                      rows={matrixRows}
+                      showInternal={isMatrixInternalShown}
+                      busyKey={busyKey}
+                      attachmentId={repo.attachment_id}
+                      onSync={(edge, direction, branch) =>
+                        void handleMatrixSync(repo, edge, direction, branch)
+                      }
+                    />
                   )}
                 </div>
               </div>

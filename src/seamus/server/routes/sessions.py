@@ -1175,3 +1175,63 @@ async def pull_mounted_repo_from_gitea(
         ) from exc
 
     return {"status": "pulled", "repo_id": repo_id, "output": output}
+
+
+@router.post("/{session_identifier}/repositories/{repo_id}/matrix/sync")
+async def sync_mounted_repo_matrix_edge(
+    agent_identifier: str,
+    session_identifier: str,
+    repo_id: str,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    """Execute a directional push or pull for one branch on an adjacent repository edge."""
+    store = get_harness_store()
+    try:
+        agent = store.resolve_agent(agent_identifier)
+        session = resolve_session(agent, session_identifier)
+    except EntityNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    from seamus.persistence.external_repo import calculate_mount_paths, get_external_repo_manager
+
+    repo_cfg = next((r for r in session.config.repositories if r.id == repo_id), None)
+    if repo_cfg is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Mounted repository '{repo_id}' not found on session.",
+        )
+
+    edge = str(payload.get("edge") or "")
+    direction = str(payload.get("direction") or "")
+    branch = str(payload.get("branch") or "")
+    mounts = calculate_mount_paths(session.config.repositories)
+    mount_name = mounts[repo_id]
+    ext_mgr = get_external_repo_manager()
+
+    try:
+        output = await asyncio.to_thread(
+            ext_mgr.sync_matrix_edge,
+            session.agent_id,
+            session.id,
+            repo_cfg,
+            mount_name,
+            edge=edge,
+            direction=direction,
+            branch=branch,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Matrix sync failed: {exc}",
+        ) from exc
+
+    return {
+        "status": "synced",
+        "repo_id": repo_id,
+        "edge": edge,
+        "direction": direction,
+        "branch": branch,
+        "output": output,
+    }

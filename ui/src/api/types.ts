@@ -440,6 +440,31 @@ export type GitDetailsGiteaBranch = {
   behind_sandbox: number | null;
 };
 
+export type GitDetailsMatrixEdge = "upstream_mirror" | "mirror_fork" | "fork_sandbox";
+
+export type GitDetailsMatrixDirection = "push" | "pull";
+
+export type GitDetailsMatrixEdgeStatus = {
+  ahead: number | null;
+  behind: number | null;
+  can_push: boolean;
+  can_pull: boolean;
+};
+
+export type GitDetailsMatrixRow = {
+  branch: string;
+  is_initial: boolean;
+  is_current: boolean;
+  is_internal: boolean;
+  in_upstream: boolean;
+  in_mirror: boolean;
+  in_fork: boolean;
+  in_sandbox: boolean;
+  upstream_mirror: GitDetailsMatrixEdgeStatus;
+  mirror_fork: GitDetailsMatrixEdgeStatus;
+  fork_sandbox: GitDetailsMatrixEdgeStatus;
+};
+
 export type MountedRepoGitDetails = {
   attachment_id: string;
   mount_name: string;
@@ -462,6 +487,7 @@ export type MountedRepoGitDetails = {
   gitea_compare_url?: string | null;
   sandbox_branches: GitDetailsSandboxBranch[];
   gitea_branches: GitDetailsGiteaBranch[];
+  branch_matrix?: GitDetailsMatrixRow[];
 };
 
 export type SessionGitDetailsResponse = {

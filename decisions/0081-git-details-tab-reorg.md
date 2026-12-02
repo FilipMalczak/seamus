@@ -21,9 +21,13 @@ Following [0080-git-details-tab.md](./0080-git-details-tab.md), the initial `GIT
    - Rename `Gitea Branches` to `Session Fork Branches`.
    - Remove per-branch `Pull` buttons from `Session Fork Branches` in preparation for the unified repo/branch matrix push/pull controls, while keeping the quick-action sync row (`.git-sync-controls`) intact for now.
 
-4. **Collapsible Repo Card & Repo/Branch Matrix Placeholder**:
+4. **Collapsible Repo Card & Branch Synchronization Matrix**:
    - Make each `.git-repo-card` collapsible from its header.
-   - Add a collapsible `Repo / Branch Matrix` placeholder section below `.git-branches-grid` for the upcoming cross-repo push/pull matrix.
+   - Implement the collapsible **Repo / Branch Matrix** (`ui/src/components/BranchSyncMatrix.tsx`) below `.git-branches-grid`, modeling the chain `Upstream ↔ Mirror ↔ Fork ↔ Sandbox`:
+     - **Mirror provisioning**: Provision `mirrors/{mirror_name}` as a standard writable Gitea repository (`mirror=False`) rather than a read-only Gitea pull mirror, so Seamus can push from both Upstream and Fork.
+     - **Row ordering**: `initial` branch → `current` branch → remaining Sandbox branches → Fork-internal (`seamus/*`) branches at the bottom behind a `Show internal` / `Hide internal` toggle.
+     - **Cell layout & direction**: West `Push ↖` (Right → Left), Center (`ahead` / reserved / `behind` relative to the right-hand repo), East `↘ Pull` (Left → Right), backed by `POST /api/v-alpha/agent/{agent_id}/session/{session_id}/repositories/{repo_id}/matrix/sync`.
+     - **Internal branch policy**: Fork-internal (`seamus/*`) branches represent agent state and are never pushed to Mirror or Upstream.
 
 ## Consequences
 
