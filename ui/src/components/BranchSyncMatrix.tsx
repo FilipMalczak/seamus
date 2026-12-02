@@ -83,15 +83,30 @@ export function BranchSyncMatrix({
     <div className="git-matrix-wrapper">
       <div className="git-matrix-scroll">
         <table className="git-matrix-table">
+          <colgroup>
+            <col className="git-matrix-col-branch" />
+            <col className="git-matrix-col-half" />
+            <col className="git-matrix-col-half" />
+            <col className="git-matrix-col-half" />
+            <col className="git-matrix-col-half" />
+            <col className="git-matrix-col-half" />
+            <col className="git-matrix-col-half" />
+          </colgroup>
           <thead>
             <tr>
               <th className="git-matrix-th-branch">Branch</th>
-              {EDGES.map((edge) => (
-                <th key={edge.key} className="git-matrix-th-edge">
-                  <div className="git-matrix-edge-title">{edge.title}</div>
-                  <div className="git-matrix-edge-subtitle">{edge.subtitle}</div>
-                </th>
-              ))}
+              <th className="git-matrix-th-repo git-matrix-th-upstream" colSpan={1}>
+                Upstream
+              </th>
+              <th className="git-matrix-th-repo git-matrix-th-span" colSpan={2}>
+                Mirror
+              </th>
+              <th className="git-matrix-th-repo git-matrix-th-span" colSpan={2}>
+                Fork
+              </th>
+              <th className="git-matrix-th-repo git-matrix-th-sandbox" colSpan={1}>
+                Sandbox
+              </th>
             </tr>
           </thead>
           <tbody>
@@ -100,7 +115,7 @@ export function BranchSyncMatrix({
                 key={row.branch}
                 className={row.is_internal ? "git-matrix-row-internal" : undefined}
               >
-                <td className="git-matrix-td-branch">
+                <td className="git-matrix-td-branch" colSpan={1}>
                   <div className="git-matrix-branch-cell">
                     <GitBranch className="git-icon-xs git-branch-icon" />
                     <span className="git-branch-name" title={row.branch}>
@@ -140,6 +155,7 @@ export function BranchSyncMatrix({
                     return (
                       <td
                         key={edge.key}
+                        colSpan={2}
                         className="git-matrix-td-edge git-matrix-td-crossed"
                         title="Internal branches are tracked by the harness and cannot be pushed or pulled with the sandbox"
                       >
@@ -160,7 +176,7 @@ export function BranchSyncMatrix({
                   const isPulling = busyKey === pullKey;
 
                   return (
-                    <td key={edge.key} className="git-matrix-td-edge">
+                    <td key={edge.key} colSpan={2} className="git-matrix-td-edge">
                       <div className="git-matrix-cell">
                         <button
                           type="button"

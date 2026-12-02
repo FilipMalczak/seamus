@@ -7434,9 +7434,18 @@ a.changes-pr-badge:hover {
 
 .git-matrix-table {
   width: 100%;
+  table-layout: fixed;
   border-collapse: collapse;
   font-size: 0.75rem;
   background: #0b1222;
+}
+
+.git-matrix-col-branch {
+  width: 190px;
+}
+
+.git-matrix-col-half {
+  width: 125px;
 }
 
 .git-matrix-table th,
@@ -7467,22 +7476,22 @@ a.changes-pr-badge:hover {
   min-width: 170px;
 }
 
-.git-matrix-th-edge {
-  text-align: center !important;
-  min-width: 245px;
-}
-
-.git-matrix-edge-title {
+.git-matrix-th-repo {
   font-size: 0.76rem;
   font-weight: 600;
   color: #f1f5f9;
 }
 
-.git-matrix-edge-subtitle {
-  font-size: 0.66rem;
-  font-weight: 400;
-  color: var(--text-secondary);
-  margin-top: 0.1rem;
+.git-matrix-th-upstream {
+  text-align: left !important;
+}
+
+.git-matrix-th-span {
+  text-align: center !important;
+}
+
+.git-matrix-th-sandbox {
+  text-align: right !important;
 }
 
 .git-matrix-td-branch {

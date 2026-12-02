@@ -226,11 +226,18 @@ test("GitDetailsView renders remotes, sandbox & Gitea branches, ahead/behind, an
   ).filter((b) => b.textContent?.trim() === "Pull");
   assert.equal(branchCardPullButtons.length, 0);
 
-  // Matrix renders with columns, rows, internal toggle, and is collapsible
+  // Matrix renders with staggered repo headers, rows, internal toggle, and is collapsible
   assert.ok(container.querySelector(".git-matrix-table"));
-  assert.match(container.textContent, /Upstream ← Mirror/);
-  assert.match(container.textContent, /Mirror ← Fork/);
-  assert.match(container.textContent, /Fork ← Sandbox/);
+  const headerCells = Array.from(container.querySelectorAll(".git-matrix-table thead th")).map(
+    (th) => ({ text: th.textContent?.trim(), colSpan: th.colSpan })
+  );
+  assert.deepEqual(headerCells, [
+    { text: "Branch", colSpan: 1 },
+    { text: "Upstream", colSpan: 1 },
+    { text: "Mirror", colSpan: 2 },
+    { text: "Fork", colSpan: 2 },
+    { text: "Sandbox", colSpan: 1 },
+  ]);
   assert.match(container.textContent, /2 commits ahead/);
   assert.match(container.textContent, /1 commit behind/);
   assert.match(container.textContent, /Push moves changes to the left/);
