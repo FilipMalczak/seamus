@@ -986,10 +986,30 @@ class ExternalRepositoryManager:
 
             if target_branch == current_branch:
                 status_proc = self._run_git(working_copy, ["status", "--porcelain"], check=False)
+                stashed = False
                 if status_proc.stdout.strip():
-                    raise ValueError(
-                        "Working copy has uncommitted changes; commit or stash them before pulling."
+                    stash_before = self._run_git(
+                        working_copy,
+                        ["rev-parse", "--verify", "-q", "refs/stash"],
+                        check=False,
+                    ).stdout.strip()
+                    stash_proc = self._run_git(
+                        working_copy,
+                        ["stash", "push", "--include-untracked", "-m", "seamus-pull-autostash"],
+                        check=False,
                     )
+                    if stash_proc.returncode != 0:
+                        err = (stash_proc.stderr or stash_proc.stdout or "").strip()
+                        raise RuntimeError(
+                            f"Failed to stash uncommitted changes before pulling: {err}"
+                        )
+                    stash_after = self._run_git(
+                        working_copy,
+                        ["rev-parse", "--verify", "-q", "refs/stash"],
+                        check=False,
+                    ).stdout.strip()
+                    stashed = bool(stash_after and stash_after != stash_before)
+
                 merge_proc = self._run_git(
                     working_copy,
                     ["merge", "--ff-only", f"origin/{target_branch}"],
@@ -1003,8 +1023,18 @@ class ExternalRepositoryManager:
                     )
                     if merge_proc.returncode != 0:
                         self._run_git(working_copy, ["merge", "--abort"], check=False)
+                        if stashed:
+                            self._run_git(working_copy, ["stash", "pop"], check=False)
                         err = (merge_proc.stderr or merge_proc.stdout or "").strip()
                         raise RuntimeError(f"Merge conflict pulling '{target_branch}': {err}")
+                if stashed:
+                    pop_proc = self._run_git(working_copy, ["stash", "pop"], check=False)
+                    if pop_proc.returncode != 0:
+                        err = (pop_proc.stderr or pop_proc.stdout or "").strip()
+                        raise RuntimeError(
+                            f"Pulled '{target_branch}', but failed to restore stashed changes "
+                            f"(stash preserved): {err}"
+                        )
                 output = (merge_proc.stdout or merge_proc.stderr or "").strip()
                 return output or f"Pulled '{target_branch}' from Gitea."
 

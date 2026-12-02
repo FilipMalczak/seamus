@@ -698,3 +698,164 @@ def test_branch_matrix_inspection_and_edge_sync(tmp_path: Path) -> None:
             },
         )
         assert r_bad.status_code == 400
+
+
+def _setup_dirty_pull_env(tmp_path: Path):
+    ws_root = tmp_path / "workspaces"
+    bare_origin = tmp_path / "gitea-origin.git"
+    subprocess.run(["git", "init", "--bare", "-b", "main", str(bare_origin)], check=True)
+
+    reset_workspace_manager(
+        GitWorkspaceManager(settings=PersistenceSettings(enabled=False, workspace_dir=ws_root))
+    )
+    ext_mgr = ExternalRepositoryManager(
+        workspace_root=ws_root,
+        settings=PersistenceSettings(
+            enabled=True,
+            workspace_dir=ws_root,
+            gitea_url="http://gitea.local:3000",
+            gitea_external_url="http://localhost:3001",
+        ),
+    )
+    reset_external_repo_manager(ext_mgr)
+
+    store = CredentialStore(initial_file=CredentialsFile())
+    store.upsert(ApiTokenCredential(id="test-key", token=LiteralLeaf(literal="test-key")))
+    reset_credential_store(store)
+    harness = HarnessStore()
+    reset_harness_store(harness)
+
+    repo_cfg = ExternalRepositoryConfig(
+        id="repo-1",
+        url="https://github.com/org/repo.git",
+        branch="main",
+    )
+    agent = harness.create_agent(
+        name="dirty-pull-agent",
+        config=AgentConfig(
+            inference=InferenceConfig(credential="test-key"),
+            repositories=[repo_cfg],
+        ),
+    )
+    session = list(agent.sessions.values())[0]
+
+    working_copy = ext_mgr.get_working_copy_path(agent.id, session.id, "repo")
+    subprocess.run(["git", "clone", str(bare_origin), str(working_copy)], check=True)
+    subprocess.run(["git", "checkout", "-b", "main"], cwd=working_copy, check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=working_copy, check=True)
+    subprocess.run(["git", "config", "user.email", "t@t.local"], cwd=working_copy, check=True)
+    (working_copy / "README.md").write_text("base\n", encoding="utf-8")
+    (working_copy / "NOTES.md").write_text("notes base\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=working_copy, check=True)
+    subprocess.run(["git", "commit", "-m", "base"], cwd=working_copy, check=True)
+    subprocess.run(["git", "push", "-u", "origin", "main"], cwd=working_copy, check=True)
+
+    other_clone = tmp_path / "other"
+    subprocess.run(["git", "clone", str(bare_origin), str(other_clone)], check=True)
+    subprocess.run(["git", "config", "user.name", "Other"], cwd=other_clone, check=True)
+    subprocess.run(["git", "config", "user.email", "o@t.local"], cwd=other_clone, check=True)
+
+    return agent, session, ext_mgr, working_copy, other_clone
+
+
+def test_pull_from_gitea_stashes_and_unstashes_dirty_working_copy(tmp_path: Path) -> None:
+    agent, session, ext_mgr, working_copy, other_clone = _setup_dirty_pull_env(tmp_path)
+
+    # Advance remote with a non-conflicting file
+    (other_clone / "REMOTE.txt").write_text("from gitea\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=other_clone, check=True)
+    subprocess.run(["git", "commit", "-m", "remote commit"], cwd=other_clone, check=True)
+    subprocess.run(["git", "push", "origin", "main"], cwd=other_clone, check=True)
+
+    # Dirty the sandbox with both a tracked modification and an untracked file
+    (working_copy / "README.md").write_text("base\nlocal dirty edit\n", encoding="utf-8")
+    (working_copy / "scratch.txt").write_text("untracked work\n", encoding="utf-8")
+
+    client = TestClient(create_app())
+    with patch.object(
+        ext_mgr,
+        "_run_git_with_gitea_auth",
+        side_effect=lambda cwd, args, check=True: ext_mgr._run_git(cwd, args, check=check),
+    ):
+        resp = client.post(
+            f"/api/v-alpha/agent/{agent.id}/session/{session.id}/repositories/repo-1/gitea/pull",
+            json={"branch": "main"},
+        )
+        assert resp.status_code == 200, resp.text
+
+    assert (working_copy / "REMOTE.txt").read_text(encoding="utf-8") == "from gitea\n"
+    assert (working_copy / "README.md").read_text(encoding="utf-8") == "base\nlocal dirty edit\n"
+    assert (working_copy / "scratch.txt").read_text(encoding="utf-8") == "untracked work\n"
+    stash_list = subprocess.run(
+        ["git", "stash", "list"], cwd=working_copy, check=True, capture_output=True, text=True
+    )
+    assert stash_list.stdout.strip() == ""
+
+
+def test_pull_from_gitea_dirty_merge_conflict_restores_stash(tmp_path: Path) -> None:
+    agent, session, ext_mgr, working_copy, other_clone = _setup_dirty_pull_env(tmp_path)
+
+    # Create conflicting commits on README.md in both sandbox and remote
+    (working_copy / "README.md").write_text("sandbox commit\n", encoding="utf-8")
+    subprocess.run(["git", "add", "README.md"], cwd=working_copy, check=True)
+    subprocess.run(["git", "commit", "-m", "sandbox commit"], cwd=working_copy, check=True)
+
+    (other_clone / "README.md").write_text("remote commit\n", encoding="utf-8")
+    subprocess.run(["git", "add", "README.md"], cwd=other_clone, check=True)
+    subprocess.run(["git", "commit", "-m", "remote commit"], cwd=other_clone, check=True)
+    subprocess.run(["git", "push", "origin", "main"], cwd=other_clone, check=True)
+
+    # Dirty the sandbox with uncommitted tracked + untracked changes
+    (working_copy / "NOTES.md").write_text("uncommitted note\n", encoding="utf-8")
+    (working_copy / "temp.txt").write_text("untracked temp\n", encoding="utf-8")
+
+    client = TestClient(create_app())
+    with patch.object(
+        ext_mgr,
+        "_run_git_with_gitea_auth",
+        side_effect=lambda cwd, args, check=True: ext_mgr._run_git(cwd, args, check=check),
+    ):
+        resp = client.post(
+            f"/api/v-alpha/agent/{agent.id}/session/{session.id}/repositories/repo-1/gitea/pull",
+            json={"branch": "main"},
+        )
+        assert resp.status_code == 502
+        assert "Merge conflict" in resp.json()["detail"]
+
+    assert (working_copy / "NOTES.md").read_text(encoding="utf-8") == "uncommitted note\n"
+    assert (working_copy / "temp.txt").read_text(encoding="utf-8") == "untracked temp\n"
+    stash_list = subprocess.run(
+        ["git", "stash", "list"], cwd=working_copy, check=True, capture_output=True, text=True
+    )
+    assert stash_list.stdout.strip() == ""
+
+
+def test_pull_from_gitea_unstash_conflict_preserves_stash(tmp_path: Path) -> None:
+    agent, session, ext_mgr, working_copy, other_clone = _setup_dirty_pull_env(tmp_path)
+
+    # Remote modifies README.md
+    (other_clone / "README.md").write_text("remote change\n", encoding="utf-8")
+    subprocess.run(["git", "add", "README.md"], cwd=other_clone, check=True)
+    subprocess.run(["git", "commit", "-m", "remote readme"], cwd=other_clone, check=True)
+    subprocess.run(["git", "push", "origin", "main"], cwd=other_clone, check=True)
+
+    # Sandbox has uncommitted conflicting edit to README.md
+    (working_copy / "README.md").write_text("local conflicting edit\n", encoding="utf-8")
+
+    client = TestClient(create_app())
+    with patch.object(
+        ext_mgr,
+        "_run_git_with_gitea_auth",
+        side_effect=lambda cwd, args, check=True: ext_mgr._run_git(cwd, args, check=check),
+    ):
+        resp = client.post(
+            f"/api/v-alpha/agent/{agent.id}/session/{session.id}/repositories/repo-1/gitea/pull",
+            json={"branch": "main"},
+        )
+        assert resp.status_code == 502
+        assert "stash preserved" in resp.json()["detail"]
+
+    stash_list = subprocess.run(
+        ["git", "stash", "list"], cwd=working_copy, check=True, capture_output=True, text=True
+    )
+    assert "seamus-pull-autostash" in stash_list.stdout
