@@ -373,6 +373,12 @@ Properties and rules that must always hold across the repository.
 - **Justification**: [REQ-058](./requirements.md#req-058-zero-secret-exposure-to-agent--governed-git-credentials), [0078-credentials-layer.md](../decisions/0078-credentials-layer.md).
 - **Enforcement**: `seamus.credentials.resolver`, `seamus.persistence.external_repo.ExternalRepositoryManager._strip_git_remote_credentials`, `seamus.harness.git_shim`, `seamus.harness.sandbox.SeamusOpenSandboxBackend._probe_native_git_shadowing`, `tests/test_git_shim_and_push.py`.
 
+### INV-072: Composer Height Plan Bounds and Graceful Degradation
+- **Statement**: The chat composer's height must always be derived from `planComposerHeight` in `ui/src/utils/composer.ts`; no stylesheet may clamp it back to a fixed box. The planned border-box height must lie between the active row floor and ceiling, must never exceed half the window height (the viewport ceiling), and the ceiling must never drive it below the row floor. `measureComposerMetrics` must return `null` rather than a fabricated measurement when the element has no layout, and in that case the hook must leave the inline height empty so the `rows` attribute governs the size. Height must be recomputed on every draft change, on expand/collapse, and on `window.resize` or a field width change (the sidebar split is draggable), and must return to the row floor once the draft is cleared.
+- **Rationale**: Guarantees the field grows with the draft and scrolls past its cap instead of hiding the draft in two lines or pushing the transcript out of view, and keeps headless/no-layout environments rendering exactly the previous fixed-row field.
+- **Justification**: [REQ-059](./requirements.md#req-059-content-aware-composer-growth--expand-toggle), [0082-composer-auto-grow-textarea.md](../decisions/0082-composer-auto-grow-textarea.md).
+- **Enforcement**: `ui/src/utils/composer.ts`, `ui/src/hooks/useAutoGrowTextarea.ts`, `ui/src/components/ChatArea.tsx`, `ui/tests/composerAutoGrow.test.mjs`.
+
 ## Cross-References
 - [backlog.md](./backlog.md)
 - [requirements.md](./requirements.md)
@@ -433,4 +439,5 @@ Properties and rules that must always hold across the repository.
 - [0074-persistence-performance-and-wal.md](../decisions/0074-persistence-performance-and-wal.md)
 - [0076-ui-config-modularization.md](../decisions/0076-ui-config-modularization.md)
 - [0078-credentials-layer.md](../decisions/0078-credentials-layer.md)
+- [0082-composer-auto-grow-textarea.md](../decisions/0082-composer-auto-grow-textarea.md)
 - [persistence.md](./persistence.md)
