@@ -12,7 +12,9 @@ from uuid import uuid4
 from pydantic import AliasChoices, BaseModel, Field
 
 from seamus.domain.artifacts import (
-    ArtifactCorruptedError,
+    ArtifactCorruptedError as ArtifactCorruptedError,
+)
+from seamus.domain.artifacts import (
     ArtifactInfo,
     ArtifactManifest,
     ArtifactState,

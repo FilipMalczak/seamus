@@ -68,6 +68,7 @@ def test_credential_models_and_tagged_leaves_validation() -> None:
             secret=SecretRefPayload(path="api-key/inference/openrouter", field="value")
         ),
     )
+    assert isinstance(tok.token, SecretLeaf)
     assert tok.token.secret.path == "/api-key/inference/openrouter"
     assert tok.exposure == CredentialExposure.NEVER
 

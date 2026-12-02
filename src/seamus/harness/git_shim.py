@@ -74,6 +74,7 @@ def main() -> int:
     }
     data = None
     last_exc: Exception | None = None
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     for candidate_url in _candidate_rpc_urls(rpc_url):
         req = urllib.request.Request(
             candidate_url,
@@ -82,7 +83,7 @@ def main() -> int:
             method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=60) as resp:
+            with opener.open(req, timeout=60) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
             break
         except urllib.error.HTTPError as exc:

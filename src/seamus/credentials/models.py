@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from enum import StrEnum
-from typing import Annotated, Any, Literal, Self
+from typing import TYPE_CHECKING, Annotated, Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -79,6 +79,10 @@ class LiteralLeaf(BaseModel):
 
     literal: str = Field(..., alias="$literal")
 
+    if TYPE_CHECKING:
+
+        def __init__(self, *, literal: str) -> None: ...
+
     @field_validator("literal")
     @classmethod
     def _validate_literal(cls, v: str) -> str:
@@ -96,6 +100,10 @@ class SecretLeaf(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     secret: SecretRefPayload = Field(..., alias="$secret")
+
+    if TYPE_CHECKING:
+
+        def __init__(self, *, secret: SecretRefPayload) -> None: ...
 
 
 class ExplodedSecretLeaf(BaseModel):

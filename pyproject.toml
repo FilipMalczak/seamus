@@ -39,7 +39,7 @@ dev = [
 [tool.ruff]
 line-length = 100
 target-version = "py312"
-extend-exclude = ["system_prompts_leaks"]
+extend-exclude = ["system_prompts_leaks", "*.md"]
 
 [tool.ruff.lint]
 select = [

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import subprocess
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -700,7 +701,9 @@ def test_branch_matrix_inspection_and_edge_sync(tmp_path: Path) -> None:
         assert r_bad.status_code == 400
 
 
-def _setup_dirty_pull_env(tmp_path: Path):
+def _setup_dirty_pull_env(
+    tmp_path: Path,
+) -> tuple[Any, Any, ExternalRepositoryManager, Path, Path]:
     ws_root = tmp_path / "workspaces"
     bare_origin = tmp_path / "gitea-origin.git"
     subprocess.run(["git", "init", "--bare", "-b", "main", str(bare_origin)], check=True)

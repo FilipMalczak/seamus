@@ -235,7 +235,7 @@ def _start_gitea_container(runtime: list[str]) -> dict[str, Any]:
     ready = False
     while time.time() < deadline:
         try:
-            with httpx.Client(timeout=1.0) as client:
+            with httpx.Client(timeout=1.0, trust_env=False) as client:
                 res = client.get(f"{gitea_url}/api/v1/version")
                 if res.status_code == 200:
                     ready = True
