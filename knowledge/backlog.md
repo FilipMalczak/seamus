@@ -60,6 +60,12 @@ Persistent record of work intentionally left outstanding across the project, mai
 - **Revisit Trigger**: When an agent or user explicitly requests fetching the latest upstream commits into Gitea / an active session working copy mid-session.
 - **Provenance**: [0068-organization-and-session-gitea-layers.md](../decisions/0068-organization-and-session-gitea-layers.md), [0080-git-details-tab.md](../decisions/0080-git-details-tab.md), `src/seamus/persistence/external_repo.py`.
 
+### Two-Row Branch Synchronization Matrix Layout with Per-Repo Commit Links
+- **Description**: Split each branch row in the **Repo / Branch Matrix** (`ui/src/components/BranchSyncMatrix.tsx`) into two stacked rows: an upper row whose cell spans match the staggered repository header cells (`Upstream`, `Mirror`, `Fork`, `Sandbox`) and displays each repository's short commit SHA as a direct link to the branch in that repository, and a lower row holding the current synchronization controls (`Push ↖`, ahead/behind status, `↘ Pull`).
+- **Why Deferred**: The initial matrix implementation (`0081`) prioritizes functional cross-repo synchronization and staggered repository headers; adding per-repo branch SHAs and URLs requires extending the backend matrix row payload and designing compact two-row table styling.
+- **Revisit Trigger**: When enhancing the **Repo / Branch Matrix** with per-repository commit visibility and deep links.
+- **Provenance**: [0081-git-details-tab-reorg.md](../decisions/0081-git-details-tab-reorg.md), `ui/src/components/BranchSyncMatrix.tsx`, `src/seamus/persistence/external_repo.py`.
+
 ### Unarchiving Features for Agents and Sessions
 - **Description**: Support reversing archived agents and sessions (unarchiving in Gitea by renaming `archived-agent-...` back to `agent-...` or clearing `archived: false` on session repositories and mount forks, and re-hydrating into active store).
 - **Why Deferred**: Archival currently focuses on cleanly hiding finished or dead projects and freeing resources without destroying history; unarchiving requires a dedicated archive-browser UI and restore workflow.

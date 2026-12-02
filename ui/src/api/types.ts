@@ -422,6 +422,8 @@ export type SessionDiffResponse = {
   mounted_repos?: MountedRepoDiffInfo[];
 };
 
+export type PeerSyncStatus = "ok" | "needs_sync" | "missing";
+
 export type GitDetailsSandboxBranch = {
   name: string;
   short_sha: string;
@@ -429,6 +431,9 @@ export type GitDetailsSandboxBranch = {
   exists_on_gitea: boolean;
   ahead_of_gitea: number | null;
   behind_gitea: number | null;
+  upstream_status?: PeerSyncStatus;
+  mirror_status?: PeerSyncStatus;
+  fork_status?: PeerSyncStatus;
 };
 
 export type GitDetailsGiteaBranch = {
@@ -438,6 +443,34 @@ export type GitDetailsGiteaBranch = {
   exists_in_sandbox: boolean;
   ahead_of_sandbox: number | null;
   behind_sandbox: number | null;
+  upstream_status?: PeerSyncStatus;
+  mirror_status?: PeerSyncStatus;
+  sandbox_status?: PeerSyncStatus;
+};
+
+export type GitDetailsMatrixEdge = "upstream_mirror" | "mirror_fork" | "fork_sandbox";
+
+export type GitDetailsMatrixDirection = "push" | "pull";
+
+export type GitDetailsMatrixEdgeStatus = {
+  ahead: number | null;
+  behind: number | null;
+  can_push: boolean;
+  can_pull: boolean;
+};
+
+export type GitDetailsMatrixRow = {
+  branch: string;
+  is_initial: boolean;
+  is_current: boolean;
+  is_internal: boolean;
+  in_upstream: boolean;
+  in_mirror: boolean;
+  in_fork: boolean;
+  in_sandbox: boolean;
+  upstream_mirror: GitDetailsMatrixEdgeStatus;
+  mirror_fork: GitDetailsMatrixEdgeStatus;
+  fork_sandbox: GitDetailsMatrixEdgeStatus;
 };
 
 export type MountedRepoGitDetails = {
@@ -462,6 +495,7 @@ export type MountedRepoGitDetails = {
   gitea_compare_url?: string | null;
   sandbox_branches: GitDetailsSandboxBranch[];
   gitea_branches: GitDetailsGiteaBranch[];
+  branch_matrix?: GitDetailsMatrixRow[];
 };
 
 export type SessionGitDetailsResponse = {

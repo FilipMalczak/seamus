@@ -333,17 +333,19 @@ class GiteaClient:
         auth_username: str | None = None,
         auth_password: str | None = None,
         private: bool = True,
+        mirror: bool = True,
     ) -> dict[str, Any]:
-        """Migrate a remote repository as a read-only pull mirror into an organization."""
+        """Migrate a remote repository into an organization (as a mirror or writable repo)."""
         payload: dict[str, Any] = {
             "clone_addr": clone_addr,
             "repo_name": repo_name,
             "repo_owner": repo_owner,
-            "mirror": True,
-            "mirror_interval": mirror_interval,
+            "mirror": mirror,
             "private": private,
             "service": "git",
         }
+        if mirror:
+            payload["mirror_interval"] = mirror_interval
         if auth_token:
             payload["auth_token"] = auth_token
         elif auth_username and auth_password:

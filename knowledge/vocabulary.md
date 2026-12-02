@@ -185,16 +185,22 @@ A symbolic string interpolation expression (`${secret('/path')}` or `${secret(pa
 The canonical, version-pinned form of a secret reference (`${secret(path='/path', field='value', version=N)}`) written exclusively to on-disk `agent/config/config.json` during checkpoint commits to record the exact OpenBao secret version active prior to that checkpoint while keeping live in-memory session configs unversioned. See [0041-SUPERSEDED-openbao-secrets-vault-integration.md](../decisions/0041-SUPERSEDED-openbao-secrets-vault-integration.md).
 
 ### External Repository
-A user-configured remote Git repository mounted into an agent session's OpenSandbox environment under `/projects/{mount_name}`. Managed through a multi-tier Gitea topology: a system-wide read-only downstream mirror in the `mirrors` organization, and a writable session-specific fork in the agent's organization (`agent-{agent_id.hex}`). Agents run normal Git commands (`git status`, `git commit`, `git diff`) in their sandbox copy without polluting upstream mirrors or coupling semantic history to Seamus internals.
+A user-configured remote Git repository mounted into an agent session's OpenSandbox environment under `/projects/{mount_name}`. When discussing persistence and versioning of agent state and external repositories, Seamus uses four context-specific terms for the synchronization chain `Upstream ↔ Mirror ↔ Fork ↔ Sandbox`:
+- **Upstream**: the original external Git repository (`ExternalRepositoryConfig.url`).
+- **Mirror**: the harness-wide Gitea repository in the `mirrors` organization holding the same data as Upstream — cloned and pushed directly by Seamus without using Gitea's built-in pull-mirror facility.
+- **Fork**: the session-owned Gitea repository forked (in Gitea terms) from the Mirror (or from a parent session's fork) inside `agent-{agent_id.hex}`.
+- **Sandbox**: the working clone inside the agent's execution sandbox (`/projects/{mount_name}`), cloned from the Fork (`origin`).
+
+Agents run normal Git commands (`git status`, `git commit`, `git diff`) in their Sandbox copy without polluting Mirrors or coupling semantic history to Seamus internals.
 
 ### Mirrors Organization
-A dedicated, system-wide Gitea organization named `mirrors` hosting read-only downstream pull mirrors of all external Git repositories configured across Seamus agents.
+A dedicated, system-wide Gitea organization named `mirrors` hosting harness-wide Mirror repositories for external Git repositories configured across Seamus agents.
 
 ### External Repository Mirror
-A read-only downstream pull mirror in Gitea under `mirrors/project-{project_name}-{url_hash_8}` (e.g. `mirrors/project-seamus-a1b2c3d4`) that syncs frequently from upstream (`mirror_interval="10m"`).
+A harness-wide writable Gitea repository in `mirrors/project-{project_name}-{url_hash_8}` (e.g. `mirrors/project-seamus-a1b2c3d4`) holding the mirrored contents of an Upstream repository (cloned and pushed directly by Seamus rather than via Gitea's pull-mirror facility).
 
 ### External Repository Session Fork
-A dedicated writable Git repository created in the agent's organization under `agent-{agent_id.hex}/project-{project_name}-{url_hash_8}-{session_hash_8}` forked from the downstream mirror (or from the parent session's mount fork for branched sessions). Cloned directly into the execution sandbox at `/projects/{mount_name}`. Dual-index checkpoint commits push snapshots (`refs/seamus/sessions/{session_id}/attachments/{id}/checkpoints/{checkpoint_id}`) directly to this session-specific fork.
+A dedicated writable Gitea repository created in the agent's organization under `agent-{agent_id.hex}/project-{project_name}-{url_hash_8}-{session_hash_8}` forked from the Mirror (or from the parent session's mount fork for branched sessions). Cloned directly into the execution sandbox at `/projects/{mount_name}`. Dual-index checkpoint commits push snapshots (`refs/seamus/sessions/{session_id}/attachments/{id}/checkpoints/{checkpoint_id}`) directly to this session-specific Fork; internal `seamus/*` branches represent agent state and are never automatically pushed to the Mirror (though an operator may manually push/pull them via the matrix).
 
 ### Dual-Index Checkpoint
 An automated filesystem snapshot mechanism that stages the working tree into an isolated, out-of-tree Git index (`.seamus_indexes/{attachment_id}.idx`) via `GIT_INDEX_FILE` and creates snapshot commits pushed to the session fork on Gitea (`refs/seamus/sessions/{session_id}/attachments/{id}/checkpoints/{checkpoint_id}`). Dual-index checkpointing ensures that Seamus snapshots capture all modified and untracked files (respecting `.gitignore`) without altering the agent's active `.git/index`, `HEAD`, or working tree.

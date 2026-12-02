@@ -424,6 +424,9 @@ class GitDetailsSandboxBranch(BaseModel):
     exists_on_gitea: bool = False
     ahead_of_gitea: int | None = None
     behind_gitea: int | None = None
+    upstream_status: str = "missing"
+    mirror_status: str = "missing"
+    fork_status: str = "missing"
 
 
 class GitDetailsGiteaBranch(BaseModel):
@@ -435,6 +438,34 @@ class GitDetailsGiteaBranch(BaseModel):
     exists_in_sandbox: bool = False
     ahead_of_sandbox: int | None = None
     behind_sandbox: int | None = None
+    upstream_status: str = "missing"
+    mirror_status: str = "missing"
+    sandbox_status: str = "missing"
+
+
+class GitDetailsMatrixEdgeStatus(BaseModel):
+    """Synchronization status for one adjacent repository edge in the matrix."""
+
+    ahead: int | None = None
+    behind: int | None = None
+    can_push: bool = False
+    can_pull: bool = False
+
+
+class GitDetailsMatrixRow(BaseModel):
+    """Single branch row in the Upstream <-> Mirror <-> Fork <-> Sandbox matrix."""
+
+    branch: str
+    is_initial: bool = False
+    is_current: bool = False
+    is_internal: bool = False
+    in_upstream: bool = False
+    in_mirror: bool = False
+    in_fork: bool = False
+    in_sandbox: bool = False
+    upstream_mirror: GitDetailsMatrixEdgeStatus = Field(default_factory=GitDetailsMatrixEdgeStatus)
+    mirror_fork: GitDetailsMatrixEdgeStatus = Field(default_factory=GitDetailsMatrixEdgeStatus)
+    fork_sandbox: GitDetailsMatrixEdgeStatus = Field(default_factory=GitDetailsMatrixEdgeStatus)
 
 
 class MountedRepoGitDetails(BaseModel):
@@ -461,6 +492,7 @@ class MountedRepoGitDetails(BaseModel):
     gitea_compare_url: str | None = None
     sandbox_branches: list[GitDetailsSandboxBranch] = Field(default_factory=list)
     gitea_branches: list[GitDetailsGiteaBranch] = Field(default_factory=list)
+    branch_matrix: list[GitDetailsMatrixRow] = Field(default_factory=list)
 
 
 class SessionGitDetailsResponse(BaseModel):

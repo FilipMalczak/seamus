@@ -510,3 +510,191 @@ def test_git_details_and_sandbox_gitea_push_pull(tmp_path: Path) -> None:
             text=True,
         )
         assert "refs/heads/gitea-only" in ls_up.stdout
+
+
+def test_branch_matrix_inspection_and_edge_sync(tmp_path: Path) -> None:
+    """Verify 4-layer branch_matrix computation, ordering, and matrix/sync across all 3 edges."""
+    ws_root = tmp_path / "ws"
+    ws_root.mkdir()
+    upstream_bare = tmp_path / "repo.git"
+    mirror_bare = tmp_path / "mirror.git"
+    fork_bare = tmp_path / "fork.git"
+    for bare in (upstream_bare, mirror_bare, fork_bare):
+        subprocess.run(["git", "init", "--bare", "-b", "main", str(bare)], check=True)
+
+    # Seed upstream with 'main' (initial)
+    seed = tmp_path / "seed"
+    subprocess.run(["git", "clone", str(upstream_bare), str(seed)], check=True)
+    subprocess.run(["git", "checkout", "-b", "main"], cwd=seed, check=True)
+    subprocess.run(["git", "config", "user.name", "Seed"], cwd=seed, check=True)
+    subprocess.run(["git", "config", "user.email", "s@t.local"], cwd=seed, check=True)
+    (seed / "README.md").write_text("v1\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=seed, check=True)
+    subprocess.run(["git", "commit", "-m", "v1"], cwd=seed, check=True)
+    subprocess.run(["git", "push", "origin", "main"], cwd=seed, check=True)
+    # Mirror and fork start at v1 on main
+    subprocess.run(["git", "push", str(mirror_bare), "main:refs/heads/main"], cwd=seed, check=True)
+    subprocess.run(["git", "push", str(fork_bare), "main:refs/heads/main"], cwd=seed, check=True)
+
+    # Advance upstream 'main' to v2 (so Mirror is 1 behind Upstream)
+    (seed / "README.md").write_text("v2\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=seed, check=True)
+    subprocess.run(["git", "commit", "-m", "v2"], cwd=seed, check=True)
+    subprocess.run(["git", "push", "origin", "main"], cwd=seed, check=True)
+
+    # Create a Fork-internal branch and a Fork-only non-internal branch on fork_bare
+    subprocess.run(
+        ["git", "push", str(fork_bare), "HEAD~1:refs/heads/seamus/checkpoints/s1/repo"],
+        cwd=seed,
+        check=True,
+    )
+    subprocess.run(
+        ["git", "push", str(fork_bare), "HEAD~1:refs/heads/fork-only"],
+        cwd=seed,
+        check=True,
+    )
+
+    ws_settings = PersistenceSettings(enabled=False, workspace_dir=ws_root)
+    settings = PersistenceSettings(
+        enabled=True,
+        workspace_dir=ws_root,
+        gitea_url="http://gitea.local:3000",
+        gitea_external_url="http://localhost:3001",
+    )
+    reset_workspace_manager(GitWorkspaceManager(settings=ws_settings))
+    ext_mgr = ExternalRepositoryManager(workspace_root=ws_root, settings=settings)
+    reset_external_repo_manager(ext_mgr)
+
+    store = CredentialStore(initial_file=CredentialsFile())
+    store.upsert(ApiTokenCredential(id="test-key", token=LiteralLeaf(literal="test-key")))
+    reset_credential_store(store)
+    harness = HarnessStore()
+    reset_harness_store(harness)
+
+    repo_cfg = ExternalRepositoryConfig(
+        id="repo-m",
+        url=str(upstream_bare),
+        branch="main",
+        credential="gh-cred",
+    )
+    agent = harness.create_agent(
+        name="matrix-agent",
+        config=AgentConfig(
+            inference=InferenceConfig(credential="test-key"),
+            repositories=[repo_cfg],
+        ),
+    )
+    session = list(agent.sessions.values())[0]
+
+    working_copy = ext_mgr.get_working_copy_path(agent.id, session.id, "repo")
+    subprocess.run(["git", "clone", str(fork_bare), str(working_copy)], check=True)
+    subprocess.run(["git", "config", "user.name", "Sandbox"], cwd=working_copy, check=True)
+    subprocess.run(["git", "config", "user.email", "sb@t.local"], cwd=working_copy, check=True)
+    # Create a new feature branch in sandbox (current != initial)
+    subprocess.run(["git", "checkout", "-b", "feat/x"], cwd=working_copy, check=True)
+    (working_copy / "FEAT.txt").write_text("feat\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=working_copy, check=True)
+    subprocess.run(["git", "commit", "-m", "feat x"], cwd=working_copy, check=True)
+
+    client = TestClient(create_app())
+    with (
+        patch.object(
+            ext_mgr,
+            "_run_git_with_gitea_auth",
+            side_effect=lambda cwd, args, check=True: ext_mgr._run_git(cwd, args, check=check),
+        ),
+        patch.object(
+            ext_mgr,
+            "_run_git_with_credential",
+            side_effect=lambda cwd, args, cred: ext_mgr._run_git(cwd, args).stdout,
+        ),
+        patch.object(
+            ext_mgr.client,
+            "get_authenticated_clone_url",
+            return_value=str(mirror_bare),
+        ),
+    ):
+        resp = client.get(f"/api/v-alpha/agent/{agent.id}/session/{session.id}/git-details")
+        assert resp.status_code == 200
+        matrix = resp.json()["repositories"][0]["branch_matrix"]
+        # Order: initial ('main'), current ('feat/x'), remaining Sandbox/Fork ('fork-only'),
+        # internal ('seamus/checkpoints/s1/repo')
+        assert [r["branch"] for r in matrix] == [
+            "main",
+            "feat/x",
+            "fork-only",
+            "seamus/checkpoints/s1/repo",
+        ]
+
+        row_main = matrix[0]
+        assert row_main["is_initial"] is True
+        assert row_main["is_current"] is False
+        assert row_main["upstream_mirror"] == {
+            "ahead": 0,
+            "behind": 1,
+            "can_push": True,
+            "can_pull": True,
+        }
+
+        row_feat = matrix[1]
+        assert row_feat["is_current"] is True
+        assert row_feat["fork_sandbox"]["can_push"] is True
+        assert row_feat["fork_sandbox"]["can_pull"] is False
+
+        row_fork_only = matrix[2]
+        assert row_fork_only["in_fork"] is True
+        assert row_fork_only["in_sandbox"] is False
+        assert row_fork_only["fork_sandbox"]["can_pull"] is True
+        assert row_fork_only["fork_sandbox"]["can_push"] is False
+
+        row_internal = matrix[3]
+        assert row_internal["is_internal"] is True
+        assert row_internal["upstream_mirror"]["can_push"] is False
+        assert row_internal["mirror_fork"]["can_push"] is True
+        assert row_internal["fork_sandbox"]["can_push"] is False
+        assert row_internal["fork_sandbox"]["can_pull"] is False
+
+        # Pull main: Upstream -> Mirror, then Mirror -> Fork
+        r1 = client.post(
+            f"/api/v-alpha/agent/{agent.id}/session/{session.id}/repositories/repo-m/matrix/sync",
+            json={"edge": "upstream_mirror", "direction": "pull", "branch": "main"},
+        )
+        assert r1.status_code == 200
+
+        # Push feat/x: Sandbox -> Fork, Fork -> Mirror, Mirror -> Upstream
+        for edge in ("fork_sandbox", "mirror_fork", "upstream_mirror"):
+            r_push = client.post(
+                f"/api/v-alpha/agent/{agent.id}/session/{session.id}/repositories/repo-m/matrix/sync",
+                json={"edge": edge, "direction": "push", "branch": "feat/x"},
+            )
+            assert r_push.status_code == 200
+
+        # Verify feat/x reached upstream_bare
+        ls_feat = subprocess.run(
+            ["git", "ls-remote", "--heads", str(upstream_bare), "feat/x"],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        assert "refs/heads/feat/x" in ls_feat.stdout
+
+        # Internal branch can be manually pushed Fork -> Mirror, but never synced with Sandbox
+        r_internal_push = client.post(
+            f"/api/v-alpha/agent/{agent.id}/session/{session.id}/repositories/repo-m/matrix/sync",
+            json={
+                "edge": "mirror_fork",
+                "direction": "push",
+                "branch": "seamus/checkpoints/s1/repo",
+            },
+        )
+        assert r_internal_push.status_code == 200
+
+        r_bad = client.post(
+            f"/api/v-alpha/agent/{agent.id}/session/{session.id}/repositories/repo-m/matrix/sync",
+            json={
+                "edge": "fork_sandbox",
+                "direction": "pull",
+                "branch": "seamus/checkpoints/s1/repo",
+            },
+        )
+        assert r_bad.status_code == 400

@@ -1016,5 +1016,33 @@ export async function pullMountedRepoFromGitea(
   return handleResponse(res);
 }
 
+export async function syncMountedRepoMatrix(
+  agentId: string,
+  sessionId: string,
+  repoId: string,
+  payload: {
+    edge: "upstream_mirror" | "mirror_fork" | "fork_sandbox";
+    direction: "push" | "pull";
+    branch: string;
+  }
+): Promise<{
+  status: string;
+  repo_id: string;
+  edge: string;
+  direction: string;
+  branch: string;
+  output: string;
+}> {
+  const res = await fetch(
+    `${BASE_URL}/agent/${encodeURIComponent(agentId)}/session/${encodeURIComponent(sessionId)}/repositories/${encodeURIComponent(repoId)}/matrix/sync`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }
+  );
+  return handleResponse(res);
+}
+
 
 

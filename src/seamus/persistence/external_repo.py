@@ -379,6 +379,7 @@ class ExternalRepositoryManager:
                 auth_username=auth_username,
                 auth_password=auth_password,
                 private=True,
+                mirror=False,
             )
         except Exception as exc:
             logger.exception(
@@ -1020,6 +1021,240 @@ class ExternalRepositoryManager:
                 raise RuntimeError(err or f"Failed to update branch '{target_branch}' from Gitea.")
             return f"Updated local branch '{target_branch}' from Gitea."
 
+    def _collect_ref_prefix(self, working_copy: Path, ref_prefix: str) -> dict[str, str]:
+        """Return `{branch_name: full_sha}` for all refs under `ref_prefix`."""
+        refs: dict[str, str] = {}
+        proc = self._run_git(
+            working_copy,
+            ["for-each-ref", "--format=%(refname) %(objectname)", ref_prefix],
+            check=False,
+        )
+        if proc.returncode != 0:
+            return refs
+        for line in proc.stdout.splitlines():
+            parts = line.strip().split(None, 1)
+            if len(parts) != 2:
+                continue
+            ref_name, full_sha = parts
+            if not ref_name.startswith(ref_prefix) or ref_name.endswith("/HEAD"):
+                continue
+            refs[ref_name[len(ref_prefix) :]] = full_sha
+        return refs
+
+    @staticmethod
+    def _peer_sync_status(self_sha: str, peer_refs: dict[str, str], branch: str) -> str:
+        """Return `'ok'`, `'needs_sync'`, or `'missing'` comparing branch SHA to a peer."""
+        peer_sha = peer_refs.get(branch)
+        if not peer_sha:
+            return "missing"
+        return "ok" if peer_sha == self_sha else "needs_sync"
+
+    def _build_matrix_edge(
+        self,
+        working_copy: Path,
+        *,
+        left_ref: str,
+        right_ref: str,
+        left_exists: bool,
+        right_exists: bool,
+        can_push: bool,
+        can_pull: bool,
+    ) -> dict[str, Any]:
+        """Compute ahead/behind (right relative to left) and push/pull availability."""
+        ahead: int | None = None
+        behind: int | None = None
+        if left_exists and right_exists:
+            counts = self._rev_list_ahead_behind(working_copy, right_ref, left_ref)
+            if counts is not None:
+                ahead, behind = counts
+        return {
+            "ahead": ahead,
+            "behind": behind,
+            "can_push": can_push,
+            "can_pull": can_pull,
+        }
+
+    def _fetch_upstream_refs(
+        self,
+        working_copy: Path,
+        repo_config: ExternalRepositoryConfig,
+        refspec: str,
+    ) -> None:
+        """Fetch refs from external upstream using configured credential when present."""
+        args = ["fetch", "--prune", repo_config.url, refspec]
+        if repo_config.credential:
+            self._run_git_with_credential(working_copy, args, repo_config.credential)
+            return
+        proc = self._run_git(
+            working_copy,
+            args,
+            env={"GIT_TERMINAL_PROMPT": "0"},
+            check=False,
+        )
+        if proc.returncode != 0:
+            err = (proc.stderr or proc.stdout or "").strip()
+            raise RuntimeError(err or f"Failed to fetch from upstream '{repo_config.url}'.")
+
+    def sync_matrix_edge(
+        self,
+        agent_id: UUID,
+        session_id: UUID,
+        repo_config: ExternalRepositoryConfig,
+        mount_name: str,
+        *,
+        edge: str,
+        direction: str,
+        branch: str,
+    ) -> str:
+        """Execute a directional push or pull for a single branch on one matrix edge."""
+        clean_b = self._validate_branch_name(branch)
+        if edge not in ("upstream_mirror", "mirror_fork", "fork_sandbox"):
+            raise ValueError(f"Unsupported matrix edge: '{edge}'")
+        if direction not in ("push", "pull"):
+            raise ValueError(f"Unsupported sync direction: '{direction}'")
+
+        is_internal = clean_b.startswith("seamus/")
+        if is_internal and edge == "fork_sandbox":
+            raise ValueError(
+                f"Internal branch '{clean_b}' cannot be synchronized with the sandbox."
+            )
+
+        if edge == "fork_sandbox":
+            if direction == "push":
+                return self.push_to_gitea(agent_id, session_id, mount_name, branches=[clean_b])
+            return self.pull_from_gitea(agent_id, session_id, mount_name, branch=clean_b)
+
+        if not self.settings.enabled:
+            raise ValueError("Gitea persistence is disabled.")
+
+        working_copy = self.get_working_copy_path(agent_id, session_id, mount_name)
+        if not (working_copy / ".git").exists():
+            raise ValueError(f"Working copy for '{mount_name}' does not exist.")
+
+        mirror_name = self.get_mirror_repo_name(repo_config.url)
+        mirror_url = self.client.get_authenticated_clone_url(mirror_name, owner=MIRRORS_ORG_NAME)
+
+        from seamus.persistence.git_lock import get_repo_lock
+
+        with get_repo_lock(working_copy):
+            if edge == "mirror_fork":
+                if direction == "push":
+                    # Fork -> Mirror
+                    fetch_proc = self._run_git_with_gitea_auth(
+                        working_copy,
+                        ["fetch", "origin", f"+refs/heads/{clean_b}:refs/remotes/origin/{clean_b}"],
+                        check=False,
+                    )
+                    if fetch_proc.returncode != 0:
+                        msg = self._scrub_secrets(
+                            (fetch_proc.stderr or fetch_proc.stdout or "").strip(),
+                            [self.settings.gitea_admin_password],
+                        )
+                        raise RuntimeError(msg or f"Branch '{clean_b}' not found on Fork.")
+                    push_proc = self._run_git_with_gitea_auth(
+                        working_copy,
+                        ["push", mirror_url, f"refs/remotes/origin/{clean_b}:refs/heads/{clean_b}"],
+                        check=False,
+                    )
+                    output = "\n".join(
+                        p for p in (push_proc.stdout.strip(), push_proc.stderr.strip()) if p
+                    )
+                    cleaned = self._scrub_secrets(output, [self.settings.gitea_admin_password])
+                    if push_proc.returncode != 0:
+                        raise RuntimeError(cleaned or f"Failed to push '{clean_b}' to Mirror.")
+                    return cleaned or f"Pushed '{clean_b}' from Fork to Mirror."
+
+                # Mirror -> Fork (pull)
+                fetch_proc = self._run_git_with_gitea_auth(
+                    working_copy,
+                    [
+                        "fetch",
+                        mirror_url,
+                        f"+refs/heads/{clean_b}:refs/remotes/seamus_mirror/{clean_b}",
+                    ],
+                    check=False,
+                )
+                if fetch_proc.returncode != 0:
+                    msg = self._scrub_secrets(
+                        (fetch_proc.stderr or fetch_proc.stdout or "").strip(),
+                        [self.settings.gitea_admin_password],
+                    )
+                    raise RuntimeError(msg or f"Branch '{clean_b}' not found on Mirror.")
+                push_proc = self._run_git_with_gitea_auth(
+                    working_copy,
+                    [
+                        "push",
+                        "origin",
+                        f"refs/remotes/seamus_mirror/{clean_b}:refs/heads/{clean_b}",
+                    ],
+                    check=False,
+                )
+                output = "\n".join(
+                    p for p in (push_proc.stdout.strip(), push_proc.stderr.strip()) if p
+                )
+                cleaned = self._scrub_secrets(output, [self.settings.gitea_admin_password])
+                if push_proc.returncode != 0:
+                    raise RuntimeError(
+                        cleaned or f"Failed to pull '{clean_b}' from Mirror to Fork."
+                    )
+                return cleaned or f"Pulled '{clean_b}' from Mirror to Fork."
+
+            # edge == "upstream_mirror"
+            if direction == "push":
+                # Mirror -> Upstream
+                if not repo_config.credential:
+                    raise ValueError(
+                        f"Repository '{repo_config.url}' has no Git credential configured "
+                        "for upstream push."
+                    )
+                fetch_proc = self._run_git_with_gitea_auth(
+                    working_copy,
+                    [
+                        "fetch",
+                        mirror_url,
+                        f"+refs/heads/{clean_b}:refs/remotes/seamus_mirror/{clean_b}",
+                    ],
+                    check=False,
+                )
+                if fetch_proc.returncode != 0:
+                    msg = self._scrub_secrets(
+                        (fetch_proc.stderr or fetch_proc.stdout or "").strip(),
+                        [self.settings.gitea_admin_password],
+                    )
+                    raise RuntimeError(msg or f"Branch '{clean_b}' not found on Mirror.")
+                return self._run_git_with_credential(
+                    working_copy,
+                    [
+                        "push",
+                        repo_config.url,
+                        f"refs/remotes/seamus_mirror/{clean_b}:refs/heads/{clean_b}",
+                    ],
+                    repo_config.credential,
+                )
+
+            # Upstream -> Mirror (pull)
+            self._fetch_upstream_refs(
+                working_copy,
+                repo_config,
+                f"+refs/heads/{clean_b}:refs/remotes/seamus_upstream/{clean_b}",
+            )
+            push_proc = self._run_git_with_gitea_auth(
+                working_copy,
+                [
+                    "push",
+                    mirror_url,
+                    f"refs/remotes/seamus_upstream/{clean_b}:refs/heads/{clean_b}",
+                ],
+                check=False,
+            )
+            output = "\n".join(p for p in (push_proc.stdout.strip(), push_proc.stderr.strip()) if p)
+            cleaned = self._scrub_secrets(output, [self.settings.gitea_admin_password])
+            if push_proc.returncode != 0:
+                raise RuntimeError(
+                    cleaned or f"Failed to pull '{clean_b}' from Upstream to Mirror."
+                )
+            return cleaned or f"Pulled '{clean_b}' from Upstream to Mirror."
+
     def get_git_details(
         self,
         agent_id: UUID,
@@ -1035,10 +1270,27 @@ class ExternalRepositoryManager:
         from seamus.persistence.git_lock import get_repo_lock
 
         with get_repo_lock(working_copy):
+            mirror_name = self.get_mirror_repo_name(repo_config.url)
             if self.settings.enabled:
                 self._run_git_with_gitea_auth(
                     working_copy, ["fetch", "origin", "--prune"], check=False
                 )
+                mirror_url = self.client.get_authenticated_clone_url(
+                    mirror_name, owner=MIRRORS_ORG_NAME
+                )
+                self._run_git_with_gitea_auth(
+                    working_copy,
+                    ["fetch", "--prune", mirror_url, "+refs/heads/*:refs/remotes/seamus_mirror/*"],
+                    check=False,
+                )
+            try:
+                self._fetch_upstream_refs(
+                    working_copy,
+                    repo_config,
+                    "+refs/heads/*:refs/remotes/seamus_upstream/*",
+                )
+            except Exception as exc:
+                logger.debug("Best-effort upstream fetch failed for %s: %s", mount_name, exc)
 
             head_res = self._run_git(working_copy, ["rev-parse", "HEAD"], check=False)
             head_commit = head_res.stdout.strip() if head_res.returncode == 0 else ""
@@ -1059,42 +1311,17 @@ class ExternalRepositoryManager:
             status_res = self._run_git(working_copy, ["status", "--porcelain"], check=False)
             dirty_lines = [line for line in status_res.stdout.splitlines() if line.strip()]
 
-            # Collect Gitea remote branches (refs/remotes/origin/*)
-            gitea_refs: dict[str, str] = {}
-            origin_res = self._run_git(
-                working_copy,
-                [
-                    "for-each-ref",
-                    "--format=%(refname:short) %(objectname:short)",
-                    "refs/remotes/origin/",
-                ],
-                check=False,
+            gitea_refs = self._collect_ref_prefix(working_copy, "refs/remotes/origin/")
+            sandbox_refs = self._collect_ref_prefix(working_copy, "refs/heads/")
+            mirror_refs = (
+                self._collect_ref_prefix(working_copy, "refs/remotes/seamus_mirror/")
+                if self.settings.enabled
+                else {}
             )
-            if origin_res.returncode == 0:
-                for line in origin_res.stdout.splitlines():
-                    parts = line.strip().split(None, 1)
-                    if len(parts) != 2:
-                        continue
-                    ref_name, short_sha = parts
-                    if ref_name in ("origin", "origin/HEAD") or not ref_name.startswith("origin/"):
-                        continue
-                    gitea_refs[ref_name[len("origin/") :]] = short_sha
-
-            # Collect sandbox local branches (refs/heads/*)
-            sandbox_refs: dict[str, str] = {}
-            local_res = self._run_git(
-                working_copy,
-                ["for-each-ref", "--format=%(refname:short) %(objectname:short)", "refs/heads/"],
-                check=False,
-            )
-            if local_res.returncode == 0:
-                for line in local_res.stdout.splitlines():
-                    parts = line.strip().split(None, 1)
-                    if len(parts) == 2:
-                        sandbox_refs[parts[0]] = parts[1]
+            upstream_refs = self._collect_ref_prefix(working_copy, "refs/remotes/seamus_upstream/")
 
             sandbox_branches: list[dict[str, Any]] = []
-            for b_name, short_sha in sandbox_refs.items():
+            for b_name, full_sha in sandbox_refs.items():
                 exists_on_gitea = b_name in gitea_refs
                 ahead_gitea: int | None = None
                 behind_gitea: int | None = None
@@ -1107,16 +1334,19 @@ class ExternalRepositoryManager:
                 sandbox_branches.append(
                     {
                         "name": b_name,
-                        "short_sha": short_sha,
+                        "short_sha": full_sha[:7],
                         "is_current": b_name == current_branch,
                         "exists_on_gitea": exists_on_gitea,
                         "ahead_of_gitea": ahead_gitea,
                         "behind_gitea": behind_gitea,
+                        "upstream_status": self._peer_sync_status(full_sha, upstream_refs, b_name),
+                        "mirror_status": self._peer_sync_status(full_sha, mirror_refs, b_name),
+                        "fork_status": self._peer_sync_status(full_sha, gitea_refs, b_name),
                     }
                 )
 
             gitea_branches: list[dict[str, Any]] = []
-            for b_name, short_sha in gitea_refs.items():
+            for b_name, full_sha in gitea_refs.items():
                 exists_in_sandbox = b_name in sandbox_refs
                 ahead_sandbox: int | None = None
                 behind_sandbox: int | None = None
@@ -1129,11 +1359,89 @@ class ExternalRepositoryManager:
                 gitea_branches.append(
                     {
                         "name": b_name,
-                        "short_sha": short_sha,
+                        "short_sha": full_sha[:7],
                         "is_internal": b_name.startswith("seamus/"),
                         "exists_in_sandbox": exists_in_sandbox,
                         "ahead_of_sandbox": ahead_sandbox,
                         "behind_sandbox": behind_sandbox,
+                        "upstream_status": self._peer_sync_status(full_sha, upstream_refs, b_name),
+                        "mirror_status": self._peer_sync_status(full_sha, mirror_refs, b_name),
+                        "sandbox_status": self._peer_sync_status(full_sha, sandbox_refs, b_name),
+                    }
+                )
+
+            # Ordered deduplicated branch rows (agent blast radius = Sandbox ∪ Session Fork):
+            # 1. initial branch, 2. current branch,
+            # 3. remaining non-internal Sandbox or Session Fork branches,
+            # 4. Fork-internal (seamus/*) branches at the bottom.
+            matrix_branch_order: list[str] = []
+            seen_matrix_branches: set[str] = set()
+            for candidate in (repo_config.branch, current_branch):
+                if candidate and candidate not in seen_matrix_branches:
+                    seen_matrix_branches.add(candidate)
+                    matrix_branch_order.append(candidate)
+            non_internal_candidates = sorted(
+                set(sandbox_refs) | {b for b in gitea_refs if not b.startswith("seamus/")}
+            )
+            for b_name in non_internal_candidates:
+                if b_name not in seen_matrix_branches:
+                    seen_matrix_branches.add(b_name)
+                    matrix_branch_order.append(b_name)
+            for b_name in sorted(gitea_refs):
+                if b_name.startswith("seamus/") and b_name not in seen_matrix_branches:
+                    seen_matrix_branches.add(b_name)
+                    matrix_branch_order.append(b_name)
+
+            branch_matrix: list[dict[str, Any]] = []
+            for b_name in matrix_branch_order:
+                is_internal = b_name.startswith("seamus/")
+                in_upstream = b_name in upstream_refs
+                in_mirror = b_name in mirror_refs
+                in_fork = b_name in gitea_refs
+                in_sandbox = b_name in sandbox_refs
+                gitea_on = bool(self.settings.enabled)
+
+                upstream_mirror = self._build_matrix_edge(
+                    working_copy,
+                    left_ref=f"refs/remotes/seamus_upstream/{b_name}",
+                    right_ref=f"refs/remotes/seamus_mirror/{b_name}",
+                    left_exists=in_upstream,
+                    right_exists=in_mirror,
+                    can_push=gitea_on and in_mirror and bool(repo_config.credential),
+                    can_pull=gitea_on and in_upstream,
+                )
+                mirror_fork = self._build_matrix_edge(
+                    working_copy,
+                    left_ref=f"refs/remotes/seamus_mirror/{b_name}",
+                    right_ref=f"refs/remotes/origin/{b_name}",
+                    left_exists=in_mirror,
+                    right_exists=in_fork,
+                    can_push=gitea_on and in_fork,
+                    can_pull=gitea_on and in_mirror,
+                )
+                fork_sandbox = self._build_matrix_edge(
+                    working_copy,
+                    left_ref=f"refs/remotes/origin/{b_name}",
+                    right_ref=f"refs/heads/{b_name}",
+                    left_exists=in_fork,
+                    right_exists=in_sandbox,
+                    can_push=not is_internal and gitea_on and in_sandbox,
+                    can_pull=not is_internal and gitea_on and in_fork,
+                )
+
+                branch_matrix.append(
+                    {
+                        "branch": b_name,
+                        "is_initial": b_name == repo_config.branch,
+                        "is_current": b_name == current_branch,
+                        "is_internal": is_internal,
+                        "in_upstream": in_upstream,
+                        "in_mirror": in_mirror,
+                        "in_fork": in_fork,
+                        "in_sandbox": in_sandbox,
+                        "upstream_mirror": upstream_mirror,
+                        "mirror_fork": mirror_fork,
+                        "fork_sandbox": fork_sandbox,
                     }
                 )
 
@@ -1181,6 +1489,7 @@ class ExternalRepositoryManager:
             ),
             "sandbox_branches": sandbox_branches,
             "gitea_branches": gitea_branches,
+            "branch_matrix": branch_matrix,
         }
 
     def _get_base_commit_file(
@@ -1265,6 +1574,7 @@ class ExternalRepositoryManager:
 
         repo_name = self.get_session_fork_repo_name(repo_config.url, session_id)
         agent_org = f"agent-{agent_id.hex}"
+
         gitea_base: str | None = None
         if self.settings.enabled and self.settings.gitea_external_url:
             gitea_base = f"{self.settings.gitea_external_url.rstrip('/')}/{agent_org}/{repo_name}"
