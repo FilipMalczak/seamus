@@ -2,8 +2,10 @@ import React, { useEffect, useState } from "react";
 import {
   Bot,
   Brain,
+  Check,
   ChevronDown,
   ChevronRight,
+  Copy,
   FileText,
   GitFork,
   User,
@@ -107,14 +109,23 @@ export function ReasoningBlock({
   const hasContent = content.trim().length > 0;
   if (!hasContent && !isStreaming) return null;
 
+  const toggleOpen = () => {
+    setUserToggled(true);
+    setIsOpen((prev) => !prev);
+  };
+
   return (
     <div className="reasoning-card">
-      <button
-        type="button"
+      <div
+        role="button"
+        tabIndex={0}
         className="reasoning-card-header"
-        onClick={() => {
-          setUserToggled(true);
-          setIsOpen((prev) => !prev);
+        onClick={toggleOpen}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            toggleOpen();
+          }
         }}
         title="Toggle agent reasoning"
       >
@@ -133,6 +144,7 @@ export function ReasoningBlock({
           <span className="reasoning-label">
             {isStreaming ? "Thinking..." : "Thought process"}
           </span>
+          {hasContent && <CopyBubbleButton text={content} />}
           {timestamp && (
             <span
               className="part-timestamp"
@@ -147,7 +159,7 @@ export function ReasoningBlock({
         ) : (
           <ChevronRight className="size-3.5" />
         )}
-      </button>
+      </div>
       {isOpen && hasContent && (
         <div className="reasoning-card-body">
           <p className="reasoning-text">{content}</p>
@@ -261,6 +273,58 @@ export function ToolGroupProvenanceIndicator({
         )}
       </div>
     </div>
+  );
+}
+
+async function copyTextToClipboard(text: string): Promise<void> {
+  if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+    await navigator.clipboard.writeText(text);
+    return;
+  }
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.style.position = "fixed";
+  textarea.style.opacity = "0";
+  document.body.appendChild(textarea);
+  textarea.select();
+  document.execCommand("copy");
+  document.body.removeChild(textarea);
+}
+
+export function CopyBubbleButton({ text }: { text: string }) {
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(false), 2000);
+    return () => clearTimeout(timer);
+  }, [copied]);
+
+  const handleCopy = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    try {
+      await copyTextToClipboard(text);
+      setCopied(true);
+    } catch (err) {
+      console.error("Failed to copy message to clipboard", err);
+    }
+  };
+
+  const label = copied ? "Copied!" : "Copy markdown";
+  return (
+    <button
+      type="button"
+      className={`bubble-copy-btn${copied ? " copied" : ""}`}
+      onClick={(e) => void handleCopy(e)}
+      title={label}
+      aria-label={label}
+    >
+      {copied ? (
+        <Check className="size-2.5 text-emerald-400" />
+      ) : (
+        <Copy className="size-2.5" />
+      )}
+    </button>
   );
 }
 
@@ -776,6 +840,7 @@ export function MessageItem({
                           />
                         </div>
                         <div className="bubble-footer">
+                          <CopyBubbleButton text={part.content} />
                           <span
                             className="bubble-timestamp"
                             title={formatFullDate(textTime)}
@@ -886,6 +951,7 @@ export function MessageItem({
                           />
                         </div>
                         <div className="bubble-footer">
+                          <CopyBubbleButton text={message.text} />
                           <span
                             className="bubble-timestamp"
                             title={fullTimestamp}
