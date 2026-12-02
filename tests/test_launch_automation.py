@@ -278,6 +278,7 @@ def test_test_sh_help_displays_parallel_options() -> None:
     assert "--backend" in result.stdout
     assert "--e2e" in result.stdout
     assert "--ui" in result.stdout
+    assert "--static" in result.stdout
     assert "--docker" in result.stdout
     assert "--in-memory" in result.stdout
 
@@ -388,6 +389,68 @@ def test_test_sh_parallel_flag_mapping(tmp_path: Path) -> None:
     assert "pytest-args: run pytest tests/e2e --e2e" in e2e_res.stdout
 
 
+def test_test_sh_static_runs_backend_and_frontend_analysis(tmp_path: Path) -> None:
+    """REQ-002 / INV-002: --static must run every backend and frontend analyzer."""
+    import os
+
+    fake_uv = tmp_path / "uv"
+    fake_uv.write_text('#!/bin/sh\necho "uv: $@"\nexit 0\n', encoding="utf-8")
+    fake_uv.chmod(0o755)
+
+    fake_npm = tmp_path / "npm"
+    fake_npm.write_text('#!/bin/sh\necho "npm(cwd=$PWD): $@"\nexit 0\n', encoding="utf-8")
+    fake_npm.chmod(0o755)
+
+    env = os.environ.copy()
+    env["PATH"] = f"{tmp_path}:{env['PATH']}"
+
+    result = subprocess.run(
+        [str(TEST_SH_PATH), "--static"],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+        env=env,
+    )
+
+    assert result.returncode == 0
+    assert "uv: run ruff format --check" in result.stdout
+    assert "uv: run ruff check" in result.stdout
+    assert "uv: run mypy" in result.stdout
+    assert f"npm(cwd={REPO_ROOT / 'ui'}): run build" in result.stdout
+    # --static is a selection flag, so it must not fall back to the default backend suite.
+    assert "uv: run pytest" not in result.stdout
+
+
+def test_test_sh_static_composes_with_dynamic_suites(tmp_path: Path) -> None:
+    """--static must combine with other suite flags rather than replace them."""
+    import os
+
+    fake_uv = tmp_path / "uv"
+    fake_uv.write_text('#!/bin/sh\necho "uv: $@"\nexit 0\n', encoding="utf-8")
+    fake_uv.chmod(0o755)
+
+    fake_npm = tmp_path / "npm"
+    fake_npm.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    fake_npm.chmod(0o755)
+
+    env = os.environ.copy()
+    env["PATH"] = f"{tmp_path}:{env['PATH']}"
+
+    result = subprocess.run(
+        [str(TEST_SH_PATH), "--static", "--backend", "--parallel", "false"],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+        env=env,
+    )
+
+    assert result.returncode == 0
+    assert "uv: run mypy" in result.stdout
+    assert "uv: run pytest\n" in result.stdout
+
+
 def test_ci_workflow_runs_the_python_and_frontend_suites() -> None:
     """REQ-028: CI must exercise both the Python and the frontend suites."""
     workflow = CI_PATH.read_text(encoding="utf-8")
@@ -425,13 +488,47 @@ def test_pyproject_and_uv_lock_require_python_312() -> None:
 
 
 def test_ci_workflow_runs_static_verification_checks() -> None:
-    """REQ-002 / INV-002: CI must enforce ruff formatting, ruff lint, mypy, and pytest."""
+    """REQ-002 / INV-002: CI must enforce backend and frontend static analysis via test.sh."""
     workflow = CI_PATH.read_text(encoding="utf-8")
 
-    assert "ruff format --check" in workflow
-    assert "ruff check" in workflow
-    assert "mypy" in workflow
+    assert "./test.sh --static" in workflow
     assert "./test.sh --backend" in workflow
+
+    script = TEST_SH_PATH.read_text(encoding="utf-8")
+    assert "ruff format --check" in script
+    assert "ruff check" in script
+    assert "mypy" in script
+    assert "npm run build" in script
+
+
+def test_test_sh_static_fails_when_a_linter_fails(tmp_path: Path) -> None:
+    """test.sh --static must propagate a failing linter's exit code."""
+    import os
+
+    fake_uv = tmp_path / "uv"
+    fake_uv.write_text(
+        '#!/bin/sh\nif [ "$2" = "ruff" ] && [ "$3" = "check" ]; then exit 1; fi\nexit 0\n',
+        encoding="utf-8",
+    )
+    fake_uv.chmod(0o755)
+
+    fake_npm = tmp_path / "npm"
+    fake_npm.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    fake_npm.chmod(0o755)
+
+    env = os.environ.copy()
+    env["PATH"] = f"{tmp_path}:{env['PATH']}"
+
+    result = subprocess.run(
+        [str(TEST_SH_PATH), "--static"],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+        env=env,
+    )
+
+    assert result.returncode == 1
 
 
 def test_knowledge_and_decisions_exist_and_use_relative_links() -> None:

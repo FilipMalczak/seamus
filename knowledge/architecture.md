@@ -158,6 +158,7 @@ Seamus is a deep agent harness engineered for full developer ownership, inspecti
 - [0072-steerable-model-error-fixtures.md](../decisions/0072-steerable-model-error-fixtures.md)
 - [0073-SUPERSEDED-restartability-and-container-resilience.md](../decisions/0073-SUPERSEDED-restartability-and-container-resilience.md)
 - [0074-persistence-performance-and-wal.md](../decisions/0074-persistence-performance-and-wal.md)
+- [0084-unified-static-checks.md](../decisions/0084-unified-static-checks.md)
 - [artifacts.md](./artifacts.md)
 - [threads_modes_personas.md](./threads_modes_personas.md)
 - [abstractions.md](./abstractions.md)

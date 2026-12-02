@@ -171,9 +171,9 @@ Requirements, rationale, provenance, and stable IDs.
 - **Linked Invariants**: [INV-029](./invariants.md#inv-029-session-terminal-immutability--resource-teardown).
 
 ### REQ-028: Automated Continuous Integration via GitHub Actions
-- **Description**: The repository must maintain an automated continuous integration pipeline in `.github/workflows/ci.yml` running on every commit (push and pull request). The workflow must enforce eight jobs on Linux (`ubuntu-latest`): `lint-and-typecheck` (`ruff format --check`, `ruff check`, `mypy`), `frontend` (`npm run build` and `./test.sh --ui`), `test-docker` (`./test.sh --backend --docker`), `test-in-memory` (`./test.sh --backend --in-memory`), `test-e2e` (`./test.sh --e2e --docker`), `test-restart` (`./test.sh --restart`), `benchmark` (`./test.sh --benchmark`), and `benchmark-summary`. Cross-platform support for macOS and Windows runners is tracked as technical debt.
+- **Description**: The repository must maintain an automated continuous integration pipeline in `.github/workflows/ci.yml` running on every commit (push and pull request). The workflow must enforce eight jobs on Linux (`ubuntu-latest`): `static` (`./test.sh --static`, covering `ruff format --check`, `ruff check`, `mypy`, and the frontend `npm run build` typecheck/bundle), `frontend` (`./test.sh --ui`), `test-docker` (`./test.sh --backend --docker`), `test-in-memory` (`./test.sh --backend --in-memory`), `test-e2e` (`./test.sh --e2e --docker`), `test-restart` (`./test.sh --restart`), `benchmark` (`./test.sh --benchmark`), and `benchmark-summary`. Static analysis is delegated to `./test.sh --static` rather than invoked directly in the workflow. Cross-platform support for macOS and Windows runners is tracked as technical debt.
 - **Rationale**: Eliminates manual verification friction, prevents regressions, and guarantees that formatting, typing, testing, restartability, benchmarks, and UI compilation invariants are verified continuously on push and pull requests.
-- **Provenance**: [0023-github-actions-ci-pipeline.md](../decisions/0023-github-actions-ci-pipeline.md), [0057-e2e-test-suite.md](../decisions/0057-e2e-test-suite.md), [0073-SUPERSEDED-restartability-and-container-resilience.md](../decisions/0073-SUPERSEDED-restartability-and-container-resilience.md), [0075-benchmark-suite.md](../decisions/0075-benchmark-suite.md).
+- **Provenance**: [0023-github-actions-ci-pipeline.md](../decisions/0023-github-actions-ci-pipeline.md), [0057-e2e-test-suite.md](../decisions/0057-e2e-test-suite.md), [0073-SUPERSEDED-restartability-and-container-resilience.md](../decisions/0073-SUPERSEDED-restartability-and-container-resilience.md), [0075-benchmark-suite.md](../decisions/0075-benchmark-suite.md), [0084-unified-static-checks.md](../decisions/0084-unified-static-checks.md).
 - **Linked Invariants**: [INV-002](./invariants.md#inv-002-zero-tooling-check-failures).
 
 ### REQ-029: Task Planning, Progress Tracking, and Todo Middleware Integration
@@ -424,4 +424,5 @@ Requirements, rationale, provenance, and stable IDs.
 - [0075-benchmark-suite.md](../decisions/0075-benchmark-suite.md)
 - [0076-ui-config-modularization.md](../decisions/0076-ui-config-modularization.md)
 - [0082-composer-auto-grow-textarea.md](../decisions/0082-composer-auto-grow-textarea.md)
+- [0084-unified-static-checks.md](../decisions/0084-unified-static-checks.md)
 - [persistence.md](./persistence.md)
