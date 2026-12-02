@@ -71,6 +71,9 @@ test("GitDetailsView renders remotes, sandbox & Gitea branches, ahead/behind, an
                   exists_on_gitea: true,
                   ahead_of_gitea: 2,
                   behind_gitea: 0,
+                  upstream_status: "missing",
+                  mirror_status: "missing",
+                  fork_status: "needs_sync",
                 },
                 {
                   name: "master",
@@ -79,6 +82,9 @@ test("GitDetailsView renders remotes, sandbox & Gitea branches, ahead/behind, an
                   exists_on_gitea: true,
                   ahead_of_gitea: 0,
                   behind_gitea: 0,
+                  upstream_status: "needs_sync",
+                  mirror_status: "ok",
+                  fork_status: "ok",
                 },
               ],
               gitea_branches: [
@@ -186,9 +192,10 @@ test("GitDetailsView renders remotes, sandbox & Gitea branches, ahead/behind, an
   assert.doesNotMatch(container.textContent, /Downstream pull from upstream is not yet enabled/);
   assert.match(container.textContent, /Session Fork Branches/);
   assert.match(container.textContent, /Repo \/ Branch Matrix/);
-  assert.match(container.textContent, /unsynced/);
-  assert.match(container.textContent, /synced/);
-  assert.match(container.textContent, /Not on Sandbox/);
+  assert.ok(container.querySelector(".git-branch-table-header"));
+  assert.ok(container.querySelector(".git-peer-ok"));
+  assert.ok(container.querySelector(".git-peer-needs-sync"));
+  assert.ok(container.querySelector(".git-peer-missing"));
   assert.match(container.textContent, /Push to Git/);
   assert.ok(container.querySelector(".git-matrix-card .git-sync-controls"));
 

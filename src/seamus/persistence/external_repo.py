@@ -1022,11 +1022,11 @@ class ExternalRepositoryManager:
             return f"Updated local branch '{target_branch}' from Gitea."
 
     def _collect_ref_prefix(self, working_copy: Path, ref_prefix: str) -> dict[str, str]:
-        """Return `{branch_name: short_sha}` for all refs under `ref_prefix`."""
+        """Return `{branch_name: full_sha}` for all refs under `ref_prefix`."""
         refs: dict[str, str] = {}
         proc = self._run_git(
             working_copy,
-            ["for-each-ref", "--format=%(refname) %(objectname:short)", ref_prefix],
+            ["for-each-ref", "--format=%(refname) %(objectname)", ref_prefix],
             check=False,
         )
         if proc.returncode != 0:
@@ -1035,11 +1035,19 @@ class ExternalRepositoryManager:
             parts = line.strip().split(None, 1)
             if len(parts) != 2:
                 continue
-            ref_name, short_sha = parts
+            ref_name, full_sha = parts
             if not ref_name.startswith(ref_prefix) or ref_name.endswith("/HEAD"):
                 continue
-            refs[ref_name[len(ref_prefix) :]] = short_sha
+            refs[ref_name[len(ref_prefix) :]] = full_sha
         return refs
+
+    @staticmethod
+    def _peer_sync_status(self_sha: str, peer_refs: dict[str, str], branch: str) -> str:
+        """Return `'ok'`, `'needs_sync'`, or `'missing'` comparing branch SHA to a peer."""
+        peer_sha = peer_refs.get(branch)
+        if not peer_sha:
+            return "missing"
+        return "ok" if peer_sha == self_sha else "needs_sync"
 
     def _build_matrix_edge(
         self,
@@ -1301,42 +1309,17 @@ class ExternalRepositoryManager:
             status_res = self._run_git(working_copy, ["status", "--porcelain"], check=False)
             dirty_lines = [line for line in status_res.stdout.splitlines() if line.strip()]
 
-            # Collect Gitea remote branches (refs/remotes/origin/*)
-            gitea_refs: dict[str, str] = {}
-            origin_res = self._run_git(
-                working_copy,
-                [
-                    "for-each-ref",
-                    "--format=%(refname:short) %(objectname:short)",
-                    "refs/remotes/origin/",
-                ],
-                check=False,
+            gitea_refs = self._collect_ref_prefix(working_copy, "refs/remotes/origin/")
+            sandbox_refs = self._collect_ref_prefix(working_copy, "refs/heads/")
+            mirror_refs = (
+                self._collect_ref_prefix(working_copy, "refs/remotes/seamus_mirror/")
+                if self.settings.enabled
+                else {}
             )
-            if origin_res.returncode == 0:
-                for line in origin_res.stdout.splitlines():
-                    parts = line.strip().split(None, 1)
-                    if len(parts) != 2:
-                        continue
-                    ref_name, short_sha = parts
-                    if ref_name in ("origin", "origin/HEAD") or not ref_name.startswith("origin/"):
-                        continue
-                    gitea_refs[ref_name[len("origin/") :]] = short_sha
-
-            # Collect sandbox local branches (refs/heads/*)
-            sandbox_refs: dict[str, str] = {}
-            local_res = self._run_git(
-                working_copy,
-                ["for-each-ref", "--format=%(refname:short) %(objectname:short)", "refs/heads/"],
-                check=False,
-            )
-            if local_res.returncode == 0:
-                for line in local_res.stdout.splitlines():
-                    parts = line.strip().split(None, 1)
-                    if len(parts) == 2:
-                        sandbox_refs[parts[0]] = parts[1]
+            upstream_refs = self._collect_ref_prefix(working_copy, "refs/remotes/seamus_upstream/")
 
             sandbox_branches: list[dict[str, Any]] = []
-            for b_name, short_sha in sandbox_refs.items():
+            for b_name, full_sha in sandbox_refs.items():
                 exists_on_gitea = b_name in gitea_refs
                 ahead_gitea: int | None = None
                 behind_gitea: int | None = None
@@ -1349,16 +1332,19 @@ class ExternalRepositoryManager:
                 sandbox_branches.append(
                     {
                         "name": b_name,
-                        "short_sha": short_sha,
+                        "short_sha": full_sha[:7],
                         "is_current": b_name == current_branch,
                         "exists_on_gitea": exists_on_gitea,
                         "ahead_of_gitea": ahead_gitea,
                         "behind_gitea": behind_gitea,
+                        "upstream_status": self._peer_sync_status(full_sha, upstream_refs, b_name),
+                        "mirror_status": self._peer_sync_status(full_sha, mirror_refs, b_name),
+                        "fork_status": self._peer_sync_status(full_sha, gitea_refs, b_name),
                     }
                 )
 
             gitea_branches: list[dict[str, Any]] = []
-            for b_name, short_sha in gitea_refs.items():
+            for b_name, full_sha in gitea_refs.items():
                 exists_in_sandbox = b_name in sandbox_refs
                 ahead_sandbox: int | None = None
                 behind_sandbox: int | None = None
@@ -1371,20 +1357,16 @@ class ExternalRepositoryManager:
                 gitea_branches.append(
                     {
                         "name": b_name,
-                        "short_sha": short_sha,
+                        "short_sha": full_sha[:7],
                         "is_internal": b_name.startswith("seamus/"),
                         "exists_in_sandbox": exists_in_sandbox,
                         "ahead_of_sandbox": ahead_sandbox,
                         "behind_sandbox": behind_sandbox,
+                        "upstream_status": self._peer_sync_status(full_sha, upstream_refs, b_name),
+                        "mirror_status": self._peer_sync_status(full_sha, mirror_refs, b_name),
+                        "sandbox_status": self._peer_sync_status(full_sha, sandbox_refs, b_name),
                     }
                 )
-
-            mirror_refs = (
-                self._collect_ref_prefix(working_copy, "refs/remotes/seamus_mirror/")
-                if self.settings.enabled
-                else {}
-            )
-            upstream_refs = self._collect_ref_prefix(working_copy, "refs/remotes/seamus_upstream/")
 
             # Ordered deduplicated branch rows:
             # 1. initial branch, 2. current branch, 3. remaining sandbox branches,

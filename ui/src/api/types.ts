@@ -422,6 +422,8 @@ export type SessionDiffResponse = {
   mounted_repos?: MountedRepoDiffInfo[];
 };
 
+export type PeerSyncStatus = "ok" | "needs_sync" | "missing";
+
 export type GitDetailsSandboxBranch = {
   name: string;
   short_sha: string;
@@ -429,6 +431,9 @@ export type GitDetailsSandboxBranch = {
   exists_on_gitea: boolean;
   ahead_of_gitea: number | null;
   behind_gitea: number | null;
+  upstream_status?: PeerSyncStatus;
+  mirror_status?: PeerSyncStatus;
+  fork_status?: PeerSyncStatus;
 };
 
 export type GitDetailsGiteaBranch = {
@@ -438,6 +443,9 @@ export type GitDetailsGiteaBranch = {
   exists_in_sandbox: boolean;
   ahead_of_sandbox: number | null;
   behind_sandbox: number | null;
+  upstream_status?: PeerSyncStatus;
+  mirror_status?: PeerSyncStatus;
+  sandbox_status?: PeerSyncStatus;
 };
 
 export type GitDetailsMatrixEdge = "upstream_mirror" | "mirror_fork" | "fork_sandbox";

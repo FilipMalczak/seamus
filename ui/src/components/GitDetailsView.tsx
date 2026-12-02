@@ -3,6 +3,7 @@ import {
   AlertCircle,
   ArrowDownToLine,
   ArrowUpFromLine,
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
   ExternalLink,
@@ -10,6 +11,7 @@ import {
   GitBranch,
   KeyRound,
   Loader2,
+  Minus,
   RefreshCw,
 } from "lucide-react";
 import {
@@ -22,6 +24,7 @@ import type {
   GitDetailsMatrixDirection,
   GitDetailsMatrixEdge,
   MountedRepoGitDetails,
+  PeerSyncStatus,
 } from "../api/types";
 import { BranchSyncMatrix } from "./BranchSyncMatrix";
 import { PushToGitPopover } from "./PushToGitPopover";
@@ -31,64 +34,49 @@ interface GitDetailsViewProps {
   sessionId: string | null;
 }
 
-function formatAheadBehind(
-  ahead: number | null,
-  behind: number | null,
+function fallbackPeerStatus(
   existsOnPeer: boolean,
-  peerLabel: string
-): {
-  text: string;
-  detail: string;
-  tone: "sync" | "ahead" | "behind" | "diverged" | "missing";
-} {
+  ahead: number | null,
+  behind: number | null
+): PeerSyncStatus {
   if (!existsOnPeer || ahead === null || behind === null) {
-    return {
-      text: `Not on ${peerLabel}`,
-      detail: `Branch does not exist on ${peerLabel}`,
-      tone: "missing",
-    };
+    return "missing";
   }
-  if (ahead === 0 && behind === 0) {
-    return {
-      text: "synced",
-      detail: `In sync with ${peerLabel}`,
-      tone: "sync",
-    };
-  }
-  if (ahead > 0 && behind === 0) {
-    return {
-      text: "unsynced",
-      detail: `+${ahead} ahead of ${peerLabel}`,
-      tone: "ahead",
-    };
-  }
-  if (ahead === 0 && behind > 0) {
-    return {
-      text: "unsynced",
-      detail: `-${behind} behind ${peerLabel}`,
-      tone: "behind",
-    };
-  }
-  return {
-    text: "unsynced",
-    detail: `+${ahead} / -${behind} vs ${peerLabel}`,
-    tone: "diverged",
-  };
+  return ahead === 0 && behind === 0 ? "ok" : "needs_sync";
 }
 
-function toneClass(tone: "sync" | "ahead" | "behind" | "diverged" | "missing"): string {
-  switch (tone) {
-    case "sync":
-      return "git-tone-pill git-tone-sync";
-    case "ahead":
-      return "git-tone-pill git-tone-ahead";
-    case "behind":
-      return "git-tone-pill git-tone-behind";
-    case "diverged":
-      return "git-tone-pill git-tone-diverged";
-    default:
-      return "git-tone-pill git-tone-missing";
+function renderPeerStatusIcon(status: PeerSyncStatus, peerLabel: string) {
+  if (status === "ok") {
+    return (
+      <span
+        className="git-branch-peer-cell git-peer-ok"
+        title={`Synced with ${peerLabel}`}
+        aria-label={`Synced with ${peerLabel}`}
+      >
+        <CheckCircle2 className="git-icon-xs" />
+      </span>
+    );
   }
+  if (status === "needs_sync") {
+    return (
+      <span
+        className="git-branch-peer-cell git-peer-needs-sync"
+        title={`Needs sync with ${peerLabel}`}
+        aria-label={`Needs sync with ${peerLabel}`}
+      >
+        <AlertCircle className="git-icon-xs" />
+      </span>
+    );
+  }
+  return (
+    <span
+      className="git-branch-peer-cell git-peer-missing"
+      title={`Not tracked on ${peerLabel}`}
+      aria-label={`Not tracked on ${peerLabel}`}
+    >
+      <Minus className="git-icon-xs" />
+    </span>
+  );
 }
 
 export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
@@ -477,13 +465,30 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
                       <div className="git-muted-note">No local branches found.</div>
                     ) : (
                       <div className="git-branch-list">
+                        <div className="git-branch-table-header">
+                          <span>Branch</span>
+                          <div className="git-branch-peer-cols">
+                            <span className="git-branch-peer-col-label" title="Upstream">
+                              U
+                            </span>
+                            <span className="git-branch-peer-col-label" title="Mirror">
+                              M
+                            </span>
+                            <span className="git-branch-peer-col-label" title="Session Fork">
+                              F
+                            </span>
+                          </div>
+                        </div>
                         {repo.sandbox_branches.map((b) => {
-                          const div = formatAheadBehind(
-                            b.ahead_of_gitea,
-                            b.behind_gitea,
-                            b.exists_on_gitea,
-                            "Gitea"
-                          );
+                          const upstreamStatus = b.upstream_status ?? "missing";
+                          const mirrorStatus = b.mirror_status ?? "missing";
+                          const forkStatus =
+                            b.fork_status ??
+                            fallbackPeerStatus(
+                              b.exists_on_gitea,
+                              b.ahead_of_gitea,
+                              b.behind_gitea
+                            );
                           return (
                             <div key={b.name} className="git-branch-row">
                               <div className="git-branch-name-group">
@@ -509,9 +514,11 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
                                   )}
                                 </div>
                               </div>
-                              <span className={toneClass(div.tone)} title={div.detail}>
-                                {div.text}
-                              </span>
+                              <div className="git-branch-peer-cols">
+                                {renderPeerStatusIcon(upstreamStatus, "Upstream")}
+                                {renderPeerStatusIcon(mirrorStatus, "Mirror")}
+                                {renderPeerStatusIcon(forkStatus, "Session Fork")}
+                              </div>
                             </div>
                           );
                         })}
@@ -548,29 +555,62 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
                       <div className="git-muted-note">No session fork branches found.</div>
                     ) : (
                       <div className="git-branch-list">
+                        <div className="git-branch-table-header">
+                          <span>Branch</span>
+                          <div className="git-branch-peer-cols">
+                            <span className="git-branch-peer-col-label" title="Upstream">
+                              U
+                            </span>
+                            <span className="git-branch-peer-col-label" title="Mirror">
+                              M
+                            </span>
+                            <span className="git-branch-peer-col-label" title="Sandbox">
+                              S
+                            </span>
+                          </div>
+                        </div>
                         {displayedGiteaBranches.map((b) => {
-                          const div = formatAheadBehind(
-                            b.ahead_of_sandbox,
-                            b.behind_sandbox,
-                            b.exists_in_sandbox,
-                            "Sandbox"
-                          );
+                          const upstreamStatus = b.upstream_status ?? "missing";
+                          const mirrorStatus = b.mirror_status ?? "missing";
+                          const sandboxStatus =
+                            b.sandbox_status ??
+                            fallbackPeerStatus(
+                              b.exists_in_sandbox,
+                              b.ahead_of_sandbox,
+                              b.behind_sandbox
+                            );
                           return (
                             <div key={b.name} className="git-branch-row">
                               <div className="git-branch-name-group">
                                 <GitBranch className="git-icon-xs git-branch-icon" />
                                 <span className="git-branch-name">{b.name}</span>
                                 <code className="git-branch-sha">{b.short_sha}</code>
-                                {b.is_internal && (
-                                  <div className="git-branch-badges">
+                                <div className="git-branch-badges">
+                                  {b.name === repo.configured_branch && (
+                                    <span
+                                      className="git-badge-initial"
+                                      title={`Initial branch configured when mounting this repository: ${repo.configured_branch}`}
+                                    >
+                                      initial
+                                    </span>
+                                  )}
+                                  {b.name === repo.current_branch && (
+                                    <span
+                                      className="git-badge-current"
+                                      title={`Current checked-out branch in sandbox: ${repo.current_branch}`}
+                                    >
+                                      current
+                                    </span>
+                                  )}
+                                  {b.is_internal && (
                                     <span className="git-badge-internal">internal</span>
-                                  </div>
-                                )}
+                                  )}
+                                </div>
                               </div>
-                              <div className="git-branch-actions">
-                                <span className={toneClass(div.tone)} title={div.detail}>
-                                  {div.text}
-                                </span>
+                              <div className="git-branch-peer-cols">
+                                {renderPeerStatusIcon(upstreamStatus, "Upstream")}
+                                {renderPeerStatusIcon(mirrorStatus, "Mirror")}
+                                {renderPeerStatusIcon(sandboxStatus, "Sandbox")}
                               </div>
                             </div>
                           );

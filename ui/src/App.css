@@ -7599,3 +7599,43 @@ a.changes-pr-badge:hover {
   font-size: 0.8rem;
   user-select: none;
 }
+
+.git-branch-table-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.15rem 0.6rem 0.25rem;
+  font-size: 0.67rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-secondary);
+}
+
+.git-branch-peer-cols {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex-shrink: 0;
+}
+
+.git-branch-peer-col-label,
+.git-branch-peer-cell {
+  width: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+}
+
+.git-peer-ok {
+  color: #34d399;
+}
+
+.git-peer-needs-sync {
+  color: #fbbf24;
+}
+
+.git-peer-missing {
+  color: var(--text-muted);
+}
