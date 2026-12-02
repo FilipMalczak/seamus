@@ -66,6 +66,12 @@ Persistent record of work intentionally left outstanding across the project, mai
 - **Revisit Trigger**: When enhancing the **Repo / Branch Matrix** with per-repository commit visibility and deep links.
 - **Provenance**: [0081-git-details-tab-reorg.md](../decisions/0081-git-details-tab-reorg.md), `ui/src/components/BranchSyncMatrix.tsx`, `src/seamus/persistence/external_repo.py`.
 
+### Seamus-Driven Background Auto-Sync for Upstream Mirrors
+- **Description**: Add a background polling and sync task in Seamus that periodically fetches external upstream repositories and fast-forward pushes new upstream commits/branches to their writable Gitea mirrors (`mirrors/project-{name}-{hash8}`), along with automatic conversion/migration of any legacy read-only Gitea pull mirrors (`mirror=True`) to standard writable repositories (`mirror=False`). Auto-polling must only fast-forward or create refs and never force-overwrite branches where the Mirror is ahead of or diverged from Upstream.
+- **Why Deferred**: Since [0081-git-details-tab-reorg.md](../decisions/0081-git-details-tab-reorg.md) provisions mirrors as standard writable repositories (`mirror=False`), Gitea no longer auto-polls upstream, but operators already have manual `Upstream ↔ Mirror` sync controls in the **Repo / Branch Matrix** (`BranchSyncMatrix.tsx`).
+- **Revisit Trigger**: When operators want `mirrors/*` to stay automatically up to date with upstream in the background without triggering manual matrix pulls.
+- **Provenance**: [0081-git-details-tab-reorg.md](../decisions/0081-git-details-tab-reorg.md), [vocabulary.md](./vocabulary.md#mirror), `src/seamus/persistence/external_repo.py`.
+
 ### Unarchiving Features for Agents and Sessions
 - **Description**: Support reversing archived agents and sessions (unarchiving in Gitea by renaming `archived-agent-...` back to `agent-...` or clearing `archived: false` on session repositories and mount forks, and re-hydrating into active store).
 - **Why Deferred**: Archival currently focuses on cleanly hiding finished or dead projects and freeing resources without destroying history; unarchiving requires a dedicated archive-browser UI and restore workflow.
