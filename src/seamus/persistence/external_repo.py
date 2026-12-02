@@ -1368,8 +1368,9 @@ class ExternalRepositoryManager:
                     }
                 )
 
-            # Ordered deduplicated branch rows:
-            # 1. initial branch, 2. current branch, 3. remaining sandbox branches,
+            # Ordered deduplicated branch rows (agent blast radius = Sandbox ∪ Session Fork):
+            # 1. initial branch, 2. current branch,
+            # 3. remaining non-internal Sandbox or Session Fork branches,
             # 4. Fork-internal (seamus/*) branches at the bottom.
             matrix_branch_order: list[str] = []
             seen_matrix_branches: set[str] = set()
@@ -1377,7 +1378,10 @@ class ExternalRepositoryManager:
                 if candidate and candidate not in seen_matrix_branches:
                     seen_matrix_branches.add(candidate)
                     matrix_branch_order.append(candidate)
-            for b_name in sorted(sandbox_refs):
+            non_internal_candidates = sorted(
+                set(sandbox_refs) | {b for b in gitea_refs if not b.startswith("seamus/")}
+            )
+            for b_name in non_internal_candidates:
                 if b_name not in seen_matrix_branches:
                     seen_matrix_branches.add(b_name)
                     matrix_branch_order.append(b_name)

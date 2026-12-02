@@ -542,9 +542,14 @@ def test_branch_matrix_inspection_and_edge_sync(tmp_path: Path) -> None:
     subprocess.run(["git", "commit", "-m", "v2"], cwd=seed, check=True)
     subprocess.run(["git", "push", "origin", "main"], cwd=seed, check=True)
 
-    # Create a Fork-internal branch on fork_bare
+    # Create a Fork-internal branch and a Fork-only non-internal branch on fork_bare
     subprocess.run(
         ["git", "push", str(fork_bare), "HEAD~1:refs/heads/seamus/checkpoints/s1/repo"],
+        cwd=seed,
+        check=True,
+    )
+    subprocess.run(
+        ["git", "push", str(fork_bare), "HEAD~1:refs/heads/fork-only"],
         cwd=seed,
         check=True,
     )
@@ -612,10 +617,12 @@ def test_branch_matrix_inspection_and_edge_sync(tmp_path: Path) -> None:
         resp = client.get(f"/api/v-alpha/agent/{agent.id}/session/{session.id}/git-details")
         assert resp.status_code == 200
         matrix = resp.json()["repositories"][0]["branch_matrix"]
-        # Order: initial ('main'), current ('feat/x'), internal ('seamus/checkpoints/s1/repo')
+        # Order: initial ('main'), current ('feat/x'), remaining Sandbox/Fork ('fork-only'),
+        # internal ('seamus/checkpoints/s1/repo')
         assert [r["branch"] for r in matrix] == [
             "main",
             "feat/x",
+            "fork-only",
             "seamus/checkpoints/s1/repo",
         ]
 
@@ -634,7 +641,13 @@ def test_branch_matrix_inspection_and_edge_sync(tmp_path: Path) -> None:
         assert row_feat["fork_sandbox"]["can_push"] is True
         assert row_feat["fork_sandbox"]["can_pull"] is False
 
-        row_internal = matrix[2]
+        row_fork_only = matrix[2]
+        assert row_fork_only["in_fork"] is True
+        assert row_fork_only["in_sandbox"] is False
+        assert row_fork_only["fork_sandbox"]["can_pull"] is True
+        assert row_fork_only["fork_sandbox"]["can_push"] is False
+
+        row_internal = matrix[3]
         assert row_internal["is_internal"] is True
         assert row_internal["upstream_mirror"]["can_push"] is False
         assert row_internal["mirror_fork"]["can_push"] is False
