@@ -72,6 +72,14 @@ test("GitDetailsView renders remotes, sandbox & Gitea branches, ahead/behind, an
                   ahead_of_gitea: 2,
                   behind_gitea: 0,
                 },
+                {
+                  name: "master",
+                  short_sha: "1111111",
+                  is_current: false,
+                  exists_on_gitea: true,
+                  ahead_of_gitea: 0,
+                  behind_gitea: 0,
+                },
               ],
               gitea_branches: [
                 {
@@ -121,9 +129,62 @@ test("GitDetailsView renders remotes, sandbox & Gitea branches, ahead/behind, an
   assert.match(container.textContent, /https:\/\/github\.com\/FilipMalczak\/seamus/);
   assert.match(container.textContent, /Gitea Session Fork/);
   assert.match(container.textContent, /Gitea Mirror/);
+  assert.match(container.textContent, /Session Fork Branches/);
+  assert.match(container.textContent, /Repo \/ Branch Matrix/);
   assert.match(container.textContent, /\+2 ahead of Gitea/);
   assert.match(container.textContent, /Not on Sandbox/);
   assert.match(container.textContent, /Push to Git/);
+
+  // Header branch pills: initial and current with explanatory titles
+  const initialPill = container.querySelector(".git-branch-pill-initial");
+  const currentPill = container.querySelector(".git-branch-pill-current");
+  assert.ok(initialPill);
+  assert.ok(currentPill);
+  assert.match(initialPill.textContent, /initial/);
+  assert.match(initialPill.textContent, /master/);
+  assert.match(initialPill.getAttribute("title") || "", /Initial branch configured when mounting/);
+  assert.match(currentPill.textContent, /current/);
+  assert.match(currentPill.textContent, /0077-ui-green-accent-color-scheme/);
+  assert.match(currentPill.getAttribute("title") || "", /Current checked-out branch in sandbox/);
+  assert.equal(currentPill.classList.contains("changed"), false);
+  assert.ok(container.querySelector(".git-badge-initial"));
+  assert.ok(container.querySelector(".git-badge-current"));
+
+  // Remotes order: Original Upstream -> Gitea Mirror -> Gitea Session Fork
+  const remoteLabels = Array.from(container.querySelectorAll(".git-remote-label")).map((el) =>
+    el.textContent?.trim()
+  );
+  assert.deepEqual(remoteLabels, ["Original Upstream", "Gitea Mirror", "Gitea Session Fork"]);
+
+  // No per-branch Pull buttons in Session Fork Branches card
+  const branchCardPullButtons = Array.from(
+    container.querySelectorAll(".git-branches-card button")
+  ).filter((b) => b.textContent?.trim() === "Pull");
+  assert.equal(branchCardPullButtons.length, 0);
+
+  // Matrix is collapsible
+  assert.ok(container.querySelector(".git-matrix-placeholder"));
+  const matrixToggleBtn = container.querySelector(
+    'button[aria-label="Collapse seamus repo/branch matrix"]'
+  );
+  assert.ok(matrixToggleBtn);
+  click(matrixToggleBtn);
+  await settle();
+  assert.equal(container.querySelector(".git-matrix-placeholder"), null);
+
+  // Per-repo card is collapsible
+  const repoToggleBtn = container.querySelector(
+    'button[aria-label="Collapse seamus repository details"]'
+  );
+  assert.ok(repoToggleBtn);
+  click(repoToggleBtn);
+  await settle();
+  assert.equal(container.querySelector(".git-repo-card-body"), null);
+  click(
+    container.querySelector('button[aria-label="Expand seamus repository details"]')
+  );
+  await settle();
+  assert.ok(container.querySelector(".git-repo-card-body"));
 
   const pushBtn = Array.from(container.querySelectorAll("button")).find((b) =>
     b.textContent?.includes("Push 0077-ui-green-accent-color-scheme → Gitea")

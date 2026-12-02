@@ -7237,6 +7237,16 @@ a.changes-pr-badge:hover {
   color: #6ee7b7;
 }
 
+.git-badge-initial {
+  border-radius: 0.25rem;
+  background: rgba(56, 189, 248, 0.16);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  padding: 0.06rem 0.38rem;
+  font-size: 0.65rem;
+  font-weight: 600;
+  color: #7dd3fc;
+}
+
 .git-badge-internal {
   border-radius: 0.25rem;
   background: rgba(100, 116, 139, 0.25);
@@ -7323,4 +7333,89 @@ a.changes-pr-badge:hover {
   font-size: 0.78rem;
   font-weight: 600;
   color: var(--text-primary);
+}
+
+.git-collapse-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.15rem;
+  border-radius: 0.3rem;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.git-collapse-btn:hover {
+  color: var(--text-primary);
+  background: rgba(148, 163, 184, 0.12);
+  border-color: rgba(148, 163, 184, 0.25);
+}
+
+.git-branch-pill-pair {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.git-branch-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-size: 0.72rem;
+  font-weight: 500;
+  padding: 2px 8px;
+  border-radius: 4px;
+  border: 1px solid transparent;
+}
+
+.git-branch-pill-label {
+  font-size: 0.65rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  opacity: 0.8;
+}
+
+.git-branch-pill-value {
+  font-family: var(--font-mono);
+  font-weight: 600;
+}
+
+.git-branch-pill-initial {
+  background: rgba(56, 189, 248, 0.16);
+  border-color: rgba(56, 189, 248, 0.35);
+  color: #7dd3fc;
+}
+
+.git-branch-pill-current {
+  background: rgba(16, 185, 129, 0.18);
+  border-color: rgba(16, 185, 129, 0.35);
+  color: #6ee7b7;
+}
+
+.git-matrix-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  padding: 0.75rem;
+  border-radius: 0.45rem;
+  border: 1px solid rgba(51, 65, 85, 0.8);
+  background: #090f1d;
+}
+
+.git-matrix-header-group {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.git-matrix-placeholder {
+  padding: 0.65rem 0.75rem;
+  border-radius: 0.35rem;
+  border: 1px dashed rgba(51, 65, 85, 0.8);
+  background: rgba(15, 23, 42, 0.45);
+  font-size: 0.75rem;
+  color: var(--text-secondary);
 }
