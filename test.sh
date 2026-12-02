@@ -9,6 +9,7 @@ RUN_BACKEND=false
 RUN_E2E=false
 RUN_RESTART=false
 RUN_BENCHMARK=false
+RUN_STATIC=false
 ANY_SELECTED=false
 PERSISTENCE_MODE=""
 PERSISTENCE_EXPLICIT=false
@@ -18,7 +19,7 @@ BENCHMARK_REPEAT="${SEAMUS_BENCHMARK_REPEAT:-1}"
 
 usage() {
   cat <<EOF
-Usage: $0 [[--ui] [--backend] [--e2e] [--restart] [--benchmark] | --all] [--docker | --in-memory] [--parallel true|false|N] [--repeat N]
+Usage: $0 [[--ui] [--backend] [--e2e] [--restart] [--benchmark] [--static] | --all] [--docker | --in-memory] [--parallel true|false|N] [--repeat N]
 
 Run Seamus test suites. With no suite flags, defaults to --backend.
 With no persistence flag, defaults to --docker.
@@ -30,6 +31,8 @@ Options:
   --e2e                   Run end-to-end tests only (uv run pytest tests/e2e --e2e)
   --restart               Run isolated Docker Compose container-lifecycle & restartability suite
   --benchmark             Run performance benchmark suite (uv run pytest tests/benchmark --benchmark)
+  --static                Run all backend and frontend static analysis (ruff format --check,
+                          ruff check, mypy, and the frontend TypeScript build/typecheck)
   --all                   Run --backend, --e2e, --ui, and (when not --in-memory) --restart
   --docker                Run Python tests against ephemeral Docker Gitea persistence (default)
   --in-memory             Run Python tests in-memory with Docker persistence disabled
@@ -68,6 +71,11 @@ while [ "$#" -gt 0 ]; do
       ;;
     --benchmark)
       RUN_BENCHMARK=true
+      ANY_SELECTED=true
+      shift
+      ;;
+    --static)
+      RUN_STATIC=true
       ANY_SELECTED=true
       shift
       ;;
@@ -191,6 +199,15 @@ if ! [[ "$BENCHMARK_REPEAT" =~ ^[1-9][0-9]*$ ]]; then
   exit 1
 fi
 export SEAMUS_BENCHMARK_REPEAT="$BENCHMARK_REPEAT"
+
+if [ "$RUN_STATIC" = true ]; then
+  echo "==> Running backend static analysis..."
+  uv run ruff format --check
+  uv run ruff check
+  uv run mypy
+  echo "==> Running frontend static analysis (TypeScript typecheck + production build)..."
+  (cd ui && npm run build)
+fi
 
 if [ "$RUN_BACKEND" = true ]; then
   echo "==> Running backend tests (persistence: $PERSISTENCE_MODE, parallel: $PARALLEL_DISPLAY)..."

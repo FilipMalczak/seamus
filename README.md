@@ -203,7 +203,7 @@ Seamus automatically snapshots working copies to internal Gitea storage (`projec
 
 ## Code Quality & Verification
 
-Run test suites via `./test.sh` (defaults to `--backend`, `--docker`, and `--parallel true` when omitted) and static checks through `uv` and `npm`:
+Run test suites via `./test.sh` (defaults to `--backend`, `--docker`, and `--parallel true` when omitted) and static checks via `./test.sh --static`:
 
 ```bash
 # Backend unit and integration tests (default: --backend --docker --parallel true)
@@ -226,21 +226,22 @@ Run test suites via `./test.sh` (defaults to `--backend`, `--docker`, and `--par
 # Frontend React tests (Node test runner)
 ./test.sh --ui
 
-# All test suites (--backend and --e2e run with specified concurrency, --ui runs sequentially)
+# All dynamic test suites (--backend and --e2e run with specified concurrency, --ui runs sequentially)
 ./test.sh --all
 ./test.sh --all --docker
 ./test.sh --all --in-memory
 ./test.sh --all --parallel 4
 
-# Python linting and code formatting checks
-uv run ruff check .
-uv run ruff format --check .
+# All static analysis: Python formatting, linting, and strict typing, plus the
+# frontend TypeScript typecheck and production build
+./test.sh --static
+```
 
-# Python strict static type checking
-uv run mypy
+`./test.sh --static` is the single entrypoint for static verification; CI invokes it instead of calling the analyzers directly. To auto-fix Python formatting and lint findings:
 
-# Frontend TypeScript check and production build
-cd ui && npm run build && cd ..
+```bash
+uv run ruff format .
+uv run ruff check --fix .
 ```
 
 ### Persistence Modes
@@ -253,14 +254,7 @@ cd ui && npm run build && cd ..
 - **`--parallel true` (default)**: Python test suites (`--backend` and `--e2e`) run concurrently with `pytest-xdist -n auto`.
 - **`--parallel false`**: Runs Python test suites sequentially (without `-n`), useful for local debugging or step-by-step trace inspection.
 - **`--parallel <N>`**: Runs Python test suites with a specific worker count (`pytest-xdist -n N`).
-- Note: `--parallel` controls Python test suites (`--backend`, `--e2e`, or `--all`). If used with only `--ui`, it is ignored with a warning since UI tests run sequentially.
-
-To automatically format Python code:
-
-```bash
-uv run ruff format .
-uv run ruff check --fix .
-```
+- Note: `--parallel` controls Python test suites (`--backend`, `--e2e`, or `--all`). If used with only `--ui` or `--static`, it is ignored with a warning since those suites run sequentially.
 
 ---
 
@@ -273,7 +267,7 @@ uv run ruff check --fix .
 ├── Dockerfile           # Backend container build specification
 ├── docker-compose.yml   # Multi-service container orchestration (frontend, backend, opensandbox, gitea, postgres)
 ├── run.sh               # One-click health check, launch, and browser opening script
-├── test.sh              # Unified test runner (--backend, --e2e, --ui, --all)
+├── test.sh              # Unified test & static-analysis runner (--backend, --e2e, --ui, --static, --all)
 ├── pyproject.toml       # Python dependencies, Ruff, Mypy, and Pytest configuration
 ├── uv.lock              # Deterministic Python lockfile
 ├── .env.template        # Environment configuration template

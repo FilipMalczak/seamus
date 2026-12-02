@@ -11,8 +11,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  lint-and-typecheck:
-    name: Lint & Typecheck (Python)
+  static:
+    name: Static Analysis (Backend & Frontend)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -26,20 +26,25 @@ jobs:
       - name: Set up Python 3.12
         run: uv python install 3.12
 
-      - name: Install dependencies
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Install Python dependencies
         run: uv sync --frozen
 
-      - name: Check formatting (ruff format)
-        run: uv run ruff format --check
+      - name: Install frontend dependencies
+        working-directory: ui
+        run: npm ci
 
-      - name: Run linter (ruff check)
-        run: uv run ruff check
-
-      - name: Run type checker (mypy)
-        run: uv run mypy
+      - name: Run backend and frontend static analysis
+        run: ./test.sh --static
 
   frontend:
-    name: Frontend Build, Typecheck & Tests
+    name: Frontend Tests
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -57,9 +62,6 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
-
-      - name: Build frontend
-        run: npm run build
 
       - name: Run frontend tests
         working-directory: .

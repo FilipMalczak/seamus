@@ -42,7 +42,8 @@ Project-specific implementation, tooling, and development conventions not fully 
 - Pytest test files named `test_*.py` located under `tests/`.
 - Test observable behaviors and edge cases rather than private implementation details.
 - Avoid external network calls during unit and integration test runs by using test doubles or mock run providers.
-- Test suite execution is driven by `./test.sh` (`--backend`, `--e2e`, `--ui`, `--restart`, `--benchmark`, `--repeat N`, `--all`).
+- Test suite execution is driven by `./test.sh` (`--backend`, `--e2e`, `--ui`, `--restart`, `--benchmark`, `--static`, `--repeat N`, `--all`).
+- Static verification is driven by `./test.sh --static`, which runs `uv run ruff format --check`, `uv run ruff check`, `uv run mypy`, and `npm run build` (`tsc -b && vite build`) in `ui/`. It is a selection flag independent of `--all`, which remains limited to the dynamic suites.
 - Python test suites parallelize by default via `pytest-xdist` (`--parallel true`, mapping to `-n auto`). Local debugging or sequential trace inspection uses `--parallel false` (omitting `-n`), and custom worker concurrency uses `--parallel N` (mapping to `-n N`).
 - Containerized persistence execution uses an ephemeral, dedicated Gitea container (`tests/conftest.py`) with SQLite and dynamic port assignment, completely shielding the live development stack (`http://localhost:3001`, `.seamus/workspaces`) from test pollution and coordinating across parallel workers via file locking and cached runtime detection.
 - Logfire test assertions use `TestExporter` and `SimpleSpanProcessor` with `send_to_logfire=False`.
@@ -55,14 +56,13 @@ Project-specific implementation, tooling, and development conventions not fully 
 ## Continuous Integration Conventions
 - Automated CI pipeline maintained under `.github/workflows/ci.yml`.
 - Triggers on `push` and `pull_request` across all branches with `concurrency` cancellation of prior in-flight runs (`cancel-in-progress: true`).
-- `lint-and-typecheck` job runs on `ubuntu-latest` verifying backend formatting (`uv run ruff format --check`), linting (`uv run ruff check`), and type checking (`uv run mypy`) against frozen lockfiles (`uv sync --frozen`).
-- `frontend` job runs on `ubuntu-latest` executing `npm ci` and `npm run build` (`tsc -b && vite build`) in `ui/`.
+- `static` job runs on `ubuntu-latest` with both the Python 3.12 and Node 22 toolchains, installs via `uv sync --frozen` and `npm ci`, then executes `./test.sh --static` to verify backend formatting (`ruff format --check`), linting (`ruff check`), type checking (`mypy`), and the frontend TypeScript typecheck and production build (`npm run build`). CI delegates to the script rather than invoking the analyzers directly ([0084-unified-static-checks.md](../decisions/0084-unified-static-checks.md)).
+- `frontend` job runs on `ubuntu-latest` executing `npm ci` and `./test.sh --ui` (Node native test runner). The production build is covered by the `static` job, so it is not repeated here.
 - `test-docker` job executes `./test.sh --backend --docker --parallel true` on `ubuntu-latest` using the ephemeral Gitea container persistence fixture.
 - `test-in-memory` job executes `./test.sh --backend --in-memory --parallel true` on `ubuntu-latest` (disabling Docker persistence) to guarantee fast feedback and verify pure in-memory execution isolation.
 - `test-e2e` job executes `./test.sh --e2e --docker --parallel true` on `ubuntu-latest`. Non-Gitea e2e tests default to in-memory persistence for speed, while `@pytest.mark.gitea` tests (`tests/e2e/test_sync_pr_lifecycle.py`, `tests/e2e/test_restartability_e2e.py`) opt into the shared ephemeral Gitea container via `gitea_enabled`. Passing `--e2e --in-memory` deselects `@pytest.mark.gitea` tests (`-m "not gitea"`).
 - `test-restart` job executes `./test.sh --restart` on `ubuntu-latest` against an isolated full-stack Docker Compose setup.
 - `benchmark` and `benchmark-summary` jobs execute `./test.sh --benchmark` (`@pytest.mark.benchmark`) and summarize latency metrics against committed baselines.
-- The `frontend` job additionally runs `./test.sh --ui` (Node native test runner) after `npm run build`.
 - Cross-platform macOS and Windows runner support is deferred and tracked as technical debt.
 - Package publishing and deployment stages are omitted.
 
@@ -86,6 +86,8 @@ Project-specific implementation, tooling, and development conventions not fully 
 - [0031-SUPERSEDED-migrate-a2ui-to-adaptive-cards.md](../decisions/0031-SUPERSEDED-migrate-a2ui-to-adaptive-cards.md)
 - [0034-SUPERSEDED-mature-a2ui-artifacts-model.md](../decisions/0034-SUPERSEDED-mature-a2ui-artifacts-model.md)
 - [0057-e2e-test-suite.md](../decisions/0057-e2e-test-suite.md)
+- [0082-composer-auto-grow-textarea.md](../decisions/0082-composer-auto-grow-textarea.md)
+- [0084-unified-static-checks.md](../decisions/0084-unified-static-checks.md)
 - [artifacts.md](./artifacts.md)
 - [abstractions.md](./abstractions.md)
 - [backlog.md](./backlog.md)
