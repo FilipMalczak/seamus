@@ -1416,8 +1416,49 @@ body {
   display: flex;
   align-items: center;
   justify-content: flex-end;
+  gap: 0.35rem;
   margin-top: 0.35rem;
   padding-top: 0.15rem;
+}
+
+.bubble-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 16px;
+  padding: 0;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-muted);
+  opacity: 0.45;
+  cursor: pointer;
+  transition: opacity 0.15s ease-in-out, color 0.15s ease-in-out, background 0.15s ease-in-out;
+  flex-shrink: 0;
+}
+
+.message-bubble:hover .bubble-copy-btn,
+.reasoning-card-header:hover .bubble-copy-btn,
+.bubble-copy-btn:hover,
+.bubble-copy-btn.copied {
+  opacity: 1;
+}
+
+.bubble-copy-btn:hover,
+.bubble-copy-btn.copied {
+  background: rgba(52, 211, 153, 0.14);
+  color: #34d399;
+}
+
+.user-bubble .bubble-copy-btn {
+  color: rgba(240, 253, 244, 0.7);
+}
+
+.user-bubble .bubble-copy-btn:hover,
+.user-bubble .bubble-copy-btn.copied {
+  background: rgba(240, 253, 244, 0.16);
+  color: #f0fdf4;
 }
 
 .bubble-timestamp {

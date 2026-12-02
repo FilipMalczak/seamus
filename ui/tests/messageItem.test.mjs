@@ -378,3 +378,57 @@ test("ReasoningBlock renders a collapsed card with a timestamp when present", ()
   assert.match(markup, /part-timestamp/);
   assert.match(markup, /2026-01-02T03:04:05\.000Z/);
 });
+
+test("MessageItem renders copy button on text and reasoning bubbles, but not on tool calls or system events", () => {
+  const userMarkup = render(
+    h(MessageItem, {
+      message: baseMessage({ id: "u-1", role: "user", text: "**hello**" }),
+      onBranch: () => {},
+    })
+  );
+  assert.match(userMarkup, /bubble-copy-btn/);
+
+  const assistantPartsMarkup = render(
+    h(MessageItem, {
+      message: baseMessage({
+        id: "a-1",
+        parts: [
+          { type: "reasoning", id: "r-1", content: "thinking *hard*" },
+          { type: "text", id: "t-1", content: "# Answer\n\nSome **markdown**." },
+        ],
+      }),
+      onBranch: () => {},
+    })
+  );
+  const copyMatches = assistantPartsMarkup.match(/bubble-copy-btn/g) || [];
+  assert.equal(copyMatches.length, 2);
+
+  const toolMarkup = render(
+    h(MessageItem, {
+      message: baseMessage({
+        id: "a-2",
+        parts: [
+          {
+            type: "tool_call",
+            id: "tc-1",
+            toolCall: { id: "call-1", name: "read_file", args: {}, status: "success" },
+          },
+        ],
+      }),
+      onBranch: () => {},
+    })
+  );
+  assert.doesNotMatch(toolMarkup, /bubble-copy-btn/);
+
+  const synthMarkup = render(
+    h(MessageItem, {
+      message: baseMessage({
+        id: "s-1",
+        role: "user",
+        text: "<SYNTHETIC MESSAGE INDICATOR> resume",
+      }),
+      onBranch: () => {},
+    })
+  );
+  assert.doesNotMatch(synthMarkup, /bubble-copy-btn/);
+});
