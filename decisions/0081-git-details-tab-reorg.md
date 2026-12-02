@@ -27,7 +27,7 @@ Following [0080-git-details-tab.md](./0080-git-details-tab.md), the initial `GIT
      - **Mirror provisioning**: Provision `mirrors/{mirror_name}` as a standard writable Gitea repository (`mirror=False`) rather than a read-only Gitea pull mirror, so Seamus can push from both Upstream and Fork.
      - **Row ordering**: `initial` branch → `current` branch → remaining non-internal Sandbox and Session Fork branches → Fork-internal (`seamus/*`) branches at the bottom behind a `Show internal` / `Hide internal` toggle.
      - **Cell layout & direction**: West `Push ↖` (Right → Left), Center (`ahead` / reserved / `behind` relative to the right-hand repo), East `↘ Pull` (Left → Right), backed by `POST /api/v-alpha/agent/{agent_id}/session/{session_id}/repositories/{repo_id}/matrix/sync`.
-     - **Internal branch policy**: Fork-internal (`seamus/*`) branches represent agent state and are never pushed to Mirror or Upstream.
+     - **Internal branch policy**: Fork-internal (`seamus/*`) branches represent agent state and are never automatically pushed to Mirror/Upstream or checked out in Sandbox (`Fork ↔ Sandbox` is crossed out in the matrix), but human operators can manually push/pull them across `Fork ↔ Mirror ↔ Upstream` via the matrix.
 
 ## Consequences
 

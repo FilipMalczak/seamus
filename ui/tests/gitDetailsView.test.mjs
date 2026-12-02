@@ -142,7 +142,7 @@ test("GitDetailsView renders remotes, sandbox & Gitea branches, ahead/behind, an
                   in_fork: true,
                   in_sandbox: false,
                   upstream_mirror: { ahead: null, behind: null, can_push: false, can_pull: false },
-                  mirror_fork: { ahead: null, behind: null, can_push: false, can_pull: false },
+                  mirror_fork: { ahead: null, behind: null, can_push: true, can_pull: false },
                   fork_sandbox: { ahead: null, behind: null, can_push: false, can_pull: false },
                 },
               ],
@@ -250,9 +250,11 @@ test("GitDetailsView renders remotes, sandbox & Gitea branches, ahead/behind, an
   const internalMatrixRow = container.querySelector(".git-matrix-row-internal");
   assert.ok(internalMatrixRow);
   assert.ok(internalMatrixRow.querySelector(".git-matrix-td-crossed"));
-  const internalButtons = Array.from(internalMatrixRow.querySelectorAll("button"));
-  assert.equal(internalButtons.length, 4);
-  assert.ok(internalButtons.every((b) => b.disabled));
+  const internalMirrorForkPush = internalMatrixRow.querySelector(
+    'button[title="Push \'seamus/checkpoints/s/seamus\' from Fork to Mirror"]'
+  );
+  assert.ok(internalMirrorForkPush);
+  assert.equal(internalMirrorForkPush.disabled, false);
 
   // Trigger matrix sync button click
   const matrixPushBtn = container.querySelector(

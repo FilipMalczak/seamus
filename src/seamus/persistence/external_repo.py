@@ -1114,8 +1114,10 @@ class ExternalRepositoryManager:
             raise ValueError(f"Unsupported sync direction: '{direction}'")
 
         is_internal = clean_b.startswith("seamus/")
-        if is_internal:
-            raise ValueError(f"Internal branch '{clean_b}' cannot be synchronized via the matrix.")
+        if is_internal and edge == "fork_sandbox":
+            raise ValueError(
+                f"Internal branch '{clean_b}' cannot be synchronized with the sandbox."
+            )
 
         if edge == "fork_sandbox":
             if direction == "push":
@@ -1405,10 +1407,8 @@ class ExternalRepositoryManager:
                     right_ref=f"refs/remotes/seamus_mirror/{b_name}",
                     left_exists=in_upstream,
                     right_exists=in_mirror,
-                    can_push=(
-                        not is_internal and gitea_on and in_mirror and bool(repo_config.credential)
-                    ),
-                    can_pull=not is_internal and gitea_on and in_upstream,
+                    can_push=gitea_on and in_mirror and bool(repo_config.credential),
+                    can_pull=gitea_on and in_upstream,
                 )
                 mirror_fork = self._build_matrix_edge(
                     working_copy,
@@ -1416,8 +1416,8 @@ class ExternalRepositoryManager:
                     right_ref=f"refs/remotes/origin/{b_name}",
                     left_exists=in_mirror,
                     right_exists=in_fork,
-                    can_push=not is_internal and gitea_on and in_fork,
-                    can_pull=not is_internal and gitea_on and in_mirror,
+                    can_push=gitea_on and in_fork,
+                    can_pull=gitea_on and in_mirror,
                 )
                 fork_sandbox = self._build_matrix_edge(
                     working_copy,

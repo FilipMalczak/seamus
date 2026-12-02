@@ -650,7 +650,8 @@ def test_branch_matrix_inspection_and_edge_sync(tmp_path: Path) -> None:
         row_internal = matrix[3]
         assert row_internal["is_internal"] is True
         assert row_internal["upstream_mirror"]["can_push"] is False
-        assert row_internal["mirror_fork"]["can_push"] is False
+        assert row_internal["mirror_fork"]["can_push"] is True
+        assert row_internal["fork_sandbox"]["can_push"] is False
         assert row_internal["fork_sandbox"]["can_pull"] is False
 
         # Pull main: Upstream -> Mirror, then Mirror -> Fork
@@ -677,12 +678,22 @@ def test_branch_matrix_inspection_and_edge_sync(tmp_path: Path) -> None:
         )
         assert "refs/heads/feat/x" in ls_feat.stdout
 
-        # Internal branch sync must be rejected with 400
-        r_bad = client.post(
+        # Internal branch can be manually pushed Fork -> Mirror, but never synced with Sandbox
+        r_internal_push = client.post(
             f"/api/v-alpha/agent/{agent.id}/session/{session.id}/repositories/repo-m/matrix/sync",
             json={
                 "edge": "mirror_fork",
                 "direction": "push",
+                "branch": "seamus/checkpoints/s1/repo",
+            },
+        )
+        assert r_internal_push.status_code == 200
+
+        r_bad = client.post(
+            f"/api/v-alpha/agent/{agent.id}/session/{session.id}/repositories/repo-m/matrix/sync",
+            json={
+                "edge": "fork_sandbox",
+                "direction": "pull",
                 "branch": "seamus/checkpoints/s1/repo",
             },
         )
