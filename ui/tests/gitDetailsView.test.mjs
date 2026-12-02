@@ -183,11 +183,14 @@ test("GitDetailsView renders remotes, sandbox & Gitea branches, ahead/behind, an
   assert.match(container.textContent, /https:\/\/github\.com\/FilipMalczak\/seamus/);
   assert.match(container.textContent, /Gitea Session Fork/);
   assert.match(container.textContent, /Gitea Mirror/);
+  assert.doesNotMatch(container.textContent, /Downstream pull from upstream is not yet enabled/);
   assert.match(container.textContent, /Session Fork Branches/);
   assert.match(container.textContent, /Repo \/ Branch Matrix/);
-  assert.match(container.textContent, /\+2 ahead of Gitea/);
+  assert.match(container.textContent, /unsynced/);
+  assert.match(container.textContent, /synced/);
   assert.match(container.textContent, /Not on Sandbox/);
   assert.match(container.textContent, /Push to Git/);
+  assert.ok(container.querySelector(".git-matrix-card .git-sync-controls"));
 
   // Header branch pills: initial and current with explanatory titles
   const initialPill = container.querySelector(".git-branch-pill-initial");
@@ -232,8 +235,9 @@ test("GitDetailsView renders remotes, sandbox & Gitea branches, ahead/behind, an
   await settle();
   const internalMatrixRow = container.querySelector(".git-matrix-row-internal");
   assert.ok(internalMatrixRow);
+  assert.ok(internalMatrixRow.querySelector(".git-matrix-td-crossed"));
   const internalButtons = Array.from(internalMatrixRow.querySelectorAll("button"));
-  assert.ok(internalButtons.length === 6);
+  assert.equal(internalButtons.length, 4);
   assert.ok(internalButtons.every((b) => b.disabled));
 
   // Trigger matrix sync button click
@@ -252,6 +256,11 @@ test("GitDetailsView renders remotes, sandbox & Gitea branches, ahead/behind, an
   click(matrixToggleBtn);
   await settle();
   assert.equal(container.querySelector(".git-matrix-table"), null);
+  click(
+    container.querySelector('button[aria-label="Expand seamus repo/branch matrix"]')
+  );
+  await settle();
+  assert.ok(container.querySelector(".git-matrix-table"));
 
   // Per-repo card is collapsible
   const repoToggleBtn = container.querySelector(

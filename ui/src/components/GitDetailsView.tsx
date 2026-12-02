@@ -36,20 +36,44 @@ function formatAheadBehind(
   behind: number | null,
   existsOnPeer: boolean,
   peerLabel: string
-): { text: string; tone: "sync" | "ahead" | "behind" | "diverged" | "missing" } {
+): {
+  text: string;
+  detail: string;
+  tone: "sync" | "ahead" | "behind" | "diverged" | "missing";
+} {
   if (!existsOnPeer || ahead === null || behind === null) {
-    return { text: `Not on ${peerLabel}`, tone: "missing" };
+    return {
+      text: `Not on ${peerLabel}`,
+      detail: `Branch does not exist on ${peerLabel}`,
+      tone: "missing",
+    };
   }
   if (ahead === 0 && behind === 0) {
-    return { text: `In sync with ${peerLabel}`, tone: "sync" };
+    return {
+      text: "synced",
+      detail: `In sync with ${peerLabel}`,
+      tone: "sync",
+    };
   }
   if (ahead > 0 && behind === 0) {
-    return { text: `+${ahead} ahead of ${peerLabel}`, tone: "ahead" };
+    return {
+      text: "unsynced",
+      detail: `+${ahead} ahead of ${peerLabel}`,
+      tone: "ahead",
+    };
   }
   if (ahead === 0 && behind > 0) {
-    return { text: `-${behind} behind ${peerLabel}`, tone: "behind" };
+    return {
+      text: "unsynced",
+      detail: `-${behind} behind ${peerLabel}`,
+      tone: "behind",
+    };
   }
-  return { text: `+${ahead} / -${behind} vs ${peerLabel}`, tone: "diverged" };
+  return {
+    text: "unsynced",
+    detail: `+${ahead} / -${behind} vs ${peerLabel}`,
+    tone: "diverged",
+  };
 }
 
 function toneClass(tone: "sync" | "ahead" | "behind" | "diverged" | "missing"): string {
@@ -373,9 +397,6 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
                     ) : (
                       <div className="git-muted-note">Gitea persistence disabled</div>
                     )}
-                    <div className="git-remote-hint">
-                      Downstream pull from upstream is not yet enabled.
-                    </div>
                   </div>
 
                   <div className="git-remote-card">
@@ -437,66 +458,6 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
                   </div>
                 </div>
 
-                {/* Sync Controls */}
-                <div className="git-sync-controls">
-                  {repo.gitea_enabled && (
-                    <>
-                      <button
-                        type="button"
-                        className="changes-gitea-link-pill"
-                        disabled={busyKey !== null}
-                        onClick={() => void handlePushToGitea(repo, false)}
-                        title={`Push '${repo.current_branch}' from sandbox to Gitea`}
-                      >
-                        {busyKey === `${repo.attachment_id}:push-cur` ? (
-                          <Loader2 className="git-icon-xs animate-spin" />
-                        ) : (
-                          <ArrowUpFromLine className="git-icon-xs" />
-                        )}
-                        <span>Push {repo.current_branch} → Gitea</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="changes-gitea-link-pill"
-                        disabled={busyKey !== null}
-                        onClick={() => void handlePushToGitea(repo, true)}
-                        title="Push all local sandbox branches to Gitea"
-                      >
-                        {busyKey === `${repo.attachment_id}:push-all` ? (
-                          <Loader2 className="git-icon-xs animate-spin" />
-                        ) : (
-                          <ArrowUpFromLine className="git-icon-xs" />
-                        )}
-                        <span>Push all → Gitea</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="changes-gitea-link-pill"
-                        disabled={busyKey !== null}
-                        onClick={() => void handlePullFromGitea(repo)}
-                        title={`Pull '${repo.current_branch}' from Gitea into sandbox`}
-                      >
-                        {busyKey === `${repo.attachment_id}:pull:${repo.current_branch}` ? (
-                          <Loader2 className="git-icon-xs animate-spin" />
-                        ) : (
-                          <ArrowDownToLine className="git-icon-xs" />
-                        )}
-                        <span>Pull Gitea → {repo.current_branch}</span>
-                      </button>
-                    </>
-                  )}
-
-                  {repo.has_credential && (
-                    <PushToGitPopover
-                      agentId={agentId}
-                      sessionId={sessionId}
-                      repoId={repo.attachment_id}
-                      defaultBranch={repo.current_branch}
-                      onPushed={() => void loadDetails()}
-                    />
-                  )}
-                </div>
-
                 {msg && (
                   <div className={`git-action-msg ${msg.ok ? "ok" : "err"}`}>
                     {msg.text}
@@ -529,24 +490,28 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
                                 <GitBranch className="git-icon-xs git-branch-icon" />
                                 <span className="git-branch-name">{b.name}</span>
                                 <code className="git-branch-sha">{b.short_sha}</code>
-                                {b.name === repo.configured_branch && (
-                                  <span
-                                    className="git-badge-initial"
-                                    title={`Initial branch configured when mounting this repository: ${repo.configured_branch}`}
-                                  >
-                                    initial
-                                  </span>
-                                )}
-                                {b.is_current && (
-                                  <span
-                                    className="git-badge-current"
-                                    title={`Current checked-out branch in sandbox: ${b.name}`}
-                                  >
-                                    current
-                                  </span>
-                                )}
+                                <div className="git-branch-badges">
+                                  {b.name === repo.configured_branch && (
+                                    <span
+                                      className="git-badge-initial"
+                                      title={`Initial branch configured when mounting this repository: ${repo.configured_branch}`}
+                                    >
+                                      initial
+                                    </span>
+                                  )}
+                                  {b.is_current && (
+                                    <span
+                                      className="git-badge-current"
+                                      title={`Current checked-out branch in sandbox: ${b.name}`}
+                                    >
+                                      current
+                                    </span>
+                                  )}
+                                </div>
                               </div>
-                              <span className={toneClass(div.tone)}>{div.text}</span>
+                              <span className={toneClass(div.tone)} title={div.detail}>
+                                {div.text}
+                              </span>
                             </div>
                           );
                         })}
@@ -597,11 +562,15 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
                                 <span className="git-branch-name">{b.name}</span>
                                 <code className="git-branch-sha">{b.short_sha}</code>
                                 {b.is_internal && (
-                                  <span className="git-badge-internal">internal</span>
+                                  <div className="git-branch-badges">
+                                    <span className="git-badge-internal">internal</span>
+                                  </div>
                                 )}
                               </div>
                               <div className="git-branch-actions">
-                                <span className={toneClass(div.tone)}>{div.text}</span>
+                                <span className={toneClass(div.tone)} title={div.detail}>
+                                  {div.text}
+                                </span>
                               </div>
                             </div>
                           );
@@ -660,15 +629,81 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
                     )}
                   </div>
                   {!isMatrixCollapsed && (
-                    <BranchSyncMatrix
-                      rows={matrixRows}
-                      showInternal={isMatrixInternalShown}
-                      busyKey={busyKey}
-                      attachmentId={repo.attachment_id}
-                      onSync={(edge, direction, branch) =>
-                        void handleMatrixSync(repo, edge, direction, branch)
-                      }
-                    />
+                    <>
+                      {(repo.gitea_enabled || repo.has_credential) && (
+                        <div className="git-sync-controls">
+                          {repo.gitea_enabled && (
+                            <button
+                              type="button"
+                              className="changes-gitea-link-pill"
+                              disabled={busyKey !== null}
+                              onClick={() => void handlePushToGitea(repo, true)}
+                              title="Push all local sandbox branches to Gitea"
+                            >
+                              {busyKey === `${repo.attachment_id}:push-all` ? (
+                                <Loader2 className="git-icon-xs animate-spin" />
+                              ) : (
+                                <ArrowUpFromLine className="git-icon-xs" />
+                              )}
+                              <span>Push all → Gitea</span>
+                            </button>
+                          )}
+
+                          {repo.has_credential && (
+                            <PushToGitPopover
+                              agentId={agentId}
+                              sessionId={sessionId}
+                              repoId={repo.attachment_id}
+                              defaultBranch={repo.current_branch}
+                              onPushed={() => void loadDetails()}
+                            />
+                          )}
+
+                          {repo.gitea_enabled && (
+                            <>
+                              <button
+                                type="button"
+                                className="changes-gitea-link-pill"
+                                disabled={busyKey !== null}
+                                onClick={() => void handlePullFromGitea(repo)}
+                                title={`Pull '${repo.current_branch}' from Gitea into sandbox`}
+                              >
+                                {busyKey === `${repo.attachment_id}:pull:${repo.current_branch}` ? (
+                                  <Loader2 className="git-icon-xs animate-spin" />
+                                ) : (
+                                  <ArrowDownToLine className="git-icon-xs" />
+                                )}
+                                <span>Pull Gitea → {repo.current_branch}</span>
+                              </button>
+                              <button
+                                type="button"
+                                className="changes-gitea-link-pill"
+                                disabled={busyKey !== null}
+                                onClick={() => void handlePushToGitea(repo, false)}
+                                title={`Push '${repo.current_branch}' from sandbox to Gitea`}
+                              >
+                                {busyKey === `${repo.attachment_id}:push-cur` ? (
+                                  <Loader2 className="git-icon-xs animate-spin" />
+                                ) : (
+                                  <ArrowUpFromLine className="git-icon-xs" />
+                                )}
+                                <span>Push {repo.current_branch} → Gitea</span>
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      )}
+
+                      <BranchSyncMatrix
+                        rows={matrixRows}
+                        showInternal={isMatrixInternalShown}
+                        busyKey={busyKey}
+                        attachmentId={repo.attachment_id}
+                        onSync={(edge, direction, branch) =>
+                          void handleMatrixSync(repo, edge, direction, branch)
+                        }
+                      />
+                    </>
                   )}
                 </div>
               </div>

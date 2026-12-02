@@ -106,34 +106,53 @@ export function BranchSyncMatrix({
                     <span className="git-branch-name" title={row.branch}>
                       {row.branch}
                     </span>
-                    {row.is_initial && (
-                      <span
-                        className="git-badge-initial"
-                        title={`Initial configured branch: ${row.branch}`}
-                      >
-                        initial
-                      </span>
-                    )}
-                    {row.is_current && (
-                      <span
-                        className="git-badge-current"
-                        title={`Current sandbox branch: ${row.branch}`}
-                      >
-                        current
-                      </span>
-                    )}
-                    {row.is_internal && (
-                      <span
-                        className="git-badge-internal"
-                        title="Fork-internal branch representing agent state (never pushed to Mirror)"
-                      >
-                        internal
-                      </span>
-                    )}
+                    <div className="git-branch-badges">
+                      {row.is_initial && (
+                        <span
+                          className="git-badge-initial"
+                          title={`Initial configured branch: ${row.branch}`}
+                        >
+                          initial
+                        </span>
+                      )}
+                      {row.is_current && (
+                        <span
+                          className="git-badge-current"
+                          title={`Current sandbox branch: ${row.branch}`}
+                        >
+                          current
+                        </span>
+                      )}
+                      {row.is_internal && (
+                        <span
+                          className="git-badge-internal"
+                          title="Fork-internal branch representing agent state (never pushed to Mirror)"
+                        >
+                          internal
+                        </span>
+                      )}
+                    </div>
                   </div>
                 </td>
 
                 {EDGES.map((edge) => {
+                  if (row.is_internal && edge.key === "fork_sandbox") {
+                    return (
+                      <td
+                        key={edge.key}
+                        className="git-matrix-td-edge git-matrix-td-crossed"
+                        title="Internal branches are tracked by the harness and cannot be pushed or pulled with the sandbox"
+                      >
+                        <div
+                          className="git-matrix-cell-crossed"
+                          aria-label="Not applicable for internal branches"
+                        >
+                          —
+                        </div>
+                      </td>
+                    );
+                  }
+
                   const status: GitDetailsMatrixEdgeStatus = row[edge.key];
                   const pushKey = `${attachmentId}:matrix:${edge.key}:push:${row.branch}`;
                   const pullKey = `${attachmentId}:matrix:${edge.key}:pull:${row.branch}`;

@@ -7571,3 +7571,31 @@ a.changes-pr-badge:hover {
   color: var(--text-secondary);
   padding-top: 0.15rem;
 }
+
+.git-branch-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+.git-matrix-td-crossed {
+  background: repeating-linear-gradient(
+    -45deg,
+    rgba(30, 41, 59, 0.35),
+    rgba(30, 41, 59, 0.35) 6px,
+    rgba(15, 23, 42, 0.55) 6px,
+    rgba(15, 23, 42, 0.55) 12px
+  );
+}
+
+.git-matrix-cell-crossed {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 2.1rem;
+  color: var(--text-muted);
+  font-size: 0.8rem;
+  user-select: none;
+}
