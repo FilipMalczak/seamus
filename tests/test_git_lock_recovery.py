@@ -386,3 +386,121 @@ def test_checkpoint_working_copy_recovers_from_stale_alt_index_lock(tmp_path: Pa
     )
     assert rec.checkpoint_sha
     assert not stale_lock.exists()
+
+
+def test_clean_stale_locks_ignores_seamus_indexes_from_session_dir(tmp_path: Path) -> None:
+    """Session-dir lock cleanup must not sweep .seamus_indexes owned by external mounts."""
+    session_dir = tmp_path / "session"
+    (session_dir / ".git").mkdir(parents=True)
+    project_dir = session_dir / "projects" / "my-repo"
+    (project_dir / ".git").mkdir(parents=True)
+    indexes_dir = session_dir / ".seamus_indexes"
+    indexes_dir.mkdir(parents=True)
+
+    active_idx_lock = indexes_dir / "repo1.idx.lock"
+    active_idx_lock.write_text("", encoding="utf-8")
+
+    removed_from_session = clean_stale_locks(session_dir, force=True)
+    assert active_idx_lock not in removed_from_session
+    assert active_idx_lock.exists()
+
+    removed_from_project = clean_stale_locks(project_dir, force=True)
+    assert active_idx_lock in removed_from_project
+    assert not active_idx_lock.exists()
+
+
+def test_clean_stale_locks_rechecks_active_git_process_before_unlink(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """If a git process starts after the initial /proc check, do not unlink the lock."""
+    from seamus.persistence import git_lock
+
+    repo_dir = tmp_path / "repo"
+    git_dir = repo_dir / ".git"
+    git_dir.mkdir(parents=True)
+    lock_file = git_dir / "index.lock"
+    lock_file.write_text("", encoding="utf-8")
+
+    calls = 0
+
+    def fake_is_running(_repo: Path) -> bool:
+        nonlocal calls
+        calls += 1
+        return calls >= 2
+
+    monkeypatch.setattr(git_lock, "is_git_process_running_in_repo", fake_is_running)
+
+    removed = clean_stale_locks(repo_dir, force=False)
+    assert removed == []
+    assert lock_file.exists()
+    assert calls >= 2
+
+
+def test_checkpoint_working_copy_recovers_from_git_add_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify checkpoint_working_copy recovers when git add fails with alternate index error."""
+    from uuid import uuid4
+
+    from seamus.config.models import ExternalRepositoryConfig
+    from seamus.persistence.external_repo import (
+        ExternalRepositoryManager,
+        reset_external_repo_manager,
+    )
+
+    ws_root = tmp_path / "workspaces"
+    settings = PersistenceSettings(enabled=False, workspace_dir=ws_root)
+    ext_mgr = ExternalRepositoryManager(workspace_root=ws_root, settings=settings)
+    reset_external_repo_manager(ext_mgr)
+
+    agent_id = uuid4()
+    session_id = uuid4()
+    mount_name = "repo"
+    working_copy = ext_mgr.get_working_copy_path(agent_id, session_id, mount_name)
+    working_copy.mkdir(parents=True)
+
+    subprocess.run(["git", "init", "-b", "main"], cwd=working_copy, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=working_copy, check=True)
+    subprocess.run(["git", "config", "user.email", "test@test.local"], cwd=working_copy, check=True)
+    (working_copy / "README.md").write_text("hello\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=working_copy, check=True)
+    subprocess.run(
+        ["git", "commit", "-m", "init"], cwd=working_copy, check=True, capture_output=True
+    )
+
+    orig_run_git = ext_mgr._run_git
+    add_attempts = 0
+
+    def flaky_run_git(
+        cwd: Path,
+        args: list[str],
+        *,
+        env: dict[str, str] | None = None,
+        check: bool = True,
+        max_retries: int = 2,
+    ) -> subprocess.CompletedProcess[str]:
+        nonlocal add_attempts
+        if args[:2] == ["add", "-A"]:
+            add_attempts += 1
+            if add_attempts == 1:
+                raise subprocess.CalledProcessError(
+                    128, ["git", *args], stderr="fatal: unable to write new index file"
+                )
+        return orig_run_git(cwd, args, env=env, check=check, max_retries=max_retries)
+
+    monkeypatch.setattr(ext_mgr, "_run_git", flaky_run_git)
+
+    repo_cfg = ExternalRepositoryConfig(
+        id="repo-1",
+        url="https://github.com/org/repo.git",
+        branch="main",
+    )
+    rec = ext_mgr.checkpoint_working_copy(
+        agent_id=agent_id,
+        session_id=session_id,
+        repo_config=repo_cfg,
+        mount_name=mount_name,
+        checkpoint_id="cp-1",
+    )
+    assert rec.checkpoint_sha
+    assert add_attempts == 2

@@ -1793,19 +1793,20 @@ class ExternalRepositoryManager:
             alt_index_lock.unlink(missing_ok=True)
 
             env = {"GIT_INDEX_FILE": str(alt_index.resolve())}
-            # Initialize alternate index from semantic HEAD
-            try:
+
+            def _snapshot_with_alt_index() -> str:
                 self._run_git(working_copy, ["read-tree", semantic_head], env=env)
+                self._run_git(working_copy, ["add", "-A", "--", "."], env=env)
+                tree_res = self._run_git(working_copy, ["write-tree"], env=env)
+                return tree_res.stdout.strip()
+
+            try:
+                snapshot_tree = _snapshot_with_alt_index()
             except subprocess.CalledProcessError:
                 # Recover if the alternate index or its lock was left in a bad state
                 alt_index_lock.unlink(missing_ok=True)
                 alt_index.unlink(missing_ok=True)
-                self._run_git(working_copy, ["read-tree", semantic_head], env=env)
-            # Stage all working-tree changes (respecting .gitignore natively)
-            self._run_git(working_copy, ["add", "-A", "--", "."], env=env)
-            # Write the full working tree snapshot
-            snapshot_tree_res = self._run_git(working_copy, ["write-tree"], env=env)
-            snapshot_tree = snapshot_tree_res.stdout.strip()
+                snapshot_tree = _snapshot_with_alt_index()
 
             # 4. Check for idempotency against previous record
             if (
