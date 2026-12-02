@@ -146,10 +146,10 @@ def clean_stale_locks(
         # Bare repository
         target_dirs.append(repo_dir)
 
-    indexes_dir = repo_dir / ".seamus_indexes"
-    if indexes_dir.is_dir():
-        target_dirs.append(indexes_dir)
-    elif repo_dir.parent.name == "projects":
+    # Only external-repo working copies (under <session_dir>/projects/<mount>) own
+    # alternate index files in <session_dir>/.seamus_indexes/. Sweeping that directory
+    # from session_dir-level operations would race with active external-repo snapshots.
+    if repo_dir.parent.name == "projects":
         session_indexes_dir = repo_dir.parent.parent / ".seamus_indexes"
         if session_indexes_dir.is_dir():
             target_dirs.append(session_indexes_dir)
@@ -175,6 +175,14 @@ def clean_stale_locks(
                         mtime = lock_file.stat().st_mtime
                         if (now - mtime) < max_age_seconds:
                             continue
+                    # Re-check active git processes right before unlinking to narrow the
+                    # TOCTOU window after globbing large .git trees.
+                    if not force and is_git_process_running_in_repo(repo_dir):
+                        logger.debug(
+                            "Active git process detected in %s; aborting lock cleanup",
+                            repo_dir,
+                        )
+                        return removed
                     lock_file.unlink(missing_ok=True)
                     logger.warning("Removed stale git lock file: %s", lock_file)
                     removed.append(lock_file)

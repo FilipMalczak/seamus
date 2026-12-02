@@ -1128,41 +1128,45 @@ class GitCheckpointSaver(MemorySaver):
         if self.session is None or not self.session.config.repositories:
             return
 
-        configurable = config.get("configurable", {}) if isinstance(config, dict) else {}
-        thread_raw = configurable.get("thread_id")
-        thread_uuid = parse_uuid(thread_raw) if thread_raw else self.session_id
-        target_uuid = thread_uuid or self.session_id
-        cp_id = str(checkpoint.get("id") or "none") if isinstance(checkpoint, dict) else "none"
+        session_dir = self.workspace_manager.get_session_workspace_path(
+            self.agent_id, self.session_id
+        )
+        with get_repo_lock(session_dir):
+            configurable = config.get("configurable", {}) if isinstance(config, dict) else {}
+            thread_raw = configurable.get("thread_id")
+            thread_uuid = parse_uuid(thread_raw) if thread_raw else self.session_id
+            target_uuid = thread_uuid or self.session_id
+            cp_id = str(checkpoint.get("id") or "none") if isinstance(checkpoint, dict) else "none"
 
-        ext_mgr = self.external_repo_manager or get_external_repo_manager()
-        mount_paths = calculate_mount_paths(self.session.config.repositories)
-        manifest_records: dict[str, Any] = {}
+            ext_mgr = self.external_repo_manager or get_external_repo_manager()
+            mount_paths = calculate_mount_paths(self.session.config.repositories)
+            manifest_records: dict[str, Any] = {}
 
-        for repo_cfg in self.session.config.repositories:
-            mount_name = mount_paths.get(repo_cfg.id, "repo")
-            prev_rec = self._last_repo_checkpoints.get(repo_cfg.id)
-            rec = ext_mgr.checkpoint_working_copy(
-                agent_id=self.agent_id,
-                session_id=self.session_id,
-                repo_config=repo_cfg,
-                mount_name=mount_name,
-                checkpoint_id=cp_id,
-                prev_record=prev_rec,
-            )
-            self._last_repo_checkpoints[repo_cfg.id] = rec
-            manifest_records[repo_cfg.id] = rec.model_dump(mode="json")
+            for repo_cfg in self.session.config.repositories:
+                mount_name = mount_paths.get(repo_cfg.id, "repo")
+                prev_rec = self._last_repo_checkpoints.get(repo_cfg.id)
+                rec = ext_mgr.checkpoint_working_copy(
+                    agent_id=self.agent_id,
+                    session_id=self.session_id,
+                    repo_config=repo_cfg,
+                    mount_name=mount_name,
+                    checkpoint_id=cp_id,
+                    prev_record=prev_rec,
+                )
+                self._last_repo_checkpoints[repo_cfg.id] = rec
+                manifest_records[repo_cfg.id] = rec.model_dump(mode="json")
 
-        if manifest_records:
-            manifest_dict = {
-                "checkpoint_id": cp_id,
-                "repositories": manifest_records,
-            }
-            self.workspace_manager.save_thread_external_checkpoints(
-                self.agent_id,
-                self.session_id,
-                target_uuid,
-                manifest_dict,
-            )
+            if manifest_records:
+                manifest_dict = {
+                    "checkpoint_id": cp_id,
+                    "repositories": manifest_records,
+                }
+                self.workspace_manager.save_thread_external_checkpoints(
+                    self.agent_id,
+                    self.session_id,
+                    target_uuid,
+                    manifest_dict,
+                )
 
     def _persist_checkpoint_sync(self, res: RunnableConfig, checkpoint: Checkpoint) -> None:
         """Persist external repository snapshots, checkpoint JSON, and Git commit."""
@@ -1216,7 +1220,14 @@ class GitCheckpointSaver(MemorySaver):
             logger.debug("Async SQL checkpoint persist failed", exc_info=True)
 
         if self.session is not None and self.session.config.repositories:
-            await asyncio.to_thread(self._checkpoint_external_repositories, res, checkpoint)
+            try:
+                await asyncio.to_thread(self._checkpoint_external_repositories, res, checkpoint)
+            except Exception:
+                logger.exception(
+                    "Error checkpointing external repositories for agent %s session %s",
+                    self.agent_id,
+                    self.session_id,
+                )
 
         configurable = config.get("configurable", {}) if isinstance(config, dict) else {}
         thread_raw = configurable.get("thread_id")
