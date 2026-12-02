@@ -12,10 +12,14 @@ import httpx
 
 from seamus.vault.models import (
     ResolvedSecretField,
-    SecretNotFoundError,
-    VaultConnectionError,
     VaultError,
     VaultSettings,
+)
+from seamus.vault.models import (
+    SecretNotFoundError as SecretNotFoundError,
+)
+from seamus.vault.models import (
+    VaultConnectionError as VaultConnectionError,
 )
 
 logger = logging.getLogger(__name__)
