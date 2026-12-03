@@ -701,3 +701,78 @@ async def test_execute_autocontinue_no_confirms_input_and_halts(
 
     # 2. Confirm output is None (no branching, halts)
     assert res is None
+
+
+@pytest.mark.asyncio
+async def test_record_naming_message_triggers_on_message_stepback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """_record_naming_message counts individual messages and triggers on 1, 3, 7, ..."""
+    import asyncio
+
+    from seamus.harness.runner import SessionAgentRunner
+
+    agent_id = uuid4()
+    cfg = AgentConfig(
+        inference=InferenceConfig(credential="test-key"),
+        model_name="openai/gpt-oss-120b",
+        daemons=DaemonsConfig(naming=DaemonNamingConfig(enabled=True, model="openai/gpt-4o-mini")),
+    )
+    session = Session(agent_id=agent_id, config=cfg)
+    t1 = session.create_thread()
+
+    triggered_at: list[int] = []
+
+    async def fake_thread_naming(runner: Any, thread: Thread) -> str:
+        triggered_at.append(thread.exchange_count)
+        return "mock-slug"
+
+    monkeypatch.setattr("seamus.harness.daemons.naming.execute_thread_naming", fake_thread_naming)
+
+    fake_runner = MagicMock(spec=SessionAgentRunner)
+    fake_runner.session = session
+
+    # Simulate 7 alternating user/assistant messages:
+    # 1 (user) -> trigger, 2 (assistant) -> no, 3 (user) -> trigger,
+    # 4 (assistant) -> no, 5 (user) -> no, 6 (assistant) -> no, 7 (user) -> trigger.
+    for _ in range(7):
+        SessionAgentRunner._record_naming_message(fake_runner, t1)
+        await asyncio.sleep(0)
+
+    assert t1.exchange_count == 7
+    assert triggered_at == [1, 3, 7]
+
+
+@pytest.mark.asyncio
+async def test_execute_thread_naming_user_only_history() -> None:
+    """Thread naming works immediately after the first user message (before assistant reply)."""
+    agent_id = uuid4()
+    cfg = AgentConfig(
+        inference=InferenceConfig(credential="test-key"),
+        model_name="openai/gpt-oss-120b",
+        daemons=DaemonsConfig(naming=DaemonNamingConfig(enabled=True, model="openai/gpt-4o-mini")),
+    )
+    session = Session(agent_id=agent_id, config=cfg)
+    thread = session.create_thread()
+    thread.events = [
+        {"type": "TEXT_MESSAGE_START", "role": "user"},
+        {"type": "TEXT_MESSAGE_CONTENT", "delta": "Fix the docker networking timeout"},
+        {"type": "TEXT_MESSAGE_END"},
+    ]
+
+    mock_runner = AsyncMock()
+    mock_runner.session = session
+    mock_runner._loaded_secret_versions = {}
+    mock_runner._resolve_agent_entity = MagicMock(return_value=None)
+    mock_runner.broadcaster = AsyncMock()
+
+    with patch(
+        "seamus.harness.daemons.naming.invoke_daemon",
+        new=AsyncMock(return_value="fix-docker-timeout"),
+    ) as mock_invoke:
+        slug = await execute_thread_naming(mock_runner, thread)
+
+    assert slug == "fix-docker-timeout"
+    assert thread.daemon_name == "fix-docker-timeout"
+    payload = mock_invoke.call_args.kwargs["input_payload"]
+    assert "User: Fix the docker networking timeout" in payload
