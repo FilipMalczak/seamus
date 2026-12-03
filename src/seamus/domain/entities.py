@@ -199,7 +199,7 @@ class Session(BaseModel):
 
     @property
     def total_exchange_count(self) -> int:
-        """Return the sum of full exchanges across all threads in the session."""
+        """Return the sum of counted messages across all threads in the session."""
         return sum(thread.exchange_count for thread in self.threads.values())
 
     @property

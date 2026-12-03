@@ -2660,6 +2660,7 @@ class SessionAgentRunner:
             thread.append_event(user_start)
             thread.append_event(user_content)
             thread.append_event(user_end)
+            self._record_naming_message(thread)
             await self.broadcaster.broadcast(user_start)
             await self.broadcaster.broadcast(user_content)
             await self.broadcaster.broadcast(user_end)
@@ -2745,6 +2746,27 @@ class SessionAgentRunner:
             logger.debug(
                 "Incremental turn progress flush failed for %s", self.session.id, exc_info=True
             )
+
+    def _record_naming_message(self, thread: Thread) -> None:
+        """Increment thread message counter and trigger naming daemons on stepback counts."""
+        if not self.session.is_active:
+            return
+        thread.exchange_count += 1
+        naming_cfg = self.session.config.daemons.naming
+        if naming_cfg.enabled and naming_cfg.model:
+            from seamus.harness.daemons.naming import (
+                execute_session_naming,
+                execute_thread_naming,
+                is_stepback_trigger,
+            )
+
+            if is_stepback_trigger(thread.exchange_count):
+                asyncio.create_task(execute_thread_naming(self, thread))
+
+            if len(self.session.threads) > 1 and is_stepback_trigger(
+                self.session.total_exchange_count
+            ):
+                asyncio.create_task(execute_session_naming(self))
 
     @staticmethod
     def _is_structural_flush_event(event: Any) -> bool:
@@ -2864,6 +2886,8 @@ class SessionAgentRunner:
                             self._update_status_from_event(thread, event)
                             ev_seq = len(thread.events)
                             thread.append_event(event)
+                            if getattr(event, "type", None) == EventType.TEXT_MESSAGE_END:
+                                self._record_naming_message(thread)
                             ev_type_val = getattr(event, "type", None) or (
                                 event.get("type") if isinstance(event, Mapping) else "UNKNOWN"
                             )
@@ -2967,22 +2991,6 @@ class SessionAgentRunner:
                                 logger.exception("Failed to close Sync PR on session failure")
                         elif self.session.is_active:
                             thread.status = AgentStatus.AWAITING_USER
-                            thread.exchange_count += 1
-                            naming_cfg = self.session.config.daemons.naming
-                            if naming_cfg.enabled and naming_cfg.model:
-                                from seamus.harness.daemons.naming import (
-                                    execute_session_naming,
-                                    execute_thread_naming,
-                                    is_stepback_trigger,
-                                )
-
-                                if is_stepback_trigger(thread.exchange_count):
-                                    asyncio.create_task(execute_thread_naming(self, thread))
-
-                                if len(self.session.threads) > 1 and is_stepback_trigger(
-                                    self.session.total_exchange_count
-                                ):
-                                    asyncio.create_task(execute_session_naming(self))
                         thread.touch()
                         self.session.touch()
                         try:
