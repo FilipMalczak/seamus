@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Eye, FileText, GitBranch, GitPullRequest, MessageSquare, Terminal as TerminalIcon, X } from "lucide-react";
+import { Brain, Eye, FileText, GitBranch, GitPullRequest, MessageSquare, Terminal as TerminalIcon, Wrench, X } from "lucide-react";
 import {
   getConfigTemplate,
   getSystemInfo,
@@ -28,6 +28,29 @@ import { useAgentsTree } from "./hooks/useAgentsTree";
 import "./App.css";
 
 const DEFAULT_SIDEBAR_RATIO = 1 / 3;
+const SHOW_REASONING_STORAGE_KEY = "seamus.chat.showReasoning";
+const SHOW_TOOL_CALLS_STORAGE_KEY = "seamus.chat.showToolCalls";
+
+function readBooleanStorage(key: string, fallback: boolean): boolean {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) return fallback;
+    const raw = window.localStorage.getItem(key);
+    if (raw === null) return fallback;
+    return raw !== "false";
+  } catch {
+    return fallback;
+  }
+}
+
+function writeBooleanStorage(key: string, value: boolean): void {
+  try {
+    if (typeof window !== "undefined" && window.localStorage) {
+      window.localStorage.setItem(key, String(value));
+    }
+  } catch {
+    // Ignore storage errors in restricted environments
+  }
+}
 
 function parseTabFromSearch(search: string): string {
   const params = new URLSearchParams(search);
@@ -52,6 +75,28 @@ export function App() {
   const [activeMainTab, setActiveMainTab] = useState<string>(() =>
     typeof window !== "undefined" ? parseTabFromSearch(window.location.search) : "chat"
   );
+  const [showReasoning, setShowReasoning] = useState<boolean>(() =>
+    readBooleanStorage(SHOW_REASONING_STORAGE_KEY, true)
+  );
+  const [showToolCalls, setShowToolCalls] = useState<boolean>(() =>
+    readBooleanStorage(SHOW_TOOL_CALLS_STORAGE_KEY, true)
+  );
+
+  const toggleShowReasoning = useCallback(() => {
+    setShowReasoning((prev) => {
+      const next = !prev;
+      writeBooleanStorage(SHOW_REASONING_STORAGE_KEY, next);
+      return next;
+    });
+  }, []);
+
+  const toggleShowToolCalls = useCallback(() => {
+    setShowToolCalls((prev) => {
+      const next = !prev;
+      writeBooleanStorage(SHOW_TOOL_CALLS_STORAGE_KEY, next);
+      return next;
+    });
+  }, []);
   const [sessionArtifacts, setSessionArtifacts] = useState<ArtifactInfo[]>([]);
   const [submittingArtifactId, setSubmittingArtifactId] = useState<string | null>(null);
   const [dismissedArtifactTabs, setDismissedArtifactTabs] = useState<Set<string>>(() => new Set());
@@ -550,6 +595,44 @@ export function App() {
                 </button>
               );
             })}
+            <div className="main-panel-tab-toggles">
+              <button
+                type="button"
+                className={`chat-stream-toggle toggle-reasoning ${
+                  showReasoning ? "active" : "inactive"
+                }`}
+                onClick={toggleShowReasoning}
+                aria-pressed={showReasoning}
+                aria-label={
+                  showReasoning ? "Hide reasoning bubbles" : "Show reasoning bubbles"
+                }
+                title={
+                  showReasoning
+                    ? "Reasoning bubbles visible (click to hide)"
+                    : "Reasoning bubbles hidden (click to show)"
+                }
+              >
+                <Brain className="size-3.5" />
+              </button>
+              <button
+                type="button"
+                className={`chat-stream-toggle toggle-tools ${
+                  showToolCalls ? "active" : "inactive"
+                }`}
+                onClick={toggleShowToolCalls}
+                aria-pressed={showToolCalls}
+                aria-label={
+                  showToolCalls ? "Hide tool call bubbles" : "Show tool call bubbles"
+                }
+                title={
+                  showToolCalls
+                    ? "Tool call bubbles visible (click to hide)"
+                    : "Tool call bubbles hidden (click to show)"
+                }
+              >
+                <Wrench className="size-3.5" />
+              </button>
+            </div>
           </div>
 
           <div className="main-panel-content">
@@ -594,6 +677,8 @@ export function App() {
                 apiBatchSize={systemSettings?.api_batch_size}
                 uiBatchSize={systemSettings?.ui_batch_size}
                 memoryBatchSize={systemSettings?.memory_batch_size}
+                showReasoning={showReasoning}
+                showToolCalls={showToolCalls}
                 onSelectThread={selectThread}
                 onStatusChange={setActiveStatus}
                 onOpenArtifactTab={handleOpenArtifactTab}

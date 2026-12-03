@@ -432,3 +432,90 @@ test("MessageItem renders copy button on text and reasoning bubbles, but not on 
   );
   assert.doesNotMatch(synthMarkup, /bubble-copy-btn/);
 });
+
+test("MessageItem does not render orphaned branch actions for empty non-streaming reasoning or whitespace text", () => {
+  const markup = render(
+    h(MessageItem, {
+      message: baseMessage({
+        id: "a-empty",
+        parts: [
+          {
+            type: "tool_call",
+            id: "tc-1",
+            toolCall: { id: "call-1", name: "execute", args: {}, status: "done" },
+          },
+          { type: "reasoning", id: "r-empty", content: "   ", isStreaming: false },
+          { type: "text", id: "t-empty", content: "   " },
+        ],
+      }),
+      onBranch: () => {},
+    })
+  );
+  const branchActionMatches = markup.match(/bubble-branch-actions/g) || [];
+  assert.equal(branchActionMatches.length, 1);
+  assert.doesNotMatch(markup, /data-bubble-id="r-empty"/);
+  assert.doesNotMatch(markup, /data-bubble-id="t-empty"/);
+});
+
+test("MessageItem respects showReasoning and showToolCalls toggles and returns empty when no visible parts remain", () => {
+  const msg = baseMessage({
+    id: "a-vis",
+    parts: [
+      { type: "reasoning", id: "r-1", content: "hidden thought", isStreaming: false },
+      {
+        type: "tool_call",
+        id: "tc-1",
+        toolCall: { id: "call-1", name: "execute", args: {}, status: "done", groupId: "g1" },
+      },
+      { type: "text", id: "t-1", content: "Visible answer" },
+    ],
+  });
+
+  const noReasoning = render(h(MessageItem, { message: msg, showReasoning: false, showToolCalls: true }));
+  assert.doesNotMatch(noReasoning, /Thought process/);
+  assert.match(noReasoning, /execute/);
+  assert.match(noReasoning, /Visible answer/);
+
+  const noTools = render(h(MessageItem, { message: msg, showReasoning: true, showToolCalls: false }));
+  assert.match(noTools, /Thought process/);
+  assert.doesNotMatch(noTools, /execute/);
+  assert.match(noTools, /Visible answer/);
+
+  const onlyHidden = baseMessage({
+    id: "a-only-hidden",
+    parts: [
+      { type: "reasoning", id: "r-2", content: "thought" },
+      { type: "tool_call", id: "tc-2", toolCall: { id: "call-2", name: "execute", args: {}, status: "done" } },
+    ],
+  });
+  const emptyMarkup = render(
+    h(MessageItem, { message: onlyHidden, showReasoning: false, showToolCalls: false })
+  );
+  assert.equal(emptyMarkup, "");
+});
+
+test("MessageItem keeps sequential tool calls separate when groupIds differ even if reasoning is hidden", () => {
+  const msg = baseMessage({
+    id: "a-seq-tools",
+    parts: [
+      {
+        type: "tool_call",
+        id: "tc-a",
+        toolCall: { id: "tc-a", name: "read_file", args: {}, status: "done", groupId: "g-a" },
+      },
+      { type: "reasoning", id: "r-mid", content: "next step" },
+      {
+        type: "tool_call",
+        id: "tc-b",
+        toolCall: { id: "tc-b", name: "execute", args: {}, status: "done", groupId: "g-b" },
+      },
+    ],
+  });
+
+  const markup = render(
+    h(MessageItem, { message: msg, showReasoning: false, showToolCalls: true })
+  );
+  assert.doesNotMatch(markup, /tool-group-wrapper/);
+  assert.match(markup, /read_file/);
+  assert.match(markup, /execute/);
+});

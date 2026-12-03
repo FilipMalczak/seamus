@@ -365,7 +365,22 @@ export interface GetMessagesOptions {
   limit?: number;
   beforeId?: string;
   afterId?: string;
+  aroundId?: string;
   tail?: boolean;
+  includeReasoning?: boolean;
+  includeToolCalls?: boolean;
+}
+
+function buildMessagesQuery(options?: GetMessagesOptions): string {
+  const params = new URLSearchParams();
+  if (options?.limit !== undefined) params.set("limit", String(options.limit));
+  if (options?.beforeId) params.set("before_id", options.beforeId);
+  if (options?.afterId) params.set("after_id", options.afterId);
+  if (options?.aroundId) params.set("around_id", options.aroundId);
+  if (options?.tail !== undefined) params.set("tail", String(options.tail));
+  if (options?.includeReasoning === false) params.set("include_reasoning", "false");
+  if (options?.includeToolCalls === false) params.set("include_tool_calls", "false");
+  return params.toString() ? `?${params.toString()}` : "";
 }
 
 export async function getSessionMessages(
@@ -373,12 +388,7 @@ export async function getSessionMessages(
   sessionId: string,
   options?: GetMessagesOptions
 ): Promise<PaginatedMessagesResponse> {
-  const params = new URLSearchParams();
-  if (options?.limit !== undefined) params.set("limit", String(options.limit));
-  if (options?.beforeId) params.set("before_id", options.beforeId);
-  if (options?.afterId) params.set("after_id", options.afterId);
-  if (options?.tail !== undefined) params.set("tail", String(options.tail));
-  const qs = params.toString() ? `?${params.toString()}` : "";
+  const qs = buildMessagesQuery(options);
 
   const res = await fetch(
     `${BASE_URL}/agent/${encodeURIComponent(agentId)}/session/${encodeURIComponent(sessionId)}/messages${qs}`
@@ -392,12 +402,7 @@ export async function getThreadMessages(
   threadId: string,
   options?: GetMessagesOptions
 ): Promise<PaginatedMessagesResponse> {
-  const params = new URLSearchParams();
-  if (options?.limit !== undefined) params.set("limit", String(options.limit));
-  if (options?.beforeId) params.set("before_id", options.beforeId);
-  if (options?.afterId) params.set("after_id", options.afterId);
-  if (options?.tail !== undefined) params.set("tail", String(options.tail));
-  const qs = params.toString() ? `?${params.toString()}` : "";
+  const qs = buildMessagesQuery(options);
 
   const res = await fetch(
     `${BASE_URL}/agent/${encodeURIComponent(agentId)}/session/${encodeURIComponent(sessionId)}/thread/${encodeURIComponent(threadId)}/messages${qs}`

@@ -415,33 +415,47 @@ type GroupedPart =
       parts: (Extract<MessagePart, { type: "tool_call" }>)[];
     };
 
-function groupMessageParts(parts: MessagePart[]): GroupedPart[] {
+function groupMessageParts(
+  parts: MessagePart[],
+  showReasoning: boolean = true,
+  showToolCalls: boolean = true
+): GroupedPart[] {
   const result: GroupedPart[] = [];
   let currentToolGroup: (Extract<MessagePart, { type: "tool_call" }>)[] = [];
 
-  for (const part of parts) {
-    if (part.type === "tool_call") {
-      currentToolGroup.push(part);
-    } else {
-      if (currentToolGroup.length > 0) {
-        if (currentToolGroup.length === 1) {
-          result.push({ type: "single", part: currentToolGroup[0] });
-        } else {
-          result.push({ type: "tool_group", parts: currentToolGroup });
-        }
-        currentToolGroup = [];
-      }
-      result.push({ type: "single", part });
-    }
-  }
-
-  if (currentToolGroup.length > 0) {
+  const flushToolGroup = () => {
+    if (currentToolGroup.length === 0) return;
     if (currentToolGroup.length === 1) {
       result.push({ type: "single", part: currentToolGroup[0] });
     } else {
       result.push({ type: "tool_group", parts: currentToolGroup });
     }
+    currentToolGroup = [];
+  };
+
+  for (const part of parts) {
+    if (part.type === "reasoning" && !showReasoning) continue;
+    if (part.type === "tool_call" && !showToolCalls) continue;
+
+    if (part.type === "tool_call") {
+      const prevGroupId = currentToolGroup[0]?.toolCall?.groupId;
+      const curGroupId = part.toolCall?.groupId;
+      if (
+        currentToolGroup.length > 0 &&
+        prevGroupId &&
+        curGroupId &&
+        prevGroupId !== curGroupId
+      ) {
+        flushToolGroup();
+      }
+      currentToolGroup.push(part);
+    } else {
+      flushToolGroup();
+      result.push({ type: "single", part });
+    }
   }
+
+  flushToolGroup();
 
   return result;
 }
@@ -457,6 +471,8 @@ export function MessageItem({
   onNavigateToSession,
   sessionArtifacts,
   onOpenArtifactTab,
+  showReasoning = true,
+  showToolCalls = true,
 }: {
   message: ChatMessage;
   sequenceIndex?: number;
@@ -471,6 +487,8 @@ export function MessageItem({
   onNavigateToSession?: (sessionId: string) => void;
   sessionArtifacts?: ArtifactInfo[];
   onOpenArtifactTab?: (kind: string, name: string) => void;
+  showReasoning?: boolean;
+  showToolCalls?: boolean;
 }) {
   const isSynthetic = Boolean(
     message.text?.startsWith(SYNTHETIC_MESSAGE_INDICATOR)
@@ -478,6 +496,28 @@ export function MessageItem({
   const isUser = message.role === "user" && !isSynthetic;
   const hasParts =
     !isUser && !isSynthetic && Boolean(message.parts && message.parts.length > 0);
+  const groupedParts = hasParts
+    ? groupMessageParts(message.parts!, showReasoning, showToolCalls)
+    : [];
+
+  if (!isUser && !isSynthetic) {
+    if (hasParts) {
+      const hasVisiblePart = groupedParts.some((item) => {
+        if (item.type === "tool_group") return true;
+        const p = item.part;
+        if (p.type === "reasoning") return Boolean(p.content?.trim()) || Boolean(p.isStreaming);
+        if (p.type === "text") return Boolean(p.content?.trim());
+        return true;
+      });
+      if (!hasVisiblePart) return null;
+    } else {
+      const hasVisibleReasoning =
+        showReasoning && (Boolean(message.reasoning?.trim()) || Boolean(message.isReasoning));
+      const hasVisibleText = Boolean(message.text?.trim());
+      const hasVisibleTools = showToolCalls && Boolean(message.toolCalls?.length);
+      if (!hasVisibleReasoning && !hasVisibleText && !hasVisibleTools) return null;
+    }
+  }
 
   const hasText = isUser
     ? Boolean(message.text)
@@ -600,7 +640,7 @@ export function MessageItem({
           })()
         ) : hasParts ? (
           <div className="message-parts-container">
-            {groupMessageParts(message.parts!).map((item, itemIdx) => {
+            {groupedParts.map((item, itemIdx) => {
               if (item.type === "tool_group") {
                 const groupIds = item.parts.flatMap((p) => [
                   p.id,
@@ -683,6 +723,7 @@ export function MessageItem({
               const partSeq = getSeq(part.id);
 
               if (part.type === "reasoning") {
+                if (!part.content?.trim() && !part.isStreaming) return null;
                 const rProvs = getProvsFor([part.id, `${message.id}-reasoning`]);
                 const rBefore = rProvs.filter(
                   (p) => p.branch_position === "before"
@@ -805,7 +846,7 @@ export function MessageItem({
               }
 
               if (part.type === "text") {
-                if (!part.content) return null;
+                if (!part.content || !part.content.trim()) return null;
                 const textTime = part.timestamp || message.timestamp;
                 const tProvs = getProvsFor([
                   part.id,
@@ -867,7 +908,9 @@ export function MessageItem({
           </div>
         ) : (
           <>
-            {!isUser && (message.reasoning || message.isReasoning) && (
+            {!isUser &&
+              showReasoning &&
+              (Boolean(message.reasoning?.trim()) || Boolean(message.isReasoning)) && (
               (() => {
                 const rProvs = getProvsFor([`${message.id}-reasoning`]);
                 const rBefore = rProvs.filter(
@@ -879,7 +922,10 @@ export function MessageItem({
                 return (
                   <>
                     {renderSeparators(rBefore)}
-                    <div className="bubble-row assistant-bubble-row">
+                    <div
+                      className="bubble-row assistant-bubble-row"
+                      data-bubble-id={`${message.id}-reasoning`}
+                    >
                       <ReasoningBlock
                         content={message.reasoning || ""}
                         isStreaming={message.isReasoning}
@@ -916,6 +962,7 @@ export function MessageItem({
                       className={`bubble-row ${
                         isUser ? "user-bubble-row" : "assistant-bubble-row"
                       }`}
+                      data-bubble-id={isUser ? undefined : `${message.id}-text`}
                     >
                       {isUser && (
                         <BubbleBranchActions
@@ -976,14 +1023,17 @@ export function MessageItem({
               })()
             )}
 
-            {message.toolCalls && message.toolCalls.length > 0 && (
+            {showToolCalls && message.toolCalls && message.toolCalls.length > 0 && (
               (() => {
                 if (message.toolCalls.length === 1) {
                   const tc = message.toolCalls[0];
                   const tcProvs = getProvsFor([tc.id, `call-${tc.id}`]);
                   return (
                     <div className="tool-calls-container">
-                      <div className="bubble-row assistant-bubble-row">
+                      <div
+                        className="bubble-row assistant-bubble-row"
+                        data-bubble-id={tc.id}
+                      >
                         <ToolCallItem
                           toolCall={tc}
                           sequenceIndex={getSeq(tc.id)}

@@ -83,6 +83,8 @@ interface ChatAreaProps {
   apiBatchSize?: number;
   uiBatchSize?: number;
   memoryBatchSize?: number;
+  showReasoning?: boolean;
+  showToolCalls?: boolean;
 }
 
 export function ChatArea({
@@ -110,6 +112,8 @@ export function ChatArea({
   onBranchMessage,
   onNavigateToSession,
   onOpenArtifactTab,
+  showReasoning = true,
+  showToolCalls = true,
 }: ChatAreaProps) {
   const [inputText, setInputText] = useState<string>("");
   const [composerExpanded, setComposerExpanded] = useState<boolean>(false);
@@ -128,7 +132,14 @@ export function ChatArea({
   const [submittingArtifactId, setSubmittingArtifactId] = useState<string | null>(null);
   const [switchingMode, setSwitchingMode] = useState<boolean>(false);
   const [anchorBubbleId, setAnchorBubbleId] = useState<string | null>(null);
+  const anchorBubbleIdRef = useRef<string | null>(null);
+  anchorBubbleIdRef.current = anchorBubbleId;
   const pendingScrollAdjustRef = useRef<{ oldScrollTop: number; oldScrollHeight: number } | null>(null);
+  const pendingAnchorRestoreRef = useRef<Array<{ id: string; topOffset: number }> | null>(null);
+  const prevVisibilityRef = useRef<{ showReasoning: boolean; showToolCalls: boolean }>({
+    showReasoning,
+    showToolCalls,
+  });
 
   const {
     messages,
@@ -145,9 +156,11 @@ export function ChatArea({
     hasMoreAfter,
     loadingOlder,
     loadingNewer,
+    syncingVisibility,
     loadOlderMessages,
     loadNewerMessages,
     jumpToLatest,
+    syncVisibilityWindow,
     pruneMemory,
   } = useThreadStream(
     agentId,
@@ -156,7 +169,8 @@ export function ChatArea({
     sessionStatus,
     onThreadTransition,
     onNamed,
-    apiBatchSize
+    apiBatchSize,
+    { showReasoning, showToolCalls }
   );
 
   const handleSubmitArtifact = useCallback(
@@ -273,7 +287,10 @@ export function ChatArea({
   }, [augmentedProvenanceList, messages]);
 
   // Extract all bubbles in memory
-  const allBubbles = useMemo(() => extractBubblesFromMessages(messages), [messages]);
+  const allBubbles = useMemo(
+    () => extractBubblesFromMessages(messages, { showReasoning, showToolCalls }),
+    [messages, showReasoning, showToolCalls]
+  );
 
   // Determine active rendered slice of messages (at most uiBatchSize bubbles before & after anchor)
   const renderedMessages = useMemo(() => {
@@ -318,7 +335,12 @@ export function ChatArea({
             toolCalls: visibleCalls,
           });
         }
-      } else if (targetBubbleKeys.has(m.id)) {
+      } else if (
+        targetBubbleKeys.has(m.id) ||
+        targetBubbleKeys.has(`${m.id}-text`) ||
+        targetBubbleKeys.has(`${m.id}-reasoning`) ||
+        m.toolCalls?.some((tc) => targetBubbleKeys.has(tc.id))
+      ) {
         result.push(m);
       }
     }
@@ -327,8 +349,11 @@ export function ChatArea({
 
   // Compute 1-based index for each bubble if part of a streak exceeding the threshold
   const sequenceIndices = useMemo(() => {
-    return computeBubbleSequenceIndices(messages, sequenceThreshold);
-  }, [messages, sequenceThreshold]);
+    return computeBubbleSequenceIndices(messages, sequenceThreshold, {
+      showReasoning,
+      showToolCalls,
+    });
+  }, [messages, sequenceThreshold, showReasoning, showToolCalls]);
 
   // Notify parent of active thread status changes
   useEffect(() => {
@@ -394,6 +419,7 @@ export function ChatArea({
     hasMoreAfter,
     loadingOlder,
     loadingNewer,
+    syncingVisibility,
     loadOlderMessages,
     loadNewerMessages,
     allBubbles.length,
@@ -402,7 +428,7 @@ export function ChatArea({
   ]);
 
   useLayoutEffect(() => {
-    if (pendingScrollAdjustRef.current && viewportRef.current) {
+    if (!loadingOlder && pendingScrollAdjustRef.current && viewportRef.current) {
       const { oldScrollTop, oldScrollHeight } = pendingScrollAdjustRef.current;
       const newScrollHeight = viewportRef.current.scrollHeight;
       const delta = newScrollHeight - oldScrollHeight;
@@ -411,7 +437,70 @@ export function ChatArea({
       }
       pendingScrollAdjustRef.current = null;
     }
-  }, [messages, renderedMessages]);
+    if (!syncingVisibility && pendingAnchorRestoreRef.current && viewportRef.current) {
+      const el = viewportRef.current;
+      const containerRect = el.getBoundingClientRect();
+      const bubbleMap = new Map<string, Element>();
+      el.querySelectorAll("[data-bubble-id]").forEach((node) => {
+        const bid = node.getAttribute("data-bubble-id");
+        if (bid) bubbleMap.set(bid, node);
+      });
+      for (const candidate of pendingAnchorRestoreRef.current) {
+        const node = bubbleMap.get(candidate.id);
+        if (node) {
+          const newOffset = node.getBoundingClientRect().top - containerRect.top;
+          const diff = newOffset - candidate.topOffset;
+          if (Math.abs(diff) > 1) {
+            el.scrollTop += diff;
+          }
+          break;
+        }
+      }
+      pendingAnchorRestoreRef.current = null;
+    }
+  }, [messages, renderedMessages, loadingOlder, syncingVisibility, showReasoning, showToolCalls]);
+
+  // When reasoning/tool visibility toggles change, refetch around the current anchor or tail
+  useEffect(() => {
+    const prev = prevVisibilityRef.current;
+    if (prev.showReasoning === showReasoning && prev.showToolCalls === showToolCalls) {
+      return;
+    }
+    prevVisibilityRef.current = { showReasoning, showToolCalls };
+
+    const el = viewportRef.current;
+    if (!isAtBottomRef.current && el) {
+      const containerRect = el.getBoundingClientRect();
+      const centerY = containerRect.top + containerRect.height / 2;
+      const candidates: Array<{ id: string; topOffset: number; dist: number }> = [];
+      el.querySelectorAll("[data-bubble-id]").forEach((node) => {
+        const bid = node.getAttribute("data-bubble-id");
+        if (!bid) return;
+        const rect = node.getBoundingClientRect();
+        const topOffset = rect.top - containerRect.top;
+        const nodeCenter = rect.top + rect.height / 2;
+        candidates.push({
+          id: bid,
+          topOffset,
+          dist: Math.abs(nodeCenter - centerY),
+        });
+      });
+      candidates.sort((a, b) => a.dist - b.dist);
+      if (candidates.length > 0) {
+        pendingAnchorRestoreRef.current = candidates.map(({ id, topOffset }) => ({
+          id,
+          topOffset,
+        }));
+      }
+    }
+
+    void syncVisibilityWindow({
+      anchorBubbleId: anchorBubbleIdRef.current,
+      isAtBottom: isAtBottomRef.current,
+      showReasoning,
+      showToolCalls,
+    });
+  }, [showReasoning, showToolCalls, syncVisibilityWindow]);
 
   // Auto-scroll to bottom ONLY when new messages or new tokens arrive, AND user was already at bottom
   useEffect(() => {
@@ -729,6 +818,33 @@ export function ChatArea({
                 <span>Loading older messages...</span>
               </div>
             )}
+            {!loadingOlder && hasMoreBefore && (
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  padding: "6px",
+                }}
+              >
+                <button
+                  type="button"
+                  className="separator-link-btn"
+                  onClick={() => {
+                    const el = viewportRef.current;
+                    if (el) {
+                      pendingScrollAdjustRef.current = {
+                        oldScrollTop: el.scrollTop,
+                        oldScrollHeight: el.scrollHeight,
+                      };
+                    }
+                    void loadOlderMessages();
+                  }}
+                >
+                  Load older messages
+                </button>
+              </div>
+            )}
             {renderedMessages.map((msg) => {
               if (msg.threadTransition) {
                 return (
@@ -772,7 +888,10 @@ export function ChatArea({
               }
 
               return (
-                <div key={msg.id} data-bubble-id={msg.id}>
+                <div
+                  key={msg.id}
+                  data-bubble-id={msg.role === "user" ? msg.id : undefined}
+                >
                   <MessageItem
                     message={msg}
                     sequenceIndex={sequenceIndices.get(msg.id)}
@@ -784,6 +903,8 @@ export function ChatArea({
                     onNavigateToSession={onNavigateToSession}
                     sessionArtifacts={artifacts}
                     onOpenArtifactTab={onOpenArtifactTab}
+                    showReasoning={showReasoning}
+                    showToolCalls={showToolCalls}
                   />
                 </div>
               );

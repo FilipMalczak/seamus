@@ -186,7 +186,10 @@ async def get_session_messages(
     limit: int | None = None,
     before_id: str | None = None,
     after_id: str | None = None,
+    around_id: str | None = None,
     tail: bool = False,
+    include_reasoning: bool = True,
+    include_tool_calls: bool = True,
 ) -> PaginatedMessagesResponse:
     """Retrieve paginated session messages across all threads."""
     store = get_harness_store()
@@ -228,7 +231,10 @@ async def get_session_messages(
         limit=limit,
         before_id=before_id,
         after_id=after_id,
+        around_id=around_id,
         tail=tail,
+        include_reasoning=include_reasoning,
+        include_tool_calls=include_tool_calls,
     )
 
 

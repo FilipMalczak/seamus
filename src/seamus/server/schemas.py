@@ -567,6 +567,7 @@ class ToolCallRecordSchema(BaseModel):
     args: dict[str, Any] = Field(default_factory=dict)
     result: Any | None = None
     timestamp: str | None = None
+    groupId: str | None = None
 
 
 class MessagePartSchema(BaseModel):

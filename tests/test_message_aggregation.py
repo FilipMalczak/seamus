@@ -147,3 +147,175 @@ def test_pagination_slices_parts_within_single_assistant_message() -> None:
     assert len(res_first.messages[0].parts or []) == 20
     assert res_first.oldest_bubble_id == "call-0"
     assert res_first.newest_bubble_id == "call-19"
+
+
+def test_extract_bubbles_skips_empty_reasoning_parts() -> None:
+    msg = ChatMessageResponse(
+        id="asst-1",
+        role="assistant",
+        text="",
+        parts=[
+            MessagePartSchema(type="reasoning", id="r-empty", content="   "),
+            MessagePartSchema(type="reasoning", id="r-real", content="actual thought"),
+            MessagePartSchema(
+                type="tool_call",
+                id="call-1",
+                toolCall=ToolCallRecordSchema(id="call-1", name="cmd"),
+            ),
+        ],
+        timestamp="12:00:00",
+    )
+    res = paginate_chat_messages([msg], limit=50, tail=True)
+    assert res.total_bubbles == 2
+    assert res.oldest_bubble_id == "r-real"
+    assert res.newest_bubble_id == "call-1"
+
+
+def test_pagination_unknown_before_id_returns_beginning_not_tail() -> None:
+    messages = [
+        ChatMessageResponse(id=f"u-{i}", role="user", text=f"msg {i}", timestamp="12:00:00")
+        for i in range(10)
+    ]
+    res = paginate_chat_messages(messages, limit=3, before_id="non-existent-cursor")
+    assert [m.id for m in res.messages] == ["u-0", "u-1", "u-2"]
+    assert res.has_more_before is False
+    assert res.has_more_after is True
+
+
+def test_aggregate_recovers_missing_user_messages_from_langgraph_raw_without_duplication() -> None:
+    events = [
+        # Initial user message missing from SQL, only present in RAW LangGraph on_chain_start
+        {
+            "type": "RAW",
+            "timestamp": 1796225951587,
+            "event": {
+                "name": "LangGraph",
+                "event": "on_chain_start",
+                "data": {
+                    "input": {
+                        "messages": [
+                            {
+                                "id": "user-turn-1",
+                                "type": "human",
+                                "content": [{"text": "Initial user prompt"}],
+                            }
+                        ]
+                    }
+                },
+            },
+        },
+        {"type": "TEXT_MESSAGE_START", "message_id": "a-1", "role": "assistant"},
+        {"type": "TEXT_MESSAGE_CONTENT", "message_id": "a-1", "delta": "First reply."},
+        {"type": "TEXT_MESSAGE_END", "message_id": "a-1"},
+        # Second turn HAS its user message explicitly recorded -> RAW must not duplicate it
+        {"type": "TEXT_MESSAGE_START", "message_id": "user-turn-2", "role": "user"},
+        {"type": "TEXT_MESSAGE_CONTENT", "message_id": "user-turn-2", "delta": "Follow up"},
+        {"type": "TEXT_MESSAGE_END", "message_id": "user-turn-2"},
+        {
+            "type": "RAW",
+            "timestamp": 1796225960000,
+            "event": {
+                "name": "LangGraph",
+                "event": "on_chain_start",
+                "data": {
+                    "input": {
+                        "messages": [
+                            {
+                                "id": "user-turn-1",
+                                "type": "human",
+                                "content": "Initial user prompt",
+                            },
+                            {"id": "user-turn-2", "type": "human", "content": "Follow up"},
+                        ]
+                    }
+                },
+            },
+        },
+        {"type": "TEXT_MESSAGE_START", "message_id": "a-2", "role": "assistant"},
+        {"type": "TEXT_MESSAGE_CONTENT", "message_id": "a-2", "delta": "Second reply."},
+        {"type": "TEXT_MESSAGE_END", "message_id": "a-2"},
+    ]
+
+    messages = aggregate_events_to_chat_messages(events)
+    user_msgs = [m for m in messages if m.role == "user"]
+    assert [(m.id, m.text) for m in user_msgs] == [
+        ("user-turn-1", "Initial user prompt"),
+        ("user-turn-2", "Follow up"),
+    ]
+
+
+def test_tool_call_group_id_distinguishes_parallel_vs_sequential() -> None:
+    events = [
+        {"type": "TOOL_CALL_START", "tool_call_id": "p1", "tool_call_name": "read_file"},
+        {"type": "TOOL_CALL_START", "tool_call_id": "p2", "tool_call_name": "read_file"},
+        {"type": "TOOL_CALL_END", "tool_call_id": "p1"},
+        {"type": "TOOL_CALL_END", "tool_call_id": "p2"},
+        {"type": "TOOL_CALL_RESULT", "tool_call_id": "p1", "result": "ok"},
+        {"type": "TOOL_CALL_RESULT", "tool_call_id": "p2", "result": "ok"},
+        {"type": "TOOL_CALL_START", "tool_call_id": "s1", "tool_call_name": "execute"},
+        {"type": "TOOL_CALL_END", "tool_call_id": "s1"},
+        {"type": "TOOL_CALL_RESULT", "tool_call_id": "s1", "result": "done"},
+    ]
+    messages = aggregate_events_to_chat_messages(events)
+    assert len(messages) == 1
+    tcs = messages[0].toolCalls or []
+    assert [tc.id for tc in tcs] == ["p1", "p2", "s1"]
+    assert tcs[0].groupId == "p1"
+    assert tcs[1].groupId == "p1"
+    assert tcs[2].groupId == "s1"
+
+
+def test_paginate_with_visibility_filters_hidden_cursor_and_around_id() -> None:
+    msg = ChatMessageResponse(
+        id="asst-1",
+        role="assistant",
+        text="",
+        parts=[
+            MessagePartSchema(type="reasoning", id="r1", content="Thought 1"),
+            MessagePartSchema(
+                type="tool_call",
+                id="c1",
+                toolCall=ToolCallRecordSchema(id="c1", name="cmd"),
+            ),
+            MessagePartSchema(type="text", id="t1", content="Answer 1"),
+            MessagePartSchema(type="reasoning", id="r2", content="Thought 2"),
+            MessagePartSchema(
+                type="tool_call",
+                id="c2",
+                toolCall=ToolCallRecordSchema(id="c2", name="cmd"),
+            ),
+            MessagePartSchema(type="text", id="t2", content="Answer 2"),
+            MessagePartSchema(type="text", id="t3", content="Answer 3"),
+        ],
+        timestamp="12:00:00",
+    )
+
+    # Filter out reasoning and tool calls: only t1, t2, t3 remain
+    res_filtered = paginate_chat_messages(
+        [msg], limit=2, tail=True, include_reasoning=False, include_tool_calls=False
+    )
+    assert res_filtered.total_bubbles == 3
+    assert [p.id for p in (res_filtered.messages[0].parts or [])] == ["t2", "t3"]
+    assert res_filtered.has_more_before is True
+
+    # before_id pointing to a hidden bubble (c2) still resolves before t2
+    res_before_hidden = paginate_chat_messages(
+        [msg],
+        limit=2,
+        before_id="c2",
+        include_reasoning=False,
+        include_tool_calls=False,
+    )
+    assert [p.id for p in (res_before_hidden.messages[0].parts or [])] == ["t1"]
+    assert res_before_hidden.has_more_before is False
+
+    # Re-enabling both with around_id="t2" centers a window of 4 around t2 (index 5 of 7)
+    res_around = paginate_chat_messages(
+        [msg],
+        limit=4,
+        around_id="t2",
+        include_reasoning=True,
+        include_tool_calls=True,
+    )
+    assert res_around.total_bubbles == 7
+    assert [p.id for p in (res_around.messages[0].parts or [])] == ["r2", "c2", "t2", "t3"]

@@ -10,7 +10,7 @@ import urllib.request
 from collections.abc import AsyncGenerator, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal, cast
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import logfire
 from ag_ui.core.events import (
@@ -752,6 +752,9 @@ class SessionAgentRunner:
         self._blocked_error: CredentialResolutionError | None = None
         self._resolved_system_prompt: str | None = None
         self._llm: ReasoningChatOpenAI | SteerableChatModel | None = None
+        self._sql_flushed_seq: dict[UUID, int] = {
+            t.id: len(t.events) for t in session.threads.values()
+        }
 
         if agent is not None:
             self._agent = agent
@@ -1798,6 +1801,11 @@ class SessionAgentRunner:
                 )
             except Exception:
                 pass
+            try:
+                loop = asyncio.get_running_loop()
+                loop.create_task(self._flush_unpersisted_events_to_sql(thread))
+            except RuntimeError:
+                pass
         except Exception:
             logger.exception("Error cleaning up interrupted tool calls on kill")
 
@@ -2467,6 +2475,8 @@ class SessionAgentRunner:
                 thread.append_event(art_closed)
                 await self.broadcaster.broadcast(art_closed)
 
+            await self._flush_unpersisted_events_to_sql(thread)
+
             # Handle plan proceed transition
             if family == "plans" and button_id in ("proceed_btn", "proceed-btn", "proceed"):
                 PlanBuilder.approve_plan(artifacts_dir, uuid)
@@ -2520,6 +2530,7 @@ class SessionAgentRunner:
                             "role": "tool",
                         }
                         thread.append_event(tc_result)
+                        await self._flush_unpersisted_events_to_sql(thread)
                         await self.broadcaster.broadcast(tc_result)
 
                         tool_msg = ToolMessage(
@@ -2661,6 +2672,7 @@ class SessionAgentRunner:
             thread.append_event(user_content)
             thread.append_event(user_end)
             self._record_naming_message(thread)
+            await self._flush_unpersisted_events_to_sql(thread)
             await self.broadcaster.broadcast(user_start)
             await self.broadcaster.broadcast(user_content)
             await self.broadcaster.broadcast(user_end)
@@ -2731,6 +2743,60 @@ class SessionAgentRunner:
                 )
         except Exception:
             logger.exception("Failed to seed thread message overlap for thread %s", thread.id)
+
+    async def _flush_unpersisted_events_to_sql(
+        self,
+        thread: Thread,
+        *,
+        conn: Any | None = None,
+        git_sha_by_seq: dict[int, str] | None = None,
+    ) -> None:
+        """Persist any newly appended thread events from ``_sql_flushed_seq`` to SQL."""
+        start_seq = self._sql_flushed_seq.get(thread.id, 0)
+        end_seq = len(thread.events)
+        if start_seq >= end_seq:
+            return
+
+        try:
+            from seamus.persistence.db.repository import SqlPersistenceRepository
+
+            repo = SqlPersistenceRepository()
+
+            async def _write(tx_conn: Any) -> None:
+                for seq in range(start_seq, end_seq):
+                    ev = thread.events[seq]
+                    ev_type_val = getattr(ev, "type", None) or (
+                        ev.get("type") if isinstance(ev, Mapping) else "UNKNOWN"
+                    )
+                    ev_payload = (
+                        ev.model_dump(mode="json")
+                        if hasattr(ev, "model_dump")
+                        else dict(ev)
+                        if isinstance(ev, Mapping)
+                        else {"raw": str(ev)}
+                    )
+                    await repo.append_thread_event(
+                        tx_conn,
+                        thread_id=thread.id,
+                        seq=seq,
+                        event_type=str(ev_type_val),
+                        payload_json=ev_payload,
+                        git_commit_sha=(git_sha_by_seq or {}).get(seq),
+                    )
+                await repo.update_thread_status(
+                    tx_conn,
+                    thread_id=thread.id,
+                    status=thread.status.value,
+                )
+
+            if conn is not None:
+                await _write(conn)
+            else:
+                async with repo.db.transaction() as tx_conn:
+                    await _write(tx_conn)
+            self._sql_flushed_seq[thread.id] = end_seq
+        except Exception:
+            logger.debug("Async SQL event flush failed for thread %s", thread.id, exc_info=True)
 
     def _flush_turn_progress(self, thread: Thread) -> None:
         """Atomically flush thread events and session status to disk during an active turn."""
@@ -2891,13 +2957,6 @@ class SessionAgentRunner:
                             ev_type_val = getattr(event, "type", None) or (
                                 event.get("type") if isinstance(event, Mapping) else "UNKNOWN"
                             )
-                            ev_payload = (
-                                event.model_dump(mode="json")
-                                if hasattr(event, "model_dump")
-                                else dict(event)
-                                if isinstance(event, Mapping)
-                                else {"raw": str(event)}
-                            )
                             git_sha: str | None = None
                             if str(ev_type_val).endswith("TOOL_CALL_RESULT"):
                                 git_sha = await asyncio.to_thread(
@@ -2916,19 +2975,12 @@ class SessionAgentRunner:
                                 )
 
                                 _ev_repo = SqlPersistenceRepository()
+                                git_sha_map = {ev_seq: git_sha} if git_sha is not None else None
                                 async with _ev_repo.db.transaction() as _conn:
-                                    await _ev_repo.append_thread_event(
-                                        _conn,
-                                        thread_id=thread.id,
-                                        seq=ev_seq,
-                                        event_type=str(ev_type_val),
-                                        payload_json=ev_payload,
-                                        git_commit_sha=git_sha,
-                                    )
-                                    await _ev_repo.update_thread_status(
-                                        _conn,
-                                        thread_id=thread.id,
-                                        status=thread.status.value,
+                                    await self._flush_unpersisted_events_to_sql(
+                                        thread,
+                                        conn=_conn,
+                                        git_sha_by_seq=git_sha_map,
                                     )
                                     if git_sha is not None:
                                         await enqueue_session_branch_push(
@@ -2963,6 +3015,7 @@ class SessionAgentRunner:
                         caught_err_event = err_event
                         thread.status = AgentStatus.ERROR
                         thread.append_event(err_event)
+                        await self._flush_unpersisted_events_to_sql(thread)
                         await asyncio.to_thread(self._flush_turn_progress, thread)
                         await self.broadcaster.broadcast(err_event)
                     finally:
