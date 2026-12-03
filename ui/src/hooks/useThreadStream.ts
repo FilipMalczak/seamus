@@ -166,7 +166,10 @@ export function useThreadStream(
   showReasoningRef.current = visibility?.showReasoning ?? true;
   const showToolCallsRef = useRef<boolean>(visibility?.showToolCalls ?? true);
   showToolCallsRef.current = visibility?.showToolCalls ?? true;
+  const hasOmittedReasoningRef = useRef<boolean>(false);
+  const hasOmittedToolCallsRef = useRef<boolean>(false);
   const visibilityReqIdRef = useRef<number>(0);
+  const [syncingVisibility, setSyncingVisibility] = useState<boolean>(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [hasMoreBefore, setHasMoreBefore] = useState<boolean>(false);
   const [hasMoreAfter, setHasMoreAfter] = useState<boolean>(false);
@@ -411,6 +414,8 @@ export function useThreadStream(
     setNewestBubbleId(null);
     newestBubbleIdRef.current = null;
     setTotalBubbles(0);
+    hasOmittedReasoningRef.current = false;
+    hasOmittedToolCallsRef.current = false;
     setStreamError(null);
     setStreamErrorDetails(null);
 
@@ -427,6 +432,8 @@ export function useThreadStream(
           ? await getThreadMessages(agentId, sessionId, threadId, queryOpts)
           : await getSessionMessages(agentId, sessionId, queryOpts);
         if (!active) return;
+        hasOmittedReasoningRef.current = !queryOpts.includeReasoning;
+        hasOmittedToolCallsRef.current = !queryOpts.includeToolCalls;
         setMessages((prev) => {
           const resIds = new Set((res.messages || []).map((m) => m.id));
           const newLive = prev.filter((m) => !resIds.has(m.id));
@@ -1525,6 +1532,12 @@ export function useThreadStream(
         ? await getThreadMessages(agentId, sessionId, threadId, queryOpts)
         : await getSessionMessages(agentId, sessionId, queryOpts);
 
+      if (!queryOpts.includeReasoning) {
+        hasOmittedReasoningRef.current = true;
+      }
+      if (!queryOpts.includeToolCalls) {
+        hasOmittedToolCallsRef.current = true;
+      }
       if (res.messages && res.messages.length > 0) {
         setMessages((prev) => prependMessages(prev, res.messages));
       }
@@ -1565,6 +1578,12 @@ export function useThreadStream(
         ? await getThreadMessages(agentId, sessionId, threadId, queryOpts)
         : await getSessionMessages(agentId, sessionId, queryOpts);
 
+      if (!queryOpts.includeReasoning) {
+        hasOmittedReasoningRef.current = true;
+      }
+      if (!queryOpts.includeToolCalls) {
+        hasOmittedToolCallsRef.current = true;
+      }
       if (res.messages && res.messages.length > 0) {
         setMessages((prev) => appendMessages(prev, res.messages));
       }
@@ -1595,6 +1614,8 @@ export function useThreadStream(
         ? await getThreadMessages(agentId, sessionId, threadId, queryOpts)
         : await getSessionMessages(agentId, sessionId, queryOpts);
 
+      hasOmittedReasoningRef.current = !queryOpts.includeReasoning;
+      hasOmittedToolCallsRef.current = !queryOpts.includeToolCalls;
       setMessages(res.messages || []);
       setHasMoreBefore(Boolean(res.has_more_before));
       hasMoreBeforeRef.current = Boolean(res.has_more_before);
@@ -1625,7 +1646,14 @@ export function useThreadStream(
       showToolCallsRef.current = showToolCalls;
       if (!agentId || !sessionId) return;
 
+      const needsReasoningUpfetch = showReasoning && hasOmittedReasoningRef.current;
+      const needsToolCallsUpfetch = showToolCalls && hasOmittedToolCallsRef.current;
+      if (!needsReasoningUpfetch && !needsToolCallsUpfetch) {
+        return;
+      }
+
       const reqId = ++visibilityReqIdRef.current;
+      setSyncingVisibility(true);
       const useTail = isAtBottom || !anchorBubbleId;
       const queryOpts = useTail
         ? {
@@ -1647,6 +1675,8 @@ export function useThreadStream(
           : await getSessionMessages(agentId, sessionId, queryOpts);
         if (reqId !== visibilityReqIdRef.current) return;
 
+        hasOmittedReasoningRef.current = !showReasoning;
+        hasOmittedToolCallsRef.current = !showToolCalls;
         if (useTail && !res.has_more_after) {
           setMessages((prev) => {
             const resIds = new Set((res.messages || []).map((m) => m.id));
@@ -1667,6 +1697,10 @@ export function useThreadStream(
         setTotalBubbles(res.total_bubbles || 0);
       } catch (err) {
         console.error("Failed to sync messages after visibility toggle:", err);
+      } finally {
+        if (reqId === visibilityReqIdRef.current) {
+          setSyncingVisibility(false);
+        }
       }
     },
     [agentId, sessionId, threadId, apiBatchSize]
@@ -1676,10 +1710,7 @@ export function useThreadStream(
     (anchorBubbleId: string, memoryLimit: number) => {
       setMessages((prev) => {
         if (prev.length === 0) return prev;
-        const bubbles = extractBubblesFromMessages(prev, {
-          showReasoning: showReasoningRef.current,
-          showToolCalls: showToolCallsRef.current,
-        });
+        const bubbles = extractBubblesFromMessages(prev);
         if (bubbles.length <= memoryLimit * 2) return prev;
 
         const anchorIdx = bubbles.findIndex((b) => b.key === anchorBubbleId);
@@ -1871,6 +1902,7 @@ export function useThreadStream(
     hasMoreAfter,
     loadingOlder,
     loadingNewer,
+    syncingVisibility,
     totalBubbles,
     loadOlderMessages,
     loadNewerMessages,

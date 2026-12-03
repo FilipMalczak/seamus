@@ -417,43 +417,44 @@ test("REQ-032: a RUN_ERROR event moves the thread into the ERROR status", async 
   await unmount();
 });
 
-test("visibility toggles pass include_reasoning/include_tool_calls and upfetch on re-enable without closing SSE", async () => {
-  const stub = installFetchStub({
-    onMessages: (href) => {
-      const url = new URL(href, "http://localhost");
-      const incReasoning = url.searchParams.get("include_reasoning") !== "false";
-      const incTools = url.searchParams.get("include_tool_calls") !== "false";
-      const parts = [];
-      if (incReasoning) parts.push({ type: "reasoning", id: "r-1", content: "Thought" });
-      if (incTools) {
-        parts.push({
-          type: "tool_call",
-          id: "c-1",
-          toolCall: { id: "c-1", name: "execute", args: {}, status: "done" },
-        });
-      }
-      parts.push({ type: "text", id: "t-1", content: "Final reply" });
-      return new Response(
-        JSON.stringify({
-          messages: [
-            {
-              id: "asst-1",
-              role: "assistant",
-              text: "Final reply",
-              parts,
-              timestamp: "2026-01-01T00:00:00Z",
-            },
-          ],
-          total_bubbles: parts.length,
-          has_more_before: false,
-          has_more_after: false,
-          oldest_bubble_id: parts[0].id,
-          newest_bubble_id: parts[parts.length - 1].id,
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } }
-      );
-    },
-  });
+test("visibility toggles keep hidden bubbles in memory (zero refetch) and upfetch only when omitted", async () => {
+  const makeStub = () =>
+    installFetchStub({
+      onMessages: (href) => {
+        const url = new URL(href, "http://localhost");
+        const incReasoning = url.searchParams.get("include_reasoning") !== "false";
+        const incTools = url.searchParams.get("include_tool_calls") !== "false";
+        const parts = [];
+        if (incReasoning) parts.push({ type: "reasoning", id: "r-1", content: "Thought" });
+        if (incTools) {
+          parts.push({
+            type: "tool_call",
+            id: "c-1",
+            toolCall: { id: "c-1", name: "execute", args: {}, status: "done" },
+          });
+        }
+        parts.push({ type: "text", id: "t-1", content: "Final reply" });
+        return new Response(
+          JSON.stringify({
+            messages: [
+              {
+                id: "asst-1",
+                role: "assistant",
+                text: "Final reply",
+                parts,
+                timestamp: "2026-01-01T00:00:00Z",
+              },
+            ],
+            total_bubbles: parts.length,
+            has_more_before: false,
+            has_more_after: false,
+            oldest_bubble_id: parts[0].id,
+            newest_bubble_id: parts[parts.length - 1].id,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      },
+    });
 
   const makeEl = (showReasoning, showToolCalls) =>
     React.createElement(ChatArea, {
@@ -474,36 +475,74 @@ test("visibility toggles pass include_reasoning/include_tool_calls and upfetch o
       showToolCalls,
     });
 
-  const handle = await renderComponent(makeEl(true, true));
+  // 1. Start visible -> hide -> re-enable: zero extra /messages fetches, rendered from memory
+  const stub1 = makeStub();
+  const handle1 = await renderComponent(makeEl(true, true));
   await settleInAct(40);
-  assert.match(handle.container.textContent, /Thought process/);
-  assert.match(handle.container.textContent, /execute/);
+  assert.match(handle1.container.textContent, /Thought process/);
+  assert.match(handle1.container.textContent, /execute/);
+  const initialMsgCount = stub1.calls.filter((c) => c.url.includes("/messages")).length;
 
-  // Toggle reasoning & tool calls OFF
-  await handle.rerender(makeEl(false, false));
+  await handle1.rerender(makeEl(false, false));
   await settleInAct(40);
-  const msgCallsOff = stub.calls.filter((c) => c.url.includes("/messages"));
+  assert.doesNotMatch(handle1.container.textContent, /Thought process/);
+  assert.doesNotMatch(handle1.container.textContent, /execute/);
+  assert.equal(
+    stub1.calls.filter((c) => c.url.includes("/messages")).length,
+    initialMsgCount,
+    "hiding visible bubbles must not refetch"
+  );
+
+  await handle1.rerender(makeEl(true, true));
+  await settleInAct(40);
+  assert.match(handle1.container.textContent, /Thought process/);
+  assert.match(handle1.container.textContent, /execute/);
+  assert.equal(
+    stub1.calls.filter((c) => c.url.includes("/messages")).length,
+    initialMsgCount,
+    "re-enabling already-buffered bubbles must render from memory without refetching"
+  );
+  assert.equal(stub1.stream.closed, false);
+  await handle1.unmount();
+
+  // 2. Start with toggles OFF -> initial fetch omits them -> re-enable triggers upfetch
+  const stub2 = makeStub();
+  const handle2 = await renderComponent(makeEl(false, false));
+  await settleInAct(40);
+  const callsOff = stub2.calls.filter((c) => c.url.includes("/messages"));
   assert.ok(
-    msgCallsOff.some(
+    callsOff.some(
       (c) =>
         c.url.includes("include_reasoning=false") &&
         c.url.includes("include_tool_calls=false")
     ),
-    "expected /messages fetch with include_reasoning=false and include_tool_calls=false"
+    "initial filtered fetch should pass include_reasoning=false and include_tool_calls=false"
   );
-  assert.doesNotMatch(handle.container.textContent, /Thought process/);
-  assert.doesNotMatch(handle.container.textContent, /execute/);
-  assert.equal(stub.stream.closed, false);
+  assert.doesNotMatch(handle2.container.textContent, /Thought process/);
+  assert.doesNotMatch(handle2.container.textContent, /execute/);
 
-  // Re-enable both -> upfetches missing bubbles without closing SSE
-  const callsBeforeReenable = msgCallsOff.length;
-  await handle.rerender(makeEl(true, true));
+  await handle2.rerender(makeEl(true, true));
   await settleInAct(40);
-  const msgCallsOn = stub.calls.filter((c) => c.url.includes("/messages"));
-  assert.ok(msgCallsOn.length > callsBeforeReenable, "expected upfetch on re-enable");
-  assert.match(handle.container.textContent, /Thought process/);
-  assert.match(handle.container.textContent, /execute/);
-  assert.equal(stub.stream.closed, false);
+  const callsOn = stub2.calls.filter((c) => c.url.includes("/messages"));
+  assert.ok(callsOn.length > callsOff.length, "expected upfetch when omitted bubbles are re-enabled");
+  assert.match(handle2.container.textContent, /Thought process/);
+  assert.match(handle2.container.textContent, /execute/);
+  assert.equal(stub2.stream.closed, false);
+  await handle2.unmount();
+});
 
-  await handle.unmount();
+test("App renders reasoning and tool toggles once inside the top main-panel-tabs bar", async () => {
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const appSource = fs.readFileSync(
+    path.resolve(import.meta.dirname, "../src/App.tsx"),
+    "utf8"
+  );
+  const toggleContainers = appSource.match(/className="main-panel-tab-toggles"/g) || [];
+  assert.equal(toggleContainers.length, 1);
+  const tabsIdx = appSource.indexOf('className="main-panel-tabs"');
+  const contentIdx = appSource.indexOf('className="main-panel-content"');
+  const toggleIdx = appSource.indexOf('className="main-panel-tab-toggles"');
+  assert.ok(tabsIdx >= 0 && contentIdx > tabsIdx);
+  assert.ok(toggleIdx > tabsIdx && toggleIdx < contentIdx);
 });

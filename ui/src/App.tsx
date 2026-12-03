@@ -821,44 +821,6 @@ export function App() {
                 </div>
               );
             })}
-            <div className="main-panel-tab-toggles">
-              <button
-                type="button"
-                className={`chat-stream-toggle toggle-reasoning ${
-                  showReasoning ? "active" : "inactive"
-                }`}
-                onClick={toggleShowReasoning}
-                aria-pressed={showReasoning}
-                aria-label={
-                  showReasoning ? "Hide reasoning bubbles" : "Show reasoning bubbles"
-                }
-                title={
-                  showReasoning
-                    ? "Reasoning bubbles visible (click to hide)"
-                    : "Reasoning bubbles hidden (click to show)"
-                }
-              >
-                <Brain className="size-3.5" />
-              </button>
-              <button
-                type="button"
-                className={`chat-stream-toggle toggle-tools ${
-                  showToolCalls ? "active" : "inactive"
-                }`}
-                onClick={toggleShowToolCalls}
-                aria-pressed={showToolCalls}
-                aria-label={
-                  showToolCalls ? "Hide tool call bubbles" : "Show tool call bubbles"
-                }
-                title={
-                  showToolCalls
-                    ? "Tool call bubbles visible (click to hide)"
-                    : "Tool call bubbles hidden (click to show)"
-                }
-              >
-                <Wrench className="size-3.5" />
-              </button>
-            </div>
           </div>
         </div>
       </div>

@@ -156,6 +156,7 @@ export function ChatArea({
     hasMoreAfter,
     loadingOlder,
     loadingNewer,
+    syncingVisibility,
     loadOlderMessages,
     loadNewerMessages,
     jumpToLatest,
@@ -418,6 +419,7 @@ export function ChatArea({
     hasMoreAfter,
     loadingOlder,
     loadingNewer,
+    syncingVisibility,
     loadOlderMessages,
     loadNewerMessages,
     allBubbles.length,
@@ -435,7 +437,7 @@ export function ChatArea({
       }
       pendingScrollAdjustRef.current = null;
     }
-    if (pendingAnchorRestoreRef.current && viewportRef.current) {
+    if (!syncingVisibility && pendingAnchorRestoreRef.current && viewportRef.current) {
       const el = viewportRef.current;
       const containerRect = el.getBoundingClientRect();
       const bubbleMap = new Map<string, Element>();
@@ -456,7 +458,7 @@ export function ChatArea({
       }
       pendingAnchorRestoreRef.current = null;
     }
-  }, [messages, renderedMessages, loadingOlder]);
+  }, [messages, renderedMessages, loadingOlder, syncingVisibility, showReasoning, showToolCalls]);
 
   // When reasoning/tool visibility toggles change, refetch around the current anchor or tail
   useEffect(() => {
