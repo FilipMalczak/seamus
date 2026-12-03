@@ -683,6 +683,7 @@ export function MessageItem({
               const partSeq = getSeq(part.id);
 
               if (part.type === "reasoning") {
+                if (!part.content?.trim() && !part.isStreaming) return null;
                 const rProvs = getProvsFor([part.id, `${message.id}-reasoning`]);
                 const rBefore = rProvs.filter(
                   (p) => p.branch_position === "before"
@@ -805,7 +806,7 @@ export function MessageItem({
               }
 
               if (part.type === "text") {
-                if (!part.content) return null;
+                if (!part.content || !part.content.trim()) return null;
                 const textTime = part.timestamp || message.timestamp;
                 const tProvs = getProvsFor([
                   part.id,
@@ -867,7 +868,7 @@ export function MessageItem({
           </div>
         ) : (
           <>
-            {!isUser && (message.reasoning || message.isReasoning) && (
+            {!isUser && (Boolean(message.reasoning?.trim()) || Boolean(message.isReasoning)) && (
               (() => {
                 const rProvs = getProvsFor([`${message.id}-reasoning`]);
                 const rBefore = rProvs.filter(
@@ -879,7 +880,10 @@ export function MessageItem({
                 return (
                   <>
                     {renderSeparators(rBefore)}
-                    <div className="bubble-row assistant-bubble-row">
+                    <div
+                      className="bubble-row assistant-bubble-row"
+                      data-bubble-id={`${message.id}-reasoning`}
+                    >
                       <ReasoningBlock
                         content={message.reasoning || ""}
                         isStreaming={message.isReasoning}
@@ -916,6 +920,7 @@ export function MessageItem({
                       className={`bubble-row ${
                         isUser ? "user-bubble-row" : "assistant-bubble-row"
                       }`}
+                      data-bubble-id={isUser ? undefined : `${message.id}-text`}
                     >
                       {isUser && (
                         <BubbleBranchActions
@@ -983,7 +988,10 @@ export function MessageItem({
                   const tcProvs = getProvsFor([tc.id, `call-${tc.id}`]);
                   return (
                     <div className="tool-calls-container">
-                      <div className="bubble-row assistant-bubble-row">
+                      <div
+                        className="bubble-row assistant-bubble-row"
+                        data-bubble-id={tc.id}
+                      >
                         <ToolCallItem
                           toolCall={tc}
                           sequenceIndex={getSeq(tc.id)}

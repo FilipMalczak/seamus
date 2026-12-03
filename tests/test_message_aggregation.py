@@ -147,3 +147,36 @@ def test_pagination_slices_parts_within_single_assistant_message() -> None:
     assert len(res_first.messages[0].parts or []) == 20
     assert res_first.oldest_bubble_id == "call-0"
     assert res_first.newest_bubble_id == "call-19"
+
+
+def test_extract_bubbles_skips_empty_reasoning_parts() -> None:
+    msg = ChatMessageResponse(
+        id="asst-1",
+        role="assistant",
+        text="",
+        parts=[
+            MessagePartSchema(type="reasoning", id="r-empty", content="   "),
+            MessagePartSchema(type="reasoning", id="r-real", content="actual thought"),
+            MessagePartSchema(
+                type="tool_call",
+                id="call-1",
+                toolCall=ToolCallRecordSchema(id="call-1", name="cmd"),
+            ),
+        ],
+        timestamp="12:00:00",
+    )
+    res = paginate_chat_messages([msg], limit=50, tail=True)
+    assert res.total_bubbles == 2
+    assert res.oldest_bubble_id == "r-real"
+    assert res.newest_bubble_id == "call-1"
+
+
+def test_pagination_unknown_before_id_returns_beginning_not_tail() -> None:
+    messages = [
+        ChatMessageResponse(id=f"u-{i}", role="user", text=f"msg {i}", timestamp="12:00:00")
+        for i in range(10)
+    ]
+    res = paginate_chat_messages(messages, limit=3, before_id="non-existent-cursor")
+    assert [m.id for m in res.messages] == ["u-0", "u-1", "u-2"]
+    assert res.has_more_before is False
+    assert res.has_more_after is True

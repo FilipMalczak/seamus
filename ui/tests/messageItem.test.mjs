@@ -432,3 +432,27 @@ test("MessageItem renders copy button on text and reasoning bubbles, but not on 
   );
   assert.doesNotMatch(synthMarkup, /bubble-copy-btn/);
 });
+
+test("MessageItem does not render orphaned branch actions for empty non-streaming reasoning or whitespace text", () => {
+  const markup = render(
+    h(MessageItem, {
+      message: baseMessage({
+        id: "a-empty",
+        parts: [
+          {
+            type: "tool_call",
+            id: "tc-1",
+            toolCall: { id: "call-1", name: "execute", args: {}, status: "done" },
+          },
+          { type: "reasoning", id: "r-empty", content: "   ", isStreaming: false },
+          { type: "text", id: "t-empty", content: "   " },
+        ],
+      }),
+      onBranch: () => {},
+    })
+  );
+  const branchActionMatches = markup.match(/bubble-branch-actions/g) || [];
+  assert.equal(branchActionMatches.length, 1);
+  assert.doesNotMatch(markup, /data-bubble-id="r-empty"/);
+  assert.doesNotMatch(markup, /data-bubble-id="t-empty"/);
+});

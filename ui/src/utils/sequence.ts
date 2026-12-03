@@ -52,7 +52,9 @@ export function extractBubblesFromMessages(
         for (let pIdx = 0; pIdx < msg.parts.length; pIdx++) {
           const part = msg.parts[pIdx];
           if (part.type === "reasoning") {
-            bubbles.push({ key: part.id, role: "assistant" });
+            if ((part.content && part.content.trim().length > 0) || part.isStreaming) {
+              bubbles.push({ key: part.id, role: "assistant" });
+            }
           } else if (part.type === "tool_call") {
             bubbles.push({
               key: part.id,
@@ -68,7 +70,7 @@ export function extractBubblesFromMessages(
           }
         }
       } else {
-        if (msg.reasoning || msg.isReasoning) {
+        if ((msg.reasoning && msg.reasoning.trim().length > 0) || msg.isReasoning) {
           bubbles.push({ key: `${msg.id}-reasoning`, role: "assistant" });
         }
         if (msg.toolCalls && msg.toolCalls.length > 0) {

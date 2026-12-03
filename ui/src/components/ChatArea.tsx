@@ -402,7 +402,7 @@ export function ChatArea({
   ]);
 
   useLayoutEffect(() => {
-    if (pendingScrollAdjustRef.current && viewportRef.current) {
+    if (!loadingOlder && pendingScrollAdjustRef.current && viewportRef.current) {
       const { oldScrollTop, oldScrollHeight } = pendingScrollAdjustRef.current;
       const newScrollHeight = viewportRef.current.scrollHeight;
       const delta = newScrollHeight - oldScrollHeight;
@@ -411,7 +411,7 @@ export function ChatArea({
       }
       pendingScrollAdjustRef.current = null;
     }
-  }, [messages, renderedMessages]);
+  }, [messages, renderedMessages, loadingOlder]);
 
   // Auto-scroll to bottom ONLY when new messages or new tokens arrive, AND user was already at bottom
   useEffect(() => {
@@ -729,6 +729,33 @@ export function ChatArea({
                 <span>Loading older messages...</span>
               </div>
             )}
+            {!loadingOlder && hasMoreBefore && (
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  padding: "6px",
+                }}
+              >
+                <button
+                  type="button"
+                  className="separator-link-btn"
+                  onClick={() => {
+                    const el = viewportRef.current;
+                    if (el) {
+                      pendingScrollAdjustRef.current = {
+                        oldScrollTop: el.scrollTop,
+                        oldScrollHeight: el.scrollHeight,
+                      };
+                    }
+                    void loadOlderMessages();
+                  }}
+                >
+                  Load older messages
+                </button>
+              </div>
+            )}
             {renderedMessages.map((msg) => {
               if (msg.threadTransition) {
                 return (
@@ -772,7 +799,10 @@ export function ChatArea({
               }
 
               return (
-                <div key={msg.id} data-bubble-id={msg.id}>
+                <div
+                  key={msg.id}
+                  data-bubble-id={msg.role === "user" ? msg.id : undefined}
+                >
                   <MessageItem
                     message={msg}
                     sequenceIndex={sequenceIndices.get(msg.id)}

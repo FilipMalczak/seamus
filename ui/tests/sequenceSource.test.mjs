@@ -212,3 +212,27 @@ test("formatFullDate includes the ISO timestamp", () => {
 test("formatFullDate returns the raw input when it cannot be parsed", () => {
   assert.equal(sequence.formatFullDate("not-a-date"), "not-a-date");
 });
+
+test("extractBubblesFromMessages & computeBubbleSequenceIndices skip empty non-streaming reasoning parts", () => {
+  const messages = [
+    {
+      id: "asst-1",
+      role: "assistant",
+      text: "",
+      timestamp: "2026-01-02T03:04:05.000Z",
+      parts: [
+        { type: "reasoning", id: "r1", content: "Thinking 1", isStreaming: false },
+        { type: "tool_call", id: "tc1-part", toolCall: { id: "tc1", name: "execute" } },
+        { type: "reasoning", id: "r-empty", content: "   ", isStreaming: false },
+        { type: "reasoning", id: "r2", content: "Thinking 2", isStreaming: false },
+        { type: "tool_call", id: "tc2-part", toolCall: { id: "tc2", name: "execute" } },
+      ],
+    },
+  ];
+  const indices = sequence.computeBubbleSequenceIndices(messages, 2);
+  assert.equal(indices.get("r1"), 1);
+  assert.equal(indices.get("tc1-part"), 2);
+  assert.equal(indices.get("r-empty"), undefined);
+  assert.equal(indices.get("r2"), 3);
+  assert.equal(indices.get("tc2-part"), 4);
+});

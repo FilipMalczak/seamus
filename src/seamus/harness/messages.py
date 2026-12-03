@@ -421,12 +421,14 @@ def extract_bubbles_from_messages(
         if msg.role == "assistant":
             if msg.parts and len(msg.parts) > 0:
                 for part in msg.parts:
-                    if part.type in ("reasoning", "tool_call", "artifact"):
+                    if part.type in ("tool_call", "artifact"):
+                        bubbles.append((part.id, m_idx))
+                    elif part.type == "reasoning" and part.content and part.content.strip():
                         bubbles.append((part.id, m_idx))
                     elif part.type == "text" and part.content and part.content.strip():
                         bubbles.append((part.id, m_idx))
             else:
-                if msg.reasoning:
+                if msg.reasoning and msg.reasoning.strip():
                     bubbles.append((f"{msg.id}-reasoning", m_idx))
                 if msg.toolCalls:
                     for tc in msg.toolCalls:
@@ -470,9 +472,9 @@ def paginate_chat_messages(
             end_idx = target_idx
             start_idx = max(0, target_idx - limit)
         else:
-            # Fallback to tail
-            start_idx = max(0, total_bubbles - limit)
-            end_idx = total_bubbles
+            # Cursor not found: return from the beginning so historical messages are reachable
+            start_idx = 0
+            end_idx = min(total_bubbles, limit)
     elif after_id:
         target_idx = next(
             (i for i, (b_id, _) in enumerate(all_bubbles) if b_id == after_id),
