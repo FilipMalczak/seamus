@@ -5,6 +5,8 @@ import type {
   AgentSummary,
   AgentStatus,
   ArtifactInfo,
+  AttemptDetail,
+  AttemptSummary,
   ClickResult,
   ConfigTemplateResponse,
   CredentialImpactResponse,
@@ -12,6 +14,7 @@ import type {
   CredentialListResponse,
   CredentialType,
   PaginatedMessagesResponse,
+  RetryAttemptRequest,
   SessionDetail,
   SessionDiffResponse,
   SessionGitDetailsResponse,
@@ -245,6 +248,7 @@ export interface BranchSessionOptions {
   itemType?: "user_message" | "system_event" | "bot_message" | "bot_thinking" | "tool_call";
   name?: string | null;
   retryInference?: boolean;
+  attemptId?: string;
 }
 
 export async function branchSession(
@@ -258,12 +262,14 @@ export async function branchSession(
   let position: "before" | "after" = "after";
   let itemType: string | undefined = undefined;
   let retryInf = retryInference ?? false;
+  let attemptId: string | undefined = undefined;
 
   if (optionsOrName && typeof optionsOrName === "object") {
     name = optionsOrName.name ?? null;
     position = optionsOrName.position ?? "after";
     itemType = optionsOrName.itemType;
     retryInf = optionsOrName.retryInference ?? retryInf;
+    attemptId = optionsOrName.attemptId;
   } else if (typeof optionsOrName === "string") {
     name = optionsOrName;
   }
@@ -280,10 +286,48 @@ export async function branchSession(
         item_type: itemType,
         name,
         retry_inference: retryInf,
+        ...(attemptId ? { attempt_id: attemptId } : {}),
       }),
     }
   );
   return handleResponse<SessionDetail>(res);
+}
+
+export async function listSessionAttempts(
+  agentId: string,
+  sessionId: string
+): Promise<AttemptSummary[]> {
+  const res = await fetch(
+    `${BASE_URL}/agent/${encodeURIComponent(agentId)}/session/${encodeURIComponent(sessionId)}/attempts`
+  );
+  return handleResponse<AttemptSummary[]>(res);
+}
+
+export async function getSessionAttempt(
+  agentId: string,
+  sessionId: string,
+  attemptId: string
+): Promise<AttemptDetail> {
+  const res = await fetch(
+    `${BASE_URL}/agent/${encodeURIComponent(agentId)}/session/${encodeURIComponent(sessionId)}/attempts/${encodeURIComponent(attemptId)}`
+  );
+  return handleResponse<AttemptDetail>(res);
+}
+
+export async function retrySessionAttempt(
+  agentId: string,
+  sessionId: string,
+  payload: RetryAttemptRequest = {}
+): Promise<AttemptDetail> {
+  const res = await fetch(
+    `${BASE_URL}/agent/${encodeURIComponent(agentId)}/session/${encodeURIComponent(sessionId)}/attempts/retry`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }
+  );
+  return handleResponse<AttemptDetail>(res);
 }
 
 export async function createThread(
@@ -369,6 +413,7 @@ export interface GetMessagesOptions {
   tail?: boolean;
   includeReasoning?: boolean;
   includeToolCalls?: boolean;
+  attemptId?: string;
 }
 
 function buildMessagesQuery(options?: GetMessagesOptions): string {
@@ -380,6 +425,7 @@ function buildMessagesQuery(options?: GetMessagesOptions): string {
   if (options?.tail !== undefined) params.set("tail", String(options.tail));
   if (options?.includeReasoning === false) params.set("include_reasoning", "false");
   if (options?.includeToolCalls === false) params.set("include_tool_calls", "false");
+  if (options?.attemptId) params.set("attempt_id", options.attemptId);
   return params.toString() ? `?${params.toString()}` : "";
 }
 
@@ -492,10 +538,14 @@ export function subscribeToSessionStream(
   sessionId: string,
   onEvent: (event: any) => void,
   onError?: (err: Error) => void,
-  replay: boolean = true
+  replay: boolean = true,
+  attemptId?: string
 ): () => void {
   const controller = new AbortController();
-  const query = replay ? "" : "?replay=false";
+  const params = new URLSearchParams();
+  if (!replay) params.set("replay", "false");
+  if (attemptId) params.set("attempt_id", attemptId);
+  const query = params.toString() ? `?${params.toString()}` : "";
   const url = `${BASE_URL}/agent/${encodeURIComponent(agentId)}/session/${encodeURIComponent(sessionId)}/stream${query}`;
 
   (async () => {

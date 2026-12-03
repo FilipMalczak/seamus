@@ -52,7 +52,11 @@ async def _app_lifespan(_app: FastAPI) -> AsyncIterator[None]:
     recovery_task: asyncio.Task[None] | None = None
     try:
         from seamus.harness.store import HarnessStore, get_harness_store, reset_harness_store
-        from seamus.persistence.backfill import BACKFILL_STATE_KEY, backfill_store_to_sql
+        from seamus.persistence.backfill import (
+            BACKFILL_SCHEMA_VERSION,
+            BACKFILL_STATE_KEY,
+            backfill_store_to_sql,
+        )
         from seamus.persistence.db.engine import get_db_manager
         from seamus.persistence.db.repository import SqlPersistenceRepository
         from seamus.persistence.git_lock import sweep_workspace_stale_locks
@@ -71,6 +75,8 @@ async def _app_lifespan(_app: FastAPI) -> AsyncIterator[None]:
             sql_store = HarnessStore()
             await sql_store.hydrate_from_sql()
             store = reset_harness_store(sql_store)
+            if int(backfill_status.get("schema_version") or 1) < BACKFILL_SCHEMA_VERSION:
+                await backfill_store_to_sql(store, force=True)
             await store.resume_interrupted_sessions()
         else:
             store = get_harness_store()

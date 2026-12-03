@@ -60,7 +60,14 @@ from seamus.domain.artifacts import (
     ArtifactManifest,
     ClickResult,
 )
-from seamus.domain.entities import Agent, AgentStatus, Session, SessionStatus, Thread
+from seamus.domain.entities import (
+    Agent,
+    AgentStatus,
+    AttemptStatus,
+    Session,
+    SessionStatus,
+    Thread,
+)
 from seamus.domain.modes import (
     ALL_HARNESS_TOOLS,
     ModeName,
@@ -69,6 +76,7 @@ from seamus.domain.modes import (
     resolve_available_harness_tools,
     resolve_mount_policy,
 )
+from seamus.domain.resolution import resolve_attempt
 from seamus.harness.artifacts import (
     ArtifactBuilder,
     ArtifactResolver,
@@ -747,13 +755,14 @@ class SessionAgentRunner:
         self._turn_created_artifact_ids: set[str] = set()
         self._pending_phase_transition: tuple[str, str | None, bool] | None = None
         self._pending_retained_skills: list[str] | None = None
+        self._pending_attempt_resume: tuple[Thread, UserMessage | None] | None = None
         self._pending_clicks: dict[tuple[str, str | None], asyncio.Future[str]] = {}
         self._loaded_secret_versions: dict[tuple[str, str], int] = {}
         self._blocked_error: CredentialResolutionError | None = None
         self._resolved_system_prompt: str | None = None
         self._llm: ReasoningChatOpenAI | SteerableChatModel | None = None
         self._sql_flushed_seq: dict[UUID, int] = {
-            t.id: len(t.events) for t in session.threads.values()
+            t.id: len(t.events) for t in session.all_threads().values()
         }
 
         if agent is not None:
@@ -2908,6 +2917,15 @@ class SessionAgentRunner:
         except Exception:
             logger.debug("Error refreshing secrets at start of _run_loop", exc_info=True)
 
+        head_attempt = self.session.head_attempt
+        attempt_id_str = str(head_attempt.id)
+        attempt_index = head_attempt.index
+        attempt_trigger = (
+            head_attempt.trigger.value
+            if hasattr(head_attempt.trigger, "value")
+            else str(head_attempt.trigger)
+        )
+
         request_agent = self._agent.clone()
         caught_exc: Exception | None = None
         caught_err_event: dict[str, Any] | None = None
@@ -2924,6 +2942,9 @@ class SessionAgentRunner:
                 session_name=session_name,
                 session_identifier=session_identifier,
                 agent_id=agent_id_str,
+                attempt_id=attempt_id_str,
+                attempt_index=attempt_index,
+                attempt_trigger=attempt_trigger,
             ):
                 with logfire.span(
                     f"thread {thread_identifier}",
@@ -2932,6 +2953,9 @@ class SessionAgentRunner:
                     thread_identifier=thread_identifier,
                     session_id=session_id_str,
                     agent_id=agent_id_str,
+                    attempt_id=attempt_id_str,
+                    attempt_index=attempt_index,
+                    attempt_trigger=attempt_trigger,
                     run_id=run_id,
                 ):
                     try:
@@ -3027,119 +3051,38 @@ class SessionAgentRunner:
                         if pending_transition is None and thread.status != AgentStatus.ERROR:
                             self._turn_finishing = True
                         should_run_autocontinue = False
+                        err_reason: str | None = None
                         if thread.status == AgentStatus.ERROR:
-                            if self.session.is_active:
-                                self.session.fail()
+                            ac_cfg = self.session.config.daemons.autocontinue
+                            err_reason = (
+                                str(caught_err_event.get("message") or "")
+                                if caught_err_event
+                                else (str(caught_exc) if caught_exc else None)
+                            ) or None
                             should_run_autocontinue = bool(
-                                self.session.config.daemons.autocontinue.enabled
+                                ac_cfg.enabled and ac_cfg.model and self.session.is_active
                             )
-                            if self._sandbox_backend is not None:
-                                self._sandbox_backend.destroy()
-                            try:
-                                ws_mgr = get_workspace_manager()
-                                agent_entity = self._resolve_agent_entity()
-                                if agent_entity is not None:
-                                    ws_mgr.close_sync_pr(self.session, agent_entity)
-                            except Exception:
-                                logger.exception("Failed to close Sync PR on session failure")
+                            if should_run_autocontinue:
+                                self.session.mark_retrying(reason=err_reason)
+                            else:
+                                if self.session.is_active:
+                                    self.session.fail(reason=err_reason)
+                                if self._sandbox_backend is not None:
+                                    self._sandbox_backend.destroy()
+                                try:
+                                    ws_mgr = get_workspace_manager()
+                                    agent_entity = self._resolve_agent_entity()
+                                    if agent_entity is not None:
+                                        ws_mgr.close_sync_pr(self.session, agent_entity)
+                                except Exception:
+                                    logger.exception("Failed to close Sync PR on session failure")
                         elif self.session.is_active:
                             thread.status = AgentStatus.AWAITING_USER
                         thread.touch()
                         self.session.touch()
-                        try:
-                            ws_mgr = get_workspace_manager()
-                            await asyncio.to_thread(
-                                ws_mgr.save_thread_events,
-                                self.session.agent_id,
-                                self.session.id,
-                                thread.id,
-                                thread.events,
-                            )
-                            await asyncio.to_thread(
-                                ws_mgr.write_session_config_file,
-                                self.session,
-                                secret_versions=self._loaded_secret_versions,
-                            )
-                            from seamus.persistence.db.repository import SqlPersistenceRepository
-                            from seamus.persistence.outbox import (
-                                OutboxOpType,
-                                create_delta_bundle,
-                                get_outbox_worker,
-                            )
-
-                            _fin_repo = SqlPersistenceRepository()
-                            _repo_key = f"session:{self.session.id}"
-                            _session_dir = ws_mgr.get_session_workspace_path(
-                                self.session.agent_id, self.session.id
-                            )
-                            _sync_st = await _fin_repo.get_sync_state(_repo_key)
-                            _remote_sha = _sync_st.get("remote_head_sha") if _sync_st else None
-                            _bundle = await asyncio.to_thread(
-                                create_delta_bundle, _session_dir, _remote_sha
-                            )
-                            async with _fin_repo.db.transaction() as _conn:
-                                await _fin_repo.update_thread_status(
-                                    _conn,
-                                    thread_id=thread.id,
-                                    status=thread.status.value,
-                                )
-                                await _fin_repo.upsert_session(
-                                    _conn,
-                                    session_id=self.session.id,
-                                    agent_id=self.session.agent_id,
-                                    custom_name=self.session.custom_name,
-                                    daemon_name=self.session.daemon_name,
-                                    config_json=self.session.config.model_dump(mode="json"),
-                                    status=self.session.status.value,
-                                    active_plan_id=self.session.active_plan_id,
-                                    provenance_json=(
-                                        self.session.provenance.model_dump(mode="json")
-                                        if self.session.provenance
-                                        else None
-                                    ),
-                                    lineage_json=[
-                                        p.model_dump(mode="json") for p in self.session.lineage
-                                    ],
-                                    total_exchange_count=self.session.total_exchange_count,
-                                    archived=getattr(self.session, "archived", False),
-                                    created_at=self.session.created_at,
-                                    touched_at=self.session.last_touched_at,
-                                )
-                                await _fin_repo.enqueue_outbox_job(
-                                    _conn,
-                                    repo_key=_repo_key,
-                                    session_id=self.session.id,
-                                    op_type=OutboxOpType.COMMIT_STATE_SNAPSHOT,
-                                    idempotency_key=f"turn-snap:{self.session.id}:{run_id}",
-                                    payload_json={
-                                        "agent_id": str(self.session.agent_id),
-                                        "session_id": str(self.session.id),
-                                        "thread_id": str(thread.id),
-                                        "repo_path": str(_session_dir),
-                                    },
-                                )
-                                await _fin_repo.enqueue_outbox_job(
-                                    _conn,
-                                    repo_key=_repo_key,
-                                    session_id=self.session.id,
-                                    op_type=OutboxOpType.PUSH_BRANCH,
-                                    idempotency_key=f"turn-push:{self.session.id}:{run_id}",
-                                    payload_json={
-                                        "agent_id": str(self.session.agent_id),
-                                        "session_id": str(self.session.id),
-                                        "repo_path": str(_session_dir),
-                                    },
-                                    unpushed_bundle=_bundle,
-                                )
-                            get_outbox_worker().notify()
-                        except Exception:
-                            logger.exception(
-                                "Failed to enqueue state snapshot on turn completion "
-                                "for session %s thread %s",
-                                self.session.id,
-                                thread.id,
-                            )
+                        await self._flush_run_final_state(thread, run_id)
                         if should_run_autocontinue:
+                            retried_attempt = None
                             try:
                                 from seamus.harness.daemons.autocontinue import (
                                     execute_autocontinue,
@@ -3164,9 +3107,28 @@ class SessionAgentRunner:
                                         if hasattr(last_err_ev, "model_dump")
                                         else (last_err_ev if isinstance(last_err_ev, dict) else {})
                                     )
-                                await execute_autocontinue(self, thread, caught_exc, err_dict)
+                                retried_attempt = await execute_autocontinue(
+                                    self, thread, caught_exc, err_dict
+                                )
                             except Exception:
                                 logger.exception("Autocontinue daemon execution failed")
+
+                            if retried_attempt is None:
+                                if (
+                                    self.session.is_active
+                                    or self.session.head_attempt.status == AttemptStatus.RETRYING
+                                ):
+                                    self.session.fail(reason=err_reason)
+                                if self._sandbox_backend is not None:
+                                    self._sandbox_backend.destroy()
+                                try:
+                                    ws_mgr = get_workspace_manager()
+                                    agent_entity = self._resolve_agent_entity()
+                                    if agent_entity is not None:
+                                        ws_mgr.close_sync_pr(self.session, agent_entity)
+                                except Exception:
+                                    logger.exception("Failed to close Sync PR on session failure")
+                                await self._flush_run_final_state(thread, f"{run_id}-fail")
                         if (
                             pending_transition is not None
                             and thread.status != AgentStatus.ERROR
@@ -3180,6 +3142,131 @@ class SessionAgentRunner:
                                 retained_skills=pending_skills,
                             )
                         self._turn_finishing = False
+                        pending_resume = self._pending_attempt_resume
+                        self._pending_attempt_resume = None
+                        if pending_resume is not None and self.session.is_active:
+                            next_thread, next_user_msg = pending_resume
+                            await self.resume_turn(next_thread, user_message=next_user_msg)
+
+    async def _flush_run_final_state(self, thread: Thread, suffix: str) -> None:
+        """Persist thread events, attempt/session metadata, and enqueue Git snapshot + push."""
+        try:
+            ws_mgr = get_workspace_manager()
+            await asyncio.to_thread(
+                ws_mgr.save_thread_events,
+                self.session.agent_id,
+                self.session.id,
+                thread.id,
+                thread.events,
+            )
+            await asyncio.to_thread(
+                ws_mgr.write_session_config_file,
+                self.session,
+                secret_versions=self._loaded_secret_versions,
+            )
+            from seamus.persistence.db.repository import SqlPersistenceRepository
+            from seamus.persistence.outbox import (
+                OutboxOpType,
+                create_delta_bundle,
+                get_outbox_worker,
+            )
+
+            _fin_repo = SqlPersistenceRepository()
+            _repo_key = f"session:{self.session.id}"
+            _session_dir = ws_mgr.get_session_workspace_path(self.session.agent_id, self.session.id)
+            _sync_st = await _fin_repo.get_sync_state(_repo_key)
+            _remote_sha = _sync_st.get("remote_head_sha") if _sync_st else None
+            _bundle = await asyncio.to_thread(create_delta_bundle, _session_dir, _remote_sha)
+            owner_att = next(
+                (a for a in self.session.attempts.values() if thread.id in a.threads),
+                self.session.head_attempt,
+            )
+            async with _fin_repo.db.transaction() as _conn:
+                await _fin_repo.update_thread_status(
+                    _conn,
+                    thread_id=thread.id,
+                    status=thread.status.value,
+                )
+                await _fin_repo.upsert_attempt(
+                    _conn,
+                    attempt_id=owner_att.id,
+                    session_id=self.session.id,
+                    index=owner_att.index,
+                    parent_attempt_id=owner_att.parent_attempt_id,
+                    status=owner_att.status.value,
+                    trigger=(
+                        owner_att.trigger.value
+                        if hasattr(owner_att.trigger, "value")
+                        else str(owner_att.trigger)
+                    ),
+                    trigger_reason=owner_att.trigger_reason,
+                    failure_reason=owner_att.failure_reason,
+                    config_json=owner_att.config.model_dump(mode="json"),
+                    active_plan_id=owner_att.active_plan_id,
+                    secret_versions_json=dict(owner_att.secret_versions),
+                    provenance_json=(
+                        owner_att.provenance.model_dump(mode="json")
+                        if owner_att.provenance
+                        else None
+                    ),
+                    tip_commit=owner_att.tip_commit,
+                    created_at=owner_att.created_at,
+                    touched_at=owner_att.last_touched_at,
+                )
+                await _fin_repo.upsert_session(
+                    _conn,
+                    session_id=self.session.id,
+                    agent_id=self.session.agent_id,
+                    custom_name=self.session.custom_name,
+                    daemon_name=self.session.daemon_name,
+                    head_attempt_id=self.session.head_attempt_id,
+                    config_json=self.session.config.model_dump(mode="json"),
+                    status=self.session.status.value,
+                    active_plan_id=self.session.active_plan_id,
+                    provenance_json=(
+                        self.session.provenance.model_dump(mode="json")
+                        if self.session.provenance
+                        else None
+                    ),
+                    lineage_json=[p.model_dump(mode="json") for p in self.session.lineage],
+                    total_exchange_count=self.session.total_exchange_count,
+                    archived=getattr(self.session, "archived", False),
+                    created_at=self.session.created_at,
+                    touched_at=self.session.last_touched_at,
+                )
+                await _fin_repo.enqueue_outbox_job(
+                    _conn,
+                    repo_key=_repo_key,
+                    session_id=self.session.id,
+                    op_type=OutboxOpType.COMMIT_STATE_SNAPSHOT,
+                    idempotency_key=f"turn-snap:{self.session.id}:{suffix}",
+                    payload_json={
+                        "agent_id": str(self.session.agent_id),
+                        "session_id": str(self.session.id),
+                        "thread_id": str(thread.id),
+                        "repo_path": str(_session_dir),
+                    },
+                )
+                await _fin_repo.enqueue_outbox_job(
+                    _conn,
+                    repo_key=_repo_key,
+                    session_id=self.session.id,
+                    op_type=OutboxOpType.PUSH_BRANCH,
+                    idempotency_key=f"turn-push:{self.session.id}:{suffix}",
+                    payload_json={
+                        "agent_id": str(self.session.agent_id),
+                        "session_id": str(self.session.id),
+                        "repo_path": str(_session_dir),
+                    },
+                    unpushed_bundle=_bundle,
+                )
+            get_outbox_worker().notify()
+        except Exception:
+            logger.exception(
+                "Failed to flush final state on turn completion for session %s thread %s",
+                self.session.id,
+                thread.id,
+            )
 
     def _update_status_from_event(self, thread: Thread, event: Any) -> None:
         """Update thread status based on AG-UI event type."""
@@ -3262,12 +3349,16 @@ class SessionAgentRunner:
         accept_header: str | None = None,
         follow: bool = True,
         replay: bool = True,
+        attempt_id: str | None = None,
     ) -> AsyncGenerator[str, None]:
-        """Stream past events concatenated from all threads, then stream live events."""
+        """Stream past events for an attempt (default: head attempt), then stream live events."""
         encoder = EventEncoder(accept=accept_header or "*/*")
-        sorted_threads = sorted(session.threads.values(), key=lambda t: t.created_at)
+        target_attempt = (
+            resolve_attempt(session, attempt_id) if attempt_id is not None else session.head_attempt
+        )
+        sorted_threads = sorted(target_attempt.threads.values(), key=lambda t: t.created_at)
 
-        # 1. Replay past events across all threads in chronological order if requested
+        # 1. Replay past events across the target attempt's threads in chronological order
         if replay:
             for idx, thread in enumerate(sorted_threads):
                 transition_ev = {
@@ -3285,6 +3376,10 @@ class SessionAgentRunner:
 
                 for event in thread.events:
                     yield self._format_sse_event(encoder, event)
+
+        # Historical attempts are read-only; do not follow live events
+        if attempt_id is not None and target_attempt.id != session.head_attempt_id:
+            return
 
         # If session is terminal or client requested replay only, finish stream immediately
         if session.status != SessionStatus.ACTIVE or not follow:

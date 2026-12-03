@@ -674,3 +674,92 @@ def test_save_and_load_large_thread_checkpoints(
     assert cp_path.stat().st_size > 1_000_000
     loaded = manager.load_thread_checkpoints(agent.id, session.id, thread.id)
     assert loaded == big_payload
+
+
+def test_g1_monotonic_rewind_tip_pinning_and_find_commit_reachability(
+    git_environment: tuple[GitWorkspaceManager, Path, Path],
+    test_config: AgentConfig,
+) -> None:
+    """G1 monotonic rewind restores deliverables, pins tip ref, and preserves search."""
+    from uuid import uuid4
+
+    from seamus.domain.entities import Attempt, AttemptStatus, AttemptTrigger, Thread
+
+    manager, _bare_remote, _workspace_dir = git_environment
+    agent = Agent(name="g1-rewind-agent", config=test_config)
+    manager.initialize_agent_repo(agent)
+    session = Session(agent_id=agent.id, name="g1-rewind-session", config=test_config)
+    t1 = session.create_thread(name="t1", mode="chat")
+    session_dir = manager.create_session_workspace(session, agent)
+
+    # Commit 1: valid deliverable
+    (session_dir / "data" / "good.txt").write_text("clean state\n", encoding="utf-8")
+    manager.save_thread_events(agent.id, session.id, t1.id, [{"id": "evt-good-1", "type": "RUN"}])
+    manager.commit_checkpoint_changes(agent.id, session.id, t1.id, "cp-1")
+    sha_c1 = manager._run_git(session_dir, ["rev-parse", "HEAD"]).stdout.strip()
+
+    # Commit 2: broken deliverable before failure
+    (session_dir / "data" / "good.txt").write_text("corrupted state\n", encoding="utf-8")
+    (session_dir / "data" / "bad.txt").write_text("broken file\n", encoding="utf-8")
+    manager.save_thread_events(
+        agent.id,
+        session.id,
+        t1.id,
+        [{"id": "evt-good-1", "type": "RUN"}, {"id": "evt-bad-2", "type": "RUN"}],
+    )
+    manager.commit_checkpoint_changes(agent.id, session.id, t1.id, "cp-2")
+    sha_c2 = manager._run_git(session_dir, ["rev-parse", "HEAD"]).stdout.strip()
+    assert sha_c2 != sha_c1
+
+    # Pin Attempt 1 tip and fork Attempt 2 with G1 monotonic rewind back to C1
+    a1 = session.head_attempt
+    pinned = manager.pin_attempt_tip_ref(agent.id, session.id, a1.id)
+    assert pinned == sha_c2
+    a1.tip_commit = pinned
+    a1.status = AttemptStatus.FAILED
+    t1.is_open = False
+
+    a2_id = uuid4()
+    t2 = Thread(name="t2", mode="chat", phase=None, is_open=True)
+    a2 = Attempt(
+        id=a2_id,
+        session_id=session.id,
+        index=2,
+        parent_attempt_id=a1.id,
+        trigger=AttemptTrigger.RETRY,
+        config=test_config,
+        threads={t2.id: t2},
+    )
+    session.attempts[a2_id] = a2
+    session.head_attempt_id = a2_id
+
+    head_after_rewind = manager.rewind_workspace_to_commit(
+        agent.id,
+        session.id,
+        sha_c1,
+        new_attempt_id=a2_id,
+        new_attempt_index=2,
+        session=session,
+    )
+    assert head_after_rewind is not None
+    # Workspace data/ matches C1 byte-for-byte, bad.txt is gone, old thread state preserved
+    assert (session_dir / "data" / "good.txt").read_text(encoding="utf-8") == "clean state\n"
+    assert not (session_dir / "data" / "bad.txt").exists()
+    assert (session_dir / "agent" / "state" / "threads" / str(t1.id) / "events.json").exists()
+
+    # Sync diff shows only good.txt (not bad.txt)
+    _base, _head, diff_text = manager.get_local_sync_diff(session, agent)
+    assert "good.txt" in diff_text
+    assert "bad.txt" not in diff_text
+
+    # find_commit_for_event finds C2 via pinned attempt tip ref (skipping rewind commit)
+    tip_ref = f"refs/seamus/attempts/{a1.id}/tip"
+    found_bad = manager.find_commit_for_event(agent.id, session.id, "evt-bad-2", ref=tip_ref)
+    assert found_bad == sha_c2
+
+    # Config payload persisted on disk contains nested attempts[]
+    import json
+
+    disk_cfg = json.loads((session_dir / "agent" / "config" / "config.json").read_text())
+    assert disk_cfg["head_attempt_id"] == str(a2_id)
+    assert len(disk_cfg["attempts"]) == 2

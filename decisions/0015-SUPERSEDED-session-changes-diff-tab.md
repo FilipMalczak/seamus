@@ -1,4 +1,4 @@
-> Superseded in part by [0063-inspector-and-mounted-repo-changes](./0063-inspector-and-mounted-repo-changes.md), [0074-persistence-performance-and-wal](./0074-persistence-performance-and-wal.md).
+> Superseded in part by [0063-inspector-and-mounted-repo-changes](./0063-inspector-and-mounted-repo-changes.md), [0074-SUPERSEDED-persistence-performance-and-wal](./0074-SUPERSEDED-persistence-performance-and-wal.md).
 
 # 0015. Session Changes Tab, Diff Viewer, and Thread Acceptance Relocation
 

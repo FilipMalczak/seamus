@@ -545,6 +545,15 @@ export function Sidebar({
                                 </span>
                               )}
 
+                              {(session.attempt_count ?? session.attempts?.length ?? 1) > 1 && (
+                                <span
+                                  className="session-attempts-badge"
+                                  title={`${session.attempt_count ?? session.attempts?.length} execution attempts`}
+                                >
+                                  {session.attempt_count ?? session.attempts?.length} att
+                                </span>
+                              )}
+
                               <span
                                 className={`session-status-badge status-${session.status === "KILLED" ? "killed" : session.status === "FAILED" ? "failed" : sessionStatus.toLowerCase().replace(/_/g, "-")}`}
                                 title={`Session Status: ${session.status === "KILLED" ? "Killed" : session.status === "FAILED" ? "Failed" : formatStatusLabel(sessionStatus)}`}

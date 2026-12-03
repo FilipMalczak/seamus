@@ -160,8 +160,17 @@ export function useThreadStream(
   onThreadTransition?: (toThreadId: string, mode?: string, phase?: string | null) => void,
   onNamed?: (event: any) => void,
   apiBatchSize: number = 50,
-  visibility?: { showReasoning?: boolean; showToolCalls?: boolean }
+  visibility?: {
+    showReasoning?: boolean;
+    showToolCalls?: boolean;
+    attemptId?: string | null;
+    isHistoricalAttempt?: boolean;
+    onAttemptTransition?: (event: any) => void;
+  }
 ) {
+  const attemptId = visibility?.attemptId ?? null;
+  const isHistoricalAttempt = Boolean(visibility?.isHistoricalAttempt);
+  const onAttemptTransition = visibility?.onAttemptTransition;
   const showReasoningRef = useRef<boolean>(visibility?.showReasoning ?? true);
   showReasoningRef.current = visibility?.showReasoning ?? true;
   const showToolCallsRef = useRef<boolean>(visibility?.showToolCalls ?? true);
@@ -200,6 +209,8 @@ export function useThreadStream(
 
   const onThreadTransitionRef = useRef(onThreadTransition);
   onThreadTransitionRef.current = onThreadTransition;
+  const onAttemptTransitionRef = useRef(onAttemptTransition);
+  onAttemptTransitionRef.current = onAttemptTransition;
   const onNamedRef = useRef(onNamed);
   onNamedRef.current = onNamed;
 
@@ -427,6 +438,7 @@ export function useThreadStream(
           limit: apiBatchSize,
           includeReasoning: showReasoningRef.current,
           includeToolCalls: showToolCallsRef.current,
+          ...(attemptId && !threadId ? { attemptId } : {}),
         };
         const res = threadId
           ? await getThreadMessages(agentId, sessionId, threadId, queryOpts)
@@ -554,6 +566,40 @@ export function useThreadStream(
                 );
               })
               .catch(() => {});
+          }
+        } else if (type === "ATTEMPT_TRANSITION") {
+          const toAttemptId = String(
+            event.to_attempt_id || event.toAttemptId || event.attempt_id || ""
+          );
+          if (toAttemptId) {
+            setMessages((prev) => {
+              const alreadyPresent = prev.some(
+                (m) => m.attemptTransition?.toAttemptId === toAttemptId
+              );
+              if (alreadyPresent) return prev;
+              return [
+                ...prev,
+                {
+                  id: `attempt-transition-${toAttemptId}`,
+                  role: "system",
+                  text: "",
+                  timestamp: getEventTimestamp(event),
+                  attemptTransition: {
+                    fromAttemptId: event.from_attempt_id || event.fromAttemptId || null,
+                    fromAttemptIndex:
+                      event.from_attempt_index ?? event.fromAttemptIndex ?? null,
+                    toAttemptId,
+                    toAttemptIndex: Number(event.to_attempt_index ?? event.toAttemptIndex ?? 1),
+                    trigger: String(event.trigger || "retry"),
+                    triggerReason: event.trigger_reason || event.triggerReason || null,
+                    fromAttemptStatus:
+                      event.from_attempt_status || event.fromAttemptStatus || null,
+                    failureReason: event.failure_reason || event.failureReason || null,
+                  },
+                },
+              ];
+            });
+            onAttemptTransitionRef.current?.(event);
           }
         } else if (type === "THREAD_TRANSITION") {
           const toThreadId =
@@ -1499,15 +1545,28 @@ export function useThreadStream(
       });
     };
 
+    if (isHistoricalAttempt) {
+      return () => {
+        active = false;
+      };
+    }
+
     const unsubscribe = threadId
       ? subscribeToThreadStream(agentId, sessionId, threadId, onEventHandler, onErrorHandler, false)
-      : subscribeToSessionStream(agentId, sessionId, onEventHandler, onErrorHandler, false);
+      : subscribeToSessionStream(
+          agentId,
+          sessionId,
+          onEventHandler,
+          onErrorHandler,
+          false,
+          attemptId || undefined
+        );
 
     return () => {
       active = false;
       unsubscribe();
     };
-  }, [agentId, sessionId, threadId, apiBatchSize]);
+  }, [agentId, sessionId, threadId, apiBatchSize, attemptId, isHistoricalAttempt]);
 
   const loadOlderMessages = useCallback(async () => {
     if (
@@ -1527,6 +1586,7 @@ export function useThreadStream(
         limit: apiBatchSize,
         includeReasoning: showReasoningRef.current,
         includeToolCalls: showToolCallsRef.current,
+        ...(attemptId && !threadId ? { attemptId } : {}),
       };
       const res = threadId
         ? await getThreadMessages(agentId, sessionId, threadId, queryOpts)
@@ -1573,6 +1633,7 @@ export function useThreadStream(
         limit: apiBatchSize,
         includeReasoning: showReasoningRef.current,
         includeToolCalls: showToolCallsRef.current,
+        ...(attemptId && !threadId ? { attemptId } : {}),
       };
       const res = threadId
         ? await getThreadMessages(agentId, sessionId, threadId, queryOpts)
@@ -1609,6 +1670,7 @@ export function useThreadStream(
         limit: apiBatchSize,
         includeReasoning: showReasoningRef.current,
         includeToolCalls: showToolCallsRef.current,
+        ...(attemptId && !threadId ? { attemptId } : {}),
       };
       const res = threadId
         ? await getThreadMessages(agentId, sessionId, threadId, queryOpts)
@@ -1661,12 +1723,14 @@ export function useThreadStream(
             limit: apiBatchSize,
             includeReasoning: showReasoning,
             includeToolCalls: showToolCalls,
+            ...(attemptId && !threadId ? { attemptId } : {}),
           }
         : {
             aroundId: anchorBubbleId,
             limit: apiBatchSize,
             includeReasoning: showReasoning,
             includeToolCalls: showToolCalls,
+            ...(attemptId && !threadId ? { attemptId } : {}),
           };
 
       try {
@@ -1725,7 +1789,7 @@ export function useThreadStream(
 
         const pruned: ChatMessage[] = [];
         for (const m of prev) {
-          if (m.threadTransition) {
+          if (m.threadTransition || m.attemptTransition) {
             if (keepBubbles.has(m.id)) pruned.push(m);
           } else if (m.role === "user") {
             if (keepBubbles.has(m.id)) pruned.push(m);

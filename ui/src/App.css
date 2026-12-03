@@ -7786,3 +7786,108 @@ a.changes-pr-badge:hover {
 .git-peer-missing {
   color: var(--text-muted);
 }
+
+/* Execution Attempts (0087) */
+.session-attempts-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.08rem 0.35rem;
+  border-radius: 9999px;
+  font-size: 0.65rem;
+  font-weight: 600;
+  color: #fbbf24;
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(245, 158, 11, 0.3);
+  flex-shrink: 0;
+}
+
+.attempt-strip {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.38rem 1rem;
+  background: rgba(15, 23, 42, 0.75);
+  border-bottom: 1px solid var(--border-color);
+  overflow-x: auto;
+}
+
+.attempt-strip-label {
+  font-size: 0.7rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.attempt-strip-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.attempt-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.18rem 0.5rem;
+  border-radius: 0.35rem;
+  font-size: 0.72rem;
+  font-weight: 500;
+  color: var(--text-secondary);
+  background: rgba(30, 41, 59, 0.6);
+  border: 1px solid var(--border-color);
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.attempt-pill:hover {
+  color: var(--text-primary);
+  border-color: #475569;
+}
+
+.attempt-pill.active {
+  color: #f8fafc;
+  background: rgba(56, 189, 248, 0.16);
+  border-color: rgba(56, 189, 248, 0.45);
+}
+
+.attempt-pill.status-failed {
+  color: #fda4af;
+  border-color: rgba(244, 63, 94, 0.35);
+}
+
+.attempt-pill-trigger {
+  font-size: 0.65rem;
+  color: var(--text-muted);
+}
+
+.historical-attempt-notice {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  padding: 0.48rem 1rem;
+  font-size: 0.78rem;
+  color: #fde68a;
+  background: rgba(245, 158, 11, 0.12);
+  border-bottom: 1px solid rgba(245, 158, 11, 0.3);
+}
+
+.attempt-transition-separator {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  margin: 0.75rem 0;
+  color: var(--text-secondary);
+  font-size: 0.75rem;
+}
+
+.attempt-transition-reason {
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 0.71rem;
+}
+
+.branch-retry-btn:hover {
+  color: #fbbf24;
+}

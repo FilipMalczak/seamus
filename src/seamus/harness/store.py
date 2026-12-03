@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import logfire
 from ag_ui.core.types import TextInputContent, UserMessage
@@ -20,6 +20,10 @@ from seamus.domain.artifacts import SYNTHETIC_MESSAGE_INDICATOR
 from seamus.domain.entities import (
     Agent,
     AgentStatus,
+    Attempt,
+    AttemptProvenance,
+    AttemptStatus,
+    AttemptTrigger,
     Session,
     SessionBranchProvenance,
     SessionStatus,
@@ -30,6 +34,7 @@ from seamus.domain.repositories import MountedRepositoryCheckpointRecord
 from seamus.domain.resolution import (
     EntityNotFoundError,
     parse_uuid,
+    resolve_attempt,
     resolve_session,
     resolve_thread,
 )
@@ -99,19 +104,30 @@ class HarnessStore:
         from seamus.domain.entities import (
             Agent,
             AgentStatus,
+            Attempt,
+            AttemptProvenance,
+            AttemptStatus,
+            AttemptTrigger,
             Session,
             SessionBranchProvenance,
             SessionStatus,
             Thread,
             TodoItem,
+            deterministic_legacy_attempt_id,
         )
         from seamus.persistence.db.repository import SqlPersistenceRepository
 
         sql_repo = SqlPersistenceRepository()
         agents_rows, sessions_rows, threads_rows = await sql_repo.load_all_active_entities()
+        attempts_rows = await sql_repo.load_all_active_attempts()
+
         threads_by_session: dict[UUID, list[dict[str, Any]]] = {}
         for tr in threads_rows:
             threads_by_session.setdefault(tr["session_id"], []).append(tr)
+
+        attempts_by_session: dict[UUID, list[dict[str, Any]]] = {}
+        for atr in attempts_rows:
+            attempts_by_session.setdefault(atr["session_id"], []).append(atr)
 
         sessions_by_agent: dict[UUID, list[dict[str, Any]]] = {}
         for sr in sessions_rows:
@@ -138,17 +154,72 @@ class HarnessStore:
                 lineage = [
                     SessionBranchProvenance.model_validate(p) for p in (sr["lineage_json"] or [])
                 ]
+                session_status = SessionStatus(sr["status"])
+                raw_attempts = attempts_by_session.get(s_id, [])
+                hydrated_attempts: dict[UUID, Attempt] = {}
+                if raw_attempts:
+                    for atr in raw_attempts:
+                        att_id: UUID = atr["id"]
+                        att_prov = (
+                            AttemptProvenance.model_validate(atr["provenance_json"])
+                            if atr.get("provenance_json")
+                            else None
+                        )
+                        att = Attempt(
+                            id=att_id,
+                            session_id=s_id,
+                            index=int(atr["index"]),
+                            parent_attempt_id=atr.get("parent_attempt_id"),
+                            created_at=atr["created_at"],
+                            last_touched_at=atr["touched_at"],
+                            status=AttemptStatus(atr["status"]),
+                            trigger=AttemptTrigger(atr["trigger"]),
+                            trigger_reason=atr.get("trigger_reason"),
+                            failure_reason=atr.get("failure_reason"),
+                            config=AgentConfig.model_validate(atr["config_json"]),
+                            active_plan_id=atr.get("active_plan_id"),
+                            secret_versions=dict(atr.get("secret_versions_json") or {}),
+                            provenance=att_prov,
+                            tip_commit=atr.get("tip_commit"),
+                        )
+                        hydrated_attempts[att_id] = att
+                else:
+                    legacy_att_id = deterministic_legacy_attempt_id(s_id)
+                    if session_status == SessionStatus.KILLED:
+                        legacy_status = AttemptStatus.ABANDONED
+                    elif session_status == SessionStatus.FAILED:
+                        legacy_status = AttemptStatus.FAILED
+                    else:
+                        legacy_status = AttemptStatus.ACTIVE
+                    hydrated_attempts[legacy_att_id] = Attempt(
+                        id=legacy_att_id,
+                        session_id=s_id,
+                        index=1,
+                        parent_attempt_id=None,
+                        created_at=sr["created_at"],
+                        last_touched_at=sr["touched_at"],
+                        status=legacy_status,
+                        trigger=AttemptTrigger.INITIAL,
+                        config=AgentConfig.model_validate(sr["config_json"]),
+                        active_plan_id=sr["active_plan_id"],
+                    )
+
+                head_attempt_id = sr.get("head_attempt_id")
+                if head_attempt_id not in hydrated_attempts:
+                    head_attempt_id = max(
+                        hydrated_attempts.values(), key=lambda a: (a.index, a.created_at)
+                    ).id
+
                 session = Session(
                     id=s_id,
                     agent_id=a_id,
                     custom_name=sr["custom_name"],
                     daemon_name=sr["daemon_name"],
-                    config=AgentConfig.model_validate(sr["config_json"]),
-                    status=SessionStatus(sr["status"]),
-                    active_plan_id=sr["active_plan_id"],
+                    status=session_status,
                     provenance=prov,
                     lineage=lineage,
-                    total_exchange_count=int(sr["total_exchange_count"] or 0),
+                    attempts=hydrated_attempts,
+                    head_attempt_id=head_attempt_id,
                     created_at=sr["created_at"],
                     last_touched_at=sr["touched_at"],
                 )
@@ -206,9 +277,14 @@ class HarnessStore:
                         created_at=tr["created_at"],
                         last_touched_at=tr["touched_at"],
                     )
-                    session.threads[t_id] = thread
+                    target_att_id = tr.get("attempt_id")
+                    target_att = (
+                        session.attempts.get(target_att_id) if target_att_id is not None else None
+                    ) or session.head_attempt
+                    target_att.threads[t_id] = thread
                     if (
-                        thread.is_open
+                        target_att.id == session.head_attempt_id
+                        and thread.is_open
                         and session.status == SessionStatus.ACTIVE
                         and thread.status in (AgentStatus.AWAITING_LLM, AgentStatus.EXECUTING_TOOL)
                     ):
@@ -571,11 +647,30 @@ class HarnessStore:
         config: AgentConfig,
         name: str | None,
     ) -> Session:
-        """Update a session's configuration and optional name with the full updated object."""
+        """Update session config and optional name, forking a reconfigure Attempt per D3-A."""
         agent = self.resolve_agent(agent_identifier)
         session = resolve_session(agent, session_identifier)
         config.validate_complete()
         self._ensure_session_slug_unique(agent, name, current_session_id=session.id)
+
+        old_fp = session.config.execution_fingerprint()
+        new_fp = config.execution_fingerprint()
+        should_fork = old_fp != new_fp and (
+            session.status == SessionStatus.FAILED
+            or (session.status == SessionStatus.ACTIVE and not session.head_attempt.is_empty)
+        )
+
+        if should_fork:
+            session.name = name
+            self.fork_attempt(
+                str(agent.id),
+                str(session.id),
+                trigger=AttemptTrigger.RECONFIGURE,
+                trigger_reason="Execution configuration updated",
+                new_config=config,
+                auto_resume=False,
+            )
+            return session
 
         session_ident = name or str(session.id)
         with logfire.span(
@@ -588,6 +683,7 @@ class HarnessStore:
         ):
             session.name = name
             session.config = config.model_copy(deep=True)
+            session.head_attempt.touch()
             session.touch()
             agent.touch()
 
@@ -605,13 +701,34 @@ class HarnessStore:
         config: AgentConfig,
         name: str | None = None,
     ) -> Session:
-        """Update session in memory and SQL, enqueueing Gitea config commit in git_outbox."""
+        """Update session in memory and SQL (forking reconfigure Attempt per D3-A when needed)."""
         agent = self.resolve_agent(agent_identifier)
         session = resolve_session(agent, session_identifier)
         config.validate_complete()
         self._ensure_session_slug_unique(agent, name, current_session_id=session.id)
+
+        old_fp = session.config.execution_fingerprint()
+        new_fp = config.execution_fingerprint()
+        should_fork = old_fp != new_fp and (
+            session.status == SessionStatus.FAILED
+            or (session.status == SessionStatus.ACTIVE and not session.head_attempt.is_empty)
+        )
+
+        if should_fork:
+            session.name = name
+            await self.fork_attempt_async(
+                str(agent.id),
+                str(session.id),
+                trigger=AttemptTrigger.RECONFIGURE,
+                trigger_reason="Execution configuration updated",
+                new_config=config,
+                auto_resume=False,
+            )
+            return session
+
         session.name = name
         session.config = config.model_copy(deep=True)
+        session.head_attempt.touch()
         session.touch()
         agent.touch()
 
@@ -620,6 +737,7 @@ class HarnessStore:
         from seamus.persistence.db.repository import SqlPersistenceRepository
         from seamus.persistence.outbox import OutboxOpType, get_outbox_worker
 
+        head_att = session.head_attempt
         sql_repo = SqlPersistenceRepository()
         async with sql_repo.db.transaction() as conn:
             await sql_repo.upsert_session(
@@ -628,6 +746,7 @@ class HarnessStore:
                 agent_id=agent.id,
                 custom_name=session.custom_name,
                 daemon_name=session.daemon_name,
+                head_attempt_id=session.head_attempt_id,
                 config_json=session.config.model_dump(mode="json"),
                 status=session.status.value,
                 active_plan_id=session.active_plan_id,
@@ -640,6 +759,7 @@ class HarnessStore:
                 created_at=session.created_at,
                 touched_at=session.last_touched_at,
             )
+            await self._upsert_attempt_row(conn, sql_repo, session.id, head_att)
             await sql_repo.enqueue_outbox_job(
                 conn,
                 repo_key=f"session:{session.id}",
@@ -715,6 +835,7 @@ class HarnessStore:
                 agent_id=agent.id,
                 custom_name=session.custom_name,
                 daemon_name=session.daemon_name,
+                head_attempt_id=session.head_attempt_id,
                 config_json=session.config.model_dump(mode="json"),
                 status=session.status.value,
                 active_plan_id=session.active_plan_id,
@@ -727,6 +848,7 @@ class HarnessStore:
                 created_at=session.created_at,
                 touched_at=session.last_touched_at,
             )
+            await self._upsert_attempt_row(conn, sql_repo, session.id, session.head_attempt)
             await sql_repo.enqueue_outbox_job(
                 conn,
                 repo_key=f"session:{session.id}",
@@ -857,6 +979,7 @@ class HarnessStore:
                 agent_id=agent.id,
                 custom_name=session.custom_name,
                 daemon_name=session.daemon_name,
+                head_attempt_id=session.head_attempt_id,
                 config_json=session.config.model_dump(mode="json"),
                 status=session.status.value,
                 active_plan_id=session.active_plan_id,
@@ -1406,38 +1529,65 @@ class HarnessStore:
 
         return None
 
-    def branch_session(
+    @staticmethod
+    def _is_attempt_transition_event(ev: Any) -> bool:
+        raw_t = getattr(ev, "type", None) or (ev.get("type") if isinstance(ev, dict) else "")
+        ev_type = str(raw_t).upper()
+        if ev_type.startswith("EVENTTYPE."):
+            ev_type = ev_type[len("EVENTTYPE.") :]
+        return ev_type == "ATTEMPT_TRANSITION"
+
+    @staticmethod
+    async def _upsert_attempt_row(
+        conn: Any,
+        sql_repo: Any,
+        session_id: UUID,
+        attempt: Attempt,
+    ) -> None:
+        await sql_repo.upsert_attempt(
+            conn,
+            attempt_id=attempt.id,
+            session_id=session_id,
+            index=attempt.index,
+            parent_attempt_id=attempt.parent_attempt_id,
+            status=attempt.status.value,
+            trigger=(
+                attempt.trigger.value if hasattr(attempt.trigger, "value") else str(attempt.trigger)
+            ),
+            trigger_reason=attempt.trigger_reason,
+            failure_reason=attempt.failure_reason,
+            config_json=attempt.config.model_dump(mode="json"),
+            active_plan_id=attempt.active_plan_id,
+            secret_versions_json=dict(attempt.secret_versions),
+            provenance_json=(
+                attempt.provenance.model_dump(mode="json") if attempt.provenance else None
+            ),
+            tip_commit=attempt.tip_commit,
+            created_at=attempt.created_at,
+            touched_at=attempt.last_touched_at,
+        )
+
+    def _locate_branch_target(
         self,
-        agent_identifier: str,
-        session_identifier: str,
-        target_id: str | None = None,
-        position: Literal["before", "after"] = "after",
-        item_type: str | None = None,
-        name: str | None = None,
+        session: Session,
+        *,
+        resolved_id: str,
+        position: Literal["before", "after"],
+        item_type: str | None,
         retry_inference: bool = False,
-        message_id: str | None = None,
-    ) -> Session:
-        """Branch off any item in a session to create a new session.
-
-        Supports branching before or after user messages, system events, bot text
-        messages, reasoning blocks, and tool calls.
-        """
-        agent = self.resolve_agent(agent_identifier)
-        parent_session = resolve_session(agent, session_identifier)
-        self._ensure_session_slug_unique(agent, name, current_session_id=None)
-
-        resolved_id = target_id or message_id
-        if not resolved_id:
-            msg = "target_id or message_id must be provided to branch a session."
-            raise ValueError(msg)
-
-        # Locate target message and thread
+        is_legacy: bool = False,
+        attempt: Attempt | None = None,
+    ) -> tuple[Attempt, Thread, _BranchSliceResult, str, str]:
+        """Locate the Attempt, Thread, and slice boundary for a target item ID."""
+        search_threads = (
+            list(attempt.threads.values())
+            if attempt is not None
+            else list(session.all_threads().values())
+        )
         target_thread: Thread | None = None
         branch_res: _BranchSliceResult | None = None
 
-        is_legacy = target_id is None and message_id is not None and not retry_inference
-
-        for thread in parent_session.threads.values():
+        for thread in search_threads:
             branch_res = self._find_branch_slice_point(
                 thread,
                 resolved_id,
@@ -1452,25 +1602,186 @@ class HarnessStore:
 
         if target_thread is None or branch_res is None:
             if is_legacy:
-                msg = (
-                    f"Assistant message '{resolved_id}' not found in session '{parent_session.id}'."
-                )
+                msg = f"Assistant message '{resolved_id}' not found in session '{session.id}'."
             else:
-                msg = f"Target item '{resolved_id}' not found in session '{parent_session.id}'."
+                msg = f"Target item '{resolved_id}' not found in session '{session.id}'."
             raise ValueError(msg)
 
+        owning_attempt = attempt or next(
+            (a for a in session.attempts.values() if target_thread.id in a.threads),
+            session.head_attempt,
+        )
         target_rep_id = branch_res.rep_id
         provenance_id = (
             target_rep_id
             if (resolved_id.startswith("asst-") and resolved_id not in target_rep_id)
             else resolved_id
         )
+        return owning_attempt, target_thread, branch_res, target_rep_id, provenance_id
 
+    @staticmethod
+    def _copy_and_rewind_checkpoints(
+        ws_mgr: Any,
+        *,
+        agent: Agent,
+        source_session_id: UUID,
+        dest_session: Session,
+        source_thread: Thread,
+        dest_thread: Thread,
+        sliced_events: list[Any],
+        exclude_uid: str | None,
+    ) -> Any:
+        """Copy LangGraph checkpoints from source_thread to dest_thread and rewind them."""
+        from seamus.harness.runner import get_runner_registry
+
+        registry = get_runner_registry()
+        source_runner = registry._runners.get(str(source_session_id))
+        dest_runner = registry.get_runner(dest_session, agent=agent)
+
+        if dest_runner.checkpointer is not None:
+            if (
+                source_runner is not None
+                and source_runner is not dest_runner
+                and source_runner.checkpointer is not None
+            ):
+                for k_s, v_s in source_runner.checkpointer.storage.items():
+                    if k_s not in dest_runner.checkpointer.storage:
+                        dest_runner.checkpointer.storage[k_s] = v_s
+                for k_w, v_w in source_runner.checkpointer.writes.items():
+                    if k_w not in dest_runner.checkpointer.writes:
+                        dest_runner.checkpointer.writes[k_w] = v_w
+                for k_b, v_b in source_runner.checkpointer.blobs.items():
+                    if k_b not in dest_runner.checkpointer.blobs:
+                        dest_runner.checkpointer.blobs[k_b] = v_b
+
+            source_keys = {str(source_thread.id), source_thread.id.hex}
+            if not (source_keys & set(dest_runner.checkpointer.storage.keys())):
+                try:
+                    parent_dumps = ws_mgr.load_all_thread_checkpoints(agent.id, source_session_id)
+                    if isinstance(parent_dumps, list):
+                        for dump in parent_dumps:
+                            if isinstance(dump, dict):
+                                dest_runner.checkpointer.load_state(dump)
+                except Exception:
+                    logger.debug(
+                        "Unable to load source checkpoints from disk for %s",
+                        source_session_id,
+                        exc_info=True,
+                    )
+                sql_saver = getattr(dest_runner.checkpointer, "_sql_saver", None)
+                if sql_saver is not None:
+                    sql_saver.load_thread_from_sql_sync(source_thread.id)
+
+            dest_runner.checkpointer.copy_thread(str(source_thread.id), str(dest_thread.id))
+            dest_runner.checkpointer.rewind_thread_to_events(
+                str(dest_thread.id),
+                sliced_events,
+                exclude_user_message_id=exclude_uid,
+            )
+            try:
+                ws_mgr.commit_checkpoint_changes(agent.id, dest_session.id, dest_thread.id)
+            except Exception:
+                logger.debug(
+                    "Deferred git commit of checkpoints for %s",
+                    dest_session.id,
+                    exc_info=True,
+                )
+        return dest_runner
+
+    @staticmethod
+    def _restore_external_repos_from_checkpoint(
+        ws_mgr: Any,
+        *,
+        agent: Agent,
+        session: Session,
+        parent_session_id: UUID,
+        source_thread_id: UUID,
+        provision_missing: bool,
+    ) -> None:
+        """Restore mounted external repository working copies from thread checkpoints."""
+        if not session.config.repositories:
+            return
+        ext_mgr = get_external_repo_manager()
+        ext_cp = ws_mgr.load_thread_external_checkpoints(
+            agent.id, session.id, source_thread_id
+        ) or ws_mgr.load_thread_external_checkpoints(agent.id, parent_session_id, source_thread_id)
+        mount_paths = calculate_mount_paths(session.config.repositories)
+        for repo_cfg in session.config.repositories:
+            mount_name = mount_paths.get(repo_cfg.id, "repo")
+            rec_data = (
+                ext_cp.get("repositories", {}).get(repo_cfg.id)
+                if isinstance(ext_cp, dict)
+                else None
+            )
+            if rec_data:
+                record = MountedRepositoryCheckpointRecord.model_validate(rec_data)
+                ext_mgr.restore_working_copy_checkpoint(
+                    agent.id,
+                    session.id,
+                    record,
+                    parent_session_id=parent_session_id,
+                )
+            elif provision_missing:
+                ext_mgr.provision_session_working_copy(
+                    agent.id,
+                    session.id,
+                    repo_cfg,
+                    mount_name,
+                    parent_session_id=parent_session_id,
+                )
+
+    def branch_session(
+        self,
+        agent_identifier: str,
+        session_identifier: str,
+        target_id: str | None = None,
+        position: Literal["before", "after"] = "after",
+        item_type: str | None = None,
+        name: str | None = None,
+        retry_inference: bool = False,
+        message_id: str | None = None,
+        attempt_id: str | None = None,
+    ) -> Session:
+        """Branch off any item in a session (or specific Attempt) to create a new session."""
+        agent = self.resolve_agent(agent_identifier)
+        parent_session = resolve_session(agent, session_identifier)
+        self._ensure_session_slug_unique(agent, name, current_session_id=None)
+
+        resolved_id = target_id or message_id
+        if not resolved_id:
+            msg = "target_id or message_id must be provided to branch a session."
+            raise ValueError(msg)
+
+        explicit_attempt = (
+            resolve_attempt(parent_session, attempt_id) if attempt_id is not None else None
+        )
+        is_legacy = target_id is None and message_id is not None and not retry_inference
+        owning_attempt, target_thread, branch_res, target_rep_id, provenance_id = (
+            self._locate_branch_target(
+                parent_session,
+                resolved_id=resolved_id,
+                position=position,
+                item_type=item_type,
+                retry_inference=retry_inference,
+                is_legacy=is_legacy,
+                attempt=explicit_attempt,
+            )
+        )
+
+        search_ref = (
+            "HEAD"
+            if owning_attempt.id == parent_session.head_attempt_id
+            else (owning_attempt.tip_commit or f"refs/seamus/attempts/{owning_attempt.id}/tip")
+        )
         ws_mgr = get_workspace_manager()
         branch_commit: str | None = None
         try:
             branch_commit = ws_mgr.find_commit_for_event(
-                agent.id, parent_session.id, provenance_id, before=(position == "before")
+                agent.id,
+                parent_session.id,
+                provenance_id,
+                before=(position == "before"),
+                ref=search_ref,
             )
             if not branch_commit and target_rep_id != provenance_id:
                 branch_commit = ws_mgr.find_commit_for_event(
@@ -1478,12 +1789,14 @@ class HarnessStore:
                     parent_session.id,
                     target_rep_id,
                     before=(position == "before"),
+                    ref=search_ref,
                 )
         except Exception:
             branch_commit = None
 
         provenance = SessionBranchProvenance(
             parent_session_id=parent_session.id,
+            parent_attempt_id=owning_attempt.id,
             parent_message_id=provenance_id,
             parent_session_name=parent_session.name,
             branch_position=position,
@@ -1491,8 +1804,9 @@ class HarnessStore:
             commit_sha=branch_commit[:8] if branch_commit else None,
         )
 
-        # Sliced events for new session
-        sliced_events = list(target_thread.events[: branch_res.slice_index])
+        # Sliced events for new session (strip internal Attempt markers so new Session starts clean)
+        raw_sliced = list(target_thread.events[: branch_res.slice_index])
+        sliced_events = [e for e in raw_sliced if not self._is_attempt_transition_event(e)]
         sliced_event_ids: set[str] = set()
         for ev in sliced_events:
             for attr in ("message_id", "tool_call_id", "parent_message_id", "id"):
@@ -1519,7 +1833,7 @@ class HarnessStore:
             agent_name=agent.name,
             agent_identifier=agent_ident,
         ):
-            new_session_config = parent_session.config.model_copy(deep=True)
+            new_session_config = owning_attempt.config.model_copy(deep=True)
             new_session_config.mode = target_thread.mode
             new_session = Session(
                 agent_id=agent.id,
@@ -1537,7 +1851,7 @@ class HarnessStore:
                 mode=target_thread.mode,
                 phase=target_thread.phase,
             )
-            new_session.threads[new_thread.id] = new_thread
+            new_session.head_attempt.threads = {new_thread.id: new_thread}
             agent.sessions[new_session.id] = new_session
             agent.touch()
 
@@ -1569,104 +1883,35 @@ class HarnessStore:
                         new_session._needs_sync_pr_outbox = True  # type: ignore[attr-defined]
                         _ = OutboxOpType.OPEN_SYNC_PR
 
-                    # Restore or provision mounted external repositories for the branched session
-                    if new_session.config.repositories:
-                        ext_mgr = get_external_repo_manager()
-                        ext_cp = ws_mgr.load_thread_external_checkpoints(
-                            agent.id, new_session.id, target_thread.id
-                        ) or ws_mgr.load_thread_external_checkpoints(
-                            agent.id, parent_session.id, target_thread.id
-                        )
-                        mount_paths = calculate_mount_paths(new_session.config.repositories)
-                        for repo_cfg in new_session.config.repositories:
-                            mount_name = mount_paths.get(repo_cfg.id, "repo")
-                            rec_data = (
-                                ext_cp.get("repositories", {}).get(repo_cfg.id)
-                                if isinstance(ext_cp, dict)
-                                else None
-                            )
-                            if rec_data:
-                                record = MountedRepositoryCheckpointRecord.model_validate(rec_data)
-                                ext_mgr.restore_working_copy_checkpoint(
-                                    agent.id,
-                                    new_session.id,
-                                    record,
-                                    parent_session_id=parent_session.id,
-                                )
-                            else:
-                                ext_mgr.provision_session_working_copy(
-                                    agent.id,
-                                    new_session.id,
-                                    repo_cfg,
-                                    mount_name,
-                                    parent_session_id=parent_session.id,
-                                )
+                    self._restore_external_repos_from_checkpoint(
+                        ws_mgr,
+                        agent=agent,
+                        session=new_session,
+                        parent_session_id=parent_session.id,
+                        source_thread_id=target_thread.id,
+                        provision_missing=True,
+                    )
                 except Exception:
                     logger.exception(
                         "Failed to initialize git workspace for branched session %s",
                         new_session.id,
                     )
 
-                import asyncio
-
-                from seamus.harness.runner import get_runner_registry
-
-                registry = get_runner_registry()
-                parent_runner = registry._runners.get(str(parent_session.id))
-                runner = registry.get_runner(new_session, agent=agent)
-
-                if runner.checkpointer is not None:
-                    if parent_runner and parent_runner.checkpointer is not None:
-                        for k_s, v_s in parent_runner.checkpointer.storage.items():
-                            if k_s not in runner.checkpointer.storage:
-                                runner.checkpointer.storage[k_s] = v_s
-                        for k_w, v_w in parent_runner.checkpointer.writes.items():
-                            if k_w not in runner.checkpointer.writes:
-                                runner.checkpointer.writes[k_w] = v_w
-                        for k_b, v_b in parent_runner.checkpointer.blobs.items():
-                            if k_b not in runner.checkpointer.blobs:
-                                runner.checkpointer.blobs[k_b] = v_b
-
-                    # Ensure parent thread checkpoints are loaded from disk even after a restart
-                    parent_keys = {str(target_thread.id), target_thread.id.hex}
-                    if not (parent_keys & set(runner.checkpointer.storage.keys())):
-                        try:
-                            parent_dumps = ws_mgr.load_all_thread_checkpoints(
-                                agent.id, parent_session.id
-                            )
-                            if isinstance(parent_dumps, list):
-                                for dump in parent_dumps:
-                                    if isinstance(dump, dict):
-                                        runner.checkpointer.load_state(dump)
-                        except Exception:
-                            logger.debug(
-                                "Unable to load parent checkpoints from disk for %s",
-                                parent_session.id,
-                                exc_info=True,
-                            )
-                        sql_saver = getattr(runner.checkpointer, "_sql_saver", None)
-                        if sql_saver is not None:
-                            sql_saver.load_thread_from_sql_sync(target_thread.id)
-
-                    runner.checkpointer.copy_thread(str(target_thread.id), str(new_thread.id))
-                    exclude_uid = (
-                        branch_res.user_message_to_dispatch.id
-                        if branch_res.user_message_to_dispatch is not None
-                        else None
-                    )
-                    runner.checkpointer.rewind_thread_to_events(
-                        str(new_thread.id),
-                        sliced_events,
-                        exclude_user_message_id=exclude_uid,
-                    )
-                    try:
-                        ws_mgr.commit_checkpoint_changes(agent.id, new_session.id, new_thread.id)
-                    except Exception:
-                        logger.debug(
-                            "Deferred git commit of branched checkpoints for %s",
-                            new_session.id,
-                            exc_info=True,
-                        )
+                exclude_uid = (
+                    branch_res.user_message_to_dispatch.id
+                    if branch_res.user_message_to_dispatch is not None
+                    else None
+                )
+                runner = self._copy_and_rewind_checkpoints(
+                    ws_mgr,
+                    agent=agent,
+                    source_session_id=parent_session.id,
+                    dest_session=new_session,
+                    source_thread=target_thread,
+                    dest_thread=new_thread,
+                    sliced_events=sliced_events,
+                    exclude_uid=exclude_uid,
+                )
 
                 if branch_res.should_resume:
                     try:
@@ -1682,8 +1927,617 @@ class HarnessStore:
 
                 from seamus.persistence.backfill import persist_entities_to_sql_sync
 
-                persist_entities_to_sql_sync(agent, new_session, list(new_session.threads.values()))
+                persist_entities_to_sql_sync(
+                    agent, new_session, list(new_session.all_threads().values())
+                )
                 return new_session
+
+    def _prepare_attempt_fork(
+        self,
+        agent_identifier: str,
+        session_identifier: str,
+        *,
+        trigger: AttemptTrigger | str,
+        trigger_reason: str | None = None,
+        target_id: str | None = None,
+        position: Literal["before", "after"] = "after",
+        item_type: str | None = None,
+        parent_attempt_id: str | None = None,
+        new_config: AgentConfig | None = None,
+        allow_active_runner: bool = False,
+        auto_resume: bool | None = None,
+        defer_resume: bool = False,
+    ) -> dict[str, Any]:
+        """Validate and resolve inputs for forking an Attempt inside an existing Session."""
+        from seamus.harness.runner import SessionBusyError, get_runner_registry
+
+        agent = self.resolve_agent(agent_identifier)
+        session = resolve_session(agent, session_identifier)
+        trigger_enum = AttemptTrigger(trigger) if isinstance(trigger, str) else trigger
+
+        if session.status == SessionStatus.KILLED or getattr(session, "archived", False):
+            msg = f"Cannot fork attempt on {session.status.value} session '{session.id}'."
+            raise ValueError(msg)
+
+        registry = get_runner_registry()
+        runner = registry.peek_runner(str(session.id))
+        if not allow_active_runner and runner is not None:
+            if runner._active_task is not None and not runner._active_task.done():
+                msg = f"Session '{session.id}' is currently executing a turn."
+                raise SessionBusyError(msg)
+
+        old_head = session.head_attempt
+        source_attempt = (
+            resolve_attempt(session, parent_attempt_id) if parent_attempt_id else old_head
+        )
+
+        resolved_target_id = target_id
+        resolved_item_type = item_type
+        if resolved_target_id is None and trigger_enum in (
+            AttemptTrigger.RETRY,
+            AttemptTrigger.RECOVERY,
+        ):
+            from seamus.harness.daemons.autocontinue import (
+                find_last_successful_bubble,
+                find_last_successful_bubble_across_attempts,
+            )
+
+            open_th = source_attempt.get_open_thread(allow_create=False)
+            bubble = find_last_successful_bubble(open_th) if open_th is not None else None
+            if bubble is not None:
+                resolved_target_id, resolved_item_type = bubble
+            else:
+                cross = find_last_successful_bubble_across_attempts(session)
+                if cross is not None:
+                    source_attempt = resolve_attempt(session, cross[0])
+                    resolved_target_id, resolved_item_type = cross[1], cross[2]
+
+        branch_res: _BranchSliceResult | None = None
+        target_rep_id: str | None = None
+        provenance_id: str | None = None
+        user_msg_to_dispatch: UserMessage | None = None
+
+        if resolved_target_id is not None:
+            source_attempt, target_thread, branch_res, target_rep_id, provenance_id = (
+                self._locate_branch_target(
+                    session,
+                    resolved_id=resolved_target_id,
+                    position=position,
+                    item_type=resolved_item_type,
+                    attempt=source_attempt,
+                )
+            )
+            sliced_events = list(target_thread.events[: branch_res.slice_index])
+            should_resume = branch_res.should_resume if auto_resume is None else auto_resume
+            next_thread_status = branch_res.status if should_resume else AgentStatus.AWAITING_USER
+            user_msg_to_dispatch = branch_res.user_message_to_dispatch if should_resume else None
+            slice_index = branch_res.slice_index
+        else:
+            open_th = source_attempt.get_open_thread(allow_create=True)
+            assert open_th is not None
+            target_thread = open_th
+            sliced_events = list(target_thread.events)
+            should_resume = False if auto_resume is None else auto_resume
+            next_thread_status = (
+                AgentStatus.AWAITING_LLM if should_resume else AgentStatus.AWAITING_USER
+            )
+            slice_index = len(target_thread.events)
+
+        source_ref = (
+            "HEAD"
+            if source_attempt.id == old_head.id
+            else (source_attempt.tip_commit or f"refs/seamus/attempts/{source_attempt.id}/tip")
+        )
+        return {
+            "agent": agent,
+            "session": session,
+            "trigger_enum": trigger_enum,
+            "trigger_reason": trigger_reason,
+            "old_head": old_head,
+            "source_attempt": source_attempt,
+            "source_ref": source_ref,
+            "target_thread": target_thread,
+            "branch_res": branch_res,
+            "target_rep_id": target_rep_id,
+            "provenance_id": provenance_id,
+            "position": position,
+            "sliced_events": sliced_events,
+            "slice_index": slice_index,
+            "should_resume": should_resume,
+            "next_thread_status": next_thread_status,
+            "user_msg_to_dispatch": user_msg_to_dispatch,
+            "new_config": new_config,
+            "allow_active_runner": allow_active_runner,
+            "auto_resume": auto_resume,
+            "defer_resume": defer_resume,
+        }
+
+    def _apply_attempt_fork(
+        self,
+        ctx: dict[str, Any],
+        target_commit: str | None,
+    ) -> dict[str, Any]:
+        """Mutate domain entities, Git workspace (G1), and checkpoints for an Attempt fork."""
+        from seamus.harness.runner import get_runner_registry
+
+        agent: Agent = ctx["agent"]
+        session: Session = ctx["session"]
+        trigger_enum: AttemptTrigger = ctx["trigger_enum"]
+        trigger_reason: str | None = ctx["trigger_reason"]
+        old_head: Attempt = ctx["old_head"]
+        source_attempt: Attempt = ctx["source_attempt"]
+        target_thread: Thread = ctx["target_thread"]
+        branch_res: _BranchSliceResult | None = ctx["branch_res"]
+        provenance_id: str | None = ctx["provenance_id"]
+        position: Literal["before", "after"] = ctx["position"]
+        sliced_events: list[Any] = ctx["sliced_events"]
+        slice_index: int = ctx["slice_index"]
+        next_thread_status: AgentStatus = ctx["next_thread_status"]
+        new_config: AgentConfig | None = ctx["new_config"]
+
+        ws_mgr = get_workspace_manager()
+        old_repos = {r.id: r for r in session.config.repositories}
+        was_failed = session.status == SessionStatus.FAILED
+
+        # 1. Pin outgoing head Attempt tip ref before advancing main
+        try:
+            pinned_sha = ws_mgr.pin_attempt_tip_ref(agent.id, session.id, old_head.id)
+            if pinned_sha:
+                old_head.tip_commit = pinned_sha
+        except Exception:
+            logger.debug("Failed to pin tip ref for attempt %s", old_head.id, exc_info=True)
+
+        # 2. Load external repo checkpoints before any rewind commit
+        ext_cp = None
+        if provenance_id is not None and session.config.repositories:
+            try:
+                ext_cp = ws_mgr.load_thread_external_checkpoints(
+                    agent.id, session.id, target_thread.id
+                )
+            except Exception:
+                ext_cp = None
+
+        # 3. Transition outgoing head & close its threads
+        old_status_before = old_head.status.value
+        if trigger_enum == AttemptTrigger.RECOVERY:
+            old_head.status = AttemptStatus.FAILED
+            if trigger_reason and not old_head.failure_reason:
+                old_head.failure_reason = trigger_reason
+        elif old_head.status in (AttemptStatus.ACTIVE, AttemptStatus.RETRYING):
+            old_head.status = AttemptStatus.SUPERSEDED
+        for att in session.attempts.values():
+            for th in att.threads.values():
+                if th.is_open:
+                    th.is_open = False
+                    th.touch()
+        old_head.touch()
+
+        # 4. Build new Attempt + initial Thread
+        next_index = max((a.index for a in session.attempts.values()), default=0) + 1
+        effective_config = (
+            new_config.model_copy(deep=True)
+            if new_config is not None
+            else source_attempt.config.model_copy(deep=True)
+        )
+        if new_config is not None:
+            effective_mode, effective_phase = normalize_mode_and_phase(effective_config.mode, None)
+        else:
+            effective_mode, effective_phase = target_thread.mode, target_thread.phase
+
+        new_thread = Thread(
+            custom_name=None,
+            is_open=True,
+            status=next_thread_status,
+            events=list(sliced_events),
+            mode=effective_mode,
+            phase=effective_phase,
+            active_skills=list(target_thread.active_skills),
+        )
+        new_attempt = Attempt(
+            session_id=session.id,
+            index=next_index,
+            parent_attempt_id=source_attempt.id,
+            status=AttemptStatus.ACTIVE,
+            trigger=trigger_enum,
+            trigger_reason=trigger_reason,
+            config=effective_config,
+            active_plan_id=source_attempt.active_plan_id,
+            secret_versions=dict(source_attempt.secret_versions),
+            provenance=AttemptProvenance(
+                parent_attempt_id=source_attempt.id,
+                parent_thread_id=target_thread.id,
+                parent_target_id=provenance_id or "",
+                parent_slice_index=slice_index,
+                position=position,
+                item_type=branch_res.item_type if branch_res else None,
+                commit_sha=target_commit[:8] if target_commit else None,
+            ),
+            threads={new_thread.id: new_thread},
+        )
+        session.attempts[new_attempt.id] = new_attempt
+        session.head_attempt_id = new_attempt.id
+        session.status = SessionStatus.ACTIVE
+        session.touch()
+        agent.touch()
+
+        # 5. Copy & rewind LangGraph checkpoints BEFORE appending inline ATTEMPT_TRANSITION marker
+        exclude_uid = (
+            ctx["user_msg_to_dispatch"].id if ctx["user_msg_to_dispatch"] is not None else None
+        )
+        runner = self._copy_and_rewind_checkpoints(
+            ws_mgr,
+            agent=agent,
+            source_session_id=session.id,
+            dest_session=session,
+            source_thread=target_thread,
+            dest_thread=new_thread,
+            sliced_events=sliced_events,
+            exclude_uid=exclude_uid,
+        )
+
+        # 6. Insert inline ATTEMPT_TRANSITION event into new_thread at the exact fork point
+        transition_ev: dict[str, Any] = {
+            "type": "ATTEMPT_TRANSITION",
+            "session_id": str(session.id),
+            "from_attempt_id": str(source_attempt.id),
+            "from_attempt_index": source_attempt.index,
+            "from_attempt_status": (
+                source_attempt.status.value
+                if source_attempt.id != old_head.id
+                else old_head.status.value
+            ),
+            "to_attempt_id": str(new_attempt.id),
+            "to_attempt_index": new_attempt.index,
+            "trigger": trigger_enum.value,
+            "trigger_reason": trigger_reason,
+            "failure_reason": old_head.failure_reason or source_attempt.failure_reason,
+            "fork_message_id": provenance_id,
+            "timestamp": datetime.now(UTC).isoformat(),
+        }
+        if not new_thread.events or not (
+            self._is_attempt_transition_event(new_thread.events[-1])
+            and (
+                new_thread.events[-1].get("to_attempt_id")
+                if isinstance(new_thread.events[-1], dict)
+                else None
+            )
+            == str(new_attempt.id)
+        ):
+            new_thread.events.append(transition_ev)
+
+        # 7. Sync external repos on config change or historical rewind
+        if new_config is not None:
+            new_repos = {r.id: r for r in new_config.repositories}
+            ext_mgr = get_external_repo_manager()
+            removed_ids = set(old_repos.keys()) - set(new_repos.keys())
+            if removed_ids:
+                old_mounts = calculate_mount_paths(list(old_repos.values()))
+                for rem_id in removed_ids:
+                    ext_mgr.unmount_working_copy(
+                        agent.id, session.id, old_mounts.get(rem_id, "repo")
+                    )
+            added_ids = set(new_repos.keys()) - set(old_repos.keys())
+            if added_ids:
+                new_mounts = calculate_mount_paths(new_config.repositories)
+                for add_id in added_ids:
+                    ext_mgr.provision_session_working_copy(
+                        agent.id,
+                        session.id,
+                        new_repos[add_id],
+                        new_mounts.get(add_id, "repo"),
+                    )
+        if ext_cp is not None and session.config.repositories:
+            ext_mgr = get_external_repo_manager()
+            for repo_cfg in session.config.repositories:
+                rec_data = (
+                    ext_cp.get("repositories", {}).get(repo_cfg.id)
+                    if isinstance(ext_cp, dict)
+                    else None
+                )
+                if rec_data:
+                    record = MountedRepositoryCheckpointRecord.model_validate(rec_data)
+                    ext_mgr.restore_working_copy_checkpoint(
+                        agent.id,
+                        session.id,
+                        record,
+                        parent_session_id=session.id,
+                    )
+
+        # 8. Persist thread events + G1 monotonic workspace rewind (or config commit)
+        secret_versions = runner._loaded_secret_versions if runner is not None else None
+        try:
+            ws_mgr.save_thread_events(agent.id, session.id, new_thread.id, new_thread.events)
+            if target_commit:
+                ws_mgr.rewind_workspace_to_commit(
+                    agent.id,
+                    session.id,
+                    target_commit,
+                    new_attempt.id,
+                    new_attempt.index,
+                    session,
+                    secret_versions=secret_versions,
+                )
+            else:
+                ws_mgr.write_session_config_file(session, secret_versions=secret_versions)
+                ws_mgr.commit_session_config(session)
+        except Exception:
+            logger.exception("Failed workspace persistence during attempt fork for %s", session.id)
+
+        reopen_sync_pr = False
+        if was_failed:
+            try:
+                pr = ws_mgr.open_sync_pr(session, agent)
+                if pr is None and ws_mgr.settings.enabled:
+                    reopen_sync_pr = True
+            except Exception:
+                logger.debug("Deferred Sync PR reopen on attempt revival for %s", session.id)
+                reopen_sync_pr = ws_mgr.settings.enabled
+
+        registry = get_runner_registry()
+        registry.reload_session_runner(session)
+        reloaded_runner = registry.peek_runner(str(session.id))
+        if reloaded_runner is not None:
+            reloaded_runner.sync_sandbox_mounts(new_thread)
+
+        return {
+            "new_attempt": new_attempt,
+            "new_thread": new_thread,
+            "runner": reloaded_runner or runner,
+            "transition_ev": transition_ev,
+            "reopen_sync_pr": reopen_sync_pr,
+            "old_status_before": old_status_before,
+        }
+
+    def fork_attempt(
+        self,
+        agent_identifier: str,
+        session_identifier: str,
+        *,
+        trigger: AttemptTrigger | str,
+        trigger_reason: str | None = None,
+        target_id: str | None = None,
+        position: Literal["before", "after"] = "after",
+        item_type: str | None = None,
+        parent_attempt_id: str | None = None,
+        new_config: AgentConfig | None = None,
+        allow_active_runner: bool = False,
+        auto_resume: bool | None = None,
+        defer_resume: bool = False,
+    ) -> Attempt:
+        """Fork a new Attempt inside an existing Session (sync entrypoint)."""
+        ctx = self._prepare_attempt_fork(
+            agent_identifier,
+            session_identifier,
+            trigger=trigger,
+            trigger_reason=trigger_reason,
+            target_id=target_id,
+            position=position,
+            item_type=item_type,
+            parent_attempt_id=parent_attempt_id,
+            new_config=new_config,
+            allow_active_runner=allow_active_runner,
+            auto_resume=auto_resume,
+            defer_resume=defer_resume,
+        )
+        ws_mgr = get_workspace_manager()
+        target_commit: str | None = None
+        if ctx["provenance_id"]:
+            try:
+                target_commit = ws_mgr.find_commit_for_event(
+                    ctx["agent"].id,
+                    ctx["session"].id,
+                    ctx["provenance_id"],
+                    before=(position == "before"),
+                    ref=ctx["source_ref"],
+                )
+                if not target_commit and ctx["target_rep_id"] != ctx["provenance_id"]:
+                    target_commit = ws_mgr.find_commit_for_event(
+                        ctx["agent"].id,
+                        ctx["session"].id,
+                        ctx["target_rep_id"],
+                        before=(position == "before"),
+                        ref=ctx["source_ref"],
+                    )
+            except Exception:
+                target_commit = None
+
+        res = self._apply_attempt_fork(ctx, target_commit)
+        session: Session = ctx["session"]
+        agent: Agent = ctx["agent"]
+        new_attempt: Attempt = res["new_attempt"]
+        new_thread: Thread = res["new_thread"]
+        runner = res["runner"]
+
+        if runner is not None:
+            runner.broadcaster.broadcast_sync(res["transition_ev"])
+
+        from seamus.persistence.backfill import persist_entities_to_sql_sync
+
+        persist_entities_to_sql_sync(agent, session, list(session.all_threads().values()))
+
+        if ctx["should_resume"] and runner is not None:
+            if ctx["defer_resume"]:
+                runner._pending_attempt_resume = (new_thread, ctx["user_msg_to_dispatch"])
+            else:
+                try:
+                    loop = asyncio.get_running_loop()
+                    loop.create_task(
+                        runner.resume_turn(new_thread, user_message=ctx["user_msg_to_dispatch"])
+                    )
+                except RuntimeError:
+                    pass
+
+        return new_attempt
+
+    async def fork_attempt_async(
+        self,
+        agent_identifier: str,
+        session_identifier: str,
+        *,
+        trigger: AttemptTrigger | str,
+        trigger_reason: str | None = None,
+        target_id: str | None = None,
+        position: Literal["before", "after"] = "after",
+        item_type: str | None = None,
+        parent_attempt_id: str | None = None,
+        new_config: AgentConfig | None = None,
+        allow_active_runner: bool = False,
+        auto_resume: bool | None = None,
+        defer_resume: bool = False,
+    ) -> Attempt:
+        """Fork a new Attempt inside an existing Session (async SQL-first + outbox entrypoint)."""
+        ctx = self._prepare_attempt_fork(
+            agent_identifier,
+            session_identifier,
+            trigger=trigger,
+            trigger_reason=trigger_reason,
+            target_id=target_id,
+            position=position,
+            item_type=item_type,
+            parent_attempt_id=parent_attempt_id,
+            new_config=new_config,
+            allow_active_runner=allow_active_runner,
+            auto_resume=auto_resume,
+            defer_resume=defer_resume,
+        )
+        agent: Agent = ctx["agent"]
+        session: Session = ctx["session"]
+        ws_mgr = get_workspace_manager()
+        target_commit: str | None = None
+
+        if ctx["provenance_id"]:
+            search_ids = [ctx["provenance_id"]]
+            if ctx["target_rep_id"] and ctx["target_rep_id"] != ctx["provenance_id"]:
+                search_ids.append(ctx["target_rep_id"])
+            if position == "after":
+                try:
+                    from seamus.persistence.db.repository import SqlPersistenceRepository
+
+                    sql_repo = SqlPersistenceRepository()
+                    target_commit = await sql_repo.find_event_git_commit_sha(
+                        ctx["target_thread"].id, search_ids
+                    )
+                except Exception:
+                    target_commit = None
+            if not target_commit:
+                try:
+                    target_commit = await asyncio.to_thread(
+                        ws_mgr.find_commit_for_event,
+                        agent.id,
+                        session.id,
+                        ctx["provenance_id"],
+                        before=(position == "before"),
+                        ref=ctx["source_ref"],
+                    )
+                    if not target_commit and ctx["target_rep_id"] != ctx["provenance_id"]:
+                        target_commit = await asyncio.to_thread(
+                            ws_mgr.find_commit_for_event,
+                            agent.id,
+                            session.id,
+                            ctx["target_rep_id"],
+                            before=(position == "before"),
+                            ref=ctx["source_ref"],
+                        )
+                except Exception:
+                    target_commit = None
+
+        res = self._apply_attempt_fork(ctx, target_commit)
+        new_attempt: Attempt = res["new_attempt"]
+        new_thread: Thread = res["new_thread"]
+        old_head: Attempt = ctx["old_head"]
+        runner = res["runner"]
+
+        from seamus.persistence.db.repository import SqlPersistenceRepository
+        from seamus.persistence.outbox import OutboxOpType, get_outbox_worker
+
+        sql_repo = SqlPersistenceRepository()
+        async with sql_repo.db.transaction() as conn:
+            await sql_repo.upsert_session(
+                conn,
+                session_id=session.id,
+                agent_id=agent.id,
+                custom_name=session.custom_name,
+                daemon_name=session.daemon_name,
+                head_attempt_id=session.head_attempt_id,
+                config_json=session.config.model_dump(mode="json"),
+                status=session.status.value,
+                active_plan_id=session.active_plan_id,
+                provenance_json=(
+                    session.provenance.model_dump(mode="json") if session.provenance else None
+                ),
+                lineage_json=[p.model_dump(mode="json") for p in session.lineage],
+                total_exchange_count=session.total_exchange_count,
+                archived=getattr(session, "archived", False),
+                created_at=session.created_at,
+                touched_at=session.last_touched_at,
+            )
+            await self._upsert_attempt_row(conn, sql_repo, session.id, old_head)
+            await self._upsert_attempt_row(conn, sql_repo, session.id, new_attempt)
+            for th in (*old_head.threads.values(), *new_attempt.threads.values()):
+                owner_att_id = old_head.id if th.id in old_head.threads else new_attempt.id
+                await sql_repo.upsert_thread(
+                    conn,
+                    thread_id=th.id,
+                    session_id=session.id,
+                    attempt_id=owner_att_id,
+                    custom_name=th.custom_name,
+                    daemon_name=th.daemon_name,
+                    mode=th.mode.value if hasattr(th.mode, "value") else str(th.mode),
+                    phase=(
+                        th.phase.value
+                        if th.phase is not None and hasattr(th.phase, "value")
+                        else (str(th.phase) if th.phase is not None else None)
+                    ),
+                    status=th.status.value,
+                    is_open=th.is_open,
+                    exchange_count=th.exchange_count,
+                    active_skills_json=list(th.active_skills),
+                    todos_json=[t.model_dump(mode="json") for t in th.todos],
+                    created_at=th.created_at,
+                    touched_at=th.last_touched_at,
+                )
+            if old_head.tip_commit:
+                await sql_repo.enqueue_outbox_job(
+                    conn,
+                    repo_key=f"session:{session.id}",
+                    session_id=session.id,
+                    op_type=OutboxOpType.PUSH_REF,
+                    idempotency_key=f"pin-att:{old_head.id}:{uuid4().hex}",
+                    payload_json={
+                        "agent_id": str(agent.id),
+                        "session_id": str(session.id),
+                        "ref_name": f"refs/seamus/attempts/{old_head.id}/tip",
+                    },
+                )
+            await sql_repo.enqueue_outbox_job(
+                conn,
+                repo_key=f"session:{session.id}",
+                session_id=session.id,
+                op_type=OutboxOpType.PUSH_BRANCH,
+                idempotency_key=f"fork-att:{new_attempt.id}:{uuid4().hex}",
+                payload_json={"agent_id": str(agent.id), "session_id": str(session.id)},
+            )
+            if res["reopen_sync_pr"]:
+                await sql_repo.enqueue_outbox_job(
+                    conn,
+                    repo_key=f"session:{session.id}",
+                    session_id=session.id,
+                    op_type=OutboxOpType.OPEN_SYNC_PR,
+                    idempotency_key=f"reopen-pr:{session.id}:{uuid4().hex}",
+                    payload_json={"agent_id": str(agent.id), "session_id": str(session.id)},
+                )
+        get_outbox_worker().notify()
+
+        if runner is not None:
+            await runner.broadcaster.broadcast(res["transition_ev"])
+
+        if ctx["should_resume"] and runner is not None:
+            if ctx["defer_resume"]:
+                runner._pending_attempt_resume = (new_thread, ctx["user_msg_to_dispatch"])
+            else:
+                await runner.resume_turn(new_thread, user_message=ctx["user_msg_to_dispatch"])
+
+        return new_attempt
 
     def create_thread(
         self,
@@ -2060,6 +2914,7 @@ class HarnessStore:
                 agent_id=agent.id,
                 custom_name=session.custom_name,
                 daemon_name=session.daemon_name,
+                head_attempt_id=session.head_attempt_id,
                 config_json=session.config.model_dump(mode="json"),
                 status=session.status.value,
                 active_plan_id=session.active_plan_id,
@@ -2072,11 +2927,13 @@ class HarnessStore:
                 created_at=session.created_at,
                 touched_at=session.last_touched_at,
             )
+            await self._upsert_attempt_row(conn, sql_repo, session.id, session.head_attempt)
             for th in (old_thread, new_thread):
                 await sql_repo.upsert_thread(
                     conn,
                     thread_id=th.id,
                     session_id=session.id,
+                    attempt_id=session.head_attempt_id,
                     custom_name=th.custom_name,
                     daemon_name=th.daemon_name,
                     mode=th.mode.value if hasattr(th.mode, "value") else str(th.mode),
@@ -2296,6 +3153,125 @@ class HarnessStore:
                                 if isinstance(lineage_data, list)
                                 else ([provenance] if provenance else [])
                             )
+                            from seamus.domain.entities import (
+                                Attempt,
+                                AttemptProvenance,
+                                AttemptStatus,
+                                AttemptTrigger,
+                                deterministic_legacy_attempt_id,
+                            )
+
+                            raw_attempts = session_payload.get("attempts")
+                            hydrated_attempts: dict[UUID, Attempt] = {}
+                            attempt_thread_specs: list[tuple[Attempt, list[dict[str, Any]]]] = []
+
+                            if isinstance(raw_attempts, list) and raw_attempts:
+                                for idx, att_data in enumerate(raw_attempts, start=1):
+                                    if not isinstance(att_data, dict):
+                                        continue
+                                    att_id = parse_uuid(str(att_data.get("id") or "")) or uuid4()
+                                    att_raw_cfg = att_data.get("config") or persisted_config
+                                    att_secret_versions: dict[str, int] = dict(
+                                        att_data.get("secret_versions") or {}
+                                    )
+                                    for _, ref in find_secret_references(
+                                        json.dumps(att_raw_cfg), allow_version=True
+                                    ):
+                                        if ref.version is not None:
+                                            att_secret_versions.setdefault(
+                                                f"{ref.normalized_path}:{ref.field}", ref.version
+                                            )
+                                    att_cfg = AgentConfig.model_validate(
+                                        strip_secret_versions(att_raw_cfg)
+                                    )
+                                    att_created_str = att_data.get("created_at")
+                                    att_created = (
+                                        datetime.fromisoformat(att_created_str)
+                                        if att_created_str
+                                        else session_created_at
+                                    )
+                                    att_touched_str = att_data.get("last_touched_at")
+                                    att_touched = (
+                                        datetime.fromisoformat(att_touched_str)
+                                        if att_touched_str
+                                        else att_created
+                                    )
+                                    att_status_val = att_data.get("status", "ACTIVE")
+                                    att_status = (
+                                        AttemptStatus(att_status_val)
+                                        if att_status_val in AttemptStatus.__members__
+                                        else AttemptStatus.ACTIVE
+                                    )
+                                    att_trigger_val = att_data.get("trigger", "initial")
+                                    try:
+                                        att_trigger = AttemptTrigger(att_trigger_val)
+                                    except ValueError:
+                                        att_trigger = AttemptTrigger.INITIAL
+                                    att_prov_data = att_data.get("provenance")
+                                    att_prov = (
+                                        AttemptProvenance.model_validate(att_prov_data)
+                                        if att_prov_data
+                                        else None
+                                    )
+                                    att = Attempt(
+                                        id=att_id,
+                                        session_id=session_id,
+                                        index=int(att_data.get("index") or idx),
+                                        parent_attempt_id=parse_uuid(
+                                            str(att_data.get("parent_attempt_id") or "")
+                                        ),
+                                        created_at=att_created,
+                                        last_touched_at=att_touched,
+                                        status=att_status,
+                                        trigger=att_trigger,
+                                        trigger_reason=att_data.get("trigger_reason"),
+                                        failure_reason=att_data.get("failure_reason"),
+                                        config=att_cfg,
+                                        active_plan_id=att_data.get("active_plan_id"),
+                                        secret_versions=att_secret_versions,
+                                        provenance=att_prov,
+                                        tip_commit=att_data.get("tip_commit"),
+                                    )
+                                    hydrated_attempts[att_id] = att
+                                    attempt_thread_specs.append(
+                                        (att, list(att_data.get("threads") or []))
+                                    )
+
+                            if not hydrated_attempts:
+                                legacy_att_id = deterministic_legacy_attempt_id(session_id)
+                                if session_status == SessionStatus.KILLED:
+                                    legacy_att_status = AttemptStatus.ABANDONED
+                                elif session_status == SessionStatus.FAILED:
+                                    legacy_att_status = AttemptStatus.FAILED
+                                else:
+                                    legacy_att_status = AttemptStatus.ACTIVE
+                                legacy_att = Attempt(
+                                    id=legacy_att_id,
+                                    session_id=session_id,
+                                    index=1,
+                                    parent_attempt_id=None,
+                                    created_at=session_created_at,
+                                    last_touched_at=session_created_at,
+                                    status=legacy_att_status,
+                                    trigger=AttemptTrigger.INITIAL,
+                                    config=session_config,
+                                    active_plan_id=session_payload.get("active_plan_id"),
+                                    secret_versions=loaded_secret_versions,
+                                )
+                                hydrated_attempts[legacy_att_id] = legacy_att
+                                attempt_thread_specs.append(
+                                    (legacy_att, list(session_payload.get("threads", [])))
+                                )
+
+                            head_att_id = parse_uuid(
+                                str(session_payload.get("head_attempt_id") or "")
+                            )
+                            if head_att_id not in hydrated_attempts:
+                                head_att_id = max(
+                                    hydrated_attempts.values(),
+                                    key=lambda a: (a.index, a.created_at),
+                                ).id
+
                             session = Session(
                                 id=session_id,
                                 agent_id=agent.id,
@@ -2304,223 +3280,227 @@ class HarnessStore:
                                     or session_payload.get("name")
                                 ),
                                 daemon_name=session_payload.get("daemon_name"),
-                                config=session_config,
                                 status=session_status,
-                                active_plan_id=session_payload.get("active_plan_id"),
-                                secret_versions=loaded_secret_versions,
                                 provenance=provenance,
                                 lineage=lineage,
+                                attempts=hydrated_attempts,
+                                head_attempt_id=head_att_id,
                                 created_at=session_created_at,
                             )
 
                             session_repaired = False
-                            threads_data = session_payload.get("threads", [])
-                            for t_data in threads_data:
-                                t_id = parse_uuid(t_data.get("id"))
-                                if t_id is None:
-                                    continue
-                                t_created_at_str = t_data.get("created_at")
-                                t_created_at = (
-                                    datetime.fromisoformat(t_created_at_str)
-                                    if t_created_at_str
-                                    else datetime.now(UTC)
-                                )
-                                status_str = t_data.get("status", "AWAITING_USER")
-                                status_enum = (
-                                    AgentStatus(status_str)
-                                    if status_str in AgentStatus.__members__
-                                    else AgentStatus.AWAITING_USER
-                                )
-                                t_mode, t_phase = normalize_mode_and_phase(
-                                    t_data.get("mode"),
-                                    t_data.get("phase"),
-                                )
-                                thread = Thread(
-                                    id=t_id,
-                                    custom_name=t_data.get("custom_name") or t_data.get("name"),
-                                    daemon_name=t_data.get("daemon_name"),
-                                    exchange_count=int(t_data.get("exchange_count", 0)),
-                                    is_open=bool(t_data.get("is_open", False)),
-                                    status=status_enum,
-                                    mode=t_mode,
-                                    phase=t_phase,
-                                    created_at=t_created_at,
-                                )
+                            for att, threads_data in attempt_thread_specs:
+                                for t_data in threads_data:
+                                    t_id = parse_uuid(str(t_data.get("id") or ""))
+                                    if t_id is None:
+                                        continue
+                                    t_created_at_str = t_data.get("created_at")
+                                    t_created_at = (
+                                        datetime.fromisoformat(t_created_at_str)
+                                        if t_created_at_str
+                                        else datetime.now(UTC)
+                                    )
+                                    status_str = t_data.get("status", "AWAITING_USER")
+                                    status_enum = (
+                                        AgentStatus(status_str)
+                                        if status_str in AgentStatus.__members__
+                                        else AgentStatus.AWAITING_USER
+                                    )
+                                    t_mode, t_phase = normalize_mode_and_phase(
+                                        t_data.get("mode"),
+                                        t_data.get("phase"),
+                                    )
+                                    thread = Thread(
+                                        id=t_id,
+                                        custom_name=t_data.get("custom_name") or t_data.get("name"),
+                                        daemon_name=t_data.get("daemon_name"),
+                                        exchange_count=int(t_data.get("exchange_count", 0)),
+                                        is_open=bool(t_data.get("is_open", False)),
+                                        status=status_enum,
+                                        mode=t_mode,
+                                        phase=t_phase,
+                                        created_at=t_created_at,
+                                    )
 
-                                # Hydrate thread events from both Gitea and local workspace,
-                                # preferring whichever captured more turn progress before restart.
-                                gitea_events: list[Any] = []
-                                events_raw = client.get_file_content(
-                                    repo_name,
-                                    "main",
-                                    f"agent/state/threads/{thread.id}/events.json",
-                                    owner=org_name,
-                                )
-                                if events_raw:
+                                    # Hydrate thread events from Gitea & local workspace,
+                                    # picking whichever has more turn progress.
+                                    gitea_events: list[Any] = []
+                                    events_raw = client.get_file_content(
+                                        repo_name,
+                                        "main",
+                                        f"agent/state/threads/{thread.id}/events.json",
+                                        owner=org_name,
+                                    )
+                                    if events_raw:
+                                        try:
+                                            events_data = json.loads(events_raw)
+                                            if isinstance(events_data, list):
+                                                gitea_events = [
+                                                    parse_stored_event(ev) for ev in events_data
+                                                ]
+                                        except Exception:
+                                            logger.exception(
+                                                "Failed to parse events for thread %s in repo %s",
+                                                thread.id,
+                                                repo_name,
+                                            )
+
+                                    local_events: list[Any] = []
                                     try:
-                                        events_data = json.loads(events_raw)
-                                        if isinstance(events_data, list):
-                                            gitea_events = [
-                                                parse_stored_event(ev) for ev in events_data
-                                            ]
+                                        loaded_local = ws_mgr.load_thread_events(
+                                            agent.id, session.id, thread.id
+                                        )
+                                        if isinstance(loaded_local, list):
+                                            local_events = loaded_local
                                     except Exception:
-                                        logger.exception(
-                                            "Failed to parse events for thread %s in repo %s",
-                                            thread.id,
-                                            repo_name,
-                                        )
+                                        pass
 
-                                local_events: list[Any] = []
-                                try:
-                                    loaded_local = ws_mgr.load_thread_events(
-                                        agent.id, session.id, thread.id
+                                    thread.events = (
+                                        local_events
+                                        if len(local_events) >= len(gitea_events) and local_events
+                                        else gitea_events
                                     )
-                                    if isinstance(loaded_local, list):
-                                        local_events = loaded_local
-                                except Exception:
-                                    pass
 
-                                thread.events = (
-                                    local_events
-                                    if len(local_events) >= len(gitea_events) and local_events
-                                    else gitea_events
-                                )
+                                    # Self-heal missing AG-UI events from LangGraph checkpoints.json
+                                    cp_err: str | None = None
+                                    try:
+                                        if (
+                                            isinstance(session_dir, Path)
+                                            and not (session_dir / ".git").exists()
+                                        ):
+                                            ws_mgr.ensure_local_repo_clone(
+                                                org_name, repo_name, session_dir
+                                            )
+                                        cp_dump = ws_mgr.load_thread_checkpoints(
+                                            agent.id, session.id, thread.id
+                                        )
+                                        if not isinstance(cp_dump, dict):
+                                            cp_raw = client.get_file_content(
+                                                repo_name,
+                                                "main",
+                                                f"agent/state/threads/{thread.id}/checkpoints.json",
+                                                owner=org_name,
+                                            )
+                                            if cp_raw:
+                                                parsed_cp = json.loads(cp_raw)
+                                                if isinstance(parsed_cp, dict):
+                                                    cp_dump = parsed_cp
+                                        if isinstance(cp_dump, dict) and cp_dump.get("storage"):
+                                            temp_saver = MemorySaver()
+                                            from seamus.persistence.checkpointer import (
+                                                GitCheckpointSaver,
+                                            )
 
-                                # Self-heal missing AG-UI events from LangGraph checkpoints.json
-                                cp_err: str | None = None
-                                try:
-                                    if (
-                                        isinstance(session_dir, Path)
-                                        and not (session_dir / ".git").exists()
-                                    ):
-                                        ws_mgr.ensure_local_repo_clone(
-                                            org_name, repo_name, session_dir
-                                        )
-                                    cp_dump = ws_mgr.load_thread_checkpoints(
-                                        agent.id, session.id, thread.id
-                                    )
-                                    if not isinstance(cp_dump, dict):
-                                        cp_raw = client.get_file_content(
-                                            repo_name,
-                                            "main",
-                                            f"agent/state/threads/{thread.id}/checkpoints.json",
-                                            owner=org_name,
-                                        )
-                                        if cp_raw:
-                                            parsed_cp = json.loads(cp_raw)
-                                            if isinstance(parsed_cp, dict):
-                                                cp_dump = parsed_cp
-                                    if isinstance(cp_dump, dict) and cp_dump.get("storage"):
-                                        temp_saver = MemorySaver()
-                                        from seamus.persistence.checkpointer import (
-                                            GitCheckpointSaver,
-                                        )
-
-                                        GitCheckpointSaver.load_state(
-                                            temp_saver,  # type: ignore[arg-type]
-                                            cp_dump,
-                                        )
-                                        cp_msgs = resolve_checkpoint_messages(
-                                            temp_saver, str(thread.id)
-                                        )
-                                        cp_err = get_head_checkpoint_error(
-                                            temp_saver, str(thread.id)
-                                        )
-                                    else:
-                                        from seamus.persistence.sql_checkpointer import (
-                                            AsyncSqlCheckpointSaver,
-                                        )
-
-                                        sql_temp = AsyncSqlCheckpointSaver()
-                                        loaded_sql = sql_temp.load_thread_from_sql_sync(thread.id)
-                                        if loaded_sql > 0:
+                                            GitCheckpointSaver.load_state(
+                                                temp_saver,  # type: ignore[arg-type]
+                                                cp_dump,
+                                            )
                                             cp_msgs = resolve_checkpoint_messages(
-                                                sql_temp._cache, str(thread.id)
+                                                temp_saver, str(thread.id)
                                             )
                                             cp_err = get_head_checkpoint_error(
-                                                sql_temp._cache, str(thread.id)
+                                                temp_saver, str(thread.id)
                                             )
                                         else:
-                                            cp_msgs = []
-                                    if cp_msgs or cp_err:
-                                        reconciled, ev_changed = (
-                                            reconstruct_agui_events_from_messages(
-                                                cp_msgs,
-                                                thread.events,
-                                                thread_id=thread.id.hex,
-                                                error_message=cp_err,
+                                            from seamus.persistence.sql_checkpointer import (
+                                                AsyncSqlCheckpointSaver,
                                             )
-                                        )
-                                        if ev_changed:
-                                            thread.events = [
-                                                parse_stored_event(ev) for ev in reconciled
-                                            ]
-                                            session_repaired = True
-                                            if (
-                                                isinstance(session_dir, Path)
-                                                and (session_dir / ".git").exists()
-                                            ):
-                                                ws_mgr.save_thread_events(
-                                                    agent.id,
-                                                    session.id,
-                                                    thread.id,
+
+                                            sql_temp = AsyncSqlCheckpointSaver()
+                                            loaded_sql = sql_temp.load_thread_from_sql_sync(
+                                                thread.id
+                                            )
+                                            if loaded_sql > 0:
+                                                cp_msgs = resolve_checkpoint_messages(
+                                                    sql_temp._cache, str(thread.id)
+                                                )
+                                                cp_err = get_head_checkpoint_error(
+                                                    sql_temp._cache, str(thread.id)
+                                                )
+                                            else:
+                                                cp_msgs = []
+                                        if cp_msgs or cp_err:
+                                            reconciled, ev_changed = (
+                                                reconstruct_agui_events_from_messages(
+                                                    cp_msgs,
                                                     thread.events,
+                                                    thread_id=thread.id.hex,
+                                                    error_message=cp_err,
                                                 )
-                                                ws_mgr.save_thread_messages(
-                                                    agent.id,
-                                                    session.id,
-                                                    thread.id,
-                                                    format_readable_messages(cp_msgs),
-                                                )
-                                except Exception:
-                                    logger.debug(
-                                        "Checkpoint-to-events reconciliation skipped for %s",
-                                        thread.id,
-                                        exc_info=True,
-                                    )
+                                            )
+                                            if ev_changed:
+                                                thread.events = [
+                                                    parse_stored_event(ev) for ev in reconciled
+                                                ]
+                                                session_repaired = True
+                                                if (
+                                                    isinstance(session_dir, Path)
+                                                    and (session_dir / ".git").exists()
+                                                ):
+                                                    ws_mgr.save_thread_events(
+                                                        agent.id,
+                                                        session.id,
+                                                        thread.id,
+                                                        thread.events,
+                                                    )
+                                                    ws_mgr.save_thread_messages(
+                                                        agent.id,
+                                                        session.id,
+                                                        thread.id,
+                                                        format_readable_messages(cp_msgs),
+                                                    )
+                                    except Exception:
+                                        logger.debug(
+                                            "Checkpoint-to-events reconciliation skipped for %s",
+                                            thread.id,
+                                            exc_info=True,
+                                        )
 
-                                # Reconcile thread & session status across abrupt restarts
-                                if thread.is_open:
-                                    has_terminal_err = bool(cp_err) or any(
-                                        str(
-                                            getattr(ev, "type", None)
-                                            or (ev.get("type") if isinstance(ev, dict) else "")
-                                        ).upper()
-                                        in ("RUN_ERROR", "EVENTTYPE.RUN_ERROR")
-                                        for ev in thread.events[-2:]
-                                    )
-                                    thread_state_dir = ws_mgr.get_thread_state_dir(
-                                        agent.id, session.id, thread.id
-                                    )
-                                    has_pending_wait = (
-                                        isinstance(thread_state_dir, Path)
-                                        and (thread_state_dir / "pending_wait.json").is_file()
-                                    )
+                                    # Reconcile thread & session status across abrupt restarts
+                                    if att.id == session.head_attempt_id and thread.is_open:
+                                        has_terminal_err = bool(cp_err) or any(
+                                            str(
+                                                getattr(ev, "type", None)
+                                                or (ev.get("type") if isinstance(ev, dict) else "")
+                                            ).upper()
+                                            in ("RUN_ERROR", "EVENTTYPE.RUN_ERROR")
+                                            for ev in thread.events[-2:]
+                                        )
+                                        thread_state_dir = ws_mgr.get_thread_state_dir(
+                                            agent.id, session.id, thread.id
+                                        )
+                                        has_pending_wait = (
+                                            isinstance(thread_state_dir, Path)
+                                            and (thread_state_dir / "pending_wait.json").is_file()
+                                        )
 
-                                    if has_terminal_err or session.status == SessionStatus.FAILED:
-                                        if thread.status != AgentStatus.ERROR:
-                                            thread.status = AgentStatus.ERROR
-                                            session_repaired = True
-                                        if session.status == SessionStatus.ACTIVE:
-                                            session.status = SessionStatus.FAILED
-                                            session_repaired = True
-                                    elif has_pending_wait:
-                                        if thread.status != AgentStatus.AWAITING_USER:
-                                            thread.status = AgentStatus.AWAITING_USER
-                                            session_repaired = True
-                                    elif thread.status in (
-                                        AgentStatus.AWAITING_LLM,
-                                        AgentStatus.EXECUTING_TOOL,
-                                    ):
-                                        if session.status == SessionStatus.ACTIVE:
-                                            item = (agent.id, session.id, thread.id)
-                                            if item not in self._interrupted_resumptions:
-                                                self._interrupted_resumptions.append(item)
-                                        else:
-                                            thread.status = AgentStatus.AWAITING_USER
-                                            session_repaired = True
+                                        if (
+                                            has_terminal_err
+                                            or session.status == SessionStatus.FAILED
+                                        ):
+                                            if thread.status != AgentStatus.ERROR:
+                                                thread.status = AgentStatus.ERROR
+                                                session_repaired = True
+                                            if session.status == SessionStatus.ACTIVE:
+                                                session.fail()
+                                                session_repaired = True
+                                        elif has_pending_wait:
+                                            if thread.status != AgentStatus.AWAITING_USER:
+                                                thread.status = AgentStatus.AWAITING_USER
+                                                session_repaired = True
+                                        elif thread.status in (
+                                            AgentStatus.AWAITING_LLM,
+                                            AgentStatus.EXECUTING_TOOL,
+                                        ):
+                                            if session.status == SessionStatus.ACTIVE:
+                                                item = (agent.id, session.id, thread.id)
+                                                if item not in self._interrupted_resumptions:
+                                                    self._interrupted_resumptions.append(item)
+                                            else:
+                                                thread.status = AgentStatus.AWAITING_USER
+                                                session_repaired = True
 
-                                session.threads[thread.id] = thread
+                                    att.threads[thread.id] = thread
 
                             open_thread = session.get_open_thread()
                             if (

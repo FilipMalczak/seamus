@@ -373,3 +373,158 @@ def test_harness_store_delete_agent(test_config: AgentConfig, tmp_path: Path) ->
 
         assert not agent_ws.exists()
         assert agent.id not in store._agents
+
+
+def test_harness_store_hydrate_dual_format_attempts_from_gitea(test_config: AgentConfig) -> None:
+    """Hydration reads both legacy flat threads[] and nested attempts[] config.json formats."""
+    from seamus.domain.entities import (
+        AttemptStatus,
+        AttemptTrigger,
+        deterministic_legacy_attempt_id,
+    )
+
+    store = HarnessStore()
+    agent_id = uuid4()
+    legacy_sid = uuid4()
+    legacy_tid = uuid4()
+    modern_sid = uuid4()
+    att1_id = uuid4()
+    att2_id = uuid4()
+    t1_id = uuid4()
+    t2_id = uuid4()
+
+    mock_client = MagicMock()
+    mock_client.is_healthy.return_value = True
+    mock_client.list_orgs.return_value = [{"name": f"agent-{agent_id.hex}"}]
+    mock_client.list_org_repos.return_value = [
+        {"name": "agent"},
+        {"name": f"session-{legacy_sid}"},
+        {"name": f"session-{modern_sid}"},
+    ]
+
+    agent_cfg_json = {
+        "id": str(agent_id),
+        "name": "dual-agent",
+        "created_at": "2026-10-31T10:00:00Z",
+        "config": test_config.model_dump(),
+    }
+    legacy_cfg_json = {
+        "id": str(legacy_sid),
+        "agent_id": str(agent_id),
+        "name": "legacy-sess",
+        "created_at": "2026-10-31T10:05:00Z",
+        "status": "ACTIVE",
+        "config": test_config.model_dump(),
+        "threads": [
+            {
+                "id": str(legacy_tid),
+                "name": "legacy-t",
+                "created_at": "2026-10-31T10:06:00Z",
+                "is_open": True,
+                "status": "AWAITING_USER",
+                "mode": "chat",
+            }
+        ],
+    }
+    modern_cfg_json = {
+        "id": str(modern_sid),
+        "agent_id": str(agent_id),
+        "name": "modern-sess",
+        "created_at": "2026-10-31T10:05:00Z",
+        "status": "ACTIVE",
+        "config": test_config.model_copy(update={"model_name": "model-2"}).model_dump(),
+        "head_attempt_id": str(att2_id),
+        "attempts": [
+            {
+                "id": str(att1_id),
+                "session_id": str(modern_sid),
+                "index": 1,
+                "parent_attempt_id": None,
+                "created_at": "2026-10-31T10:05:00Z",
+                "last_touched_at": "2026-10-31T10:07:00Z",
+                "status": "FAILED",
+                "trigger": "initial",
+                "failure_reason": "TimeoutError",
+                "config": test_config.model_dump(),
+                "tip_commit": "abc11111",
+                "threads": [
+                    {
+                        "id": str(t1_id),
+                        "name": "att1-t",
+                        "created_at": "2026-10-31T10:05:00Z",
+                        "is_open": False,
+                        "status": "ERROR",
+                        "mode": "chat",
+                    }
+                ],
+            },
+            {
+                "id": str(att2_id),
+                "session_id": str(modern_sid),
+                "index": 2,
+                "parent_attempt_id": str(att1_id),
+                "created_at": "2026-10-31T10:08:00Z",
+                "last_touched_at": "2026-10-31T10:09:00Z",
+                "status": "ACTIVE",
+                "trigger": "retry",
+                "trigger_reason": "transient timeout",
+                "config": test_config.model_copy(update={"model_name": "model-2"}).model_dump(),
+                "provenance": {
+                    "parent_attempt_id": str(att1_id),
+                    "parent_thread_id": str(t1_id),
+                    "parent_target_id": "msg-0",
+                    "parent_slice_index": 3,
+                    "position": "after",
+                    "item_type": "user_message",
+                    "commit_sha": "abc00000",
+                },
+                "threads": [
+                    {
+                        "id": str(t2_id),
+                        "name": "att2-t",
+                        "created_at": "2026-10-31T10:08:00Z",
+                        "is_open": True,
+                        "status": "AWAITING_USER",
+                        "mode": "chat",
+                    }
+                ],
+            },
+        ],
+    }
+
+    def mock_get_file(repo: str, branch: str, path: str, owner: str | None = None) -> str | None:
+        if path in ("agent/config/config.json", "config/config.json"):
+            if repo == "agent":
+                return json.dumps(agent_cfg_json)
+            if repo == f"session-{legacy_sid}":
+                return json.dumps(legacy_cfg_json)
+            if repo == f"session-{modern_sid}":
+                return json.dumps(modern_cfg_json)
+        return None
+
+    mock_client.get_file_content.side_effect = mock_get_file
+    mock_ws = MagicMock()
+    mock_ws.settings.enabled = True
+    mock_ws.client = mock_client
+
+    with patch("seamus.harness.store.get_workspace_manager", return_value=mock_ws):
+        store.hydrate_from_gitea()
+
+    agent = store._agents[agent_id]
+    # Legacy session gets deterministic Attempt #1
+    leg = agent.sessions[legacy_sid]
+    assert leg.head_attempt_id == deterministic_legacy_attempt_id(legacy_sid)
+    assert leg.head_attempt.trigger == AttemptTrigger.INITIAL
+    assert legacy_tid in leg.threads
+
+    # Modern session hydrates both attempts and head pointers accurately
+    mod = agent.sessions[modern_sid]
+    assert mod.head_attempt_id == att2_id
+    assert len(mod.attempts) == 2
+    assert mod.attempts[att1_id].status == AttemptStatus.FAILED
+    assert mod.attempts[att1_id].tip_commit == "abc11111"
+    assert mod.attempts[att2_id].trigger == AttemptTrigger.RETRY
+    assert mod.config.model_name == "model-2"
+    assert t2_id in mod.threads
+    assert t1_id in mod.attempts[att1_id].threads
+    assert t1_id not in mod.threads

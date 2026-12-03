@@ -112,10 +112,15 @@ async def execute_thread_naming(runner: SessionAgentRunner, thread: Thread) -> s
 
         sql_repo = SqlPersistenceRepository()
         async with sql_repo.db.transaction() as conn:
+            owner_attempt = next(
+                (a for a in runner.session.attempts.values() if thread.id in a.threads),
+                runner.session.head_attempt,
+            )
             await sql_repo.upsert_thread(
                 conn,
                 thread_id=thread.id,
                 session_id=runner.session.id,
+                attempt_id=owner_attempt.id,
                 custom_name=thread.custom_name,
                 daemon_name=thread.daemon_name,
                 mode=thread.mode.value if hasattr(thread.mode, "value") else str(thread.mode),
@@ -207,6 +212,7 @@ async def execute_session_naming(runner: SessionAgentRunner) -> str | None:
                 conn,
                 session_id=runner.session.id,
                 agent_id=runner.session.agent_id,
+                head_attempt_id=runner.session.head_attempt_id,
                 custom_name=runner.session.custom_name,
                 daemon_name=runner.session.daemon_name,
                 config_json=runner.session.config.model_dump(mode="json"),

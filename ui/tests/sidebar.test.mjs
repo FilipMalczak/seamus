@@ -495,3 +495,23 @@ test("selecting a thread reports the full agent/session/thread triple", async ()
 
   await unmount();
 });
+
+test("Sidebar displays compact attempt count badge when session has multiple attempts", async () => {
+  const { container, unmount } = await renderSidebar({
+    agents: [
+      agent({
+        sessionsMap: {
+          [SESSION_ID]: session({
+            attempt_count: 3,
+          }),
+        },
+      }),
+    ],
+  });
+
+  const attBadge = container.querySelector(".tree-session-node .session-attempts-badge");
+  assert.ok(attBadge, "expected attempt badge when attempt_count > 1");
+  assert.match(attBadge.textContent, /3 att/);
+
+  await unmount();
+});

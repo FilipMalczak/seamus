@@ -1,4 +1,4 @@
-> Superseded in part by [0048-native-lmxml-skills-system](./0048-native-lmxml-skills-system.md), [0068-organization-and-session-gitea-layers](./0068-organization-and-session-gitea-layers.md), [0074-persistence-performance-and-wal](./0074-persistence-performance-and-wal.md).
+> Superseded in part by [0048-native-lmxml-skills-system](./0048-native-lmxml-skills-system.md), [0068-organization-and-session-gitea-layers](./0068-organization-and-session-gitea-layers.md), [0074-SUPERSEDED-persistence-performance-and-wal](./0074-SUPERSEDED-persistence-performance-and-wal.md).
 
 # 0026. In-Sandbox Skill Mount Paths and Comprehensive Precedence Model
 

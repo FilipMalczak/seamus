@@ -81,6 +81,12 @@ async def test_scripted_turn_emits_agent_session_thread_spans(
     assert agent_span["attributes"]["agent_id"] == ctx["agent_id"]
     assert session_span["attributes"]["session_id"] == ctx["session_id"]
     assert thread_span["attributes"]["thread_id"] == ctx["thread_id"]
+    assert session_span["attributes"]["attempt_id"] == str(session.head_attempt_id)
+    assert session_span["attributes"]["attempt_index"] == 1
+    assert session_span["attributes"]["attempt_trigger"] == "initial"
+    assert thread_span["attributes"]["attempt_id"] == str(session.head_attempt_id)
+    assert thread_span["attributes"]["attempt_index"] == 1
+    assert thread_span["attributes"]["attempt_trigger"] == "initial"
 
     # The hierarchy must nest thread inside session inside agent.
     assert thread_span["parent"]["span_id"] == session_span["context"]["span_id"]

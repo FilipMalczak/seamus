@@ -682,3 +682,43 @@ def test_tool_labeling_resource_and_labels() -> None:
     info = ToolInspectInfo(name="delete", description="Delete file")
     assert [lbl.title for lbl in info.labels] == ["sandbox", "opensandbox"]
     assert info.category == "Sandbox"
+
+
+def test_inspector_snapshot_includes_attempts_metadata() -> None:
+    """Verify build_agent_inspect_report surfaces head_attempt_id, attempt_count, and attempts."""
+    from seamus.domain.entities import AttemptTrigger
+
+    store = HarnessStore()
+    reset_harness_store(store)
+    reset_runner_registry()
+
+    cfg = AgentConfig(
+        inference=InferenceConfig(
+            format=InferenceFormat.OPENAI,
+            base_url="https://openrouter.ai/api/v1",
+            credential="sk-secret-key-12345",
+        ),
+        model_name="openai/gpt-oss-120b",
+    )
+    agent = store.create_agent(cfg, name="att-inspect-agent")
+    session = store.create_session(str(agent.id), name="att-inspect-session")
+    t1 = session.get_open_thread()
+    t1.append_event({"type": "USER_MESSAGE", "id": "u1", "content": "Inspect me"})
+
+    att2 = store.fork_attempt(
+        str(agent.id),
+        str(session.id),
+        trigger=AttemptTrigger.RETRY,
+        trigger_reason="Inspect second attempt",
+        target_id="u1",
+        position="before",
+        auto_resume=False,
+    )
+
+    report = build_agent_inspect_report(str(agent.id), str(session.id))
+    assert report.head_attempt_id == att2.id
+    assert report.attempt_count == 2
+    assert [a.index for a in report.attempts] == [1, 2]
+    assert report.attempts[0].status == "SUPERSEDED"
+    assert report.attempts[1].status == "ACTIVE"
+    assert report.attempts[1].trigger == "retry"

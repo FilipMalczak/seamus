@@ -258,6 +258,20 @@ class SteerableInspectInfo(BaseModel):
     responses: list[SteerableResponse] = Field(default_factory=list)
 
 
+class AttemptInspectInfo(BaseModel):
+    """Inspector summary of an execution Attempt inside a session."""
+
+    id: UUID
+    index: int
+    parent_attempt_id: UUID | None = None
+    status: str
+    trigger: str
+    trigger_reason: str | None = None
+    failure_reason: str | None = None
+    tip_commit: str | None = None
+    thread_count: int = 1
+
+
 class AgentInspectReport(BaseModel):
     """Consolidated agent inspection report as of the latest inference run."""
 
@@ -265,6 +279,9 @@ class AgentInspectReport(BaseModel):
     agent_name: str | None = None
     session_id: UUID
     session_name: str | None = None
+    head_attempt_id: UUID | None = None
+    attempt_count: int = 1
+    attempts: list[AttemptInspectInfo] = Field(default_factory=list)
     thread_id: UUID
     thread_name: str | None = None
     status: AgentStatus
@@ -1294,11 +1311,29 @@ def build_agent_inspect_report(
     if runner is not None and getattr(runner, "_sandbox_backend", None) is not None:
         sandbox_warning = getattr(runner._sandbox_backend, "native_git_shadow_warning", None)
 
+    attempt_snapshots = [
+        AttemptInspectInfo(
+            id=att.id,
+            index=att.index,
+            parent_attempt_id=att.parent_attempt_id,
+            status=att.status.value,
+            trigger=att.trigger.value if hasattr(att.trigger, "value") else str(att.trigger),
+            trigger_reason=att.trigger_reason,
+            failure_reason=att.failure_reason,
+            tip_commit=att.tip_commit,
+            thread_count=len(att.threads),
+        )
+        for att in session.ordered_attempts()
+    ]
+
     return AgentInspectReport(
         agent_id=agent.id,
         agent_name=agent.name,
         session_id=session.id,
         session_name=session.name,
+        head_attempt_id=session.head_attempt_id,
+        attempt_count=len(session.attempts),
+        attempts=attempt_snapshots,
         thread_id=thread.id,
         thread_name=thread.name,
         status=thread.status,

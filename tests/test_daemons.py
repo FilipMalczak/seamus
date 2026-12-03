@@ -14,11 +14,19 @@ from seamus.config.models import (
     InferenceConfig,
 )
 from seamus.domain.artifacts import SYNTHETIC_MESSAGE_INDICATOR
-from seamus.domain.entities import Session, SessionBranchProvenance, Thread
+from seamus.domain.entities import (
+    Attempt,
+    AttemptStatus,
+    AttemptTrigger,
+    Session,
+    SessionBranchProvenance,
+    Thread,
+)
 from seamus.harness.daemons.autocontinue import (
     _format_autocontinue_payload,
     execute_autocontinue,
     find_last_successful_bubble,
+    find_last_successful_bubble_across_attempts,
     parse_autocontinue_response,
 )
 from seamus.harness.daemons.formatter import format_thread_history
@@ -617,8 +625,14 @@ async def test_execute_autocontinue_retry_confirms_input_and_output(
     monkeypatch.setattr("seamus.harness.daemons.autocontinue.invoke_daemon", mock_invoke)
 
     mock_store = MagicMock()
-    branched_session = Session(agent_id=session.agent_id, config=session.config)
-    mock_store.branch_session.return_value = branched_session
+    forked_attempt = Attempt(
+        session_id=session.id,
+        index=2,
+        parent_attempt_id=session.head_attempt_id,
+        trigger=AttemptTrigger.RECOVERY,
+        config=session.config,
+    )
+    mock_store.fork_attempt_async = AsyncMock(return_value=forked_attempt)
     monkeypatch.setattr("seamus.harness.store.get_harness_store", lambda: mock_store)
 
     res = await execute_autocontinue(
@@ -631,6 +645,7 @@ async def test_execute_autocontinue_retry_confirms_input_and_output(
     # 1. Verify input payload passed into daemon
     assert "input_payload" in captured_kwargs
     payload = captured_kwargs["input_payload"]
+    assert "Attempt count in session: 1" in payload
     assert "Session lineage depth: 0" in payload
     assert "Prior parent session: none" in payload
     assert "Total errors in current thread: 1" in payload
@@ -643,15 +658,56 @@ async def test_execute_autocontinue_retry_confirms_input_and_output(
     instructions = captured_kwargs.get("instructions", "")
     assert "supervisor" in instructions or "retry" in instructions
 
-    # 3. Verify output branching
-    assert res is branched_session
-    mock_store.branch_session.assert_called_once_with(
+    # 3. Verify output in-session attempt fork
+    assert res is forked_attempt
+    mock_store.fork_attempt_async.assert_awaited_once_with(
         agent_identifier=str(session.agent_id),
         session_identifier=str(session.id),
+        trigger=AttemptTrigger.RECOVERY,
+        trigger_reason="temporary network hiccup",
         target_id="call-1",
         position="after",
         item_type="tool_call",
+        parent_attempt_id=str(session.head_attempt_id),
+        allow_active_runner=True,
+        defer_resume=True,
     )
+
+
+def test_find_last_successful_bubble_across_attempts_walks_dag_ancestors() -> None:
+    """When head attempt failed before any bubble, lookup walks parent_attempt_id DAG."""
+    cfg = AgentConfig(inference=InferenceConfig(credential="test-key"))
+    session = Session(agent_id=uuid4(), config=cfg)
+    att1 = session.head_attempt
+    t1 = att1.get_open_thread()
+    assert t1 is not None
+    t1.events = [
+        {"type": "USER_INPUT", "message_id": "u1", "content": "step 1"},
+        {"type": "TEXT_MESSAGE_START", "message_id": "a1", "role": "assistant"},
+        {"type": "TEXT_MESSAGE_CONTENT", "message_id": "a1", "delta": "ok"},
+        {"type": "TEXT_MESSAGE_END", "message_id": "a1"},
+    ]
+    att1.status = AttemptStatus.FAILED
+    t1.is_open = False
+
+    # Branch attempt #2 has no successful bubbles (failed right away)
+    att2 = Attempt(
+        session_id=session.id,
+        index=2,
+        parent_attempt_id=att1.id,
+        config=cfg,
+    )
+    t2 = att2.create_thread()
+    t2.events = [{"type": "RUN_ERROR", "message": "immediate timeout"}]
+    session.attempts[att2.id] = att2
+    session.head_attempt_id = att2.id
+
+    found = find_last_successful_bubble_across_attempts(session)
+    assert found is not None
+    att_id_str, target_id, item_type = found
+    assert att_id_str == str(att1.id)
+    assert target_id == "a1"
+    assert item_type == "bot_message"
 
 
 @pytest.mark.asyncio

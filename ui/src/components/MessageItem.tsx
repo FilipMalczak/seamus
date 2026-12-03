@@ -8,12 +8,14 @@ import {
   Copy,
   FileText,
   GitFork,
+  RotateCcw,
   User,
   Zap,
 } from "lucide-react";
 import {
   SYNTHETIC_MESSAGE_INDICATOR,
   type ArtifactInfo,
+  type AttemptTransitionInfo,
   type ChatMessage,
   type MessagePart,
   type SessionBranchProvenance,
@@ -328,11 +330,62 @@ export function CopyBubbleButton({ text }: { text: string }) {
   );
 }
 
+export function AttemptTransitionSeparator({
+  transition,
+  onSelectAttempt,
+}: {
+  transition: AttemptTransitionInfo;
+  onSelectAttempt?: (attemptId: string) => void;
+}) {
+  const fromIdx = transition.fromAttemptIndex ?? "?";
+  const reason = transition.failureReason || transition.triggerReason;
+  let summaryText = "";
+  if (transition.trigger === "recovery" || transition.trigger === "retry") {
+    summaryText = `Attempt #${fromIdx} ${
+      transition.fromAttemptStatus === "FAILED" ? "failed" : "forked"
+    } here`;
+  } else if (transition.trigger === "reconfigure") {
+    summaryText = `Reconfigured → Attempt #${transition.toAttemptIndex}`;
+  } else {
+    summaryText = `Attempt #${transition.toAttemptIndex} (${transition.trigger})`;
+  }
+
+  return (
+    <div
+      className="attempt-transition-separator"
+      data-attempt-id={transition.toAttemptId}
+    >
+      <div className="separator-line" />
+      <div className="separator-content">
+        <RotateCcw className="size-3 text-amber-400" />
+        <span className="separator-text">{summaryText}</span>
+        {reason && (
+          <span className="attempt-transition-reason" title={reason}>
+            · {reason.length > 64 ? `${reason.slice(0, 61)}...` : reason}
+          </span>
+        )}
+        {transition.fromAttemptId && onSelectAttempt && (
+          <button
+            type="button"
+            className="separator-link-btn attempt-view-btn"
+            onClick={() => onSelectAttempt(transition.fromAttemptId!)}
+            title={`Inspect Attempt #${fromIdx} read-only`}
+          >
+            View #{fromIdx}
+          </button>
+        )}
+      </div>
+      <div className="separator-line" />
+    </div>
+  );
+}
+
 export function BubbleBranchActions({
   targetId,
   itemType,
   text,
   onBranch,
+  onRetry,
   direction = "right",
   isGroup = false,
   onlyPosition,
@@ -341,11 +394,12 @@ export function BubbleBranchActions({
   itemType: BranchItemType;
   text?: string;
   onBranch?: BranchHandler;
+  onRetry?: BranchHandler;
   direction?: "left" | "right";
   isGroup?: boolean;
   onlyPosition?: "before" | "after";
 }) {
-  if (!onBranch) return null;
+  if (!onBranch && !onRetry) return null;
 
   const beforeTooltip =
     itemType === "user_message"
@@ -382,7 +436,7 @@ export function BubbleBranchActions({
         onlyPosition ? `branch-only-${onlyPosition}` : ""
       }`}
     >
-      {showBefore && (
+      {onBranch && showBefore && (
         <button
           type="button"
           className="branch-action-icon-btn branch-before-btn"
@@ -393,7 +447,7 @@ export function BubbleBranchActions({
           <GitFork className="size-2.5 branch-icon-before" />
         </button>
       )}
-      {showAfter && (
+      {onBranch && showAfter && (
         <button
           type="button"
           className="branch-action-icon-btn branch-after-btn"
@@ -402,6 +456,17 @@ export function BubbleBranchActions({
           aria-label={afterTooltip}
         >
           <GitFork className="size-2.5 branch-icon-after" />
+        </button>
+      )}
+      {onRetry && showAfter && (
+        <button
+          type="button"
+          className="branch-action-icon-btn branch-retry-btn"
+          onClick={() => onRetry(targetId, "after", itemType, text)}
+          title="Retry this turn (fork new Attempt in this session)"
+          aria-label="Retry this turn"
+        >
+          <RotateCcw className="size-2.5" />
         </button>
       )}
     </div>
@@ -465,6 +530,7 @@ export function MessageItem({
   sequenceIndex,
   sequenceIndices,
   onBranch,
+  onRetry,
   onSubmitArtifact,
   submittingArtifactId,
   provenanceList,
@@ -478,6 +544,7 @@ export function MessageItem({
   sequenceIndex?: number;
   sequenceIndices?: Map<string, number>;
   onBranch?: BranchHandler;
+  onRetry?: BranchHandler;
   onSubmitArtifact?: (
     artifact: ArtifactInfo,
     data: Record<string, unknown>
@@ -630,6 +697,7 @@ export function MessageItem({
                     itemType="system_event"
                     text={message.text}
                     onBranch={onBranch}
+                    onRetry={onRetry}
                     direction="left"
                   />
                   <SyntheticMessageBlock text={message.text || ""} />
@@ -697,6 +765,7 @@ export function MessageItem({
                                   targetId={groupTargetId}
                                   itemType="tool_call"
                                   onBranch={onBranch}
+                                  onRetry={onRetry}
                                   direction="right"
                                   isGroup={true}
                                   onlyPosition="after"
@@ -746,6 +815,7 @@ export function MessageItem({
                         itemType="bot_thinking"
                         text={part.content}
                         onBranch={onBranch}
+                        onRetry={onRetry}
                         direction="right"
                       />
                     </div>
@@ -804,6 +874,7 @@ export function MessageItem({
                         targetId={part.toolCall.id}
                         itemType="tool_call"
                         onBranch={onBranch}
+                        onRetry={onRetry}
                         direction="right"
                       />
                     </div>
@@ -895,6 +966,7 @@ export function MessageItem({
                         itemType="bot_message"
                         text={part.content}
                         onBranch={onBranch}
+                        onRetry={onRetry}
                         direction="right"
                       />
                     </div>
@@ -937,6 +1009,7 @@ export function MessageItem({
                         itemType="bot_thinking"
                         text={message.reasoning}
                         onBranch={onBranch}
+                        onRetry={onRetry}
                         direction="right"
                       />
                     </div>
@@ -970,6 +1043,7 @@ export function MessageItem({
                           itemType="user_message"
                           text={message.text}
                           onBranch={onBranch}
+                          onRetry={onRetry}
                           direction="left"
                         />
                       )}
@@ -1013,6 +1087,7 @@ export function MessageItem({
                           itemType="bot_message"
                           text={message.text}
                           onBranch={onBranch}
+                          onRetry={onRetry}
                           direction="right"
                         />
                       )}
@@ -1042,6 +1117,7 @@ export function MessageItem({
                           targetId={tc.id}
                           itemType="tool_call"
                           onBranch={onBranch}
+                          onRetry={onRetry}
                           direction="right"
                         />
                       </div>
@@ -1101,6 +1177,7 @@ export function MessageItem({
                                     targetId={groupTargetId}
                                     itemType="tool_call"
                                     onBranch={onBranch}
+                                    onRetry={onRetry}
                                     direction="right"
                                     isGroup={true}
                                     onlyPosition="after"

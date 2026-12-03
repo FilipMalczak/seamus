@@ -62,6 +62,7 @@ sessions_table = Table(
     Column("active_plan_id", Text, nullable=True),
     Column("provenance_json", JSONVariant, nullable=True),
     Column("lineage_json", JSONVariant, nullable=False),
+    Column("head_attempt_id", Uuid(as_uuid=True), nullable=True),
     Column("total_exchange_count", Integer, nullable=False, server_default="0"),
     Column("archived", Boolean, nullable=False, server_default=sql.false()),
     Column("created_at", DateTime(timezone=True), nullable=False),
@@ -76,6 +77,43 @@ Index(
     sqlite_where=(sessions_table.c.custom_name.is_not(None) & ~sessions_table.c.archived),
 )
 
+attempts_table = Table(
+    "attempts",
+    metadata,
+    Column("id", Uuid(as_uuid=True), primary_key=True),
+    Column(
+        "session_id",
+        Uuid(as_uuid=True),
+        ForeignKey("sessions.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    ),
+    Column("index", Integer, nullable=False),
+    Column(
+        "parent_attempt_id",
+        Uuid(as_uuid=True),
+        ForeignKey("attempts.id", ondelete="SET NULL"),
+        nullable=True,
+    ),
+    Column("status", Text, nullable=False),
+    Column("trigger", Text, nullable=False),
+    Column("trigger_reason", Text, nullable=True),
+    Column("failure_reason", Text, nullable=True),
+    Column("config_json", JSONVariant, nullable=False),
+    Column("active_plan_id", Text, nullable=True),
+    Column("secret_versions_json", JSONVariant, nullable=False),
+    Column("provenance_json", JSONVariant, nullable=True),
+    Column("tip_commit", Text, nullable=True),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("touched_at", DateTime(timezone=True), nullable=False),
+)
+Index(
+    "ix_attempts_session_index",
+    attempts_table.c.session_id,
+    attempts_table.c.index,
+    unique=True,
+)
+
 threads_table = Table(
     "threads",
     metadata,
@@ -85,6 +123,13 @@ threads_table = Table(
         Uuid(as_uuid=True),
         ForeignKey("sessions.id", ondelete="CASCADE"),
         nullable=False,
+        index=True,
+    ),
+    Column(
+        "attempt_id",
+        Uuid(as_uuid=True),
+        ForeignKey("attempts.id", ondelete="CASCADE"),
+        nullable=True,
         index=True,
     ),
     Column("custom_name", Text, nullable=True),

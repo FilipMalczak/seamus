@@ -1,4 +1,4 @@
-> Superseded in part by [0074-persistence-performance-and-wal](./0074-persistence-performance-and-wal.md).
+> Superseded in part by [0074-SUPERSEDED-persistence-performance-and-wal](./0074-SUPERSEDED-persistence-performance-and-wal.md).
 
 # 0073. Restartability, Atomic Persistence, and Multi-Container Resilience
 

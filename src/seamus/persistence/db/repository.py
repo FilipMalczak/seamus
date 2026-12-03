@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from seamus.persistence.db.engine import DatabaseManager, get_db_manager
 from seamus.persistence.db.tables import (
     agents_table,
+    attempts_table,
     diff_cache_table,
     git_outbox_table,
     git_sync_state_table,
@@ -91,6 +92,7 @@ class SqlPersistenceRepository:
         archived: bool,
         created_at: datetime,
         touched_at: datetime,
+        head_attempt_id: UUID | None = None,
     ) -> None:
         stmt = _dialect_upsert(conn, sessions_table).values(
             id=session_id,
@@ -102,6 +104,7 @@ class SqlPersistenceRepository:
             active_plan_id=active_plan_id,
             provenance_json=provenance_json,
             lineage_json=lineage_json,
+            head_attempt_id=head_attempt_id,
             total_exchange_count=total_exchange_count,
             archived=archived,
             created_at=created_at,
@@ -117,8 +120,64 @@ class SqlPersistenceRepository:
                 "active_plan_id": stmt.excluded.active_plan_id,
                 "provenance_json": stmt.excluded.provenance_json,
                 "lineage_json": stmt.excluded.lineage_json,
+                "head_attempt_id": func.coalesce(
+                    stmt.excluded.head_attempt_id, sessions_table.c.head_attempt_id
+                ),
                 "total_exchange_count": stmt.excluded.total_exchange_count,
                 "archived": stmt.excluded.archived,
+                "touched_at": stmt.excluded.touched_at,
+            },
+        )
+        await conn.execute(stmt)
+
+    async def upsert_attempt(
+        self,
+        conn: AsyncConnection,
+        *,
+        attempt_id: UUID,
+        session_id: UUID,
+        index: int,
+        parent_attempt_id: UUID | None,
+        status: str,
+        trigger: str,
+        trigger_reason: str | None,
+        failure_reason: str | None,
+        config_json: dict[str, Any],
+        active_plan_id: str | None,
+        secret_versions_json: dict[str, int],
+        provenance_json: dict[str, Any] | None,
+        tip_commit: str | None,
+        created_at: datetime,
+        touched_at: datetime,
+    ) -> None:
+        stmt = _dialect_upsert(conn, attempts_table).values(
+            id=attempt_id,
+            session_id=session_id,
+            index=index,
+            parent_attempt_id=parent_attempt_id,
+            status=status,
+            trigger=trigger,
+            trigger_reason=trigger_reason,
+            failure_reason=failure_reason,
+            config_json=config_json,
+            active_plan_id=active_plan_id,
+            secret_versions_json=secret_versions_json,
+            provenance_json=provenance_json,
+            tip_commit=tip_commit,
+            created_at=created_at,
+            touched_at=touched_at,
+        )
+        stmt = stmt.on_conflict_do_update(
+            index_elements=[attempts_table.c.id],
+            set_={
+                "status": stmt.excluded.status,
+                "trigger_reason": stmt.excluded.trigger_reason,
+                "failure_reason": stmt.excluded.failure_reason,
+                "config_json": stmt.excluded.config_json,
+                "active_plan_id": stmt.excluded.active_plan_id,
+                "secret_versions_json": stmt.excluded.secret_versions_json,
+                "provenance_json": stmt.excluded.provenance_json,
+                "tip_commit": func.coalesce(stmt.excluded.tip_commit, attempts_table.c.tip_commit),
                 "touched_at": stmt.excluded.touched_at,
             },
         )
@@ -130,6 +189,7 @@ class SqlPersistenceRepository:
         *,
         thread_id: UUID,
         session_id: UUID,
+        attempt_id: UUID | None = None,
         custom_name: str | None,
         daemon_name: str | None,
         mode: str,
@@ -158,6 +218,7 @@ class SqlPersistenceRepository:
         stmt = _dialect_upsert(conn, threads_table).values(
             id=thread_id,
             session_id=session_id,
+            attempt_id=attempt_id,
             custom_name=custom_name,
             daemon_name=daemon_name,
             mode=mode,
@@ -173,6 +234,7 @@ class SqlPersistenceRepository:
         stmt = stmt.on_conflict_do_update(
             index_elements=[threads_table.c.id],
             set_={
+                "attempt_id": func.coalesce(stmt.excluded.attempt_id, threads_table.c.attempt_id),
                 "custom_name": stmt.excluded.custom_name,
                 "daemon_name": stmt.excluded.daemon_name,
                 "mode": stmt.excluded.mode,
@@ -239,6 +301,26 @@ class SqlPersistenceRepository:
                 )
             ]
             return agents_rows, sessions_rows, threads_rows
+
+    async def load_all_active_attempts(self) -> list[dict[str, Any]]:
+        """Load all attempts ordered by session_id, index, created_at."""
+        async with self.db.connection() as conn:
+            res = await conn.execute(
+                select(attempts_table).order_by(
+                    attempts_table.c.index,
+                    attempts_table.c.created_at,
+                )
+            )
+            return [dict(r._mapping) for r in res]
+
+    async def get_session_attempts(self, session_id: UUID) -> list[dict[str, Any]]:
+        async with self.db.connection() as conn:
+            res = await conn.execute(
+                select(attempts_table)
+                .where(attempts_table.c.session_id == session_id)
+                .order_by(attempts_table.c.index, attempts_table.c.created_at)
+            )
+            return [dict(r._mapping) for r in res]
 
     # ------------------------------------------------------------------
     # Thread Events (Append-Only)
@@ -329,6 +411,40 @@ class SqlPersistenceRepository:
                 .order_by(thread_events_table.c.seq)
             )
             return [dict(r._mapping) for r in res]
+
+    async def find_event_git_commit_sha(
+        self,
+        thread_id: UUID,
+        search_ids: list[str],
+    ) -> str | None:
+        """Return recorded git_commit_sha for any thread event matching search_ids."""
+        if not search_ids:
+            return None
+        target_set = set(search_ids)
+        async with self.db.connection() as conn:
+            res = await conn.execute(
+                select(
+                    thread_events_table.c.payload_json,
+                    thread_events_table.c.git_commit_sha,
+                )
+                .where(
+                    and_(
+                        thread_events_table.c.thread_id == thread_id,
+                        thread_events_table.c.git_commit_sha.is_not(None),
+                    )
+                )
+                .order_by(thread_events_table.c.seq.desc())
+            )
+            for row in res:
+                payload = row._mapping["payload_json"]
+                if isinstance(payload, dict):
+                    for key in ("tool_call_id", "toolCallId", "message_id", "messageId", "id"):
+                        val = payload.get(key)
+                        if val and str(val) in target_set:
+                            sha = row._mapping["git_commit_sha"]
+                            if sha:
+                                return str(sha)
+        return None
 
     # ------------------------------------------------------------------
     # Git Sync State & Transactional Outbox

@@ -400,3 +400,99 @@ def test_ollama_inference_config_completeness() -> None:
     assert remote_cfg.is_complete() is False
     with pytest.raises(ValueError, match="inference.credential"):
         AgentConfig(inference=remote_cfg, model_name="gpt-4o").validate_complete()
+
+
+def test_agent_config_execution_fingerprint_sensitivity() -> None:
+    from seamus.config.models import (
+        DaemonAutocontinueConfig,
+        DaemonNamingConfig,
+        DaemonsConfig,
+        ExternalRepositoryConfig,
+        ReasoningEffort,
+        WebSearchImplementation,
+    )
+
+    base = AgentConfig(
+        inference=InferenceConfig(
+            format=InferenceFormat.OPENAI,
+            base_url="https://openrouter.ai/api/v1",
+            credential="cred-1",
+            reasoning_effort=ReasoningEffort.MEDIUM,
+        ),
+        model_name="openai/gpt-oss-120b",
+        mode="plan",
+        persona="coder",
+        system_prompt="Be concise.",
+    )
+    base_fp = base.execution_fingerprint()
+
+    # Mode and daemon changes must NOT alter execution fingerprint
+    cosmetic = base.model_copy(
+        update={
+            "mode": "chat",
+            "daemons": DaemonsConfig(
+                naming=DaemonNamingConfig(enabled=False),
+                autocontinue=DaemonAutocontinueConfig(enabled=False),
+            ),
+        }
+    )
+    assert cosmetic.execution_fingerprint() == base_fp
+
+    # Execution-relevant fields MUST alter the fingerprint
+    assert base.model_copy(update={"model_name": "gpt-4o"}).execution_fingerprint() != base_fp
+    assert (
+        base.model_copy(
+            update={"inference": base.inference.model_copy(update={"credential": "cred-2"})}
+        ).execution_fingerprint()
+        != base_fp
+    )
+    assert (
+        base.model_copy(
+            update={
+                "inference": base.inference.model_copy(
+                    update={"reasoning_effort": ReasoningEffort.HIGH}
+                )
+            }
+        ).execution_fingerprint()
+        != base_fp
+    )
+    assert base.model_copy(update={"persona": "designer"}).execution_fingerprint() != base_fp
+    assert (
+        base.model_copy(update={"system_prompt": "New prompt"}).execution_fingerprint() != base_fp
+    )
+    assert (
+        base.model_copy(
+            update={"todo_implementation": TodoImplementation.NONE}
+        ).execution_fingerprint()
+        != base_fp
+    )
+    assert (
+        base.model_copy(
+            update={"skills_implementation": SkillsImplementation.NONE}
+        ).execution_fingerprint()
+        != base_fp
+    )
+    assert (
+        base.model_copy(
+            update={"artifacts_implementation": ArtifactsImplementation.NONE}
+        ).execution_fingerprint()
+        != base_fp
+    )
+    assert (
+        base.model_copy(update={"web_search": WebSearchImplementation.NONE}).execution_fingerprint()
+        != base_fp
+    )
+    assert base.model_copy(update={"thread_message_overlap": 10}).execution_fingerprint() != base_fp
+    assert (
+        base.model_copy(
+            update={"repositories": [ExternalRepositoryConfig(url="https://example.com/a.git")]}
+        ).execution_fingerprint()
+        != base_fp
+    )
+    assert base.model_copy(update={"sandbox_image": "custom:v2"}).execution_fingerprint() != base_fp
+    assert (
+        base.model_copy(update={"rules_patterns": ["CUSTOM.md"]}).execution_fingerprint() != base_fp
+    )
+    assert (
+        base.model_copy(update={"disabled_tools": ["execute"]}).execution_fingerprint() != base_fp
+    )

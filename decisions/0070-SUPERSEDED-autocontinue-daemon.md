@@ -1,3 +1,5 @@
+> Superseded in part by [0087-session-attempt-layer.md](./0087-session-attempt-layer.md).
+
 # 0070. Autocontinue Daemon & Branching Recovery
 
 Date: 2026-11-19

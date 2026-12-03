@@ -8,6 +8,7 @@ from seamus.config.template import get_config_template_store
 from seamus.domain.entities import Agent
 from seamus.domain.resolution import EntityNotFoundError
 from seamus.harness.store import SlugConflictError, get_harness_store
+from seamus.server.routes.sessions import attempt_to_summary, thread_to_response
 from seamus.server.schemas import (
     AgentCreateRequest,
     AgentDetailResponse,
@@ -15,7 +16,6 @@ from seamus.server.schemas import (
     AgentTreeResponse,
     AgentUpdateRequest,
     SessionSummaryResponse,
-    ThreadResponse,
     TreeSessionResponse,
 )
 
@@ -23,21 +23,26 @@ router = APIRouter(tags=["agents"])
 
 
 def _to_agent_detail(agent: Agent) -> AgentDetailResponse:
-    sessions = [
-        SessionSummaryResponse(
-            id=s.id,
-            agent_id=s.agent_id,
-            name=s.name,
-            created_at=s.created_at,
-            last_touched_at=s.last_touched_at,
-            config=s.config,
-            status=s.status,
-            active_plan_id=s.active_plan_id,
-            provenance=s.provenance,
-            lineage=s.lineage,
+    sessions = []
+    for s in sorted(agent.sessions.values(), key=lambda s: s.created_at):
+        attempts = [attempt_to_summary(a) for a in s.ordered_attempts()]
+        sessions.append(
+            SessionSummaryResponse(
+                id=s.id,
+                agent_id=s.agent_id,
+                name=s.name,
+                created_at=s.created_at,
+                last_touched_at=s.last_touched_at,
+                config=s.config,
+                status=s.status,
+                active_plan_id=s.active_plan_id,
+                provenance=s.provenance,
+                lineage=s.lineage,
+                head_attempt_id=s.head_attempt_id,
+                attempt_count=len(attempts),
+                attempts=attempts,
+            )
         )
-        for s in sorted(agent.sessions.values(), key=lambda s: s.created_at)
-    ]
     return AgentDetailResponse(
         id=agent.id,
         name=agent.name,
@@ -52,14 +57,12 @@ def _to_agent_detail(agent: Agent) -> AgentDetailResponse:
 async def get_agents_tree() -> list[AgentTreeResponse]:
     """Return the complete Agent -> Session -> Thread navigation tree in a single request."""
     store = get_harness_store()
-    return [
-        AgentTreeResponse(
-            id=agent.id,
-            name=agent.name,
-            created_at=agent.created_at,
-            last_touched_at=agent.last_touched_at,
-            config=None,
-            sessions=[
+    trees: list[AgentTreeResponse] = []
+    for agent in store.list_agents():
+        tree_sessions: list[TreeSessionResponse] = []
+        for s in sorted(agent.sessions.values(), key=lambda s: s.created_at):
+            attempts = [attempt_to_summary(a) for a in s.ordered_attempts()]
+            tree_sessions.append(
                 TreeSessionResponse(
                     id=s.id,
                     agent_id=s.agent_id,
@@ -72,26 +75,26 @@ async def get_agents_tree() -> list[AgentTreeResponse]:
                     active_plan_id=s.active_plan_id,
                     provenance=s.provenance,
                     lineage=s.lineage,
+                    head_attempt_id=s.head_attempt_id,
+                    attempt_count=len(attempts),
+                    attempts=attempts,
                     threads=[
-                        ThreadResponse(
-                            id=t.id,
-                            name=t.name,
-                            created_at=t.created_at,
-                            last_touched_at=t.last_touched_at,
-                            is_open=t.is_open,
-                            status=t.status,
-                            mode=t.mode,
-                            phase=t.phase,
-                            mode_label=t.mode_label,
-                        )
+                        thread_to_response(t)
                         for t in sorted(s.threads.values(), key=lambda t: t.created_at)
                     ],
                 )
-                for s in sorted(agent.sessions.values(), key=lambda s: s.created_at)
-            ],
+            )
+        trees.append(
+            AgentTreeResponse(
+                id=agent.id,
+                name=agent.name,
+                created_at=agent.created_at,
+                last_touched_at=agent.last_touched_at,
+                config=None,
+                sessions=tree_sessions,
+            )
         )
-        for agent in store.list_agents()
-    ]
+    return trees
 
 
 @router.get("/agents", response_model=list[AgentSummaryResponse])

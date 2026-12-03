@@ -19,15 +19,15 @@ The bedrock principle of Seamus is that **the developer's live host filesystem m
 
 ## 2. Persistence Architecture Overview
 
-Seamus uses a **two-tiered async SQL + Git/Gitea storage architecture** backed by PostgreSQL 16 (or SQLite via `aiosqlite` in local/in-memory runs), a self-hosted Gitea instance, and an OpenBao KV v2 secrets vault ([0068-organization-and-session-gitea-layers.md](../decisions/0068-organization-and-session-gitea-layers.md), [0074-persistence-performance-and-wal.md](../decisions/0074-persistence-performance-and-wal.md)):
+Seamus uses a **two-tiered async SQL + Git/Gitea storage architecture** backed by PostgreSQL 16 (or SQLite via `aiosqlite` in local/in-memory runs), a self-hosted Gitea instance, and an OpenBao KV v2 secrets vault ([0068-organization-and-session-gitea-layers.md](../decisions/0068-organization-and-session-gitea-layers.md), [0074-SUPERSEDED-persistence-performance-and-wal.md](../decisions/0074-SUPERSEDED-persistence-performance-and-wal.md), [0087-session-attempt-layer.md](../decisions/0087-session-attempt-layer.md)):
 
-- **Operational SQL Tier (`seamus.persistence.db`)**: Eliminates synchronous Gitea HTTP and monolithic JSON rewrites from the inference, diff-polling, and hard-delete hot paths. Stores entities (`agents`, `sessions`, `threads` with partial unique index `ix_threads_single_open_per_session`), append-only `thread_events`, incremental LangGraph checkpoints (`AsyncSqlCheckpointSaver` over `lg_checkpoints`, `lg_checkpoint_writes`, `lg_checkpoint_blobs`), `git_sync_state`, `git_outbox` (transactional WAL), `diff_cache`, and `system_state`.
-- **Git / Gitea Tier (`seamus.persistence.workspace`, `seamus.persistence.external_repo`)**: Retains versioned workspace deliverables (`data/`, `artifacts/`), configuration (`agent/config/config.json`), turn-boundary state snapshots, cross-fork Sync PRs, and dual-index external repository snapshots. Deferred pushes, snapshots, archives, and hard deletes drain asynchronously via `GitOutboxWorker`.
+- **Operational SQL Tier (`seamus.persistence.db`)**: Eliminates synchronous Gitea HTTP and monolithic JSON rewrites from the inference, diff-polling, and hard-delete hot paths. Stores entities (`agents`, `sessions` with `head_attempt_id`, `attempts`, `threads` with `attempt_id` FK and partial unique index `ix_threads_single_open_per_session`), append-only `thread_events`, incremental LangGraph checkpoints (`AsyncSqlCheckpointSaver` over `lg_checkpoints`, `lg_checkpoint_writes`, `lg_checkpoint_blobs`), `git_sync_state`, `git_outbox` (transactional WAL with `PUSH_REF` tip pinning), `diff_cache`, and `system_state` (`BACKFILL_SCHEMA_VERSION = 2`).
+- **Git / Gitea Tier (`seamus.persistence.workspace`, `seamus.persistence.external_repo`)**: Retains versioned workspace deliverables (`data/`, `artifacts/`), configuration (`agent/config/config.json` with dual-format single/multi-attempt hydration), turn-boundary state snapshots, outgoing attempt tip refs (`refs/seamus/attempts/{attempt_id}/tip`), monotonic `rewind:` commits on `main`, cross-fork Sync PRs, and dual-index external repository snapshots. Deferred pushes, ref pins, snapshots, archives, and hard deletes drain asynchronously via `GitOutboxWorker`.
 
 ```mermaid
 flowchart TD
     subgraph Host["Host Infrastructure"]
-        SQL[("Operational SQL\n(PostgreSQL 16 / SQLite)\n11 Tables + git_outbox WAL")]
+        SQL[("Operational SQL\n(PostgreSQL 16 / SQLite)\n12 Tables + git_outbox WAL")]
         Gitea[("Internal Gitea\n(Organizations & Forks)")]
         OpenBao[("OpenBao Vault\n(KV v2 Secrets)")]
     end
@@ -68,21 +68,21 @@ flowchart TD
 
 ---
 
-## 3. Operational SQL Tier & Transactional Outbox WAL (`0074`)
+## 3. Operational SQL Tier & Transactional Outbox WAL (`0074` / `0087`)
 
 ### 3.1 Schema & Hot-Path Storage (`seamus.persistence.db`)
-`DatabaseManager` (`src/seamus/persistence/db/engine.py`) manages async SQLAlchemy 2.0 connections configured via `DatabaseSettings` (`DATABASE_URL`, defaulting to `sqlite+aiosqlite:///.seamus/seamus.db` locally and PostgreSQL 16 via `seamus-db-init` in Docker Compose).
+`DatabaseManager` (`src/seamus/persistence/db/engine.py`) manages async SQLAlchemy 2.0 connections configured via `DatabaseSettings` (`DATABASE_URL`, defaulting to `sqlite+aiosqlite:///.seamus/seamus.db` locally and PostgreSQL 16 via `seamus-db-init` in Docker Compose), and runs idempotent `ALTER TABLE ... ADD COLUMN` upgrades during `init_schema()` so pre-0087 databases migrate in place without data loss.
 
-The 11 operational tables (`src/seamus/persistence/db/tables.py`) are:
-- **Entities**: `agents`, `sessions`, `threads` (enforcing [INV-005](./invariants.md#inv-005-single-open-thread-invariant) at the DB layer via partial unique index `ix_threads_single_open_per_session`).
-- **Streaming & Checkpoints**: append-only `thread_events` (recording `git_commit_sha` at file-mutating tool boundaries for `INV-030` time travel), `lg_checkpoints`, `lg_checkpoint_writes`, `lg_checkpoint_blobs` (written incrementally in O(1) by `AsyncSqlCheckpointSaver`).
-- **Git Synchronization & Caching**: `git_sync_state`, `git_outbox` (transactional WAL storing `unpushed_bundle` binary payloads for unpushed local commits), `diff_cache` (caching local `get_local_sync_diff()` output), and `system_state` (tracking `sql_backfill_status`).
+The 12 operational tables (`src/seamus/persistence/db/tables.py`) are:
+- **Entities**: `agents`, `sessions` (with `head_attempt_id`), `attempts` (recording `index`, `status`, `trigger`, serialized `config`, `active_plan_id`, and `AttemptProvenance` DAG/slice/`commit_sha`), `threads` (`attempt_id` FK, enforcing [INV-005](./invariants.md#inv-005-single-open-thread-invariant) at the DB layer via partial unique index `ix_threads_single_open_per_session`).
+- **Streaming & Checkpoints**: append-only `thread_events` (recording `git_commit_sha` at file-mutating tool boundaries for `INV-030` time travel and G1 attempt rewinds), `lg_checkpoints`, `lg_checkpoint_writes`, `lg_checkpoint_blobs` (written incrementally in O(1) by `AsyncSqlCheckpointSaver`).
+- **Git Synchronization & Caching**: `git_sync_state`, `git_outbox` (transactional WAL storing `unpushed_bundle` binary payloads for unpushed local commits and `PUSH_REF` tip pinning ops), `diff_cache` (caching local `get_local_sync_diff()` output), and `system_state` (tracking `sql_backfill_status` with `BACKFILL_SCHEMA_VERSION = 2`).
 
 ### 3.2 Transactional Outbox (`GitOutboxWorker`) & Reconciliation (`GitReconciler`)
 - **Hot Path (`GitCheckpointSaver.aput` / `aput_writes`)**: Persists checkpoints incrementally via `AsyncSqlCheckpointSaver` and performs fast local-only Git commits (`GitWorkspaceManager.commit_local_data_changes`) for `data/`, `artifacts/`, `notes/`, and `external_checkpoints.json` without blocking on Gitea HTTP pushes or rewriting monolithic `checkpoints.json`. (Synchronous `put()` / `put_writes()` fallback still writes `checkpoints.json` and pushes directly.)
-- **Async Background Worker (`GitOutboxWorker`)**: Started in FastAPI `_app_lifespan`. On startup, resets any stale `IN_PROGRESS` jobs left by a crash back to `PENDING`. Enforces per-repo head-of-line ordering, coalesces consecutive `PUSH_BRANCH` jobs per `repo_key`, restores missing local commits from `unpushed_bundle` via `apply_bundle_if_needed`, and retries with exponential backoff.
+- **Async Background Worker (`GitOutboxWorker`)**: Started in FastAPI `_app_lifespan`. On startup, resets any stale `IN_PROGRESS` jobs left by a crash back to `PENDING`. Enforces per-repo head-of-line ordering, coalesces consecutive `PUSH_BRANCH` and `PUSH_REF` jobs per `repo_key`, restores missing local commits from `unpushed_bundle` via `apply_bundle_if_needed`, and retries with exponential backoff.
 - **Non-Blocking Archive & Hard Delete**: `archive_agent_async`, `archive_session_async`, `delete_agent_async`, and `delete_session_async` kill active runners, remove entities from memory and SQL in one transaction, enqueue `ARCHIVE_*_GITEA` / `DELETE_*_GITEA` in `git_outbox`, and return immediately.
-- **Startup Hydration & Backfill (`backfill_store_to_sql`)**: If `system_state["sql_backfill_status"]["completed"] == True`, `_app_lifespan` hydrates directly from SQL (`hydrate_from_sql()`). Otherwise it hydrates from Gitea and runs crash-safe idempotent `backfill_store_to_sql(store)` before marking backfill complete.
+- **Startup Hydration & Backfill (`backfill_store_to_sql`)**: If `system_state["sql_backfill_status"]["completed"] == True` and `schema_version >= BACKFILL_SCHEMA_VERSION` (`2`), `_app_lifespan` hydrates directly from SQL (`hydrate_from_sql()`). Otherwise it hydrates from Gitea (supporting dual-format pre-0087 single-epoch `config.json` with deterministic `uuid5` Attempt #1 synthesis) and runs crash-safe idempotent `backfill_store_to_sql(store)` before marking backfill complete.
 - **Reconciliation (`GitReconciler`)**: Uses `git ls-remote` against `git_sync_state.remote_head_sha` to skip unnecessary `git pull --rebase` calls.
 - **Local Diff Caching**: `GET .../diff` computes diffs locally (`get_local_sync_diff()`) backed by `diff_cache`, falling back to Gitea REST only when local diff/head is unavailable.
 
@@ -150,11 +150,18 @@ Only the `data/` subdirectory is mounted into the OpenSandbox container at `/wor
    - `GitWorkspaceManager.merge_sync_pr` executes an atomic, **data-scoped merge** into `agent:main`. Session-specific configuration and thread checkpoints are excluded, keeping `agent:main` clean.
    - A new thread is opened on the session repository, and a renewed cross-fork Sync PR to `agent:main` is created automatically.
 
+### Attempt Forking & Monotonic Git Rewind (`G1`)
+
+When `HarnessStore.fork_attempt()` / `fork_attempt_async()` forks a new execution epoch (`retry`, `reconfigure`, or `recovery`) inside an existing `Session` (`session-{session_id}` on `main`):
+1. **Commit Lookup**: `find_event_git_commit_sha()` checks SQL `thread_events.git_commit_sha` first and falls back to `find_commit_for_event(..., ref=..., --invert-grep --grep=^rewind:)`, skipping prior synthetic rewind commits.
+2. **Tip Ref Pinning**: `pin_attempt_tip_ref()` pins the outgoing Attempt's head commit under `refs/seamus/attempts/{old_attempt_id}/tip` locally and enqueues `OutboxOpType.PUSH_REF` to Gitea so historical attempt diffs remain inspectable without force-pushing `main`.
+3. **Monotonic Tree-Restore Commit (`rewind:`)**: `rewind_workspace_to_commit()` restores `data/`, `artifacts/`, and `notes/` to the target `commit_sha` (or parent `sha~1` for `position="before"`) as a monotonic forward commit prefixed `rewind:` on `main`, preserving linear fast-forward history with `session:main` and the active Sync PR.
+
 ### Session Branching (Time-Travel)
 
 Users can branch a session before or after any historical bubble (user prompt, synthetic event, assistant message, reasoning block, or tool call):
-- Seamus resolves the exact commit SHA corresponding to the slice point (`git_commit_sha` on `thread_events` or `find_commit_for_event(before=...)`).
-- A child session ($S_2$) forks a new `session-{new_id}` repository from the parent `session-{parent_id}` repository at that exact commit.
+- Seamus resolves the exact commit SHA corresponding to the slice point (`git_commit_sha` on `thread_events` via SQL or `find_commit_for_event(before=..., ref=...)`), respecting historical `refs/seamus/attempts/{id}/tip` when branching from a non-head Attempt.
+- A child session ($S_2$) forks a new `session-{new_id}` repository from the parent `session-{parent_id}` repository at that exact commit and records `parent_attempt_id` alongside `parent_session_id` (stripping synthetic `ATTEMPT_TRANSITION` events from copied checkpoints).
 - $S_2$ opens its own cross-fork Sync PR to `agent:main`, records `provenance` and cumulative `lineage`, and leaves $S_1$ completely untouched.
 
 ---
@@ -306,5 +313,6 @@ After snapshotting, `git status` observed by the agent is 100% identical to befo
 - [0067-stale-git-lock-recovery.md](../decisions/0067-stale-git-lock-recovery.md) — Stale `.git/*.lock` recovery and per-repository concurrency serialization.
 - [0068-organization-and-session-gitea-layers.md](../decisions/0068-organization-and-session-gitea-layers.md) — Agent organizations, session repositories, and external mirror/fork layers.
 - [0073-SUPERSEDED-restartability-and-container-resilience.md](../decisions/0073-SUPERSEDED-restartability-and-container-resilience.md) — Crash-safe atomic writes, `_DeltaSnapshot` checkpoint reconstruction, multi-source hydration, and multi-container restart resilience.
-- [0074-persistence-performance-and-wal.md](../decisions/0074-persistence-performance-and-wal.md) — Persistence performance optimizations: two-tiered async PostgreSQL + Git/Gitea storage, `AsyncSqlCheckpointSaver`, `git_outbox` WAL (`unpushed_bundle`, async hard deletes, worker restart recovery), crash-safe backfill, `GitReconciler`, and local `diff_cache`.
+- [0074-SUPERSEDED-persistence-performance-and-wal.md](../decisions/0074-SUPERSEDED-persistence-performance-and-wal.md) — Persistence performance optimizations: two-tiered async PostgreSQL + Git/Gitea storage, `AsyncSqlCheckpointSaver`, `git_outbox` WAL (`unpushed_bundle`, async hard deletes, worker restart recovery), crash-safe backfill, `GitReconciler`, and local `diff_cache`.
 - [0083-git-index-lock-race-and-checkpointer-resilience.md](../decisions/0083-git-index-lock-race-and-checkpointer-resilience.md) — Scoping `.seamus_indexes` lock cleanup to external-repo working copies, `/proc` re-check before unlinking, alternate-index retry in `checkpoint_working_copy`, and checkpointer `aput` error isolation.
+- [0087-session-attempt-layer.md](../decisions/0087-session-attempt-layer.md) — Intermediate `Attempt` execution-epoch persistence (`attempts` table, `BACKFILL_SCHEMA_VERSION = 2`, dual-format `config.json`, `PUSH_REF` tip pinning, and G1 monotonic `rewind:` commits).

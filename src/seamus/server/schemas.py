@@ -11,6 +11,9 @@ from seamus.config.settings import SystemSettings
 from seamus.credentials.models import RunnabilityStatus
 from seamus.domain.entities import (
     AgentStatus,
+    AttemptProvenance,
+    AttemptStatus,
+    AttemptTrigger,
     SessionBranchProvenance,
     SessionStatus,
 )
@@ -138,6 +141,7 @@ class BranchSessionRequest(BaseModel):
     ) = None
     name: str | None = None
     retry_inference: bool = False
+    attempt_id: str | None = None
 
     def get_target_id(self) -> str:
         """Return resolved target ID from target_id or legacy message_id."""
@@ -197,6 +201,52 @@ class ThreadStatusResponse(BaseModel):
     status: AgentStatus
 
 
+class RetryAttemptRequest(BaseModel):
+    """Request payload for manually forking a retry Attempt inside a session."""
+
+    target_id: str | None = None
+    position: Literal["before", "after"] = "after"
+    item_type: (
+        Literal[
+            "user_message",
+            "system_event",
+            "bot_message",
+            "bot_thinking",
+            "tool_call",
+        ]
+        | None
+    ) = None
+    parent_attempt_id: str | None = None
+    reason: str | None = None
+
+
+class AttemptSummaryResponse(BaseModel):
+    """Summary response model for an execution Attempt within a session."""
+
+    id: UUID
+    session_id: UUID
+    index: int
+    parent_attempt_id: UUID | None = None
+    created_at: datetime
+    last_touched_at: datetime
+    status: AttemptStatus
+    trigger: AttemptTrigger
+    trigger_reason: str | None = None
+    failure_reason: str | None = None
+    provenance: AttemptProvenance | None = None
+    tip_commit: str | None = None
+    thread_count: int = 1
+    exchange_count: int = 0
+
+
+class AttemptDetailResponse(AttemptSummaryResponse):
+    """Detailed response model for an Attempt including config snapshot and threads."""
+
+    config: AgentConfig
+    active_plan_id: str | None = None
+    threads: list[ThreadResponse]
+
+
 class SessionSummaryResponse(BaseModel):
     """Summary response model for a session."""
 
@@ -210,6 +260,9 @@ class SessionSummaryResponse(BaseModel):
     active_plan_id: str | None = None
     provenance: SessionBranchProvenance | None = None
     lineage: list[SessionBranchProvenance] = Field(default_factory=list)
+    head_attempt_id: UUID | None = None
+    attempt_count: int = 1
+    attempts: list[AttemptSummaryResponse] = Field(default_factory=list)
 
 
 class SessionDetailResponse(BaseModel):
@@ -225,6 +278,9 @@ class SessionDetailResponse(BaseModel):
     active_plan_id: str | None = None
     provenance: SessionBranchProvenance | None = None
     lineage: list[SessionBranchProvenance] = Field(default_factory=list)
+    head_attempt_id: UUID | None = None
+    attempt_count: int = 1
+    attempts: list[AttemptSummaryResponse] = Field(default_factory=list)
     threads: list[ThreadResponse]
     runnability: RunnabilityStatus = Field(default_factory=RunnabilityStatus)
 
@@ -264,6 +320,9 @@ class TreeSessionResponse(BaseModel):
     active_plan_id: str | None = None
     provenance: SessionBranchProvenance | None = None
     lineage: list[SessionBranchProvenance] = Field(default_factory=list)
+    head_attempt_id: UUID | None = None
+    attempt_count: int = 1
+    attempts: list[AttemptSummaryResponse] = Field(default_factory=list)
     threads: list[ThreadResponse]
     runnability: RunnabilityStatus = Field(default_factory=RunnabilityStatus)
 
@@ -592,6 +651,19 @@ class ThreadTransitionInfoSchema(BaseModel):
     modeLabel: str | None = None
 
 
+class AttemptTransitionInfoSchema(BaseModel):
+    """Metadata for inline attempt fork markers in unified session views (F3)."""
+
+    fromAttemptId: str | None = None
+    fromAttemptIndex: int | None = None
+    toAttemptId: str
+    toAttemptIndex: int
+    trigger: str
+    triggerReason: str | None = None
+    fromAttemptStatus: str | None = None
+    failureReason: str | None = None
+
+
 class ChatMessageResponse(BaseModel):
     """Single conversational turn or delimiter containing one or more visual bubbles."""
 
@@ -604,6 +676,7 @@ class ChatMessageResponse(BaseModel):
     parts: list[MessagePartSchema] | None = None
     timestamp: str
     threadTransition: ThreadTransitionInfoSchema | None = None
+    attemptTransition: AttemptTransitionInfoSchema | None = None
 
 
 class PaginatedMessagesResponse(BaseModel):
@@ -615,3 +688,5 @@ class PaginatedMessagesResponse(BaseModel):
     has_more_after: bool = False
     oldest_bubble_id: str | None = None
     newest_bubble_id: str | None = None
+    attempt_id: UUID | None = None
+    attempt_index: int | None = None

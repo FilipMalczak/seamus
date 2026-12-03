@@ -1,3 +1,5 @@
+> Superseded in part by [0087-session-attempt-layer.md](./0087-session-attempt-layer.md).
+
 # 0054. Granular Bidirectional Session Branching UX
 
 Date: 2026-11-11

@@ -1,4 +1,4 @@
-> Superseded in part by [0074-persistence-performance-and-wal](./0074-persistence-performance-and-wal.md).
+> Superseded in part by [0074-SUPERSEDED-persistence-performance-and-wal](./0074-SUPERSEDED-persistence-performance-and-wal.md).
 
 # 0069. Agent and Session Archival, Hard Deletion, and Soft-Delete Governance
 

@@ -1,3 +1,5 @@
+> Superseded in part by [0087-session-attempt-layer.md](./0087-session-attempt-layer.md).
+
 # 0019. Threads, Modes, and Personas Architecture
 
 Date: 2026-11-01

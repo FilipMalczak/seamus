@@ -1,4 +1,4 @@
-> Superseded by [0010-SUPERSEDED-opensandbox-filesystem-sandboxing](./0010-SUPERSEDED-opensandbox-filesystem-sandboxing.md), [0068-organization-and-session-gitea-layers](./0068-organization-and-session-gitea-layers.md), [0073-SUPERSEDED-restartability-and-container-resilience](./0073-SUPERSEDED-restartability-and-container-resilience.md), [0074-persistence-performance-and-wal](./0074-persistence-performance-and-wal.md).
+> Superseded by [0010-SUPERSEDED-opensandbox-filesystem-sandboxing](./0010-SUPERSEDED-opensandbox-filesystem-sandboxing.md), [0068-organization-and-session-gitea-layers](./0068-organization-and-session-gitea-layers.md), [0073-SUPERSEDED-restartability-and-container-resilience](./0073-SUPERSEDED-restartability-and-container-resilience.md), [0074-SUPERSEDED-persistence-performance-and-wal](./0074-SUPERSEDED-persistence-performance-and-wal.md).
 
 # 0008. Gitea-Backed Git Persistence, Isolated Workspace Filesystem, and Session Config Editing
 

@@ -18,6 +18,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 BACKFILL_STATE_KEY = "sql_backfill_status"
+BACKFILL_SCHEMA_VERSION = 2
 
 
 def _event_type_and_payload(event: Any) -> tuple[str, dict[str, Any]]:
@@ -50,7 +51,11 @@ async def backfill_store_to_sql(
 
     if not force:
         status = await sql_repo.get_system_value(BACKFILL_STATE_KEY)
-        if status and status.get("completed") is True:
+        if (
+            status
+            and status.get("completed") is True
+            and int(status.get("schema_version") or 1) >= BACKFILL_SCHEMA_VERSION
+        ):
             return False
 
     now_iso = datetime.now(UTC).isoformat()
@@ -95,6 +100,7 @@ async def backfill_store_to_sql(
                         session.provenance.model_dump(mode="json") if session.provenance else None
                     ),
                     lineage_json=[p.model_dump(mode="json") for p in session.lineage],
+                    head_attempt_id=session.head_attempt_id,
                     total_exchange_count=session.total_exchange_count,
                     archived=getattr(session, "archived", False),
                     created_at=session.created_at,
@@ -108,42 +114,66 @@ async def backfill_store_to_sql(
                     remote_head_sha=local_sha,
                 )
 
-                for thread in list(session.threads.values()):
-                    mode_val = (
-                        thread.mode.value if hasattr(thread.mode, "value") else str(thread.mode)
-                    )
-                    phase_val = (
-                        thread.phase.value
-                        if thread.phase is not None and hasattr(thread.phase, "value")
-                        else (str(thread.phase) if thread.phase is not None else None)
-                    )
-                    await sql_repo.upsert_thread(
+                for attempt in session.ordered_attempts():
+                    await sql_repo.upsert_attempt(
                         conn,
-                        thread_id=thread.id,
+                        attempt_id=attempt.id,
                         session_id=session.id,
-                        custom_name=thread.custom_name,
-                        daemon_name=thread.daemon_name,
-                        mode=mode_val,
-                        phase=phase_val,
-                        status=thread.status.value,
-                        is_open=thread.is_open,
-                        exchange_count=thread.exchange_count,
-                        active_skills_json=list(thread.active_skills),
-                        todos_json=[t.model_dump(mode="json") for t in thread.todos],
-                        created_at=thread.created_at,
-                        touched_at=thread.last_touched_at,
+                        index=attempt.index,
+                        parent_attempt_id=attempt.parent_attempt_id,
+                        status=attempt.status.value,
+                        trigger=attempt.trigger.value,
+                        trigger_reason=attempt.trigger_reason,
+                        failure_reason=attempt.failure_reason,
+                        config_json=attempt.config.model_dump(mode="json"),
+                        active_plan_id=attempt.active_plan_id,
+                        secret_versions_json=dict(attempt.secret_versions),
+                        provenance_json=(
+                            attempt.provenance.model_dump(mode="json")
+                            if attempt.provenance
+                            else None
+                        ),
+                        tip_commit=attempt.tip_commit,
+                        created_at=attempt.created_at,
+                        touched_at=attempt.last_touched_at,
                     )
-                    existing_events = await sql_repo.get_thread_events(thread.id)
-                    if len(thread.events) > len(existing_events):
-                        formatted: list[tuple[int, str, dict[str, Any], str | None]] = []
-                        for seq, ev in enumerate(thread.events):
-                            ev_type, payload = _event_type_and_payload(ev)
-                            formatted.append((seq, ev_type, payload, None))
-                        await sql_repo.replace_thread_events(
+                    for thread in list(attempt.threads.values()):
+                        mode_val = (
+                            thread.mode.value if hasattr(thread.mode, "value") else str(thread.mode)
+                        )
+                        phase_val = (
+                            thread.phase.value
+                            if thread.phase is not None and hasattr(thread.phase, "value")
+                            else (str(thread.phase) if thread.phase is not None else None)
+                        )
+                        await sql_repo.upsert_thread(
                             conn,
                             thread_id=thread.id,
-                            events=formatted,
+                            session_id=session.id,
+                            attempt_id=attempt.id,
+                            custom_name=thread.custom_name,
+                            daemon_name=thread.daemon_name,
+                            mode=mode_val,
+                            phase=phase_val,
+                            status=thread.status.value,
+                            is_open=thread.is_open,
+                            exchange_count=thread.exchange_count,
+                            active_skills_json=list(thread.active_skills),
+                            todos_json=[t.model_dump(mode="json") for t in thread.todos],
+                            created_at=thread.created_at,
+                            touched_at=thread.last_touched_at,
                         )
+                        existing_events = await sql_repo.get_thread_events(thread.id)
+                        if len(thread.events) > len(existing_events):
+                            formatted: list[tuple[int, str, dict[str, Any], str | None]] = []
+                            for seq, ev in enumerate(thread.events):
+                                ev_type, payload = _event_type_and_payload(ev)
+                                formatted.append((seq, ev_type, payload, None))
+                            await sql_repo.replace_thread_events(
+                                conn,
+                                thread_id=thread.id,
+                                events=formatted,
+                            )
 
             # Best-effort import of any legacy checkpoints.json from disk into SQL.
             try:
@@ -188,7 +218,11 @@ async def backfill_store_to_sql(
         await sql_repo.set_system_value(
             conn,
             BACKFILL_STATE_KEY,
-            {"completed": True, "completed_at": datetime.now(UTC).isoformat()},
+            {
+                "completed": True,
+                "schema_version": BACKFILL_SCHEMA_VERSION,
+                "completed_at": datetime.now(UTC).isoformat(),
+            },
         )
     logger.info("Completed crash-safe SQL backfill for %d agents", len(store._agents))
     return True
@@ -229,6 +263,7 @@ async def persist_entities_to_sql(
                     session.provenance.model_dump(mode="json") if session.provenance else None
                 ),
                 lineage_json=[p.model_dump(mode="json") for p in session.lineage],
+                head_attempt_id=session.head_attempt_id,
                 total_exchange_count=session.total_exchange_count,
                 archived=getattr(session, "archived", False),
                 created_at=session.created_at,
@@ -241,6 +276,30 @@ async def persist_entities_to_sql(
                 local_head_sha=local_sha,
                 remote_head_sha=local_sha,
             )
+            thread_to_attempt: dict[Any, Any] = {}
+            for attempt in session.ordered_attempts():
+                await sql_repo.upsert_attempt(
+                    conn,
+                    attempt_id=attempt.id,
+                    session_id=session.id,
+                    index=attempt.index,
+                    parent_attempt_id=attempt.parent_attempt_id,
+                    status=attempt.status.value,
+                    trigger=attempt.trigger.value,
+                    trigger_reason=attempt.trigger_reason,
+                    failure_reason=attempt.failure_reason,
+                    config_json=attempt.config.model_dump(mode="json"),
+                    active_plan_id=attempt.active_plan_id,
+                    secret_versions_json=dict(attempt.secret_versions),
+                    provenance_json=(
+                        attempt.provenance.model_dump(mode="json") if attempt.provenance else None
+                    ),
+                    tip_commit=attempt.tip_commit,
+                    created_at=attempt.created_at,
+                    touched_at=attempt.last_touched_at,
+                )
+                for th in attempt.threads.values():
+                    thread_to_attempt[th.id] = attempt.id
             for th in threads or []:
                 mode_val = th.mode.value if hasattr(th.mode, "value") else str(th.mode)
                 phase_val = (
@@ -252,6 +311,7 @@ async def persist_entities_to_sql(
                     conn,
                     thread_id=th.id,
                     session_id=session.id,
+                    attempt_id=thread_to_attempt.get(th.id, session.head_attempt_id),
                     custom_name=th.custom_name,
                     daemon_name=th.daemon_name,
                     mode=mode_val,

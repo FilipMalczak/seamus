@@ -31,6 +31,7 @@ class OutboxOpType(StrEnum):
     COMMIT_SESSION_CONFIG = "COMMIT_SESSION_CONFIG"
     COMMIT_STATE_SNAPSHOT = "COMMIT_STATE_SNAPSHOT"
     PUSH_BRANCH = "PUSH_BRANCH"
+    PUSH_REF = "PUSH_REF"
     OPEN_SYNC_PR = "OPEN_SYNC_PR"
     MERGE_SYNC_PR = "MERGE_SYNC_PR"
     CLOSE_SYNC_PR = "CLOSE_SYNC_PR"
@@ -458,6 +459,14 @@ async def default_outbox_executor(job: dict[str, Any]) -> str | None:
                     ws_mgr._push_branch_best_effort(session_dir, "main")
                 local_sha = get_local_head_sha(session_dir)
                 return local_sha, local_sha
+            return None, None
+
+        if op_type == OutboxOpType.PUSH_REF and agent_id and session_id:
+            ref_name = str(payload.get("ref_name") or "").strip()
+            session_dir = ws_mgr.get_session_workspace_path(agent_id, session_id)
+            if ref_name and (session_dir / ".git").exists():
+                with get_repo_lock(session_dir):
+                    ws_mgr._push_branch_best_effort(session_dir, f"{ref_name}:{ref_name}")
             return None, None
 
         if op_type == OutboxOpType.ARCHIVE_AGENT_GITEA and agent_id:

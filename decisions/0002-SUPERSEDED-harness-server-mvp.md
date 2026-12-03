@@ -1,4 +1,4 @@
-> Superseded in part by [0008-SUPERSEDED-git-persistence](./0008-SUPERSEDED-git-persistence.md), [0069-SUPERSEDED-archive-and-delete-lifecycle](./0069-SUPERSEDED-archive-and-delete-lifecycle.md), [0074-persistence-performance-and-wal](./0074-persistence-performance-and-wal.md).
+> Superseded in part by [0008-SUPERSEDED-git-persistence](./0008-SUPERSEDED-git-persistence.md), [0069-SUPERSEDED-archive-and-delete-lifecycle](./0069-SUPERSEDED-archive-and-delete-lifecycle.md), [0074-SUPERSEDED-persistence-performance-and-wal](./0074-SUPERSEDED-persistence-performance-and-wal.md).
 
 # 0002. MVP Harness Server Architecture and REST API
 

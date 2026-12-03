@@ -147,10 +147,68 @@ export type AgentStatus = "AWAITING_USER" | "AWAITING_LLM" | "EXECUTING_TOOL" | 
 
 export type SessionStatus = "ACTIVE" | "KILLED" | "FAILED";
 
+export type AttemptStatus =
+  | "ACTIVE"
+  | "RETRYING"
+  | "FAILED"
+  | "SUPERSEDED"
+  | "COMPLETED"
+  | "ABANDONED";
+
+export type AttemptTrigger = "initial" | "retry" | "reconfigure" | "recovery";
+
+export type AttemptProvenance = {
+  parent_attempt_id: string;
+  parent_thread_id: string;
+  parent_target_id: string;
+  parent_slice_index: number;
+  position?: "before" | "after";
+  item_type?: string | null;
+  commit_sha?: string | null;
+};
+
+export type AttemptSummary = {
+  id: string;
+  session_id: string;
+  index: number;
+  parent_attempt_id?: string | null;
+  created_at: string;
+  last_touched_at: string;
+  status: AttemptStatus;
+  trigger: AttemptTrigger;
+  trigger_reason?: string | null;
+  failure_reason?: string | null;
+  provenance?: AttemptProvenance | null;
+  tip_commit?: string | null;
+  thread_count: number;
+  exchange_count: number;
+};
+
+export type AttemptDetail = AttemptSummary & {
+  config: AgentConfig;
+  active_plan_id?: string | null;
+  threads: ThreadInfo[];
+};
+
+export type RetryAttemptRequest = {
+  target_id?: string | null;
+  position?: "before" | "after";
+  item_type?:
+    | "user_message"
+    | "system_event"
+    | "bot_message"
+    | "bot_thinking"
+    | "tool_call"
+    | null;
+  parent_attempt_id?: string | null;
+  reason?: string | null;
+};
+
 export type SessionBranchProvenance = {
   parent_session_id: string;
   parent_message_id: string;
   parent_session_name: string | null;
+  parent_attempt_id?: string | null;
   branched_at: string;
   branch_position?: "before" | "after";
   item_type?: string | null;
@@ -180,6 +238,9 @@ export type SessionSummary = {
   active_plan_id?: string | null;
   provenance?: SessionBranchProvenance | null;
   lineage?: SessionBranchProvenance[];
+  head_attempt_id?: string | null;
+  attempt_count?: number;
+  attempts?: AttemptSummary[];
 };
 
 export type SessionDetail = {
@@ -194,6 +255,9 @@ export type SessionDetail = {
   active_plan_id?: string | null;
   provenance?: SessionBranchProvenance | null;
   lineage?: SessionBranchProvenance[];
+  head_attempt_id?: string | null;
+  attempt_count?: number;
+  attempts?: AttemptSummary[];
   threads: ThreadInfo[];
   runnability?: RunnabilityStatus;
 };
@@ -299,6 +363,17 @@ export interface ThreadTransitionInfo {
   modeLabel?: string;
 }
 
+export interface AttemptTransitionInfo {
+  fromAttemptId?: string | null;
+  fromAttemptIndex?: number | null;
+  toAttemptId: string;
+  toAttemptIndex: number;
+  trigger: AttemptTrigger | string;
+  triggerReason?: string | null;
+  fromAttemptStatus?: AttemptStatus | string | null;
+  failureReason?: string | null;
+}
+
 export type ChatMessage = {
   id: string;
   role: "user" | "assistant" | "system";
@@ -309,6 +384,7 @@ export type ChatMessage = {
   parts?: MessagePart[];
   timestamp: string;
   threadTransition?: ThreadTransitionInfo;
+  attemptTransition?: AttemptTransitionInfo | null;
 };
 
 export interface PaginatedMessagesResponse {
@@ -318,6 +394,8 @@ export interface PaginatedMessagesResponse {
   has_more_after: boolean;
   oldest_bubble_id?: string | null;
   newest_bubble_id?: string | null;
+  attempt_id?: string | null;
+  attempt_index?: number | null;
 }
 
 export interface SystemLogfireInfo {

@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
+from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.ext.asyncio import (
     AsyncConnection,
     AsyncEngine,
@@ -30,6 +31,29 @@ def _normalize_sqlite_parent(database_url: str) -> None:
             if raw_path and raw_path != ":memory:" and not raw_path.startswith("file:"):
                 Path(raw_path).parent.mkdir(parents=True, exist_ok=True)
             break
+
+
+def _apply_additive_migrations(sync_conn: Any) -> None:
+    """Apply idempotent additive DDL upgrades for pre-0087 SQLite/PostgreSQL schemas."""
+    inspector = sa_inspect(sync_conn)
+    dialect = sync_conn.dialect.name
+    uuid_col_ddl = "UUID" if dialect == "postgresql" else "CHAR(32)"
+
+    existing_tables = set(inspector.get_table_names())
+    if "sessions" in existing_tables:
+        session_cols = {col["name"] for col in inspector.get_columns("sessions")}
+        if "head_attempt_id" not in session_cols:
+            sync_conn.exec_driver_sql(
+                f"ALTER TABLE sessions ADD COLUMN head_attempt_id {uuid_col_ddl}"
+            )
+
+    if "threads" in existing_tables:
+        thread_cols = {col["name"] for col in inspector.get_columns("threads")}
+        if "attempt_id" not in thread_cols:
+            sync_conn.exec_driver_sql(f"ALTER TABLE threads ADD COLUMN attempt_id {uuid_col_ddl}")
+            sync_conn.exec_driver_sql(
+                "CREATE INDEX IF NOT EXISTS ix_threads_attempt_id ON threads (attempt_id)"
+            )
 
 
 class DatabaseManager:
@@ -65,6 +89,7 @@ class DatabaseManager:
                     await conn.exec_driver_sql("PRAGMA journal_mode=WAL")
                     await conn.exec_driver_sql("PRAGMA foreign_keys=ON")
                 await conn.run_sync(metadata.create_all)
+                await conn.run_sync(_apply_additive_migrations)
             self._schema_initialized = True
             logger.info("Initialized SQL schema (%s)", self.engine.dialect.name)
 

@@ -803,3 +803,135 @@ def test_agents_tree_endpoint(client: TestClient) -> None:
     assert session["id"] in sess_ids
     sess_node = next(s for s in node["sessions"] if s["id"] == session["id"])
     assert len(sess_node["threads"]) >= 1
+    assert sess_node["head_attempt_id"] == session["head_attempt_id"]
+    assert sess_node["attempt_count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_attempt_rest_endpoints_messages_stream_and_branch(client: TestClient) -> None:
+    """Verify GET /attempts, GET /attempts/{id}, POST /attempts/retry, ?attempt_id=, and 409."""
+    import asyncio
+
+    from seamus.harness.runner import get_runner_registry
+    from seamus.harness.store import get_harness_store
+
+    agent = client.post("/api/v-alpha/agents", json={"name": "att-api-agent"}).json()
+    session_data = client.post(
+        f"/api/v-alpha/agent/{agent['id']}/session", json={"name": "att-api-sess"}
+    ).json()
+    assert session_data["attempt_count"] == 1
+    assert session_data["head_attempt_id"] is not None
+    att1_id = session_data["head_attempt_id"]
+
+    # Populate Attempt #1 with events
+    from uuid import UUID
+
+    store = get_harness_store()
+    agent_obj = store.resolve_agent(agent["id"])
+    sess_obj = agent_obj.sessions[UUID(session_data["id"])]
+    t1 = sess_obj.get_open_thread()
+    t1.append_event({"type": "USER_MESSAGE", "id": "u-att-1", "content": "Attempt 1 prompt"})
+    t1.append_event({"type": "TEXT_MESSAGE_START", "message_id": "a-att-1", "role": "assistant"})
+    t1.append_event({"type": "TEXT_MESSAGE_CONTENT", "message_id": "a-att-1", "delta": "Reply 1"})
+    t1.append_event({"type": "TEXT_MESSAGE_END", "message_id": "a-att-1"})
+
+    # 1. Busy guard returns 409 Conflict
+    runner = get_runner_registry().get_runner(sess_obj, agent=agent_obj)
+    busy_task = asyncio.create_task(asyncio.sleep(10))
+    runner._active_task = busy_task
+    busy_res = client.post(
+        f"/api/v-alpha/agent/{agent['id']}/session/{session_data['id']}/attempts/retry",
+        json={"target_id": "u-att-1", "position": "after", "reason": "Should block"},
+    )
+    assert busy_res.status_code == 409
+    busy_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await busy_task
+
+    # 2. Fork Attempt #2 via POST /attempts/retry -> 201 Created
+    retry_res = client.post(
+        f"/api/v-alpha/agent/{agent['id']}/session/{session_data['id']}/attempts/retry",
+        json={"target_id": "a-att-1", "position": "after", "reason": "Manual retry"},
+    )
+    assert retry_res.status_code == 201
+    att2 = retry_res.json()
+    assert att2["index"] == 2
+    assert att2["trigger"] == "retry"
+    assert att2["trigger_reason"] == "Manual retry"
+    assert att2["parent_attempt_id"] == att1_id
+
+    # 3. GET /attempts lists both #1 (SUPERSEDED) and #2 (ACTIVE)
+    list_res = client.get(f"/api/v-alpha/agent/{agent['id']}/session/{session_data['id']}/attempts")
+    assert list_res.status_code == 200
+    att_list = list_res.json()
+    assert [a["index"] for a in att_list] == [1, 2]
+    assert att_list[0]["status"] == "SUPERSEDED"
+    assert att_list[1]["status"] == "ACTIVE"
+
+    # 4. GET /attempts/{attempt_id} returns AttemptDetailResponse
+    detail_res = client.get(
+        f"/api/v-alpha/agent/{agent['id']}/session/{session_data['id']}/attempts/{att1_id}"
+    )
+    assert detail_res.status_code == 200
+    assert detail_res.json()["id"] == att1_id
+    assert len(detail_res.json()["threads"]) == 1
+
+    # 5. GET /messages default returns head attempt (#2) with attemptTransition marker
+    msg_head = client.get(f"/api/v-alpha/agent/{agent['id']}/session/{session_data['id']}/messages")
+    assert msg_head.status_code == 200
+    head_body = msg_head.json()
+    assert head_body["attempt_id"] == att2["id"]
+    assert head_body["attempt_index"] == 2
+    assert any(m.get("attemptTransition") is not None for m in head_body["messages"])
+
+    # 6. GET /messages?attempt_id={att1_id} returns historical Attempt #1
+    msg_hist = client.get(
+        f"/api/v-alpha/agent/{agent['id']}/session/{session_data['id']}/messages",
+        params={"attempt_id": att1_id},
+    )
+    assert msg_hist.status_code == 200
+    hist_body = msg_hist.json()
+    assert hist_body["attempt_id"] == att1_id
+    assert hist_body["attempt_index"] == 1
+    assert not any(m.get("attemptTransition") is not None for m in hist_body["messages"])
+
+    # 7. GET /stream?attempt_id={att1_id}&follow=false works; unknown attempt_id -> 404
+    stream_hist = client.get(
+        f"/api/v-alpha/agent/{agent['id']}/session/{session_data['id']}/stream",
+        params={"attempt_id": att1_id, "follow": "false"},
+    )
+    assert stream_hist.status_code == 200
+    assert "Attempt 1 prompt" in stream_hist.text
+    assert "ATTEMPT_TRANSITION" not in stream_hist.text
+
+    bad_stream = client.get(
+        f"/api/v-alpha/agent/{agent['id']}/session/{session_data['id']}/stream",
+        params={"attempt_id": "00000000-0000-0000-0000-000000000999"},
+    )
+    assert bad_stream.status_code == 404
+
+    # 8. POST /branch with attempt_id records parent_attempt_id
+    branch_res = client.post(
+        f"/api/v-alpha/agent/{agent['id']}/session/{session_data['id']}/branch",
+        json={
+            "target_id": "a-att-1",
+            "position": "after",
+            "attempt_id": att1_id,
+            "name": "branch-from-att1",
+        },
+    )
+    assert branch_res.status_code == 201
+    assert branch_res.json()["provenance"]["parent_attempt_id"] == att1_id
+
+    # 9. Verify OpenAPI schema generates cleanly with new routes & Attempt schemas
+    openapi_res = client.get("/openapi.json")
+    assert openapi_res.status_code == 200
+    schema = openapi_res.json()
+    assert (
+        "/api/v-alpha/agent/{agent_identifier}/session/{session_identifier}/attempts"
+        in schema["paths"]
+    )
+    assert (
+        "/api/v-alpha/agent/{agent_identifier}/session/{session_identifier}/attempts/retry"
+        in schema["paths"]
+    )

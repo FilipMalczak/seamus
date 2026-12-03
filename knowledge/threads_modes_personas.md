@@ -1,195 +1,74 @@
-# Threads, Modes, and Personas
+# Agent, Session, Attempt, Thread, Mode & Persona Architecture
 
-Architectural vision and specification for Seamus's core agent configuration and execution triad, established in [0019-threads-modes-personas-architecture.md](../decisions/0019-threads-modes-personas-architecture.md).
+Seamus organizes long-running agentic work into a four-level execution hierarchy—**`Agent → Session → Attempt → Thread`** (plus transient per-inference **`Turn`**)—backed by explicit operational modes (`chat` vs `plan`) and phase state machines.
 
----
+## The Discrimination Rule
 
-## 1. The Architectural Triad
+> **A change of intent creates a Session. A change of execution epoch creates an `Attempt`. A change of operational mode/phase or Sync PR acceptance creates a Thread.**
 
-To balance autonomous execution, safety, and multi-domain versatility, Seamus separates configuration and execution into three distinct layers:
+This rule governs every split in the runtime:
+- **New `Session`**: the user explores an alternative trajectory via bubble branching (**Branch before** / **Branch after**), or explicitly restarts work as a separate line of intent (`own Gitea repo session-{id}`, `Sync PR`, human-readable `name`, `sandbox key`, sidebar node).
+- **New `Attempt`**: the runtime enters a new execution epoch *within* the same user intent—for example:
+  - autonomous **Autocontinue recovery** after a transient execution failure (`trigger = "recovery"`),
+  - manual **"Retry from here"** / `POST .../attempts/retry` (`trigger = "retry"`),
+  - **execution-relevant config reconfiguration** on a non-empty `Attempt` (`trigger = "reconfigure"` via `AgentConfig.execution_fingerprint()`), including reviving a `FAILED` session ([D3-A](../decisions/0087-session-attempt-layer.md#4-auto-reconfigure-d3-a--failed-session-revival)),
+  - **crash or state recovery**.
+- **New `Thread`**: an operational mode switch (`chat ↔ plan`), structured phase advancement (`discuss → make → execute`), or Sync PR acceptance splits the conversation inside the **head `Attempt`** (`INV-028`, `INV-022`).
 
-```
-+-------------------------------------------------------------+
-| Agent (Persona)                                             |
-| Baseline Identity, Domain Specialization, Available Tools  |
-+-------------------------------------------------------------+
-                              |
-                              v
-+-------------------------------------------------------------+
-| Session (Workspace & Git Branch)                            |
-| Dedicated Sandbox Container, `session/{id}` Git Branch      |
-+-------------------------------------------------------------+
-                              |
-                              v
-+-------------------------------------------------------------+
-| Thread (Mode & Execution Phase)                             |
-| Active Operational Posture, Checkpoint State, Event Stream  |
-+-------------------------------------------------------------+
+## 4-Layer State Ownership Matrix
+
+```text
+Agent   (persistent identity, baseline config & skills, Gitea org agent-{hex})
+└── Session   (user intent: name, Gitea repo session-{id}, Sync PR, mounted repo forks, sandbox key)  ← sidebar node
+    └── Attempt   (execution epoch: config snapshot, active_plan_id, status, trigger, provenance)  ← compact strip / inline marker
+        └── Thread   (mode/phase boundary, LangGraph checkpoints, AG-UI events, todos, active_skills)  ← sidebar node
+            └── Turn   (transient AG-UI run_id / runner inference iteration)
 ```
 
-| Layer | Concept | Cardinality | Primary Question | Persistence Scope |
-| :--- | :--- | :--- | :--- | :--- |
-| **Agent** | **Persona** | 1 per Agent | *What is the agent?* | Baseline identity in `agent/config/config.json` (switching rules TBD) |
-| **Session** | **Workspace** | 1..* per Agent | *Where does it operate?* | Dedicated sandbox container & Git repo (`session-{id}` on `main`) |
-| **Thread** | **Mode** | 1..* per Session | *How does it behave right now?* | Checkpoints in `agent/state/threads/{id}/` & event stream |
+| Layer | Owns | Sidebar Visibility | Git / Storage Mapping |
+| :--- | :--- | :--- | :--- |
+| **`Agent`** | Baseline `AgentConfig`, `persona_id`, instructions, baseline files/skills | Top-level tree root | Gitea org `agent-{hex}`, baseline repo `agent` (`main`) |
+| **`Session`** | User intent `name`, `status` (`SessionStatus`), `sync_pr_number`, mounted external repo forks, `head_attempt_id`, OpenSandbox mount key | Direct child of `Agent` (shows `N att` badge when `attempt_count > 1`) | Dedicated fork repo `session-{session_id}` on `main` (and `mounted_repo_forks`) |
+| **`Attempt`** | Epoch `index` (`1`-based), `config` (`AgentConfig` snapshot), `active_plan_id`, `status` (`AttemptStatus`), `trigger` (`AttemptTrigger`), `AttemptProvenance` (parent DAG pointer, slice, `commit_sha`) | Compact read-only **Attempts** header strip + inline `ATTEMPT_TRANSITION` fork markers (`[View #N]`) | `attempts` SQL table, `attempts[]` in `config.json`, outgoing tip ref `refs/seamus/attempts/{attempt_id}/tip`, monotonic `rewind:` commit on `main` |
+| **`Thread`** | `attempt_id`, `mode` (`chat` / `plan`), `phase` (`discuss` / `make` / `execute`), `status` (`ThreadStatus`), `title`, `todos`, `active_skills`, AG-UI event stream | Nested under `Session` (ordered for head `Attempt`) | `threads` SQL table (`attempt_id` FK), LangGraph `AsyncSqlCheckpointSaver` & `GitCheckpointSaver` (`checkpoints/{thread_id}/`) |
 
----
+## Operational Modes & Phases (`Thread` Level)
 
-## 2. Personas (Agent Level)
+- **`chat` mode**: Direct conversational execution without gated planning phases (`phase = None`). Supports live steering, ad-hoc tools, and workspace edits.
+- **`plan` mode** ([0030-operational-modes-and-plan-mode.md](../decisions/0030-operational-modes-and-plan-mode.md)): Structured three-phase workflow:
+  1. **`discuss`**: Research codebase/requirements, emit clarification questionnaires (`make_questionnaire`) when needed, and build alignment before drafting a plan.
+  2. **`make`**: Author and iterate on the structured plan artifact (`make_plan_artifact` -> `plans/{plan_id}/`), respond to review comments, and transition via user **Proceed** or `start_executing` (`plan_phase=execute`).
+  3. **`execute`**: Execute the approved plan's todos; emits deliverable artifacts and code edits, and participates in Sync PR acceptance.
+- Mode switches (`chat ↔ plan`) or phase transitions create a successor `Thread` inside `session.head_attempt` via `RunnerRegistry` / `HarnessStore.switch_thread_mode()`, preserving `INV-005` (at most one active/waiting/paused open thread per active head Attempt).
 
-A **Persona** defines an agent's enduring identity, domain background, and available capabilities. 
+## Unified Feed Display (F3) & Historical Inspection
 
-### Extensibility and Near-Term Focus
+- **Head-Only Unified Stream**: `stream_session_events` and `ChatArea` render threads belonging to `session.head_attempt` so users see a single uninterrupted conversation with **zero duplicated history bubbles** across retries or reconfigurations.
+- **Inline Fork Markers**: When a non-initial `Attempt` forks from a parent bubble (`AttemptProvenance`), `build_attempt_chat_messages()` emits an `ATTEMPT_TRANSITION` marker at the fork point in the head feed (showing trigger, parent attempt index, optional error/summary context, and a `[View #N]` control).
+- **Read-Only Historical Inspection (`?attempt_id=`)**: Selecting an earlier `Attempt` pill in the `ChatArea` header strip or clicking `[View #N]` loads `GET /api/v-alpha/agent/{agent_id}/session/{session_id}/messages?attempt_id={id}` and `.../stream?attempt_id={id}` in read-only mode with a historical banner and disabled composer, leaving `head_attempt` untouched.
 
-- **Open and Extensible**: Personas are not a hardcoded or closed enumeration. While custom persona creation by users is a post-MVP capability, the harness architecture is designed to support arbitrary custom personas.
-- **Near-Term Coder Focus**: While example archetypes illustrate the versatility of the harness, near-term development is focused squarely on the **Coder** persona. The primary upcoming milestone is using Seamus to develop Seamus itself (dogfooding).
-- **Switching Rules TBD**: Exact lifecycle constraints regarding runtime persona switching across sessions or threads remain intentionally TBD.
+## Attempt Epoch Mechanics
 
-### Current Implementation vs. Planned Archetypes
+- **Parent-Pointer DAG (`AttemptProvenance`, D5)**: Every `Attempt` stores `parent_attempt_id` (`UUID | None`), `parent_thread_id`, `parent_target_id`, `parent_slice_index`, `position`, `item_type`, and `commit_sha`. An ancestor `Attempt` can be retried even if a later head `Attempt` failed before producing any successful bubble.
+- **Deterministic Legacy Attempt ID (D6)**: Single-epoch sessions created before `Attempt` persistence hydrate an implicit Attempt #1 with deterministic `uuid5(SEAMUS_LEGACY_ATTEMPT_NS, str(session.id))`, keeping session and attempt ID namespaces strictly disjoint.
+- **Monotonic Git Rewind on `main` (G1)**: Before `fork_attempt()` resets the workspace to `commit_sha`, Seamus pins the outgoing tip via `pin_attempt_tip_ref()` (`OutboxOpType.PUSH_REF` -> `refs/seamus/attempts/{old_attempt_id}/tip`) and commits a monotonic tree-restore (`rewind:` prefix) on `session-{session_id}:main` for workspace directories (`data/`, `artifacts/`, `notes/`), never force-pushing `main`. Commit lookup (`find_commit_for_event`) resolves `thread_events.git_commit_sha` first and excludes `^rewind:` commits from fallback `git log` searches.
+- **Config Reconfiguration (D3-A) & `FAILED` Revival**: Saving `Session` config compares `old_config.execution_fingerprint()` against `new_config.execution_fingerprint()`. If execution-relevant settings change (`provider`, `model`, `temperature`, `max_tokens`, `instructions`, `tools`, `skills`, `todo_implementation`, `mcp_servers`, `mounted_repos`, `sandbox`, `system_prompt_mode`, etc.) on a non-empty active `Attempt`—or on a `FAILED` session—Seamus forks a `RECONFIGURE` `Attempt` (preserving live sandbox and Sync PR, or reopening a closed Sync PR and reviving `FAILED → ACTIVE`); purely cosmetic, daemon-threshold, or `default_mode` updates mutate in place (`INV-034`).
+- **Retry vs. Branch (D4)**:
+  - **Retry this turn / Retry from here** (`POST .../attempts/retry` with optional `attempt_id`, `thread_id`, `target_id`, `position`): forks a `RETRY` `Attempt` within the same `Session`, preserves sandbox/Sync PR, slices checkpoints cleanly, and schedules resume on the next runner pass (`_pending_attempt_resume`).
+  - **Branch before / after** (`POST .../branch` with optional `attempt_id`): creates a brand-new `Session` (new repo, Sync PR, name, and sidebar node) recording `SessionBranchProvenance.parent_attempt_id` and stripping `ATTEMPT_TRANSITION` synthetic events from copied child checkpoints.
 
-`AgentConfig.persona` (default `"coder"`) and `build_persona_identity(persona)` (`src/seamus/harness/prompt.py`) are implemented: `"coder"` injects `build_default_identity()`, while any custom persona string injects a generic two-line `<identity>` template. Currently, `<engineering_discipline>` and the tool suite are shared across all personas; the non-coder archetypes below illustrate planned domain specializations.
+## Personas
 
-### Example Persona Archetypes
+A **Persona** (`PersonaDefinition` in `src/seamus/domain/personas.py`, resolved via `/api/v-alpha/personas`) provides curated baseline archetypes (`default`, `coder`, `researcher`, `architect`, etc.) seeding an `Agent`'s instructions, initial skills, and defaults at creation time. Persona metadata sits at the `Agent` baseline layer and feeds into `Session`/`Attempt` config snapshots.
 
-1. **Coder** (Primary Focus):
-   - **Identity**: Autonomous AI software engineering agent with rigorous engineering discipline, surgical diffs, and verification testing.
-   - **Default Tools**: Sandbox filesystem tools (`read_file`, `write_file`, `edit_file`, `ls`, `glob`, `grep`) and shell execution (`execute`).
-   - **System Prompt**: Embeds `<engineering_discipline>` and testing invariants.
+## Cross-References
 
-2. **Office Worker** (Example):
-   - **Identity**: Executive coordinator and administrative assistant specializing in organization, synthesis, task dispatching, and communication.
-   - **Default Tools**: Document parsers, task tracking tools (`write_todos`), and integration endpoints.
-   - **System Prompt**: Emphasizes clarity, structured bulleted summaries, and actionable next steps.
-
-3. **Designer** (Example):
-   - **Identity**: Product and user-experience designer focused on design systems, visual hierarchy, user ergonomics, and frontend aesthetics.
-   - **Default Tools**: Filesystem access for CSS/component styling, SVG/canvas generation, and artifact viewers.
-   - **System Prompt**: Emphasizes layout proportions, contrast, typography, and interactive usability.
-
-4. **Data Scientist** (Example):
-   - **Identity**: Quantitative researcher and data analyst focused on data exploration, statistical modeling, and experimental reproducibility.
-   - **Default Tools**: Python sandbox execution, data file inspection, and visualization artifact generation.
-   - **System Prompt**: Emphasizes validation, baseline comparisons, and reproducible data workflows.
-
----
-
-## 3. Operational Modes (Thread / Turn Level)
-
-An **Operational Mode** dictates the agent's immediate interaction posture, prompt framing, and the role of the operational workspace (`/workspace`).
-
-Modes are **open and creatable**—the core list below is an illustrative set, not a closed enumeration. New modes can be registered as the harness evolves. For detailed mode-by-mode and persona-by-persona customization (prompt framing, tool gating, and mount policies), see [modes_and_personas_breakdown.md](./modes_and_personas_breakdown.md).
-
-```
-+--------------------------------------------------------------------------------+
-|                             OPERATIONAL MODES                                  |
-+--------------------------------------------------------------------------------+
-|  MODE     | PRIMARY OBJECTIVE        | WORKSPACE ROLE       | TOOL CONSTRAINTS |
-|-----------+--------------------------+----------------------+------------------|
-| `plan`    | Plan first, then execute | RW -> RO -> RW       | Phase-gated      |
-| `chat`    | Direct dialogue & coding | Production workspace | Full modify/exec |
-| `act`     | Immediate task execution | Production codebase  | Full modify/exec |
-| `analyse` | Workspace investigation  | Immutable reference  | Strict read-only |
-| `routing` | Triage and mode dispatch | None                 | Classifier only  |
-+--------------------------------------------------------------------------------+
-```
-
-### Detailed Mode Semantics
-
-#### `plan`
-- **Objective**: Formulate a structured, verified plan across three sequential phases (**Discuss** -> **Make** -> **Execute**) before modifying production deliverables.
-- **Workflow**:
-  1. *Discuss Phase* (`plan/discuss`): The agent explores `/workspace` (mounted read-write) and clarifies requirements with the user (via `make_artifact`, `make_questionnaire`, `make_form`, or conversation), recording all findings, specifications, and notes across `/workspace` without directory restrictions. The agent is explicitly constrained from implementing code or writing the plan artifact during Discuss. Calling `plan()` spawns a fresh `plan/make` thread.
-  2. *Make Phase* (`plan/make`): Synthesizes requirements into a session-local Plan artifact (`exposition="tabbed"`, `blocking=false`, `commentable=true`) via `make_plan` (and `update_plan` / `edit_plan` for revisions) with `/workspace` and `/workspace/notes` mounted read-only. Clicking the "Proceed" button advances the session to Execute (or calling `start_executing` when `artifacts_implementation="none"`).
-  3. *Execute Phase* (`plan/execute`): Spawns a fresh execution thread with `/workspace` mounted read-write and `/workspace/notes` mounted read-only to implement and test the approved plan.
-  4. *Discarding*: Calling `discard()` in any phase discards active plans and returns the session to a fresh `plan/discuss` thread.
-- **Workspace Role**: Mounted read-write in Discuss for unconstrained context gathering and note-taking; mounted read-only in Make for plan formulation; becomes the target of verified changes in Execute.
-
-#### `chat`
-- **Objective**: Direct conversational dialogue, code exploration, and immediate code changes without upfront multi-phase planning rituals.
-- **Workspace Role**: Full read-write operational workspace (`/workspace`) for answering questions, exploring code, and making immediate, well-tested changes.
-- **Git Impact**: File modifications in `/workspace` stage directly into the session's deliverables and Sync PR.
-
-#### `act` (Planned)
-- **Objective**: Direct, prompt task execution.
-- **Workflow**: The agent immediately follows instructions, reads relevant files, authors surgical diffs, and runs verification checks. Best suited for well-defined bug fixes, minor additions, or following a pre-established plan.
-- **Workspace Role**: Active production codebase. Changes directly stage for the session's Sync PR.
-
-#### `analyse` (Planned)
-- **Objective**: Answer questions, trace call graphs, review diffs, or audit security and architecture without changing files.
-- **Workflow**: The agent has full access to search and inspection tools (`read_file`, `grep`, `glob`, `ls`), but file modification tools (`write_file`, `edit_file`, `delete`) are disabled or rejected by middleware.
-- **Workspace Role**: Immutable reference directory.
-
-#### `routing` (Planned)
-- **Objective**: Automatically analyze the user's incoming message and determine the optimal operational mode (`plan`, `chat`, `act`, `analyse`, etc.).
-- **Mechanism**: Powered by a dedicated classifier model (such as Jev or an LLM wrapped in a specialized classification toolset) rather than running full conversational reasoning.
-- **Outcome**: Triggers a mode switch and spawns a new thread in the selected mode to handle the request.
-
----
-
-## 4. Threads as Execution and Mode-Switch Boundaries
-
-In Seamus, **Threads are the deterministic execution boundaries** for modes and lifecycle phases.
-
-### Mode Transitions Spawn Threads
-
-Whenever a session switches modes or advances phases, Seamus opens a fresh thread if the current open thread was non-empty. If the current thread is empty (contains no recorded events, such as immediately upon creating a new agent session), the empty thread is reused and updated in place with the new mode and phase rather than stacking orphaned empty threads in the navigation tree.
-
-When the active thread contains conversational history:
-
-```mermaid
-stateDiagram-v2
-    [*] --> Thread1_Chat: User initiates in `chat` mode
-    Thread1_Chat --> Thread2_PlanDiscuss: Switches to `plan` mode (`plan/discuss`)
-    note right of Thread2_PlanDiscuss
-        Thread 1 closes.
-        Thread 2 opens in `plan/discuss`.
-    end note
-    Thread2_PlanDiscuss --> Thread3_PlanMake: Agent calls `plan()`
-    Thread3_PlanMake --> Thread4_PlanExecute: User clicks Proceed (or `start_executing`)
-    note right of Thread4_PlanExecute
-        Thread 3 closes.
-        Thread 4 opens in `plan/execute`.
-    end note
-    Thread4_PlanExecute --> [*]: Thread Accepted (Sync PR merged to agent:main)
-```
-
-### Mode-Specific Thread Triggers
-
-Modes define distinct triggers that spawn new threads:
-1. **Plan Formulation vs. Plan Execution**: In `plan` mode, formulating a plan occurs in a planning thread. Transitioning to execution automatically opens a new thread, preventing verbose planning tokens from bloating the execution context.
-2. **Analysis Scope Shifts**: In `analyse` mode, starting an analysis on a different component or investigation hypothesis can open a fresh thread to keep inquiry contexts isolated.
-3. **Chat Scratchpad Isolation**: In `chat` mode, discussions and scratchpad testing occur in their own thread, ensuring that exploratory experiments do not pollute the Git history or diff viewer of implementation threads.
-
-### Session View and Unified Thread Feed
-
-While threads serve as isolated checkpoints and mode execution boundaries on the backend, the Web UI presents the session as the primary unit of interaction ([0040-session-level-ui-view-and-unified-thread-feed.md](../decisions/0040-session-level-ui-view-and-unified-thread-feed.md)):
-- **Session View**: Concatenates events and message bubbles from all threads in the session into a continuous chronological feed (`GET /api/v-alpha/agent/{agent}/session/{session}/stream`), with visual thread transition indicators (`.thread-transition-separator`) between sequential threads. Sending input in Session View automatically routes to the latest open thread.
-- **Thread View**: Isolates and displays an individual thread (`GET /api/v-alpha/agent/{agent}/session/{session}/thread/{thread}`) when explicitly selected in the navigation tree or clicked from a transition separator.
-- **Navigation & Stickiness**: Clicking an agent opens its latest active session in Session View; clicking a session opens Session View. Opening or transitioning threads while in Session View stays in Session View.
-
----
-
-## 5. Persistence and Git Integration
-
-- **Per-Thread Checkpoints**: In accordance with [0008-SUPERSEDED-git-persistence.md](../decisions/0008-SUPERSEDED-git-persistence.md), all LangGraph checkpoints and AG-UI event logs are versioned under:
-  ```
-  agent/state/threads/{thread_id}/
-  ```
-- **Clean Sync PRs**: Only changes committed under `data/` and `artifacts/` are reflected in the session's active cross-fork Sync PR (`session-{id}:main` targeting `agent:main`).
-- **Thread Acceptance**: When the user clicks "Accept" in the Changes tab ([0012-SUPERSEDED-sync-prs-and-thread-accept.md](../decisions/0012-SUPERSEDED-sync-prs-and-thread-accept.md), [0015-SUPERSEDED-session-changes-diff-tab.md](../decisions/0015-SUPERSEDED-session-changes-diff-tab.md)), the active thread closes, the Sync PR is merged into `agent:main`, and a fresh thread is initialized for the next phase of work.
-
----
-
-## 6. Cross-References
-
-- [modes_and_personas_breakdown.md](./modes_and_personas_breakdown.md)
-- [0040-session-level-ui-view-and-unified-thread-feed.md](../decisions/0040-session-level-ui-view-and-unified-thread-feed.md)
-- [0019-threads-modes-personas-architecture.md](../decisions/0019-threads-modes-personas-architecture.md)
-- [0018-dynamic-system-prompt-architecture.md](../decisions/0018-dynamic-system-prompt-architecture.md)
-- [0012-SUPERSEDED-sync-prs-and-thread-accept.md](../decisions/0012-SUPERSEDED-sync-prs-and-thread-accept.md)
-- [0008-SUPERSEDED-git-persistence.md](../decisions/0008-SUPERSEDED-git-persistence.md)
-- [vocabulary.md](./vocabulary.md)
-- [architecture.md](./architecture.md)
-- [invariants.md](./invariants.md)
-- [requirements.md](./requirements.md)
-
+- [decisions/0087-session-attempt-layer.md](../decisions/0087-session-attempt-layer.md) — First-iteration `Attempt` execution-epoch architecture (note: subject to post-dogfooding iteration).
+- [decisions/0019-SUPERSEDED-threads-modes-personas-architecture.md](../decisions/0019-SUPERSEDED-threads-modes-personas-architecture.md) — Original Threads, Modes & Personas design (superseded in part by `0087`).
+- [decisions/0030-operational-modes-and-plan-mode.md](../decisions/0030-operational-modes-and-plan-mode.md) — `plan` mode workflow (`discuss` → `make` → `execute`).
+- [decisions/0040-SUPERSEDED-session-level-ui-view-and-unified-thread-feed.md](../decisions/0040-SUPERSEDED-session-level-ui-view-and-unified-thread-feed.md) — Unified thread feed (superseded in part by `0087` F3).
+- [decisions/0054-SUPERSEDED-granular-bidirectional-session-branching.md](../decisions/0054-SUPERSEDED-granular-bidirectional-session-branching.md) — Bidirectional branching (superseded in part by `0087` D4 retry vs branch).
+- [decisions/0070-SUPERSEDED-autocontinue-daemon.md](../decisions/0070-SUPERSEDED-autocontinue-daemon.md) — Autocontinue recovery (superseded in part by `0087` in-session Attempt recovery).
+- [vocabulary.md](./vocabulary.md) — Canonical definitions for `Agent`, `Session`, `Attempt`, `Thread`, `Turn`, and `Run`.
+- [persistence.md](./persistence.md) — SQL `attempts` schema, `BACKFILL_SCHEMA_VERSION = 2`, `PUSH_REF` tip pinning, and G1 rewind persistence.
+- [invariants.md](./invariants.md) — Thread/Attempt boundary invariants (`INV-005`, `INV-028`, `INV-029`, `INV-034`, `INV-065`, `INV-070`, `INV-071`–`INV-074`).

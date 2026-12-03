@@ -1107,3 +1107,125 @@ def test_branch_session_api_flushes_outbox_before_branching(
     )
     assert res.status_code == 201
     assert call_order == ["flush", "branch"]
+
+
+@pytest.mark.asyncio
+async def test_fork_attempt_d3_reconfigure_revival_and_session_branching() -> None:
+    """Test fork_attempt (retry, busy guard), D3-A reconfigure/revival, and attempt_id branch."""
+    import asyncio
+
+    from seamus.domain.entities import AttemptStatus, AttemptTrigger
+    from seamus.harness.runner import SessionBusyError
+
+    store = HarnessStore()
+    reset_harness_store(store)
+    registry = RunnerRegistry()
+    reset_runner_registry(registry)
+
+    config = make_complete_config()
+    agent = store.create_agent(config=config, name="attempt-lifecycle-agent")
+    session = store.create_session(str(agent.id), name="attempt-parent")
+
+    # 1. Empty head attempt: execution-relevant edit mutates in place (INV-034)
+    edited_empty_cfg = config.model_copy(deep=True)
+    edited_empty_cfg.system_prompt = "Updated empty prompt"
+    store.update_session(str(agent.id), str(session.id), edited_empty_cfg, "attempt-parent")
+    assert len(session.attempts) == 1
+    assert session.config.system_prompt == "Updated empty prompt"
+
+    # Populate Attempt #1 with events
+    t1 = session.get_open_thread()
+    assert t1 is not None
+    t1.append_event(TextMessageStartEvent(message_id="u1", role="user"))
+    t1.append_event(TextMessageContentEvent(message_id="u1", delta="Step 1"))
+    t1.append_event(TextMessageEndEvent(message_id="u1"))
+    t1.append_event({"type": "RUN_STARTED"})
+    t1.append_event(TextMessageStartEvent(message_id="a1", role="assistant"))
+    t1.append_event(TextMessageContentEvent(message_id="a1", delta="Answer 1"))
+    t1.append_event(TextMessageEndEvent(message_id="a1"))
+    t1.append_event({"type": "RUN_FINISHED"})
+
+    # 2. Cosmetic / mode change on non-empty active attempt mutates in place (no fork)
+    cosmetic_cfg = edited_empty_cfg.model_copy(deep=True)
+    cosmetic_cfg.mode = "chat"
+    cosmetic_cfg.daemons.autocontinue.enabled = True
+    store.update_session(str(agent.id), str(session.id), cosmetic_cfg, "attempt-parent")
+    assert len(session.attempts) == 1
+
+    # 3. Execution-relevant change on non-empty active attempt forks RECONFIGURE Attempt #2
+    reconf_cfg = cosmetic_cfg.model_copy(deep=True)
+    reconf_cfg.model_name = "anthropic/claude-sonnet-4"
+    store.update_session(str(agent.id), str(session.id), reconf_cfg, "attempt-parent")
+    assert len(session.attempts) == 2
+    atts = session.ordered_attempts()
+    assert atts[0].status == AttemptStatus.SUPERSEDED
+    assert atts[1].status == AttemptStatus.ACTIVE
+    assert atts[1].trigger == AttemptTrigger.RECONFIGURE
+    assert atts[1].parent_attempt_id == atts[0].id
+    assert session.config.model_name == "anthropic/claude-sonnet-4"
+
+    # 4. SessionBusyError guard when active runner task is running
+    runner = registry.get_runner(session, agent=agent)
+    dummy_wait = asyncio.create_task(asyncio.sleep(10))
+    runner._active_task = dummy_wait
+    with pytest.raises(SessionBusyError):
+        store.fork_attempt(
+            str(agent.id),
+            str(session.id),
+            trigger=AttemptTrigger.RETRY,
+            target_id="u1",
+            position="before",
+            auto_resume=False,
+        )
+    dummy_wait.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await dummy_wait
+
+    # 5. Manual RETRY fork from explicit target in Attempt #2
+    att3 = store.fork_attempt(
+        str(agent.id),
+        str(session.id),
+        trigger=AttemptTrigger.RETRY,
+        trigger_reason="Manual retry from u1",
+        target_id="u1",
+        position="after",
+        auto_resume=False,
+    )
+    assert len(session.attempts) == 3
+    assert att3.index == 3
+    assert att3.trigger == AttemptTrigger.RETRY
+    assert att3.parent_attempt_id == atts[1].id
+    att3_thread = att3.get_open_thread(allow_create=False)
+    assert att3_thread is not None
+    assert any(
+        isinstance(e, dict) and e.get("type") == "ATTEMPT_TRANSITION" for e in att3_thread.events
+    )
+
+    # 6. Branching from explicit Attempt #1 preserves parent_attempt_id & strips ATTEMPT_TRANSITION
+    branched = store.branch_session(
+        str(agent.id),
+        str(session.id),
+        target_id="a1",
+        position="after",
+        attempt_id=str(atts[0].id),
+        name="from-att1",
+    )
+    assert branched.provenance is not None
+    assert branched.provenance.parent_attempt_id == atts[0].id
+    assert len(branched.attempts) == 1
+    assert not any(
+        isinstance(e, dict) and e.get("type") == "ATTEMPT_TRANSITION"
+        for e in branched.get_open_thread().events
+    )
+
+    # 7. Editing execution config on FAILED session revives it to ACTIVE + forks RECONFIGURE Attempt
+    session.fail(reason="Rate limit exceeded")
+    assert session.status == SessionStatus.FAILED
+    revive_cfg = session.config.model_copy(deep=True)
+    revive_cfg.system_prompt = "Revived prompt"
+    await store.update_session_async(str(agent.id), str(session.id), revive_cfg, "attempt-parent")
+    assert session.status.value == "ACTIVE"
+    assert len(session.attempts) == 4
+    head = session.head_attempt
+    assert head.trigger == AttemptTrigger.RECONFIGURE
+    assert session.config.system_prompt == "Revived prompt"

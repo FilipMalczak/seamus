@@ -1,3 +1,5 @@
+> Superseded in part by [0087-session-attempt-layer.md](./0087-session-attempt-layer.md).
+
 # 0040 Session-Level UI View and Unified Thread Feed
 
 - **Status**: Accepted

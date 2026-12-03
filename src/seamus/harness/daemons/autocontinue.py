@@ -6,12 +6,13 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from seamus.domain.artifacts import SYNTHETIC_MESSAGE_INDICATOR
+from seamus.domain.entities import AttemptTrigger
 from seamus.harness.daemons.engine import invoke_daemon
 from seamus.harness.daemons.formatter import format_thread_history
 from seamus.harness.steerable import daemon_instance_id
 
 if TYPE_CHECKING:
-    from seamus.domain.entities import Session, Thread
+    from seamus.domain.entities import Attempt, Session, Thread
     from seamus.harness.runner import SessionAgentRunner
 
 logger = logging.getLogger(__name__)
@@ -263,6 +264,27 @@ def find_last_successful_bubble(thread: Thread) -> tuple[str, str] | None:
     return target_id, item_type
 
 
+def find_last_successful_bubble_across_attempts(session: Session) -> tuple[str, str, str] | None:
+    """Walk the Attempt DAG ancestor chain backwards to find a valid retry checkpoint.
+
+    Returns ``(attempt_id, target_id, item_type)`` or ``None``.
+    """
+    visited: set[Any] = set()
+    cur: Attempt | None = session.head_attempt
+    while cur is not None and cur.id not in visited:
+        visited.add(cur.id)
+        ordered_threads = sorted(cur.threads.values(), key=lambda t: t.created_at, reverse=True)
+        for th in ordered_threads:
+            bubble = find_last_successful_bubble(th)
+            if bubble is not None:
+                return str(cur.id), bubble[0], bubble[1]
+        if cur.parent_attempt_id is not None:
+            cur = session.attempts.get(cur.parent_attempt_id)
+        else:
+            cur = None
+    return None
+
+
 def _format_autocontinue_payload(
     runner: SessionAgentRunner,
     thread: Thread,
@@ -282,11 +304,20 @@ def _format_autocontinue_payload(
         tb_snippet = tb_snippet[:4] + ["    ... [truncated] ..."] + tb_snippet[-4:]
     formatted_tb = "\n".join(tb_snippet) if tb_snippet else "(no traceback available)"
 
-    # 3. Lineage & retry frequency history from latest span and ancestor chain
+    # 3. Lineage, attempt history & retry frequency history
     lineage = runner.session.lineage or []
     lineage_depth = len(lineage)
     prov = runner.session.provenance
     prior_session_id = str(prov.parent_session_id) if prov else "none"
+    ordered_attempts = runner.session.ordered_attempts()
+    head_attempt = runner.session.head_attempt
+    prior_attempt_lines: list[str] = []
+    for att in ordered_attempts[:-1]:
+        trig = att.trigger.value if hasattr(att.trigger, "value") else str(att.trigger)
+        st = att.status.value if hasattr(att.status, "value") else str(att.status)
+        reason = att.failure_reason or att.trigger_reason or "none"
+        prior_attempt_lines.append(f"  - Attempt #{att.index} ({st}, trigger={trig}): {reason}")
+    attempts_summary = "\n".join(prior_attempt_lines) if prior_attempt_lines else "  (none)"
 
     def ev_type(ev: Any) -> str:
         raw_t = getattr(ev, "type", None) or (ev.get("type") if isinstance(ev, dict) else "")
@@ -306,6 +337,9 @@ def _format_autocontinue_payload(
 
     payload = (
         f"Retry History & Execution Span:\n"
+        f"- Attempt count in session: {len(ordered_attempts)} "
+        f"(current: #{head_attempt.index}, trigger={head_attempt.trigger.value})\n"
+        f"- Prior attempts in session:\n{attempts_summary}\n"
         f"- Session lineage depth: {lineage_depth}\n"
         f"- Prior parent session: {prior_session_id}\n"
         f"- Total errors in current thread: {total_thread_errors}\n"
@@ -324,8 +358,8 @@ async def execute_autocontinue(
     thread: Thread,
     exc: Exception | None,
     err_event: dict[str, Any],
-) -> Session | None:
-    """Evaluate session failure with the autocontinue daemon and take action."""
+) -> Attempt | None:
+    """Evaluate session failure with the autocontinue daemon and fork an Attempt on retry."""
     autocontinue_cfg = runner.session.config.daemons.autocontinue
     if not autocontinue_cfg.enabled or not autocontinue_cfg.model:
         return None
@@ -358,36 +392,53 @@ async def execute_autocontinue(
         return None
 
     bubble = find_last_successful_bubble(thread)
-    if not bubble:
-        logger.warning(
-            "Autocontinue daemon wanted to retry session %s but found no successful bubble",
-            runner.session.id,
-        )
-        return None
+    parent_attempt_id: str | None = str(runner.session.head_attempt_id)
+    if bubble is not None:
+        target_id, item_type = bubble
+    else:
+        cross_bubble = find_last_successful_bubble_across_attempts(runner.session)
+        if not cross_bubble:
+            logger.warning(
+                "Autocontinue daemon wanted to retry session %s but found no successful bubble",
+                runner.session.id,
+            )
+            return None
+        parent_attempt_id, target_id, item_type = cross_bubble
 
-    target_id, item_type = bubble
+    err_msg = str(
+        err_event.get("message")
+        or err_event.get("error_type")
+        or (str(exc) if exc else "Autocontinue retry")
+    )
+
     from seamus.harness.store import get_harness_store
 
     store = get_harness_store()
     try:
-        branched = store.branch_session(
+        new_attempt = await store.fork_attempt_async(
             agent_identifier=str(runner.session.agent_id),
             session_identifier=str(runner.session.id),
+            trigger=AttemptTrigger.RECOVERY,
+            trigger_reason=err_msg,
             target_id=target_id,
             position="after",
             item_type=item_type,
+            parent_attempt_id=parent_attempt_id,
+            allow_active_runner=True,
+            defer_resume=True,
         )
         logger.info(
-            "Autocontinue daemon branched session %s -> %s from bubble %s (%s)",
+            "Autocontinue daemon forked session %s -> Attempt #%d (%s) from bubble %s (%s)",
             runner.session.id,
-            branched.id,
+            new_attempt.index,
+            new_attempt.id,
             target_id,
             item_type,
         )
-        return branched
+        return new_attempt
     except Exception:
         logger.exception(
-            "Autocontinue daemon failed to branch session %s from bubble %s",
+            "Autocontinue daemon failed to fork attempt for session %s from bubble %s",
             runner.session.id,
             target_id,
         )

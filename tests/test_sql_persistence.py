@@ -564,3 +564,176 @@ async def test_flush_unpersisted_events_and_leading_gap_recovery(
     assert restored_t2.events[1]["delta"] == "Disk prompt"
     repaired_rows = await sql_repo.get_thread_events(thread2.id)
     assert [r["seq"] for r in repaired_rows] == [0, 1, 2, 3]
+
+
+async def test_pre_0087_additive_sql_migration_and_multi_attempt_roundtrip(
+    tmp_path: Path,
+) -> None:
+    """Upgrading a pre-0087 SQLite schema adds columns/attempts table losslessly."""
+    from seamus.config.models import AgentConfig, InferenceConfig, InferenceFormat
+    from seamus.domain.entities import (
+        Attempt,
+        AttemptProvenance,
+        AttemptStatus,
+        AttemptTrigger,
+        Thread,
+        deterministic_legacy_attempt_id,
+    )
+    from seamus.harness.store import HarnessStore
+    from seamus.persistence.backfill import BACKFILL_SCHEMA_VERSION, backfill_store_to_sql
+    from seamus.persistence.db.engine import reset_db_manager
+
+    legacy_db_url = f"sqlite+aiosqlite:///{tmp_path}/legacy.db"
+    legacy_db = DatabaseManager(DatabaseSettings(database_url=legacy_db_url))
+
+    a_id = uuid4()
+    s_id = uuid4()
+    t_id = uuid4()
+    now_iso = datetime.now(UTC).isoformat()
+    cfg = AgentConfig(
+        inference=InferenceConfig(format=InferenceFormat.STEERABLE, base_url="http://steerable"),
+        model_name="legacy-model",
+    )
+
+    # Create pre-0087 tables (no attempts table, no head_attempt_id, no attempt_id)
+    async with legacy_db.engine.begin() as conn:
+        await conn.exec_driver_sql(
+            """
+            CREATE TABLE agents (
+                id CHAR(32) PRIMARY KEY,
+                custom_name TEXT,
+                generated_name TEXT NOT NULL,
+                config_json JSON NOT NULL,
+                archived BOOLEAN NOT NULL DEFAULT 0,
+                created_at DATETIME NOT NULL,
+                updated_at DATETIME NOT NULL
+            )
+            """
+        )
+        await conn.exec_driver_sql(
+            """
+            CREATE TABLE sessions (
+                id CHAR(32) PRIMARY KEY,
+                agent_id CHAR(32) NOT NULL,
+                custom_name TEXT,
+                daemon_name TEXT,
+                config_json JSON NOT NULL,
+                status TEXT NOT NULL,
+                active_plan_id TEXT,
+                provenance_json JSON,
+                lineage_json JSON NOT NULL,
+                total_exchange_count INTEGER NOT NULL DEFAULT 0,
+                archived BOOLEAN NOT NULL DEFAULT 0,
+                created_at DATETIME NOT NULL,
+                touched_at DATETIME NOT NULL
+            )
+            """
+        )
+        await conn.exec_driver_sql(
+            """
+            CREATE TABLE threads (
+                id CHAR(32) PRIMARY KEY,
+                session_id CHAR(32) NOT NULL,
+                custom_name TEXT,
+                daemon_name TEXT,
+                mode TEXT NOT NULL,
+                phase TEXT,
+                status TEXT NOT NULL,
+                is_open BOOLEAN NOT NULL DEFAULT 1,
+                exchange_count INTEGER NOT NULL DEFAULT 0,
+                active_skills_json JSON NOT NULL,
+                todos_json JSON NOT NULL,
+                created_at DATETIME NOT NULL,
+                touched_at DATETIME NOT NULL
+            )
+            """
+        )
+        import json
+
+        await conn.exec_driver_sql(
+            "INSERT INTO agents "
+            "(id, custom_name, generated_name, config_json, archived, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, 0, ?, ?)",
+            (a_id.hex, "legacy-agent", "calm-fox", json.dumps(cfg.model_dump()), now_iso, now_iso),
+        )
+        await conn.exec_driver_sql(
+            "INSERT INTO sessions "
+            "(id, agent_id, custom_name, daemon_name, config_json, status, active_plan_id, "
+            "provenance_json, lineage_json, total_exchange_count, archived, "
+            "created_at, touched_at) "
+            "VALUES (?, ?, ?, NULL, ?, 'ACTIVE', NULL, NULL, '[]', 2, 0, ?, ?)",
+            (s_id.hex, a_id.hex, "legacy-session", json.dumps(cfg.model_dump()), now_iso, now_iso),
+        )
+        await conn.exec_driver_sql(
+            "INSERT INTO threads "
+            "(id, session_id, custom_name, daemon_name, mode, phase, status, is_open, "
+            "exchange_count, active_skills_json, todos_json, created_at, touched_at) "
+            "VALUES (?, ?, 't1', NULL, 'chat', NULL, 'AWAITING_USER', 1, 2, '[]', '[]', ?, ?)",
+            (t_id.hex, s_id.hex, now_iso, now_iso),
+        )
+    await legacy_db.close()
+
+    # Re-open with current DatabaseManager: init_schema must apply additive migrations cleanly
+    upgraded_db = DatabaseManager(DatabaseSettings(database_url=legacy_db_url))
+    await upgraded_db.init_schema()
+    reset_db_manager(upgraded_db)
+    try:
+        sql_repo = SqlPersistenceRepository(upgraded_db)
+        store = HarnessStore()
+        assert await store.hydrate_from_sql() is True
+
+        restored_session = store._agents[a_id].sessions[s_id]
+        expected_att_id = deterministic_legacy_attempt_id(s_id)
+        assert restored_session.head_attempt_id == expected_att_id
+        assert expected_att_id in restored_session.attempts
+        assert t_id in restored_session.threads
+
+        # Backfill persists the synthesized attempt and marks schema_version=2
+        assert await backfill_store_to_sql(store, repo=sql_repo, force=True) is True
+        bf_status = await sql_repo.get_system_value("sql_backfill_status")
+        assert bf_status is not None
+        assert bf_status["schema_version"] == BACKFILL_SCHEMA_VERSION
+
+        # Add a second Attempt and verify full SQL round-trip
+        a1 = restored_session.head_attempt
+        a1.status = AttemptStatus.FAILED
+        restored_session.threads[t_id].is_open = False
+        t2 = Thread(name="retry-thread", mode="chat", phase=None, is_open=True)
+        a2 = Attempt(
+            session_id=s_id,
+            index=2,
+            parent_attempt_id=a1.id,
+            status=AttemptStatus.ACTIVE,
+            trigger=AttemptTrigger.RETRY,
+            trigger_reason="transient timeout",
+            config=cfg.model_copy(update={"model_name": "upgraded-model"}),
+            provenance=AttemptProvenance(
+                parent_attempt_id=a1.id,
+                parent_thread_id=t_id,
+                parent_target_id="u-1",
+                parent_slice_index=3,
+                position="after",
+                item_type="user_message",
+                commit_sha="abc12345",
+            ),
+            threads={t2.id: t2},
+        )
+        restored_session.attempts[a2.id] = a2
+        restored_session.head_attempt_id = a2.id
+        assert await backfill_store_to_sql(store, repo=sql_repo, force=True) is True
+
+        rehydrated = HarnessStore()
+        assert await rehydrated.hydrate_from_sql() is True
+        s2 = rehydrated._agents[a_id].sessions[s_id]
+        assert s2.head_attempt_id == a2.id
+        assert len(s2.attempts) == 2
+        assert s2.attempts[a1.id].status == AttemptStatus.FAILED
+        assert s2.attempts[a2.id].config.model_name == "upgraded-model"
+        att2_prov = s2.attempts[a2.id].provenance
+        assert att2_prov is not None
+        assert att2_prov.parent_slice_index == 3
+        assert t_id in s2.attempts[a1.id].threads
+        assert t2.id in s2.threads
+        assert t_id not in s2.threads
+    finally:
+        await upgraded_db.close()

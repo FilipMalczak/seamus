@@ -385,3 +385,199 @@ async def test_bench_12_branch_off_different_bubbles_and_lengths(
                 json={"target_id": target_id, "position": pos, "item_type": item_type},
             )
             assert res.status_code == 201
+
+
+def _populate_synthetic_turns(thread: Any, count: int, prefix: str = "") -> str:
+    """Populate synthetic user/reasoning/tool/assistant turns; return last assistant text ID."""
+    last_text_id = f"{prefix}t-0"
+    for idx in range(count):
+        uid = f"{prefix}u-{idx}"
+        rid = f"{prefix}r-{idx}"
+        tcid = f"{prefix}tc-{idx}"
+        tid = f"{prefix}t-{idx}"
+        last_text_id = tid
+        thread.append_event({"type": "USER_MESSAGE", "id": uid, "content": f"Prompt {idx}"})
+        thread.append_event({"type": "RUN_STARTED"})
+        thread.append_event({"type": "REASONING_START", "message_id": rid})
+        thread.append_event(
+            {"type": "REASONING_MESSAGE_CONTENT", "message_id": rid, "delta": f"Thought {idx}"}
+        )
+        thread.append_event({"type": "REASONING_END", "message_id": rid})
+        thread.append_event(
+            {"type": "TOOL_CALL_START", "tool_call_id": tcid, "tool_call_name": "echo"}
+        )
+        thread.append_event({"type": "TOOL_CALL_RESULT", "tool_call_id": tcid, "content": "ok"})
+        thread.append_event({"type": "TEXT_MESSAGE_START", "message_id": tid, "role": "assistant"})
+        thread.append_event(
+            {"type": "TEXT_MESSAGE_CONTENT", "message_id": tid, "delta": f"Answer {idx}"}
+        )
+        thread.append_event({"type": "TEXT_MESSAGE_END", "message_id": tid})
+        thread.append_event({"type": "RUN_FINISHED"})
+    return last_text_id
+
+
+@pytest.mark.asyncio
+async def test_bench_13_attempt_fork_and_monotonic_rewind(
+    bench_client: httpx.AsyncClient,
+    make_bench_session: Any,
+    benchmark_collector: BenchmarkCollector,
+    bench_iteration: int,
+) -> None:
+    """Scenario 13: Measure in-session Attempt fork + monotonic rewind latency."""
+    ctx = make_bench_session("attempt-fork")
+    session = ctx["session"]
+    thread = session.get_open_thread()
+    last_text_id = _populate_synthetic_turns(thread, 10)
+
+    with benchmark_collector.measure("13_attempt_fork_and_monotonic_rewind"):
+        res = await bench_client.post(
+            f"/api/v-alpha/agent/{ctx['agent_id']}/session/{ctx['session_id']}/attempts/retry",
+            json={"target_id": last_text_id, "position": "after", "reason": "Bench retry"},
+        )
+        assert res.status_code == 201
+        att2 = res.json()
+        assert att2["index"] == 2
+        msg_res = await bench_client.get(
+            f"/api/v-alpha/agent/{ctx['agent_id']}/session/{ctx['session_id']}/messages"
+        )
+        assert msg_res.status_code == 200
+        assert msg_res.json()["attempt_index"] == 2
+
+
+@pytest.mark.asyncio
+async def test_bench_14a_cold_restart_multi_attempt_sql_hydration(
+    bench_client: httpx.AsyncClient,
+    make_bench_session: Any,
+    benchmark_collector: BenchmarkCollector,
+    bench_iteration: int,
+) -> None:
+    """Scenario 14a: Cold restart SQL hydration of a 3-attempt session."""
+    from seamus.domain.entities import AttemptTrigger
+    from seamus.harness.store import get_harness_store
+    from seamus.persistence.backfill import persist_entities_to_sql
+
+    ctx = make_bench_session("restart-sql-att")
+    store = get_harness_store()
+    session = ctx["session"]
+    agent = ctx["agent"]
+    t1 = session.get_open_thread()
+    last_id = _populate_synthetic_turns(t1, 5)
+    await store.fork_attempt_async(
+        str(agent.id),
+        str(session.id),
+        trigger=AttemptTrigger.RETRY,
+        target_id=last_id,
+        position="after",
+        auto_resume=False,
+    )
+    await store.fork_attempt_async(
+        str(agent.id),
+        str(session.id),
+        trigger=AttemptTrigger.RECONFIGURE,
+        auto_resume=False,
+    )
+    await persist_entities_to_sql(agent, session, list(session.all_threads().values()))
+
+    reset_runner_registry()
+    reset_harness_store(None)
+
+    with benchmark_collector.measure("14a_cold_restart_multi_attempt_sql_hydration"):
+        fresh_store = HarnessStore()
+        reset_harness_store(fresh_store)
+        await fresh_store.hydrate_from_sql()
+        hydrated_sess = fresh_store.resolve_agent(str(agent.id)).sessions[session.id]
+        assert len(hydrated_sess.attempts) == 3
+        assert hydrated_sess.head_attempt.index == 3
+
+
+@pytest.mark.asyncio
+async def test_bench_14b_cold_restart_multi_attempt_gitea_hydration(
+    bench_client: httpx.AsyncClient,
+    make_bench_session: Any,
+    benchmark_collector: BenchmarkCollector,
+    bench_iteration: int,
+) -> None:
+    """Scenario 14b: Cold restart Gitea/workspace hydration of a multi-attempt session."""
+    from seamus.domain.entities import AttemptTrigger
+    from seamus.harness.store import get_harness_store
+
+    ctx = make_bench_session("restart-gitea-att")
+    store = get_harness_store()
+    session = ctx["session"]
+    agent = ctx["agent"]
+    t1 = session.get_open_thread()
+    last_id = _populate_synthetic_turns(t1, 5)
+    await store.fork_attempt_async(
+        str(agent.id),
+        str(session.id),
+        trigger=AttemptTrigger.RETRY,
+        target_id=last_id,
+        position="after",
+        auto_resume=False,
+    )
+
+    reset_runner_registry()
+    reset_harness_store(None)
+    reset_workspace_manager(None)
+
+    with benchmark_collector.measure("14b_cold_restart_multi_attempt_gitea_hydration"):
+        fresh_store = HarnessStore()
+        reset_harness_store(fresh_store)
+        fresh_store.hydrate_from_gitea()
+        app = create_app()
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            res = await client.get("/api/v-alpha/tree")
+            assert res.status_code == 200
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bubble_count", [10, 50])
+async def test_bench_15_manual_branch_from_multi_attempt_session(
+    bench_client: httpx.AsyncClient,
+    make_bench_session: Any,
+    benchmark_collector: BenchmarkCollector,
+    bench_iteration: int,
+    bubble_count: int,
+) -> None:
+    """Scenario 15: Manual session branch targeting an ancestor Attempt in a 3-attempt session."""
+    from seamus.domain.entities import AttemptTrigger
+    from seamus.harness.store import get_harness_store
+
+    ctx = make_bench_session(f"multi-att-branch-{bubble_count}")
+    store = get_harness_store()
+    session = ctx["session"]
+    agent = ctx["agent"]
+    att1 = session.head_attempt
+    t1 = session.get_open_thread()
+    target_id = _populate_synthetic_turns(t1, bubble_count)
+
+    await store.fork_attempt_async(
+        str(agent.id),
+        str(session.id),
+        trigger=AttemptTrigger.RETRY,
+        target_id=target_id,
+        position="after",
+        auto_resume=False,
+    )
+    await store.fork_attempt_async(
+        str(agent.id),
+        str(session.id),
+        trigger=AttemptTrigger.RECONFIGURE,
+        auto_resume=False,
+    )
+
+    with benchmark_collector.measure(f"15_manual_branch_multi_attempt_len_{bubble_count}"):
+        res = await bench_client.post(
+            f"/api/v-alpha/agent/{ctx['agent_id']}/session/{ctx['session_id']}/branch",
+            json={
+                "target_id": target_id,
+                "position": "after",
+                "item_type": "bot_message",
+                "attempt_id": str(att1.id),
+            },
+        )
+        assert res.status_code == 201
+        child = res.json()
+        assert child["provenance"]["parent_attempt_id"] == str(att1.id)
+        assert child["attempt_count"] == 1

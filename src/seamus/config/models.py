@@ -1,7 +1,7 @@
 """Configuration models for inference and agent execution."""
 
 from enum import StrEnum
-from typing import Self
+from typing import Any, Self
 from uuid import uuid4
 
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -363,3 +363,15 @@ class AgentConfig(BaseModel):
             },
             deep=True,
         )
+
+    def execution_fingerprint(self) -> dict[str, Any]:
+        """Return deterministic dictionary of execution-affecting configuration fields.
+
+        Excludes operational `mode` (handled by thread transitions via INV-028) and
+        supervisory `daemons` settings so cosmetic/mode/daemon changes do not create
+        a new execution epoch.
+        """
+        data = self.model_dump(mode="json")
+        data.pop("mode", None)
+        data.pop("daemons", None)
+        return data

@@ -232,3 +232,24 @@ test("memory pruning cuts out-of-range bubbles while preserving turn wrappers", 
   assert.equal(pruned[0].parts[40].id, "call-70");
 });
 
+test("extractBubblesFromMessages includes attemptTransition as a transition bubble", () => {
+  const bubbles = extractBubblesFromMessages([
+    { id: "u-1", role: "user", text: "Hi" },
+    {
+      id: "attempt-transition-a2",
+      role: "system",
+      text: "",
+      attemptTransition: {
+        fromAttemptId: "a1",
+        fromAttemptIndex: 1,
+        toAttemptId: "a2",
+        toAttemptIndex: 2,
+        trigger: "retry",
+      },
+    },
+    { id: "a-1", role: "assistant", text: "Hello again" },
+  ]);
+  assert.equal(bubbles.length, 3);
+  assert.equal(bubbles[1].key, "attempt-transition-a2");
+});
+

@@ -23,16 +23,19 @@ A singleton, service-wide configuration baseline specifying inference details (p
 An extensible archetype configuring an agent's baseline identity, domain specialization, expertise, demeanor, and available tool palette (with immediate near-term focus on `Coder`, and long-term support for custom personas). Switching and inheritance rules across sessions remain TBD.
 
 ### Session (Conversation)
-A distinct conversational interaction context with an agent. Each session maintains an isolated copy of configuration derived from its parent agent, holds a dedicated DeepAgent instance, and consists of one or more sequential threads.
+A distinct user-intent interaction context with an agent (`name`, dedicated Gitea repository `session-{id}`, cross-fork Sync PR, mounted external repository forks, OpenSandbox mount key, sidebar node). A session owns an ordered history of execution epochs (`attempts`) and points to an active `head_attempt_id`; legacy single-epoch sessions synthesize deterministic Attempt #1 (`uuid5(SEAMUS_LEGACY_ATTEMPT_NS, str(session.id))`).
+
+### Attempt (Execution Epoch)
+An ordered, parent-linked execution epoch inside a `Session` separating *what the user is trying to do* (`Session`) from *how the runtime executes it right now* (`Attempt`: config snapshot, `active_plan_id`, `AttemptStatus`, `AttemptTrigger` in `{initial, retry, reconfigure, recovery}`, and `AttemptProvenance` parent DAG pointer/slice/`commit_sha`). Governed by the Discrimination Rule: *"A change of intent creates a Session. A change of execution epoch creates an Attempt. A change of operational mode/phase or Sync PR acceptance creates a Thread."* Displayed in the unified feed via inline `ATTEMPT_TRANSITION` fork markers (`[View #N]`) and a compact header **Attempts** strip for read-only historical inspection (`?attempt_id=`).
 
 ### Session Status
 The lifecycle posture of a session entity:
 - `ACTIVE`: Normal operational state; accepts user turns and runs tools.
 - `KILLED`: Permanently terminated via manual user action; rejects new inputs and tears down container/PR resources.
-- `FAILED`: Permanently terminated via unhandled runner exception or timeout; rejects new inputs and tears down container/PR resources.
+- `FAILED`: Terminated via unrecoverable runner exception or timeout; tears down container/PR resources and rejects normal turns, unless explicitly revived via a `RETRY` or execution-relevant `RECONFIGURE` `Attempt` fork.
 
 ### Session Branching & Provenance
-The mechanism and lineage metadata tracking the creation of a child session from a completed assistant message in a parent session. The child session inherits conversational history and Git repository state up to the exact commit of that turn, while recording `parent_session_id`, `parent_message_id`, and `branched_at` for one-click navigation.
+The mechanism and lineage metadata tracking the creation of a child **intent** `Session` from a historical bubble in a parent session (`POST .../branch`). Unlike an in-session `Attempt` fork (`POST .../attempts/retry` or `RECONFIGURE`/`RECOVERY`), session branching creates a new Gitea fork repository `session-{child_id}`, a new Sync PR, and a new sidebar node while recording `parent_session_id`, `parent_attempt_id`, `parent_message_id`, and `branched_at` (and stripping synthetic `ATTEMPT_TRANSITION` events from copied checkpoints).
 
 ### Operational Mode
 The active execution posture and behavioral style governing an agent during a thread turn within an open, extensible set of modes:
@@ -46,10 +49,10 @@ The active execution posture and behavioral style governing an agent during a th
 - `routing` (planned): Uses a classifier model or tool-wrapped LLM to triage user input and dispatch to an appropriate operational mode.
 
 ### Thread
-A sub-conversation segment within a session representing a discrete execution phase and mode boundary. Only the most recently created thread in a session is open; earlier threads are closed. A thread records AG-UI streaming events, tracks execution status, and executes within a specific operational mode. Switching operational modes closes the active thread and spawns a fresh thread.
+A sub-conversation segment inside an `Attempt` (`attempt_id` FK) representing a discrete operational mode and phase boundary. Within an active `Attempt`, at most one open thread exists; earlier threads are closed (`INV-005`). A thread records AG-UI streaming events, tracks execution status, and executes within a specific operational mode (`chat` or `plan` phase). Switching operational modes or accepting a Sync PR closes the active thread and spawns a fresh thread inside the head `Attempt`.
 
 ### Slug (Name)
-A human-readable, URL-safe identifier formatted as lowercase words separated by hyphens (e.g. `foo-bar-baz`, regex: `^[a-z0-9]+(?:-[a-z0-9]+)*$`). Slugs can be assigned to agents, sessions, and threads as alternative identifiers to UUIDs.
+A human-readable, URL-safe identifier formatted as lowercase words separated by hyphens (e.g. `foo-bar-baz`, regex: `^[a-z0-9]+(?:-[a-z0-9]+)*$`). Slugs can be assigned to agents, sessions, and threads as alternative identifiers to UUIDs (`resolve_agent`, `resolve_session`, `resolve_attempt` by UUID or 1-based index, `resolve_thread`).
 
 ### Daemon
 A lightweight, non-agentic, one-shot LLM utility executing a plain `Instructions: ... Input: ... Output:` prefill prompt without tools, conversational history, or multi-turn agentic loops. Configured per-agent under `agent_config.daemons`.
@@ -60,11 +63,11 @@ A specialized daemon service generating concise, descriptive slugs:
 - **Session Naming Daemon**: Synthesizes an overarching session slug from the constituent thread slugs while avoiding occupied session slugs under the agent.
 
 ### Autocontinue Daemon
-A specialized supervisory background daemon evaluating unhandled session failures:
-- Analyzes recent conversation messages, specific failure details (error type, message, traceback), and lineage/retry error frequency across recent execution spans.
+A specialized supervisory background daemon evaluating unhandled runner failures *before* final `FAILED` session teardown (`SessionAgentRunner._run_loop`):
+- Analyzes recent conversation messages, specific failure details (error type, message, traceback), and per-session attempt/retry error history.
 - Decides whether to retry execution as a boolean outcome (`yes` / `true` for transient or recoverable failures; `no` / `false` for unrecoverable/permanent errors, exhausted quotas, or repeated failure spirals).
-- On `true`: automatically branches a child session from the last fully successful bubble (user message, reasoning span, or completed error-free tool call set) and resumes execution.
-- On `false`: leaves the session in its failed state without further retries or branching.
+- On `true`: automatically forks a new `RECOVERY` `Attempt` inside the **existing** `Session` (`fork_attempt_async(trigger=AttemptTrigger.RECOVERY)`) from the last fully successful bubble across attempts (`find_last_successful_bubble_across_attempts`), keeping the live sandbox container and Sync PR intact and resuming via `_pending_attempt_resume`.
+- On `false`: lets `_run_loop` proceed with `FAILED` teardown (sandbox cleanup and Sync PR close).
 
 ### Full Exchange
 A completed conversational interaction spanning from the start of a user input (or unblocking artifact action) to either the end of an assistant text response (`TextMessageEndEvent`) or the moment an artifact blocks the conversation (`manifest.blocking = True`). Rounds down so in-progress turns are excluded.
@@ -83,14 +86,14 @@ The operational state of a thread's agent:
 - `ERROR`: Terminated due to an unhandled failure.
 
 ### Navigation Tree
-The frontend hierarchical sidebar component displaying Agents, their child Sessions, and constituent Threads with lifecycle and operational status indicators.
+The frontend hierarchical sidebar component displaying Agents, their child Sessions (with `N att` attempt-count badges when `attempt_count > 1`), and constituent Threads of the head `Attempt` with lifecycle and operational status indicators.
 
 ### JSON Config Editor
-An in-browser modal interface for inspecting and updating raw JSON configurations for the singleton ConfigTemplate, Agents, and Sessions with client-side syntax validation.
+An in-browser modal interface for inspecting and updating raw JSON configurations for the singleton ConfigTemplate, Agents, and Sessions with client-side syntax validation. Editing execution-relevant fields (`execution_fingerprint()`) on a non-empty or `FAILED` session automatically forks a `RECONFIGURE` `Attempt`.
 
 ### Telemetry & Spans
 OpenTelemetry-compatible observability constructs powered by Pydantic Logfire:
-- **Span**: A timed duration representing a single unit of execution or lifecycle operation (e.g., `agent`, `session`, `thread`). Spans contain start/end timestamps, structured attributes (`agent_id`, `session_id`, `thread_id`, `model`), and child spans.
+- **Span**: A timed duration representing a single unit of execution or lifecycle operation (e.g., `agent`, `session`, `thread`). Spans contain start/end timestamps, structured attributes (`agent_id`, `session_id`, `attempt_id`, `attempt_index`, `attempt_trigger`, `thread_id`, `model`), and child spans.
 - **Trace**: A directed acyclic tree of nested spans representing a complete end-to-end operation, such as an agent run or an HTTP request.
 - **Scrubbing**: Automatic redaction of sensitive credentials and tokens; configured in Seamus to whitelist domain `session` attributes while redacting secrets.
 
@@ -258,7 +261,7 @@ A UI refinement directive meaning: improve readability and component delineation
 - [0011-SUPERSEDED-agent-inspector.md](../decisions/0011-SUPERSEDED-agent-inspector.md)
 - [0012-SUPERSEDED-sync-prs-and-thread-accept.md](../decisions/0012-SUPERSEDED-sync-prs-and-thread-accept.md)
 - [0013-tool-call-lifecycle-ui.md](../decisions/0013-tool-call-lifecycle-ui.md)
-- [0019-threads-modes-personas-architecture.md](../decisions/0019-threads-modes-personas-architecture.md)
+- [0019-SUPERSEDED-threads-modes-personas-architecture.md](../decisions/0019-SUPERSEDED-threads-modes-personas-architecture.md)
 - [0031-SUPERSEDED-migrate-a2ui-to-adaptive-cards.md](../decisions/0031-SUPERSEDED-migrate-a2ui-to-adaptive-cards.md)
 - [0034-SUPERSEDED-mature-a2ui-artifacts-model.md](../decisions/0034-SUPERSEDED-mature-a2ui-artifacts-model.md)
 - [0041-SUPERSEDED-openbao-secrets-vault-integration.md](../decisions/0041-SUPERSEDED-openbao-secrets-vault-integration.md)
@@ -270,8 +273,9 @@ A UI refinement directive meaning: improve readability and component delineation
 - [0051-chat-bubble-timestamps-and-sequence-indexing.md](../decisions/0051-chat-bubble-timestamps-and-sequence-indexing.md)
 - [0052-backlog-low-hanging-fruits.md](../decisions/0052-backlog-low-hanging-fruits.md)
 - [0055-artifacts-implementation-toggle.md](../decisions/0055-artifacts-implementation-toggle.md)
-- [0070-autocontinue-daemon.md](../decisions/0070-autocontinue-daemon.md)
+- [0070-SUPERSEDED-autocontinue-daemon.md](../decisions/0070-SUPERSEDED-autocontinue-daemon.md)
 - [0071-paginated-chat-scroll-and-memory-limits.md](../decisions/0071-paginated-chat-scroll-and-memory-limits.md)
+- [0087-session-attempt-layer.md](../decisions/0087-session-attempt-layer.md)
 - [artifacts.md](./artifacts.md)
 - [threads_modes_personas.md](./threads_modes_personas.md)
 - [architecture.md](./architecture.md)

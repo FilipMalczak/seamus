@@ -4,6 +4,7 @@ import contextlib
 import json
 import logging
 import re
+import shutil
 import subprocess
 import time
 from collections.abc import Mapping
@@ -962,6 +963,50 @@ class GitWorkspaceManager:
                 session.provenance.model_dump(mode="json") if session.provenance else None
             ),
             "lineage": [entry.model_dump(mode="json") for entry in session.lineage],
+            "head_attempt_id": str(session.head_attempt_id) if session.head_attempt_id else None,
+            "attempts": [
+                {
+                    "id": str(att.id),
+                    "session_id": str(att.session_id),
+                    "index": att.index,
+                    "parent_attempt_id": (
+                        str(att.parent_attempt_id) if att.parent_attempt_id else None
+                    ),
+                    "created_at": att.created_at.isoformat(),
+                    "last_touched_at": att.last_touched_at.isoformat(),
+                    "status": att.status.value,
+                    "trigger": att.trigger.value,
+                    "trigger_reason": att.trigger_reason,
+                    "failure_reason": att.failure_reason,
+                    "config": (
+                        raw_config
+                        if att.id == session.head_attempt_id
+                        else att.config.model_dump(mode="json")
+                    ),
+                    "active_plan_id": att.active_plan_id,
+                    "secret_versions": dict(att.secret_versions),
+                    "provenance": (
+                        att.provenance.model_dump(mode="json") if att.provenance else None
+                    ),
+                    "tip_commit": att.tip_commit,
+                    "threads": [
+                        {
+                            "id": str(t.id),
+                            "custom_name": t.custom_name,
+                            "daemon_name": t.daemon_name,
+                            "name": t.name,
+                            "exchange_count": t.exchange_count,
+                            "created_at": t.created_at.isoformat(),
+                            "is_open": t.is_open,
+                            "status": t.status.value,
+                            "mode": t.mode,
+                            "phase": t.phase,
+                        }
+                        for t in sorted(att.threads.values(), key=lambda t: t.created_at)
+                    ],
+                }
+                for att in session.ordered_attempts()
+            ],
             "threads": [
                 {
                     "id": str(t.id),
@@ -1289,17 +1334,129 @@ class GitWorkspaceManager:
             logger.exception("Failed to close Sync PR #%d for session %s", pr_number, session.id)
             return False
 
+    def pin_attempt_tip_ref(
+        self,
+        agent_id: UUID,
+        session_id: UUID,
+        attempt_id: UUID,
+    ) -> str | None:
+        """Pin HEAD to refs/seamus/attempts/{attempt_id}/tip before rewinding main."""
+        if not self.settings.enabled:
+            return None
+
+        session_dir = self.get_session_workspace_path(agent_id, session_id)
+        if not (session_dir / ".git").exists():
+            return None
+
+        ref_name = f"refs/seamus/attempts/{attempt_id}/tip"
+        with get_repo_lock(session_dir):
+            clean_stale_locks(session_dir)
+            head_res = self._run_git(session_dir, ["rev-parse", "HEAD"], check=False)
+            head_sha = head_res.stdout.strip() if head_res.returncode == 0 else ""
+            if not head_sha:
+                return None
+            self._run_git(session_dir, ["update-ref", ref_name, head_sha])
+            return head_sha
+
+    def rewind_workspace_to_commit(
+        self,
+        agent_id: UUID,
+        session_id: UUID,
+        target_commit_sha: str | None,
+        new_attempt_id: UUID,
+        new_attempt_index: int,
+        session: Session,
+        *,
+        secret_versions: dict[tuple[str, str], int] | Mapping[Any, int] | None = None,
+    ) -> str | None:
+        """Perform a G1 monotonic tree-restore commit on main to target_commit_sha.
+
+        Replaces data/, artifacts/, and notes/ trees from target_commit_sha while keeping
+        agent/state/threads/ intact and keeping main strictly fast-forward.
+        """
+        session_dir = self.get_session_workspace_path(agent_id, session_id)
+        if not self.settings.enabled or not (session_dir / ".git").exists():
+            self.write_session_config_file(session, secret_versions=secret_versions)
+            return None
+
+        with get_repo_lock(session_dir):
+            clean_stale_locks(session_dir)
+            head_res = self._run_git(session_dir, ["rev-parse", "HEAD"], check=False)
+            head_sha = head_res.stdout.strip() if head_res.returncode == 0 else ""
+
+            if target_commit_sha and target_commit_sha != head_sha:
+                valid = self._run_git(
+                    session_dir,
+                    ["cat-file", "-e", f"{target_commit_sha}^{{commit}}"],
+                    check=False,
+                )
+                if valid.returncode == 0:
+                    for tree_dir in ("data", "artifacts", "notes"):
+                        self._run_git(
+                            session_dir,
+                            ["rm", "-rf", "--ignore-unmatch", "--", tree_dir],
+                            check=False,
+                        )
+                        target_path = session_dir / tree_dir
+                        if target_path.exists():
+                            shutil.rmtree(target_path, ignore_errors=True)
+                        has_tree = self._run_git(
+                            session_dir,
+                            ["cat-file", "-e", f"{target_commit_sha}:{tree_dir}"],
+                            check=False,
+                        )
+                        if has_tree.returncode == 0:
+                            self._run_git(
+                                session_dir,
+                                ["checkout", target_commit_sha, "--", tree_dir],
+                            )
+
+                    (session_dir / "data").mkdir(parents=True, exist_ok=True)
+                    (session_dir / "data" / "skills").mkdir(parents=True, exist_ok=True)
+                    (session_dir / "data" / ".skills").mkdir(parents=True, exist_ok=True)
+                    (session_dir / "data" / "notes").mkdir(parents=True, exist_ok=True)
+                    (session_dir / "artifacts").mkdir(parents=True, exist_ok=True)
+
+            self.write_session_config_file(session, secret_versions=secret_versions)
+
+            stage_paths = [
+                p
+                for p in ("data", "artifacts", "notes", "agent/config")
+                if (session_dir / p).exists()
+            ]
+            exclusions = (
+                self._collect_nested_git_exclusions(session_dir, "data")
+                if "data" in stage_paths
+                else []
+            )
+            if stage_paths:
+                self._run_git(session_dir, ["add", "-A", "--", *stage_paths, *exclusions])
+            staged = self._run_git(session_dir, ["diff", "--cached", "--name-only"], check=False)
+            if staged.stdout.strip():
+                short_target = target_commit_sha[:8] if target_commit_sha else "head"
+                commit_msg = (
+                    f"rewind: fork attempt {new_attempt_index} from {short_target} "
+                    f"[session={session.id} attempt={new_attempt_id}]"
+                )
+                self._run_git(session_dir, ["commit", "-m", commit_msg])
+
+            new_head = self._run_git(session_dir, ["rev-parse", "HEAD"], check=False)
+            return new_head.stdout.strip() if new_head.returncode == 0 else None
+
     def find_commit_for_event(
         self,
         agent_id: UUID,
         session_id: UUID,
         search_string: str,
         before: bool = False,
+        *,
+        ref: str = "HEAD",
     ) -> str | None:
-        """Find the git commit SHA on the session branch that introduced the search string.
+        """Find the git commit SHA on the session branch/ref that introduced search_string.
 
-        If before is True, attempts to resolve the immediate parent commit (the state
-        prior to this event).
+        Skips monotonic `rewind:` commits and takes the earliest matching commit so tree
+        restores do not masquerade as event introductions. If before is True, attempts to
+        resolve the immediate parent commit (the state prior to this event).
         """
         if not self.settings.enabled:
             return None
@@ -1309,9 +1466,27 @@ class GitWorkspaceManager:
             return None
 
         try:
+            target_ref = ref
+            if target_ref != "HEAD":
+                probe = self._run_git(
+                    session_dir, ["rev-parse", "--verify", "--quiet", target_ref], check=False
+                )
+                if probe.returncode != 0:
+                    target_ref = "HEAD"
+
             res = self._run_git(
                 session_dir,
-                ["log", f"-S{search_string}", "-n", "1", "--format=%H"],
+                [
+                    "log",
+                    target_ref,
+                    "--invert-grep",
+                    "--grep=^rewind:",
+                    f"-S{search_string}",
+                    "--reverse",
+                    "-n",
+                    "1",
+                    "--format=%H",
+                ],
             )
             sha = res.stdout.strip()
             if not sha:

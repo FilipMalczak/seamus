@@ -23,6 +23,7 @@ let restoreDom;
 let React;
 let renderToStaticMarkup;
 let MessageItem;
+let AttemptTransitionSeparator;
 let BubbleBranchActions;
 let BranchProvenanceSeparator;
 let ToolGroupProvenanceIndicator;
@@ -36,6 +37,7 @@ before(async () => {
 
   const mod = await loadModule("components/MessageItem.tsx");
   MessageItem = mod.MessageItem;
+  AttemptTransitionSeparator = mod.AttemptTransitionSeparator;
   BubbleBranchActions = mod.BubbleBranchActions;
   BranchProvenanceSeparator = mod.BranchProvenanceSeparator;
   ToolGroupProvenanceIndicator = mod.ToolGroupProvenanceIndicator;
@@ -518,4 +520,54 @@ test("MessageItem keeps sequential tool calls separate when groupIds differ even
   assert.doesNotMatch(markup, /tool-group-wrapper/);
   assert.match(markup, /read_file/);
   assert.match(markup, /execute/);
+});
+
+test("AttemptTransitionSeparator renders F3 inline marker with failure reason and [View #N]", () => {
+  const markup = render(
+    h(AttemptTransitionSeparator, {
+      transition: {
+        fromAttemptId: "att-1",
+        fromAttemptIndex: 1,
+        toAttemptId: "att-2",
+        toAttemptIndex: 2,
+        trigger: "recovery",
+        fromAttemptStatus: "FAILED",
+        failureReason: "TimeoutError waiting for model",
+      },
+      onSelectAttempt: () => {},
+    })
+  );
+  assert.match(markup, /attempt-transition-separator/);
+  assert.match(markup, /Attempt #1 failed here/);
+  assert.match(markup, /TimeoutError waiting for model/);
+  assert.match(markup, /View #1/);
+
+  const reconfMarkup = render(
+    h(AttemptTransitionSeparator, {
+      transition: {
+        fromAttemptId: "att-1",
+        fromAttemptIndex: 1,
+        toAttemptId: "att-2",
+        toAttemptIndex: 2,
+        trigger: "reconfigure",
+        triggerReason: "Execution configuration updated",
+      },
+    })
+  );
+  assert.match(reconfMarkup, /Reconfigured → Attempt #2/);
+});
+
+test("BubbleBranchActions renders Retry button when onRetry is provided", () => {
+  const markup = render(
+    h(BubbleBranchActions, {
+      targetId: "u-1",
+      itemType: "user_message",
+      text: "hello",
+      onBranch: () => {},
+      onRetry: () => {},
+    })
+  );
+  assert.match(markup, /branch-before-btn/);
+  assert.match(markup, /branch-after-btn/);
+  assert.match(markup, /branch-retry-btn/);
 });

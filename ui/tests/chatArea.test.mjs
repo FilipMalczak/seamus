@@ -546,3 +546,122 @@ test("App renders reasoning and tool toggles once inside the top main-panel-tabs
   assert.ok(tabsIdx >= 0 && contentIdx > tabsIdx);
   assert.ok(toggleIdx > tabsIdx && toggleIdx < contentIdx);
 });
+
+test("ChatArea renders attempts strip, switches read-only historical attempt, and handles live ATTEMPT_TRANSITION", async () => {
+  const attempts = [
+    {
+      id: "att-1",
+      session_id: SESSION_ID,
+      index: 1,
+      parent_attempt_id: null,
+      created_at: "2026-01-01T00:00:00Z",
+      last_touched_at: "2026-01-01T00:00:10Z",
+      status: "FAILED",
+      trigger: "initial",
+      failure_reason: "TimeoutError",
+      thread_count: 1,
+      exchange_count: 1,
+    },
+    {
+      id: "att-2",
+      session_id: SESSION_ID,
+      index: 2,
+      parent_attempt_id: "att-1",
+      created_at: "2026-01-01T00:00:11Z",
+      last_touched_at: "2026-01-01T00:00:20Z",
+      status: "ACTIVE",
+      trigger: "recovery",
+      thread_count: 1,
+      exchange_count: 1,
+    },
+  ];
+
+  const fetchedUrls = [];
+  installFetchStub({
+    onMessages: (href) => {
+      fetchedUrls.push(href);
+      return new Response(
+        JSON.stringify({
+          messages: [
+            {
+              id: "attempt-transition-att-2",
+              role: "system",
+              text: "",
+              timestamp: "2026-01-01T00:00:11Z",
+              attemptTransition: {
+                fromAttemptId: "att-1",
+                fromAttemptIndex: 1,
+                toAttemptId: "att-2",
+                toAttemptIndex: 2,
+                trigger: "recovery",
+                fromAttemptStatus: "FAILED",
+                failureReason: "TimeoutError",
+              },
+            },
+          ],
+          total_bubbles: 1,
+          has_more_before: false,
+          has_more_after: false,
+          attempt_id: href.includes("attempt_id=att-1") ? "att-1" : "att-2",
+          attempt_index: href.includes("attempt_id=att-1") ? 1 : 2,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    },
+  });
+
+  let selectedAttempt = null;
+  let transitionedEvents = 0;
+  const makeEl = (attId) =>
+    React.createElement(ChatArea, {
+      agentId: AGENT_ID,
+      agentName: "agent",
+      sessionId: SESSION_ID,
+      sessionName: "session",
+      sessionStatus: "ACTIVE",
+      isSessionView: true,
+      sessionAttempts: attempts,
+      headAttemptId: "att-2",
+      selectedAttemptId: attId,
+      onSelectAttempt: (id) => {
+        selectedAttempt = id;
+      },
+      onAttemptTransition: () => {
+        transitionedEvents += 1;
+      },
+      thread: {
+        id: THREAD_ID,
+        name: "thread",
+        created_at: "2026-01-01T00:00:11Z",
+        last_touched_at: "2026-01-01T00:00:20Z",
+        is_open: true,
+        status: "AWAITING_USER",
+      },
+    });
+
+  const handle = await renderComponent(makeEl(null));
+  await settleInAct(40);
+  const strip = handle.container.querySelector(".attempt-strip");
+  assert.ok(strip, "expected compact attempts strip when multiple attempts exist");
+  assert.match(handle.container.textContent, /Attempt #1 failed here/);
+  assert.equal(composer(handle.container).disabled, false);
+
+  // Clicking View #1 requests historical selection via callback
+  const viewBtn = handle.container.querySelector(".attempt-view-btn");
+  assert.ok(viewBtn);
+  await click(viewBtn);
+  assert.equal(selectedAttempt, "att-1");
+
+  // Re-render in read-only historical inspection mode (selectedAttemptId = "att-1")
+  await handle.rerender(makeEl("att-1"));
+  await settleInAct(40);
+  assert.ok(
+    fetchedUrls.some((u) => u.includes("attempt_id=att-1")),
+    "expected getSessionMessages to query ?attempt_id=att-1"
+  );
+  assert.ok(handle.container.querySelector(".historical-attempt-notice"));
+  assert.match(handle.container.textContent, /Viewing Attempt #1 \(FAILED\) read-only/);
+  assert.equal(composer(handle.container).disabled, true);
+
+  await handle.unmount();
+});

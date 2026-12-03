@@ -5,7 +5,7 @@ import time
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any, Literal
-from uuid import UUID, uuid4
+from uuid import UUID, uuid4, uuid5
 
 import coolname
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -49,6 +49,34 @@ class SessionStatus(StrEnum):
     FAILED = "FAILED"
 
 
+class AttemptStatus(StrEnum):
+    """Execution epoch lifecycle status of an Attempt within a Session."""
+
+    ACTIVE = "ACTIVE"
+    RETRYING = "RETRYING"
+    FAILED = "FAILED"
+    SUPERSEDED = "SUPERSEDED"
+    COMPLETED = "COMPLETED"
+    ABANDONED = "ABANDONED"
+
+
+class AttemptTrigger(StrEnum):
+    """Reason an execution Attempt was created."""
+
+    INITIAL = "initial"
+    RETRY = "retry"
+    RECONFIGURE = "reconfigure"
+    RECOVERY = "recovery"
+
+
+SEAMUS_LEGACY_ATTEMPT_NS = UUID("8b7f6e2a-4c19-4f83-a2e1-9d0c5b6a7e10")
+
+
+def deterministic_legacy_attempt_id(session_id: UUID) -> UUID:
+    """Return a deterministic, namespace-disjoint UUID for a legacy session's Attempt #1."""
+    return uuid5(SEAMUS_LEGACY_ATTEMPT_NS, str(session_id))
+
+
 class TodoStatus(StrEnum):
     """Task status within a thread's hierarchical plan."""
 
@@ -75,8 +103,21 @@ class SessionBranchProvenance(BaseModel):
     parent_session_id: UUID
     parent_message_id: str
     parent_session_name: str | None = None
+    parent_attempt_id: UUID | None = None
     branched_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     branch_position: Literal["before", "after"] = "after"
+    item_type: str | None = None
+    commit_sha: str | None = None
+
+
+class AttemptProvenance(BaseModel):
+    """Exact fork point within an ancestor attempt of the same session."""
+
+    parent_attempt_id: UUID
+    parent_thread_id: UUID
+    parent_target_id: str
+    parent_slice_index: int
+    position: Literal["before", "after"] = "after"
     item_type: str | None = None
     commit_sha: str | None = None
 
@@ -153,79 +194,39 @@ class Thread(BaseModel):
         return len(self.events) == 0
 
 
-class Session(BaseModel):
-    """A conversation instance with an agent, comprising one or more threads."""
+class Attempt(BaseModel):
+    """An ordered execution epoch / revision chain node inside a Session."""
 
     id: UUID = Field(default_factory=uuid4)
-    agent_id: UUID
-    custom_name: str | None = None
-    daemon_name: str | None = None
+    session_id: UUID
+    index: int = 1
+    parent_attempt_id: UUID | None = None
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     last_touched_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    status: AttemptStatus = AttemptStatus.ACTIVE
+    trigger: AttemptTrigger = AttemptTrigger.INITIAL
+    trigger_reason: str | None = None
+    failure_reason: str | None = None
     config: AgentConfig
-    status: SessionStatus = Field(default=SessionStatus.ACTIVE)
     active_plan_id: str | None = None
     secret_versions: dict[str, int] = Field(default_factory=dict)
-    provenance: SessionBranchProvenance | None = None
-    lineage: list[SessionBranchProvenance] = Field(default_factory=list)
+    provenance: AttemptProvenance | None = None
+    tip_commit: str | None = None
     threads: dict[UUID, Thread] = Field(default_factory=dict)
-
-    def __init__(self, *args: Any, name: str | None = None, **kwargs: Any) -> None:
-        if name is not None and "custom_name" not in kwargs:
-            kwargs["custom_name"] = name
-        super().__init__(*args, **kwargs)
-
-    @model_validator(mode="before")
-    @classmethod
-    def _migrate_legacy_name(cls, data: Any) -> Any:
-        if isinstance(data, dict):
-            if "custom_name" not in data and "name" in data:
-                data["custom_name"] = data["name"]
-        return data
-
-    @property
-    def name(self) -> str | None:
-        """Effective session slug, prioritizing user-defined slug over daemon slug."""
-        return self.custom_name or self.daemon_name or None
-
-    @name.setter
-    def name(self, val: str | None) -> None:
-        self.custom_name = validate_slug(val)
-
-    @field_validator("custom_name", "daemon_name", mode="before")
-    @classmethod
-    def _validate_slug_fields(cls, v: str | None) -> str | None:
-        return validate_slug(v)
-
-    @property
-    def total_exchange_count(self) -> int:
-        """Return the sum of counted messages across all threads in the session."""
-        return sum(thread.exchange_count for thread in self.threads.values())
-
-    @property
-    def is_active(self) -> bool:
-        """Check if the session is active (not KILLED or FAILED)."""
-        return self.status == SessionStatus.ACTIVE
 
     def touch(self) -> None:
         """Update last_touched_at timestamp to current UTC time."""
         self.last_touched_at = datetime.now(UTC)
 
-    def kill(self) -> None:
-        """Permanently terminate the session by manual user action."""
-        self.status = SessionStatus.KILLED
-        for thread in self.threads.values():
-            thread.is_open = False
-        self.touch()
+    @property
+    def total_exchange_count(self) -> int:
+        """Return the sum of counted messages across all threads in this attempt."""
+        return sum(thread.exchange_count for thread in self.threads.values())
 
-    def fail(self) -> None:
-        """Permanently terminate the session due to an unrecoverable failure."""
-        self.status = SessionStatus.FAILED
-        for thread in self.threads.values():
-            if thread.is_open:
-                thread.status = AgentStatus.ERROR
-            thread.is_open = False
-        self.touch()
+    @property
+    def is_empty(self) -> bool:
+        """Return True when every thread in this attempt has zero recorded events."""
+        return all(thread.is_empty for thread in self.threads.values())
 
     def create_thread(
         self,
@@ -235,19 +236,7 @@ class Session(BaseModel):
         reuse_empty: bool = True,
         retained_skills: list[str] | None = None,
     ) -> Thread:
-        """Create a new open thread, closing all previous threads in the session.
-
-        If reuse_empty is True (default) and the currently open thread in the session
-        is empty (has no events), the open thread is kept and updated in place with the
-        new mode, phase, and name rather than creating an unnecessary empty thread.
-
-        If retained_skills is provided, those skill names are copied into the open
-        thread's active_skills.
-        """
-        if not self.is_active:
-            msg = f"Cannot create thread in session '{self.id}' with status '{self.status.value}'."
-            raise ValueError(msg)
-
+        """Create a new open thread in this attempt, closing previous threads in the attempt."""
         inherited_mode = mode
         if inherited_mode is None and self.threads:
             last_thread = list(self.threads.values())[-1]
@@ -289,14 +278,288 @@ class Session(BaseModel):
         self.touch()
         return new_thread
 
-    def get_open_thread(self) -> Thread:
-        """Return the currently open thread in the session, or the latest thread if closed."""
+    def get_open_thread(self, *, allow_create: bool = True) -> Thread | None:
+        """Return the open thread in this attempt, or the latest thread if closed."""
         for thread in reversed(list(self.threads.values())):
             if thread.is_open:
                 return thread
-        if not self.is_active and self.threads:
+        if not allow_create and self.threads:
             return list(self.threads.values())[-1]
-        # Invariant fallback: if no threads exist or all are closed, open a new thread
+        if allow_create:
+            return self.create_thread()
+        return None
+
+
+class Session(BaseModel):
+    """A user-intent conversation context with an agent, comprising an ordered chain of Attempts."""
+
+    id: UUID = Field(default_factory=uuid4)
+    agent_id: UUID
+    custom_name: str | None = None
+    daemon_name: str | None = None
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    last_touched_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    status: SessionStatus = Field(default=SessionStatus.ACTIVE)
+    provenance: SessionBranchProvenance | None = None
+    lineage: list[SessionBranchProvenance] = Field(default_factory=list)
+    attempts: dict[UUID, Attempt] = Field(default_factory=dict)
+    head_attempt_id: UUID | None = None
+
+    def __init__(self, *args: Any, name: str | None = None, **kwargs: Any) -> None:
+        if name is not None and "custom_name" not in kwargs:
+            kwargs["custom_name"] = name
+        super().__init__(*args, **kwargs)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _migrate_legacy_name_and_attempt(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+
+        data = dict(data)
+        if "custom_name" not in data and "name" in data:
+            data["custom_name"] = data["name"]
+
+        session_id_raw = data.get("id")
+        if session_id_raw is None:
+            session_id = uuid4()
+            data["id"] = session_id
+        elif isinstance(session_id_raw, UUID):
+            session_id = session_id_raw
+        else:
+            session_id = UUID(str(session_id_raw))
+
+        attempts_val = data.get("attempts")
+        legacy_config = data.pop("config", None)
+        legacy_active_plan_id = data.pop("active_plan_id", None)
+        legacy_secret_versions = data.pop("secret_versions", None)
+        legacy_threads = data.pop("threads", None)
+        use_deterministic = bool(data.pop("use_legacy_attempt_id", False))
+
+        if not attempts_val:
+            if legacy_config is None:
+                # Let Pydantic fail normally if neither attempts nor config was given
+                return data
+            raw_status = data.get("status", SessionStatus.ACTIVE)
+            status_str = raw_status.value if hasattr(raw_status, "value") else str(raw_status)
+            if status_str == SessionStatus.KILLED.value:
+                attempt_status = AttemptStatus.ABANDONED
+            elif status_str == SessionStatus.FAILED.value:
+                attempt_status = AttemptStatus.FAILED
+            else:
+                attempt_status = AttemptStatus.ACTIVE
+
+            attempt_id = (
+                deterministic_legacy_attempt_id(session_id) if use_deterministic else uuid4()
+            )
+            created_at = data.get("created_at") or datetime.now(UTC)
+            touched_at = data.get("last_touched_at") or created_at
+            initial_attempt = Attempt(
+                id=attempt_id,
+                session_id=session_id,
+                index=1,
+                parent_attempt_id=None,
+                created_at=created_at,
+                last_touched_at=touched_at,
+                status=attempt_status,
+                trigger=AttemptTrigger.INITIAL,
+                config=legacy_config,
+                active_plan_id=legacy_active_plan_id,
+                secret_versions=dict(legacy_secret_versions or {}),
+                threads=dict(legacy_threads or {}),
+            )
+            data["attempts"] = {attempt_id: initial_attempt}
+            data["head_attempt_id"] = attempt_id
+
+        return data
+
+    @model_validator(mode="after")
+    def _ensure_head_attempt(self) -> "Session":
+        if not self.attempts:
+            msg = f"Session '{self.id}' must contain at least one Attempt."
+            raise ValueError(msg)
+        if self.head_attempt_id is None or self.head_attempt_id not in self.attempts:
+            ordered = self.ordered_attempts()
+            self.head_attempt_id = ordered[-1].id
+        return self
+
+    @property
+    def head_attempt(self) -> Attempt:
+        """Return the active/most-recent head Attempt of this session."""
+        if self.head_attempt_id is not None and self.head_attempt_id in self.attempts:
+            return self.attempts[self.head_attempt_id]
+        ordered = self.ordered_attempts()
+        self.head_attempt_id = ordered[-1].id
+        return ordered[-1]
+
+    def ordered_attempts(self) -> list[Attempt]:
+        """Return all attempts ordered chronologically by index then creation time."""
+        return sorted(self.attempts.values(), key=lambda a: (a.index, a.created_at))
+
+    def all_threads(self) -> dict[UUID, Thread]:
+        """Return all threads across every Attempt in this session."""
+        combined: dict[UUID, Thread] = {}
+        for attempt in self.ordered_attempts():
+            for tid, thread in attempt.threads.items():
+                combined[tid] = thread
+        return combined
+
+    @property
+    def config(self) -> AgentConfig:
+        """Compat delegator: return the head attempt's AgentConfig."""
+        return self.head_attempt.config
+
+    @config.setter
+    def config(self, value: AgentConfig) -> None:
+        self.head_attempt.config = value
+
+    @property
+    def active_plan_id(self) -> str | None:
+        """Compat delegator: return the head attempt's active_plan_id."""
+        return self.head_attempt.active_plan_id
+
+    @active_plan_id.setter
+    def active_plan_id(self, value: str | None) -> None:
+        self.head_attempt.active_plan_id = value
+
+    @property
+    def secret_versions(self) -> dict[str, int]:
+        """Compat delegator: return the head attempt's secret_versions map."""
+        return self.head_attempt.secret_versions
+
+    @secret_versions.setter
+    def secret_versions(self, value: dict[str, int]) -> None:
+        self.head_attempt.secret_versions = value
+
+    @property
+    def threads(self) -> dict[UUID, Thread]:
+        """Compat delegator: return the head attempt's threads."""
+        return self.head_attempt.threads
+
+    @property
+    def name(self) -> str | None:
+        """Effective session slug, prioritizing user-defined slug over daemon slug."""
+        return self.custom_name or self.daemon_name or None
+
+    @name.setter
+    def name(self, val: str | None) -> None:
+        self.custom_name = validate_slug(val)
+
+    @field_validator("custom_name", "daemon_name", mode="before")
+    @classmethod
+    def _validate_slug_fields(cls, v: str | None) -> str | None:
+        return validate_slug(v)
+
+    @property
+    def total_exchange_count(self) -> int:
+        """Return counted exchanges across the head attempt (avoiding retry double-counts)."""
+        return self.head_attempt.total_exchange_count
+
+    @property
+    def is_active(self) -> bool:
+        """Check if the session is active (not KILLED or FAILED)."""
+        return self.status == SessionStatus.ACTIVE
+
+    def sync_status(self) -> SessionStatus:
+        """Reconcile derived SessionStatus from explicit kill and head AttemptStatus."""
+        if (
+            self.status == SessionStatus.KILLED
+            or self.head_attempt.status == AttemptStatus.ABANDONED
+        ):
+            self.status = SessionStatus.KILLED
+        elif self.head_attempt.status == AttemptStatus.FAILED:
+            self.status = SessionStatus.FAILED
+        else:
+            self.status = SessionStatus.ACTIVE
+        return self.status
+
+    def touch(self) -> None:
+        """Update last_touched_at timestamp to current UTC time."""
+        self.last_touched_at = datetime.now(UTC)
+
+    def kill(self) -> None:
+        """Permanently terminate the session by manual user action."""
+        self.status = SessionStatus.KILLED
+        if self.head_attempt.status in (AttemptStatus.ACTIVE, AttemptStatus.RETRYING):
+            self.head_attempt.status = AttemptStatus.ABANDONED
+            self.head_attempt.touch()
+        for attempt in self.attempts.values():
+            for thread in attempt.threads.values():
+                thread.is_open = False
+        self.touch()
+
+    def mark_retrying(self, reason: str | None = None) -> None:
+        """Mark the head attempt RETRYING while keeping the session ACTIVE during evaluation."""
+        if self.status == SessionStatus.KILLED:
+            return
+        head = self.head_attempt
+        head.status = AttemptStatus.RETRYING
+        if reason is not None:
+            head.failure_reason = reason
+        for thread in self.all_threads().values():
+            if thread.is_open:
+                thread.status = AgentStatus.ERROR
+        head.touch()
+        self.status = SessionStatus.ACTIVE
+        self.touch()
+
+    def fail(self, reason: str | None = None) -> None:
+        """Permanently terminate the session and head attempt due to an unrecoverable failure."""
+        self.status = SessionStatus.FAILED
+        head = self.head_attempt
+        head.status = AttemptStatus.FAILED
+        if reason is not None:
+            head.failure_reason = reason
+        head.touch()
+        for attempt in self.attempts.values():
+            for thread in attempt.threads.values():
+                if thread.is_open:
+                    thread.status = AgentStatus.ERROR
+                thread.is_open = False
+        self.touch()
+
+    def create_thread(
+        self,
+        name: str | None = None,
+        mode: str | None = None,
+        phase: str | None = None,
+        reuse_empty: bool = True,
+        retained_skills: list[str] | None = None,
+    ) -> Thread:
+        """Create a new open thread on the head attempt, preserving INV-005 across the session."""
+        if not self.is_active:
+            msg = f"Cannot create thread in session '{self.id}' with status '{self.status.value}'."
+            raise ValueError(msg)
+
+        head = self.head_attempt
+        thread = head.create_thread(
+            name=name,
+            mode=mode,
+            phase=phase,
+            reuse_empty=reuse_empty,
+            retained_skills=retained_skills,
+        )
+        # Ensure INV-005 holds across all attempts in the session
+        for attempt in self.attempts.values():
+            for t in attempt.threads.values():
+                if t.id != thread.id:
+                    t.is_open = False
+        self.touch()
+        return thread
+
+    def get_open_thread(self) -> Thread:
+        """Return the currently open thread in the head attempt, or latest thread if closed."""
+        head = self.head_attempt
+        for thread in reversed(list(head.threads.values())):
+            if thread.is_open:
+                return thread
+        if not self.is_active:
+            if head.threads:
+                return list(head.threads.values())[-1]
+            all_t = self.all_threads()
+            if all_t:
+                return list(all_t.values())[-1]
+        # Invariant fallback: if no threads exist or all are closed on active session, open one
         return self.create_thread()
 
 

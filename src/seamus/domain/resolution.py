@@ -2,7 +2,7 @@
 
 from uuid import UUID
 
-from seamus.domain.entities import Agent, Session, Thread
+from seamus.domain.entities import Agent, Attempt, Session, Thread
 
 
 class EntityNotFoundError(KeyError):
@@ -31,13 +31,30 @@ def resolve_session(agent: Agent, identifier: str) -> Session:
     raise EntityNotFoundError(msg)
 
 
-def resolve_thread(session: Session, identifier: str) -> Thread:
-    """Resolve a thread within a session by UUID or slug name."""
+def resolve_attempt(session: Session, identifier: str) -> Attempt:
+    """Resolve an attempt within a session by UUID or 1-based ordinal index."""
     as_uuid = parse_uuid(identifier)
-    if as_uuid is not None and as_uuid in session.threads:
-        return session.threads[as_uuid]
+    if as_uuid is not None and as_uuid in session.attempts:
+        return session.attempts[as_uuid]
 
-    for thread in session.threads.values():
+    if identifier.isdigit():
+        idx = int(identifier)
+        for attempt in session.attempts.values():
+            if attempt.index == idx:
+                return attempt
+
+    msg = f"Attempt '{identifier}' not found in session '{session.id}'."
+    raise EntityNotFoundError(msg)
+
+
+def resolve_thread(session: Session, identifier: str) -> Thread:
+    """Resolve a thread within a session (across all attempts) by UUID or slug name."""
+    all_threads = session.all_threads()
+    as_uuid = parse_uuid(identifier)
+    if as_uuid is not None and as_uuid in all_threads:
+        return all_threads[as_uuid]
+
+    for thread in all_threads.values():
         if thread.name == identifier:
             return thread
 

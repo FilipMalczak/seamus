@@ -319,3 +319,62 @@ def test_paginate_with_visibility_filters_hidden_cursor_and_around_id() -> None:
     )
     assert res_around.total_bubbles == 7
     assert [p.id for p in (res_around.messages[0].parts or [])] == ["r2", "c2", "t2", "t3"]
+
+
+def test_attempt_transition_aggregation_and_build_attempt_chat_messages() -> None:
+    """ATTEMPT_TRANSITION aggregates into AttemptTransitionInfoSchema and counts as a transition."""
+    from uuid import uuid4
+
+    from seamus.config.models import AgentConfig, InferenceConfig
+    from seamus.domain.entities import Attempt, AttemptTrigger, Thread
+    from seamus.harness.messages import (
+        aggregate_events_to_chat_messages,
+        build_attempt_chat_messages,
+    )
+
+    a1_id = uuid4()
+    a2_id = uuid4()
+    s_id = uuid4()
+    t2 = Thread()
+    t2.events = [
+        {"type": "USER_MESSAGE", "id": "u1", "content": "Run deploy"},
+        {"type": "TEXT_MESSAGE_START", "message_id": "a1", "role": "assistant"},
+        {"type": "TEXT_MESSAGE_CONTENT", "message_id": "a1", "delta": "Checking..."},
+        {"type": "TEXT_MESSAGE_END", "message_id": "a1"},
+        {
+            "type": "ATTEMPT_TRANSITION",
+            "from_attempt_id": str(a1_id),
+            "from_attempt_index": 1,
+            "from_attempt_status": "FAILED",
+            "to_attempt_id": str(a2_id),
+            "to_attempt_index": 2,
+            "trigger": "recovery",
+            "failure_reason": "APITimeoutError",
+            "timestamp": 1700000001000,
+        },
+        {"type": "TEXT_MESSAGE_START", "message_id": "a2", "role": "assistant"},
+        {"type": "TEXT_MESSAGE_CONTENT", "message_id": "a2", "delta": "Recovered!"},
+        {"type": "TEXT_MESSAGE_END", "message_id": "a2"},
+    ]
+
+    msgs = aggregate_events_to_chat_messages(t2.events)
+    transitions = [m for m in msgs if m.attemptTransition is not None]
+    assert len(transitions) == 1
+    tr = transitions[0].attemptTransition
+    assert tr is not None
+    assert tr.fromAttemptId == str(a1_id)
+    assert tr.fromAttemptIndex == 1
+    assert tr.toAttemptId == str(a2_id)
+    assert tr.toAttemptIndex == 2
+    assert tr.trigger == "recovery"
+    assert tr.fromAttemptStatus == "FAILED"
+    assert tr.failureReason == "APITimeoutError"
+
+    cfg = AgentConfig(inference=InferenceConfig(credential="test-key"))
+    att = Attempt(id=a2_id, session_id=s_id, index=2, trigger=AttemptTrigger.RECOVERY, config=cfg)
+    att.threads = {t2.id: t2}
+    att_msgs = build_attempt_chat_messages(att)
+    assert any(m.attemptTransition is not None for m in att_msgs)
+    assert any(m.role == "user" and m.text == "Run deploy" for m in att_msgs)
+    page = paginate_chat_messages(att_msgs, limit=10, tail=True)
+    assert page.total_bubbles == 4  # u1, a1, attemptTransition, a2

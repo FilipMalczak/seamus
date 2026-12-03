@@ -5,15 +5,19 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from seamus.server.schemas import (
+    AttemptTransitionInfoSchema,
     ChatMessageResponse,
     MessagePartSchema,
     PaginatedMessagesResponse,
     ThreadTransitionInfoSchema,
     ToolCallRecordSchema,
 )
+
+if TYPE_CHECKING:
+    from seamus.domain.entities import Attempt
 
 
 def _format_timestamp(raw: Any) -> str:
@@ -103,6 +107,45 @@ def aggregate_events_to_chat_messages(events: list[Any]) -> list[ChatMessageResp
                                 mode=mode,
                                 phase=phase,
                                 modeLabel=mode_label,
+                            ),
+                        )
+                    )
+
+        elif ev_type == "ATTEMPT_TRANSITION":
+            to_attempt_id = str(
+                ev.get("to_attempt_id") or ev.get("toAttemptId") or ev.get("attempt_id") or ""
+            )
+            if to_attempt_id:
+                if not any(
+                    m.attemptTransition and m.attemptTransition.toAttemptId == to_attempt_id
+                    for m in messages
+                ):
+                    from_attempt_id = ev.get("from_attempt_id") or ev.get("fromAttemptId")
+                    from_idx_raw = ev.get("from_attempt_index")
+                    if from_idx_raw is None:
+                        from_idx_raw = ev.get("fromAttemptIndex")
+                    to_idx_raw = ev.get("to_attempt_index")
+                    if to_idx_raw is None:
+                        to_idx_raw = ev.get("toAttemptIndex")
+                    messages.append(
+                        ChatMessageResponse(
+                            id=f"attempt-transition-{to_attempt_id}",
+                            role="system",
+                            text="",
+                            timestamp=ev_time,
+                            attemptTransition=AttemptTransitionInfoSchema(
+                                fromAttemptId=str(from_attempt_id) if from_attempt_id else None,
+                                fromAttemptIndex=(
+                                    int(from_idx_raw) if from_idx_raw is not None else None
+                                ),
+                                toAttemptId=to_attempt_id,
+                                toAttemptIndex=int(to_idx_raw) if to_idx_raw is not None else 1,
+                                trigger=str(ev.get("trigger") or "retry"),
+                                triggerReason=ev.get("trigger_reason") or ev.get("triggerReason"),
+                                fromAttemptStatus=(
+                                    ev.get("from_attempt_status") or ev.get("fromAttemptStatus")
+                                ),
+                                failureReason=ev.get("failure_reason") or ev.get("failureReason"),
                             ),
                         )
                     )
@@ -465,7 +508,7 @@ def _extract_typed_bubbles(
     """Extract ordered (bubble_id, message_index, bubble_kind) tuples for visual UI bubbles."""
     bubbles: list[tuple[str, int, str]] = []
     for m_idx, msg in enumerate(messages):
-        if msg.threadTransition:
+        if msg.threadTransition or msg.attemptTransition:
             bubbles.append((msg.id, m_idx, "transition"))
             continue
         if msg.role == "user":
@@ -713,6 +756,27 @@ def paginate_chat_messages(
 _THREAD_MSG_CACHE: dict[str, tuple[int, list[ChatMessageResponse]]] = {}
 
 
+def build_attempt_chat_messages(attempt: Attempt) -> list[ChatMessageResponse]:
+    """Assemble all chronological chat messages across an Attempt's threads."""
+    sorted_threads = sorted(attempt.threads.values(), key=lambda t: t.created_at)
+    all_events: list[Any] = []
+    for idx, thread in enumerate(sorted_threads):
+        all_events.append(
+            {
+                "type": "THREAD_TRANSITION",
+                "thread_id": str(thread.id),
+                "thread_name": thread.name,
+                "mode": thread.mode,
+                "phase": thread.phase,
+                "mode_label": thread.mode_label,
+                "is_first": idx == 0,
+                "created_at": thread.created_at.isoformat(),
+            }
+        )
+        all_events.extend(thread.events)
+    return aggregate_events_to_chat_messages(all_events)
+
+
 def get_cached_thread_messages(thread_id: str, events: list[Any]) -> list[ChatMessageResponse]:
     """Return aggregated ChatMessageResponse list for a thread, cached by event count."""
     ev_len = len(events)
@@ -807,7 +871,7 @@ def extract_branchable_bubbles(
             ev_role = ev_role.value
         role = str(ev_role or "").lower()
 
-        if ev_type in ("RUN_FINISHED", "THREAD_TRANSITION"):
+        if ev_type in ("RUN_FINISHED", "THREAD_TRANSITION", "ATTEMPT_TRANSITION"):
             _flush()
             continue
 

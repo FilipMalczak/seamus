@@ -10,15 +10,19 @@ from fastapi.responses import StreamingResponse
 from seamus.config.models import InferenceFormat, SteerableEmptyQueueStrategy
 from seamus.config.settings import get_system_settings_store
 from seamus.credentials import CredentialResolutionError, get_credential_resolver
-from seamus.domain.resolution import EntityNotFoundError, resolve_session
+from seamus.domain.entities import Attempt, AttemptTrigger
+from seamus.domain.resolution import (
+    EntityNotFoundError,
+    resolve_attempt,
+    resolve_session,
+)
 from seamus.harness.inspector import (
     AgentInspectReport,
     SteerableInspectInfo,
     build_agent_inspect_report,
 )
 from seamus.harness.messages import (
-    aggregate_events_to_chat_messages,
-    get_cached_thread_messages,
+    build_attempt_chat_messages,
     paginate_chat_messages,
 )
 from seamus.harness.runner import SessionBusyError, get_runner_registry
@@ -26,6 +30,8 @@ from seamus.harness.steerable import get_steerable_registry
 from seamus.harness.store import SlugConflictError, get_harness_store
 from seamus.persistence.workspace import get_workspace_manager
 from seamus.server.schemas import (
+    AttemptDetailResponse,
+    AttemptSummaryResponse,
     BranchSessionRequest,
     InspectorToolToggleRequest,
     MountedRepoBranchInfo,
@@ -34,6 +40,7 @@ from seamus.server.schemas import (
     MountedRepoGitDetails,
     MountedRepoUncommittedFile,
     PaginatedMessagesResponse,
+    RetryAttemptRequest,
     SessionCreateRequest,
     SessionDetailResponse,
     SessionDiffResponse,
@@ -54,21 +61,60 @@ router = APIRouter(prefix="/agent/{agent_identifier}/session", tags=["sessions"]
 logger = logging.getLogger(__name__)
 
 
+def thread_to_response(thread: Any) -> ThreadResponse:
+    """Serialize a Thread domain entity to ThreadResponse."""
+    return ThreadResponse(
+        id=thread.id,
+        name=thread.name,
+        created_at=thread.created_at,
+        last_touched_at=thread.last_touched_at,
+        is_open=thread.is_open,
+        status=thread.status,
+        mode=thread.mode,
+        phase=thread.phase,
+        mode_label=thread.mode_label,
+    )
+
+
+def attempt_to_summary(attempt: Attempt) -> AttemptSummaryResponse:
+    """Serialize an Attempt domain entity to AttemptSummaryResponse."""
+    return AttemptSummaryResponse(
+        id=attempt.id,
+        session_id=attempt.session_id,
+        index=attempt.index,
+        parent_attempt_id=attempt.parent_attempt_id,
+        created_at=attempt.created_at,
+        last_touched_at=attempt.last_touched_at,
+        status=attempt.status,
+        trigger=attempt.trigger,
+        trigger_reason=attempt.trigger_reason,
+        failure_reason=attempt.failure_reason,
+        provenance=attempt.provenance,
+        tip_commit=attempt.tip_commit,
+        thread_count=len(attempt.threads),
+        exchange_count=attempt.total_exchange_count,
+    )
+
+
+def attempt_to_detail(attempt: Attempt) -> AttemptDetailResponse:
+    """Serialize an Attempt domain entity to AttemptDetailResponse."""
+    summary = attempt_to_summary(attempt)
+    threads = [
+        thread_to_response(t) for t in sorted(attempt.threads.values(), key=lambda t: t.created_at)
+    ]
+    return AttemptDetailResponse(
+        **summary.model_dump(),
+        config=attempt.config,
+        active_plan_id=attempt.active_plan_id,
+        threads=threads,
+    )
+
+
 def _to_session_detail(session: Any) -> SessionDetailResponse:
     threads = [
-        ThreadResponse(
-            id=t.id,
-            name=t.name,
-            created_at=t.created_at,
-            last_touched_at=t.last_touched_at,
-            is_open=t.is_open,
-            status=t.status,
-            mode=t.mode,
-            phase=t.phase,
-            mode_label=t.mode_label,
-        )
-        for t in sorted(session.threads.values(), key=lambda t: t.created_at)
+        thread_to_response(t) for t in sorted(session.threads.values(), key=lambda t: t.created_at)
     ]
+    attempts = [attempt_to_summary(a) for a in session.ordered_attempts()]
     runnability = get_credential_resolver().evaluate_config_runnability_sync(session.config)
     return SessionDetailResponse(
         id=session.id,
@@ -81,6 +127,9 @@ def _to_session_detail(session: Any) -> SessionDetailResponse:
         active_plan_id=session.active_plan_id,
         provenance=session.provenance,
         lineage=session.lineage,
+        head_attempt_id=session.head_attempt_id,
+        attempt_count=len(attempts),
+        attempts=attempts,
         threads=threads,
         runnability=runnability,
     )
@@ -133,15 +182,15 @@ async def stream_session(
     request: Request,
     follow: bool = True,
     replay: bool = True,
+    attempt_id: str | None = None,
 ) -> StreamingResponse:
-    """Stream session messages over SSE across all threads.
-
-    Concatenates past events from all threads, followed by live broadcasts.
-    """
+    """Stream session messages over SSE (head attempt by default, or specific attempt_id)."""
     store = get_harness_store()
     try:
         agent = store.resolve_agent(agent_identifier)
         session = resolve_session(agent, session_identifier)
+        if attempt_id is not None:
+            resolve_attempt(session, attempt_id)
     except EntityNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
@@ -169,6 +218,7 @@ async def stream_session(
             accept_header=accept_header,
             follow=follow,
             replay=replay,
+            attempt_id=attempt_id,
         ),
         media_type="text/event-stream",
         headers={
@@ -177,6 +227,92 @@ async def stream_session(
             "X-Accel-Buffering": "no",
         },
     )
+
+
+@router.get("/{session_identifier}/attempts", response_model=list[AttemptSummaryResponse])
+async def list_session_attempts(
+    agent_identifier: str,
+    session_identifier: str,
+) -> list[AttemptSummaryResponse]:
+    """List ordered execution Attempts for a session."""
+    store = get_harness_store()
+    try:
+        agent = store.resolve_agent(agent_identifier)
+        session = resolve_session(agent, session_identifier)
+    except EntityNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    return [attempt_to_summary(att) for att in session.ordered_attempts()]
+
+
+@router.post(
+    "/{session_identifier}/attempts/retry",
+    response_model=AttemptDetailResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def retry_session_attempt(
+    agent_identifier: str,
+    session_identifier: str,
+    payload: RetryAttemptRequest,
+) -> AttemptDetailResponse:
+    """Manually fork a retry Attempt inside an existing session (D4)."""
+    store = get_harness_store()
+    try:
+        agent = store.resolve_agent(agent_identifier)
+        session = resolve_session(agent, session_identifier)
+    except EntityNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    from seamus.persistence.outbox import get_outbox_worker
+
+    try:
+        await get_outbox_worker().flush_session(session.id, timeout_s=30.0)
+    except TimeoutError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Git outbox for session '{session.id}' is not yet drained: {exc}",
+        ) from exc
+
+    try:
+        attempt = await store.fork_attempt_async(
+            agent_identifier=agent_identifier,
+            session_identifier=session_identifier,
+            trigger=AttemptTrigger.RETRY,
+            trigger_reason=payload.reason,
+            target_id=payload.target_id,
+            position=payload.position,
+            item_type=payload.item_type,
+            parent_attempt_id=payload.parent_attempt_id,
+        )
+    except EntityNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except SessionBusyError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    return attempt_to_detail(attempt)
+
+
+@router.get(
+    "/{session_identifier}/attempts/{attempt_identifier}",
+    response_model=AttemptDetailResponse,
+)
+async def get_session_attempt(
+    agent_identifier: str,
+    session_identifier: str,
+    attempt_identifier: str,
+) -> AttemptDetailResponse:
+    """Retrieve details for a specific execution Attempt within a session."""
+    store = get_harness_store()
+    try:
+        agent = store.resolve_agent(agent_identifier)
+        session = resolve_session(agent, session_identifier)
+        attempt = resolve_attempt(session, attempt_identifier)
+    except EntityNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    return attempt_to_detail(attempt)
 
 
 @router.get("/{session_identifier}/messages", response_model=PaginatedMessagesResponse)
@@ -190,12 +326,16 @@ async def get_session_messages(
     tail: bool = False,
     include_reasoning: bool = True,
     include_tool_calls: bool = True,
+    attempt_id: str | None = None,
 ) -> PaginatedMessagesResponse:
-    """Retrieve paginated session messages across all threads."""
+    """Retrieve paginated session messages (for head attempt by default, or specific attempt_id)."""
     store = get_harness_store()
     try:
         agent = store.resolve_agent(agent_identifier)
         session = resolve_session(agent, session_identifier)
+        target_attempt = (
+            resolve_attempt(session, attempt_id) if attempt_id is not None else session.head_attempt
+        )
     except EntityNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
@@ -203,30 +343,8 @@ async def get_session_messages(
         sys_settings = get_system_settings_store().get_settings()
         limit = sys_settings.api_batch_size
 
-    sorted_threads = sorted(session.threads.values(), key=lambda t: t.created_at)
-    chat_messages: list[Any] = []
-    for idx, thread in enumerate(sorted_threads):
-        if idx > 0:
-            chat_messages.extend(
-                aggregate_events_to_chat_messages(
-                    [
-                        {
-                            "type": "THREAD_TRANSITION",
-                            "thread_id": str(thread.id),
-                            "thread_name": thread.name,
-                            "mode": thread.mode,
-                            "phase": thread.phase,
-                            "mode_label": thread.mode_label,
-                            "is_first": False,
-                            "is_open": thread.is_open,
-                            "created_at": thread.created_at.isoformat(),
-                        }
-                    ]
-                )
-            )
-        chat_messages.extend(get_cached_thread_messages(str(thread.id), thread.events))
-
-    return paginate_chat_messages(
+    chat_messages = build_attempt_chat_messages(target_attempt)
+    page = paginate_chat_messages(
         chat_messages,
         limit=limit,
         before_id=before_id,
@@ -236,6 +354,9 @@ async def get_session_messages(
         include_reasoning=include_reasoning,
         include_tool_calls=include_tool_calls,
     )
+    page.attempt_id = target_attempt.id
+    page.attempt_index = target_attempt.index
+    return page
 
 
 @router.post("/{session_identifier}", response_model=SessionDetailResponse)
@@ -260,7 +381,7 @@ async def update_session(
                 logger.exception("Failed to reload runner for session %s on update", session.id)
     except EntityNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
-    except SlugConflictError as exc:
+    except (SlugConflictError, SessionBusyError) as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
@@ -384,6 +505,7 @@ async def branch_session(
             item_type=payload.item_type,
             name=payload.name,
             retry_inference=payload.retry_inference,
+            attempt_id=payload.attempt_id,
         )
     except EntityNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
@@ -392,7 +514,7 @@ async def branch_session(
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
-    await persist_entities_to_sql(agent, new_session, list(new_session.threads.values()))
+    await persist_entities_to_sql(agent, new_session, list(new_session.all_threads().values()))
     if getattr(new_session, "_needs_sync_pr_outbox", False):
         sql_repo = SqlPersistenceRepository()
         async with sql_repo.db.transaction() as conn:

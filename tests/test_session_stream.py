@@ -127,3 +127,92 @@ def test_session_stream_terminal_session_closes_immediately(client: TestClient) 
     assert len(events) == 2
     assert events[0]["type"] == "THREAD_TRANSITION"
     assert events[1]["content"] == "Prior message"
+
+
+@pytest.mark.asyncio
+async def test_session_stream_f3_replays_only_head_attempt_and_supports_attempt_id() -> None:
+    """Default F3 stream replays only head_attempt; explicit attempt_id replays historical one."""
+    from seamus.domain.entities import Attempt, AttemptStatus, AttemptTrigger, Thread
+
+    store = get_harness_store()
+    cfg = AgentConfig(
+        inference=InferenceConfig(
+            format=InferenceFormat.OPENAI,
+            base_url="https://openrouter.ai/api/v1",
+            credential="test-api-key",
+        ),
+        model_name="openai/gpt-oss-120b",
+    )
+    agent = store.create_agent(config=cfg, name="f3-stream-agent")
+    session = store.create_session(str(agent.id), name="f3-stream-session")
+    att1 = session.head_attempt
+    t1 = att1.get_open_thread()
+    assert t1 is not None
+    t1.events = [
+        {"type": "USER_MESSAGE", "id": "u1", "content": "Hello"},
+        {"type": "RUN_ERROR", "message": "TimeoutError"},
+    ]
+    att1.status = AttemptStatus.FAILED
+    att1.failure_reason = "TimeoutError"
+    t1.is_open = False
+
+    t2 = Thread(
+        is_open=True,
+        events=[
+            {"type": "USER_MESSAGE", "id": "u1", "content": "Hello"},
+            {
+                "type": "ATTEMPT_TRANSITION",
+                "from_attempt_id": str(att1.id),
+                "from_attempt_index": 1,
+                "to_attempt_index": 2,
+                "trigger": "retry",
+            },
+            {"type": "TEXT_MESSAGE_CONTENT", "message_id": "a2", "delta": "Succeeded"},
+        ],
+    )
+    att2 = Attempt(
+        session_id=session.id,
+        index=2,
+        parent_attempt_id=att1.id,
+        trigger=AttemptTrigger.RETRY,
+        config=cfg.model_copy(deep=True),
+        threads={t2.id: t2},
+    )
+    t2.events[1]["to_attempt_id"] = str(att2.id)
+    session.attempts[att2.id] = att2
+    session.head_attempt_id = att2.id
+
+    from seamus.harness.runner import get_runner_registry
+
+    runner = get_runner_registry().get_runner(session, agent=agent)
+
+    # Default stream: replays head_attempt (att2) only -> zero duplicated "Hello" user bubbles
+    chunks_head = [
+        chunk async for chunk in runner.stream_session_events(session, follow=False, replay=True)
+    ]
+    head_events = [
+        json.loads(line[6:])
+        for chunk in chunks_head
+        for line in chunk.split("\n")
+        if line.strip().startswith("data: ")
+    ]
+    user_msgs = [e for e in head_events if e.get("type") == "USER_MESSAGE"]
+    assert len(user_msgs) == 1
+    assert not any(e.get("type") == "RUN_ERROR" for e in head_events)
+    assert any(e.get("type") == "ATTEMPT_TRANSITION" for e in head_events)
+
+    # Explicit attempt_id=att1: replays historical Attempt #1 including RUN_ERROR
+    chunks_hist = [
+        chunk
+        async for chunk in runner.stream_session_events(
+            session, follow=False, replay=True, attempt_id=str(att1.id)
+        )
+    ]
+    hist_events = [
+        json.loads(line[6:])
+        for chunk in chunks_hist
+        for line in chunk.split("\n")
+        if line.strip().startswith("data: ")
+    ]
+    assert any(e.get("type") == "RUN_ERROR" for e in hist_events)
+    assert any(e.get("type") == "USER_MESSAGE" for e in hist_events)

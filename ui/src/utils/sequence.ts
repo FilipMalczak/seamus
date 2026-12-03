@@ -42,6 +42,18 @@ export function extractBubblesFromMessages(
       continue;
     }
 
+    if (msg.attemptTransition) {
+      bubbles.push({
+        key:
+          msg.id ||
+          (msg.attemptTransition.toAttemptId
+            ? `attempt-transition-${msg.attemptTransition.toAttemptId}`
+            : `attempt-transition-${mIdx}`),
+        role: "boundary" as any,
+      });
+      continue;
+    }
+
     const isSynthetic = Boolean(
       msg.text?.startsWith(SYNTHETIC_MESSAGE_INDICATOR)
     );

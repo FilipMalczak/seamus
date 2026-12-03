@@ -24,6 +24,7 @@ import {
   SYNTHETIC_MESSAGE_INDICATOR,
   type AgentStatus,
   type ArtifactInfo,
+  type AttemptSummary,
   type ChatMessage,
   type SessionBranchProvenance,
   type SessionStatus,
@@ -34,6 +35,7 @@ import { useInteractionNotifications } from "../hooks/useInteractionNotification
 import { useAutoGrowTextarea } from "../hooks/useAutoGrowTextarea";
 import { computeBubbleSequenceIndices, extractBubblesFromMessages } from "../utils/sequence";
 import {
+  AttemptTransitionSeparator,
   MessageItem,
   BranchProvenanceSeparator,
   type BranchHandler,
@@ -49,6 +51,19 @@ interface ChatAreaProps {
   sessionStatus?: SessionStatus;
   sessionProvenance?: SessionBranchProvenance | null;
   sessionLineage?: SessionBranchProvenance[];
+  sessionAttempts?: AttemptSummary[];
+  headAttemptId?: string | null;
+  selectedAttemptId?: string | null;
+  onSelectAttempt?: (attemptId: string | null) => void;
+  onRetryMessage?: (
+    targetId: string,
+    options?: {
+      position?: "before" | "after";
+      itemType?: BranchItemType;
+      promptToSend?: string;
+    }
+  ) => void | Promise<void>;
+  onAttemptTransition?: (event: any) => void;
   thread: ThreadInfo | null;
   isSessionView?: boolean;
   onSelectThread?: (agentId: string, sessionId: string, threadId: string) => void;
@@ -96,6 +111,12 @@ export function ChatArea({
   sessionStatus = "ACTIVE",
   sessionProvenance,
   sessionLineage,
+  sessionAttempts,
+  headAttemptId,
+  selectedAttemptId = null,
+  onSelectAttempt,
+  onRetryMessage,
+  onAttemptTransition,
   thread,
   isSessionView = false,
   sequenceThreshold = BUBBLE_SEQUENCE_THRESHOLD,
@@ -141,6 +162,13 @@ export function ChatArea({
     showToolCalls,
   });
 
+  const isViewingHistoricalAttempt = Boolean(
+    isSessionView &&
+      selectedAttemptId &&
+      headAttemptId &&
+      selectedAttemptId !== headAttemptId
+  );
+
   const {
     messages,
     status,
@@ -170,7 +198,13 @@ export function ChatArea({
     onThreadTransition,
     onNamed,
     apiBatchSize,
-    { showReasoning, showToolCalls }
+    {
+      showReasoning,
+      showToolCalls,
+      attemptId: isSessionView ? selectedAttemptId : null,
+      isHistoricalAttempt: isViewingHistoricalAttempt,
+      onAttemptTransition,
+    }
   );
 
   const handleSubmitArtifact = useCallback(
@@ -197,8 +231,25 @@ export function ChatArea({
   });
 
   const isSessionTerminal = sessionStatus !== "ACTIVE";
-  const isOpen = (thread?.is_open ?? false) && !isSessionTerminal;
+  const isOpen =
+    (thread?.is_open ?? false) && !isSessionTerminal && !isViewingHistoricalAttempt;
   const isBusy = isOpen && status !== "AWAITING_USER" && status !== "ERROR";
+
+  const selectedAttempt = useMemo(
+    () =>
+      selectedAttemptId
+        ? sessionAttempts?.find((a) => a.id === selectedAttemptId) ?? null
+        : sessionAttempts?.find((a) => a.id === headAttemptId) ?? null,
+    [selectedAttemptId, headAttemptId, sessionAttempts]
+  );
+  const headAttempt = useMemo(
+    () =>
+      sessionAttempts?.find((a) => a.id === headAttemptId) ??
+      (sessionAttempts && sessionAttempts.length > 0
+        ? sessionAttempts[sessionAttempts.length - 1]
+        : null),
+    [headAttemptId, sessionAttempts]
+  );
 
   const handleBranchItem: BranchHandler = useCallback(
     (targetId, position, itemType, text) => {
@@ -210,6 +261,18 @@ export function ChatArea({
       });
     },
     [onBranchMessage]
+  );
+
+  const handleRetryItem: BranchHandler = useCallback(
+    (targetId, position, itemType, text) => {
+      if (!onRetryMessage) return;
+      onRetryMessage(targetId, {
+        position,
+        itemType,
+        promptToSend: text,
+      });
+    },
+    [onRetryMessage]
   );
 
   const augmentedProvenanceList = useMemo(() => {
@@ -735,6 +798,50 @@ export function ChatArea({
         </div>
       </div>
 
+      {isSessionView && sessionAttempts && sessionAttempts.length > 1 && onSelectAttempt && (
+        <div className="attempt-strip" role="navigation" aria-label="Execution Attempts">
+          <span className="attempt-strip-label">Attempts:</span>
+          <div className="attempt-strip-pills">
+            {sessionAttempts.map((att) => {
+              const isSelected = (selectedAttemptId || headAttemptId) === att.id;
+              const isLive = att.id === headAttemptId;
+              return (
+                <button
+                  key={att.id}
+                  type="button"
+                  className={`attempt-pill status-${att.status.toLowerCase()} ${
+                    isSelected ? "active" : ""
+                  }`}
+                  onClick={() => onSelectAttempt(isLive ? null : att.id)}
+                  title={`Attempt #${att.index} (${att.status}, trigger=${att.trigger})${
+                    att.failure_reason ? `: ${att.failure_reason}` : ""
+                  }`}
+                >
+                  <span>#{att.index}</span>
+                  <span className="attempt-pill-trigger">{att.trigger}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {isViewingHistoricalAttempt && selectedAttempt && onSelectAttempt && (
+        <div className="historical-attempt-notice">
+          <Clock className="size-4 text-amber-400" />
+          <span>
+            Viewing Attempt #{selectedAttempt.index} ({selectedAttempt.status}) read-only.
+          </span>
+          <button
+            type="button"
+            className="separator-link-btn"
+            onClick={() => onSelectAttempt(null)}
+          >
+            Return to live Attempt #{headAttempt?.index ?? "?"}
+          </button>
+        </div>
+      )}
+
       {sessionStatus === "KILLED" && (
         <div className="terminal-session-notice notice-killed">
           <Ban className="size-4 text-zinc-400" />
@@ -846,6 +953,18 @@ export function ChatArea({
               </div>
             )}
             {renderedMessages.map((msg) => {
+              if (msg.attemptTransition) {
+                return (
+                  <div key={msg.id} data-bubble-id={msg.id}>
+                    <AttemptTransitionSeparator
+                      transition={msg.attemptTransition}
+                      onSelectAttempt={
+                        onSelectAttempt ? (attId) => onSelectAttempt(attId) : undefined
+                      }
+                    />
+                  </div>
+                );
+              }
               if (msg.threadTransition) {
                 return (
                   <div key={msg.id} data-bubble-id={msg.id} className="thread-transition-separator">
@@ -897,6 +1016,14 @@ export function ChatArea({
                     sequenceIndex={sequenceIndices.get(msg.id)}
                     sequenceIndices={sequenceIndices}
                     onBranch={onBranchMessage ? handleBranchItem : undefined}
+                    onRetry={
+                      onRetryMessage &&
+                      !isViewingHistoricalAttempt &&
+                      sessionStatus !== "KILLED" &&
+                      !isBusy
+                        ? handleRetryItem
+                        : undefined
+                    }
                     onSubmitArtifact={handleSubmitArtifact}
                     submittingArtifactId={submittingArtifactId}
                     provenanceList={augmentedProvenanceList}
@@ -1028,7 +1155,7 @@ export function ChatArea({
         </div>
       )}
 
-      {!isOpen && !isSessionTerminal && (
+      {!isOpen && !isSessionTerminal && !isViewingHistoricalAttempt && (
         <div className="closed-thread-notice">
           <Clock className="size-4" />
           <span>This thread is closed. New messages cannot be sent to closed threads. Select the active open thread to continue.</span>
@@ -1050,17 +1177,19 @@ export function ChatArea({
             ref={textareaRef}
             className="composer-textarea"
             placeholder={
-              sessionStatus === "KILLED"
-                ? "This session was killed. Branch off any message above to continue."
-                : sessionStatus === "FAILED"
-                  ? "This session failed. Branch off any message above to retry."
-                  : !isOpen
-                    ? "This thread is closed. Select the active open thread to continue."
-                    : hasOpenBlockingArtifact
-                      ? "Questionnaire in progress (drafting enabled; submit questionnaire to send)..."
-                      : isBusy
-                        ? "Agent is busy processing (drafting enabled; please wait to send)..."
-                        : "Send a message to Seamus... (Enter to send, Shift+Enter for newline)"
+              isViewingHistoricalAttempt
+                ? "Viewing historical Attempt (read-only). Return to the live Attempt to send messages."
+                : sessionStatus === "KILLED"
+                  ? "This session was killed. Branch off any message above to continue."
+                  : sessionStatus === "FAILED"
+                    ? "This session failed. Branch off any message above or retry a turn."
+                    : !isOpen
+                      ? "This thread is closed. Select the active open thread to continue."
+                      : hasOpenBlockingArtifact
+                        ? "Questionnaire in progress (drafting enabled; submit questionnaire to send)..."
+                        : isBusy
+                          ? "Agent is busy processing (drafting enabled; please wait to send)..."
+                          : "Send a message to Seamus... (Enter to send, Shift+Enter for newline)"
             }
             value={inputText}
             onChange={(e) => setInputText(e.target.value)}

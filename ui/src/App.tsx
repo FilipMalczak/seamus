@@ -4,6 +4,7 @@ import {
   getConfigTemplate,
   getSystemInfo,
   getSystemSettings,
+  retrySessionAttempt,
   updateConfigTemplate,
   updateSystemSettings,
 } from "./api/client";
@@ -337,6 +338,11 @@ export function App() {
     window.addEventListener("popstate", handlePopState);
     return () => window.removeEventListener("popstate", handlePopState);
   }, []);
+
+  const [selectedAttemptId, setSelectedAttemptId] = useState<string | null>(null);
+  useEffect(() => {
+    setSelectedAttemptId(null);
+  }, [selectedSessionId]);
 
   // Synchronize URL query parameters (?agent=...&session=...&thread=...&tab=...)
   const hasHydratedUrlRef = useRef<boolean>(false);
@@ -672,6 +678,31 @@ export function App() {
                 sessionStatus={activeSession?.status || "ACTIVE"}
                 sessionProvenance={activeSession?.provenance || null}
                 sessionLineage={activeSession?.lineage}
+                sessionAttempts={activeSession?.attempts}
+                headAttemptId={activeSession?.head_attempt_id || null}
+                selectedAttemptId={selectedAttemptId}
+                onSelectAttempt={setSelectedAttemptId}
+                onAttemptTransition={async () => {
+                  await refreshTree();
+                }}
+                onRetryMessage={async (
+                  targetId: string,
+                  options?: {
+                    position?: "before" | "after";
+                    itemType?: "user_message" | "system_event" | "bot_message" | "bot_thinking" | "tool_call";
+                    promptToSend?: string;
+                  }
+                ) => {
+                  if (!selectedAgentId || !selectedSessionId) return;
+                  await retrySessionAttempt(selectedAgentId, selectedSessionId, {
+                    target_id: targetId,
+                    position: options?.position ?? "after",
+                    item_type: options?.itemType,
+                    parent_attempt_id: selectedAttemptId ?? undefined,
+                  });
+                  setSelectedAttemptId(null);
+                  await refreshTree();
+                }}
                 thread={activeThread || null}
                 isSessionView={selectedThreadId === null}
                 apiBatchSize={systemSettings?.api_batch_size}
@@ -731,6 +762,7 @@ export function App() {
                     {
                       position: options?.position ?? "after",
                       itemType: options?.itemType,
+                      attemptId: selectedAttemptId ?? undefined,
                     }
                   );
                   await refreshTree();

@@ -1,3 +1,5 @@
+> Superseded in part by [0087-session-attempt-layer.md](./0087-session-attempt-layer.md).
+
 # 0074: Persistence Performance Optimization, Two-Tiered SQL/Git Storage, and WAL Recovery
 
 ## Context
