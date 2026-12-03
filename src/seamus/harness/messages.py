@@ -28,12 +28,28 @@ def _format_timestamp(raw: Any) -> str:
     return datetime.now(UTC).isoformat()
 
 
+def _extract_content_text(content: Any) -> str:
+    """Extract plain text from string or structured content-block lists."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for item in content:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict) and item.get("text"):
+                parts.append(str(item.get("text")))
+        return "".join(parts)
+    return ""
+
+
 def aggregate_events_to_chat_messages(events: list[Any]) -> list[ChatMessageResponse]:
     """Aggregate a chronological stream of raw AG-UI events into structured ChatMessages.
 
     Handles text chunks, streaming reasoning, tool calls, results, and thread transitions.
     """
     messages: list[ChatMessageResponse] = []
+    active_tool_batch_id: str | None = None
 
     for event in events:
         if hasattr(event, "model_dump"):
@@ -92,14 +108,11 @@ def aggregate_events_to_chat_messages(events: list[Any]) -> list[ChatMessageResp
                     )
 
         elif ev_type == "USER_MESSAGE":
+            active_tool_batch_id = None
             msg_id = str(ev.get("id") or f"user-{len(messages)}")
             content = ev.get("content")
-            text = ""
-            if isinstance(content, str):
-                text = content
-            elif isinstance(content, list) and content and isinstance(content[0], dict):
-                text = str(content[0].get("text") or "")
-            elif ev.get("text"):
+            text = _extract_content_text(content)
+            if not text and ev.get("text"):
                 text = str(ev.get("text"))
 
             if not any(m.id == msg_id for m in messages):
@@ -112,7 +125,46 @@ def aggregate_events_to_chat_messages(events: list[Any]) -> list[ChatMessageResp
                     )
                 )
 
+        elif ev_type == "RAW":
+            raw_ev = ev.get("event")
+            if (
+                isinstance(raw_ev, dict)
+                and raw_ev.get("name") == "LangGraph"
+                and raw_ev.get("event") == "on_chain_start"
+            ):
+                raw_data = raw_ev.get("data")
+                raw_input = raw_data.get("input") if isinstance(raw_data, dict) else None
+                raw_msgs = raw_input.get("messages") if isinstance(raw_input, dict) else None
+                if isinstance(raw_msgs, list) and raw_msgs:
+                    last_in = raw_msgs[-1]
+                    if isinstance(last_in, dict) and (
+                        last_in.get("type") in ("human", "user") or last_in.get("role") == "user"
+                    ):
+                        u_id = str(last_in.get("id") or "")
+                        u_text = _extract_content_text(last_in.get("content"))
+                        if not u_text and last_in.get("text"):
+                            u_text = str(last_in.get("text"))
+                        already_present = (bool(u_id) and any(m.id == u_id for m in messages)) or (
+                            bool(messages)
+                            and messages[-1].role == "user"
+                            and messages[-1].text == u_text
+                        )
+                        if u_id and u_text and not already_present:
+                            active_tool_batch_id = None
+                            messages.append(
+                                ChatMessageResponse(
+                                    id=u_id,
+                                    role="user",
+                                    text=u_text,
+                                    timestamp=ev_time,
+                                )
+                            )
+
+        elif ev_type == "STEP_STARTED":
+            active_tool_batch_id = None
+
         elif ev_type == "TEXT_MESSAGE_START":
+            active_tool_batch_id = None
             msg_id = str(ev.get("message_id") or ev.get("messageId") or f"msg-{len(messages)}")
             ev_role = ev.get("role")
             if hasattr(ev_role, "value"):
@@ -150,6 +202,7 @@ def aggregate_events_to_chat_messages(events: list[Any]) -> list[ChatMessageResp
                 )
 
         elif ev_type in ("TEXT_MESSAGE_CHUNK", "TEXT_MESSAGE_CONTENT"):
+            active_tool_batch_id = None
             msg_id = str(ev.get("message_id") or ev.get("messageId") or "")
             delta = str(ev.get("delta") or ev.get("content") or ev.get("text") or "")
             if not delta:
@@ -199,6 +252,7 @@ def aggregate_events_to_chat_messages(events: list[Any]) -> list[ChatMessageResp
                 )
 
         elif ev_type in ("REASONING_START", "REASONING_MESSAGE_START"):
+            active_tool_batch_id = None
             reasoning_id = str(
                 ev.get("message_id") or ev.get("messageId") or f"reasoning-{len(messages)}"
             )
@@ -231,6 +285,7 @@ def aggregate_events_to_chat_messages(events: list[Any]) -> list[ChatMessageResp
                 )
 
         elif ev_type in ("REASONING_MESSAGE_CONTENT", "REASONING_MESSAGE_CHUNK"):
+            active_tool_batch_id = None
             reasoning_id = str(ev.get("message_id") or ev.get("messageId") or "")
             delta = str(ev.get("delta") or ev.get("content") or ev.get("text") or "")
             if not delta:
@@ -279,6 +334,8 @@ def aggregate_events_to_chat_messages(events: list[Any]) -> list[ChatMessageResp
         elif ev_type == "TOOL_CALL_START":
             call_id = str(ev.get("tool_call_id") or ev.get("toolCallId") or f"call-{len(messages)}")
             call_name = str(ev.get("tool_call_name") or ev.get("toolCallName") or "tool")
+            if active_tool_batch_id is None:
+                active_tool_batch_id = call_id
             tool_record = ToolCallRecordSchema(
                 id=call_id,
                 name=call_name,
@@ -286,6 +343,7 @@ def aggregate_events_to_chat_messages(events: list[Any]) -> list[ChatMessageResp
                 rawArgs="",
                 args={},
                 timestamp=ev_time,
+                groupId=active_tool_batch_id,
             )
             part = MessagePartSchema(
                 type="tool_call",
@@ -365,6 +423,7 @@ def aggregate_events_to_chat_messages(events: list[Any]) -> list[ChatMessageResp
                     break
 
         elif ev_type == "TOOL_CALL_RESULT":
+            active_tool_batch_id = None
             call_id = str(ev.get("tool_call_id") or ev.get("toolCallId") or "")
             result = ev.get("result") or ev.get("content")
             for m in reversed(messages):
@@ -400,8 +459,58 @@ def aggregate_events_to_chat_messages(events: list[Any]) -> list[ChatMessageResp
     return messages
 
 
+def _extract_typed_bubbles(
+    messages: list[ChatMessageResponse],
+) -> list[tuple[str, int, str]]:
+    """Extract ordered (bubble_id, message_index, bubble_kind) tuples for visual UI bubbles."""
+    bubbles: list[tuple[str, int, str]] = []
+    for m_idx, msg in enumerate(messages):
+        if msg.threadTransition:
+            bubbles.append((msg.id, m_idx, "transition"))
+            continue
+        if msg.role == "user":
+            bubbles.append((msg.id, m_idx, "user"))
+            continue
+        if msg.role == "assistant":
+            if msg.parts and len(msg.parts) > 0:
+                for part in msg.parts:
+                    if part.type == "tool_call":
+                        bubbles.append((part.id, m_idx, "tool_call"))
+                    elif part.type == "artifact":
+                        bubbles.append((part.id, m_idx, "artifact"))
+                    elif part.type == "reasoning" and part.content and part.content.strip():
+                        bubbles.append((part.id, m_idx, "reasoning"))
+                    elif part.type == "text" and part.content and part.content.strip():
+                        bubbles.append((part.id, m_idx, "text"))
+            else:
+                if msg.reasoning and msg.reasoning.strip():
+                    bubbles.append((f"{msg.id}-reasoning", m_idx, "reasoning"))
+                if msg.toolCalls:
+                    for tc in msg.toolCalls:
+                        bubbles.append((tc.id, m_idx, "tool_call"))
+                if msg.text and msg.text.strip():
+                    bubbles.append((f"{msg.id}-text", m_idx, "text"))
+    return bubbles
+
+
+def _is_bubble_included(
+    kind: str,
+    *,
+    include_reasoning: bool,
+    include_tool_calls: bool,
+) -> bool:
+    if kind == "reasoning" and not include_reasoning:
+        return False
+    if kind == "tool_call" and not include_tool_calls:
+        return False
+    return True
+
+
 def extract_bubbles_from_messages(
     messages: list[ChatMessageResponse],
+    *,
+    include_reasoning: bool = True,
+    include_tool_calls: bool = True,
 ) -> list[tuple[str, int]]:
     """Extract ordered (bubble_id, message_index) tuples representing visual UI bubbles.
 
@@ -410,32 +519,15 @@ def extract_bubbles_from_messages(
     - User message: 1 bubble
     - Assistant message: 1 bubble per reasoning block, tool call, artifact, or text part.
     """
-    bubbles: list[tuple[str, int]] = []
-    for m_idx, msg in enumerate(messages):
-        if msg.threadTransition:
-            bubbles.append((msg.id, m_idx))
-            continue
-        if msg.role == "user":
-            bubbles.append((msg.id, m_idx))
-            continue
-        if msg.role == "assistant":
-            if msg.parts and len(msg.parts) > 0:
-                for part in msg.parts:
-                    if part.type in ("tool_call", "artifact"):
-                        bubbles.append((part.id, m_idx))
-                    elif part.type == "reasoning" and part.content and part.content.strip():
-                        bubbles.append((part.id, m_idx))
-                    elif part.type == "text" and part.content and part.content.strip():
-                        bubbles.append((part.id, m_idx))
-            else:
-                if msg.reasoning and msg.reasoning.strip():
-                    bubbles.append((f"{msg.id}-reasoning", m_idx))
-                if msg.toolCalls:
-                    for tc in msg.toolCalls:
-                        bubbles.append((tc.id, m_idx))
-                if msg.text and msg.text.strip():
-                    bubbles.append((f"{msg.id}-text", m_idx))
-    return bubbles
+    return [
+        (b_id, m_idx)
+        for b_id, m_idx, kind in _extract_typed_bubbles(messages)
+        if _is_bubble_included(
+            kind,
+            include_reasoning=include_reasoning,
+            include_tool_calls=include_tool_calls,
+        )
+    ]
 
 
 def paginate_chat_messages(
@@ -443,11 +535,27 @@ def paginate_chat_messages(
     limit: int = 50,
     before_id: str | None = None,
     after_id: str | None = None,
+    around_id: str | None = None,
     tail: bool = False,
+    include_reasoning: bool = True,
+    include_tool_calls: bool = True,
 ) -> PaginatedMessagesResponse:
-    """Slice chat messages based on bubble count and cursor boundaries."""
-    all_bubbles = extract_bubbles_from_messages(messages)
-    total_bubbles = len(all_bubbles)
+    """Slice chat messages based on bubble count, visibility filters, and cursor boundaries."""
+    typed_bubbles = _extract_typed_bubbles(messages)
+    filtered_bubbles: list[tuple[str, int]] = []
+    prefix_included_count: list[int] = []
+    included_so_far = 0
+    for b_id, m_idx, kind in typed_bubbles:
+        prefix_included_count.append(included_so_far)
+        if _is_bubble_included(
+            kind,
+            include_reasoning=include_reasoning,
+            include_tool_calls=include_tool_calls,
+        ):
+            filtered_bubbles.append((b_id, m_idx))
+            included_so_far += 1
+
+    total_bubbles = len(filtered_bubbles)
 
     if total_bubbles == 0:
         return PaginatedMessagesResponse(
@@ -463,26 +571,44 @@ def paginate_chat_messages(
     end_idx = total_bubbles
 
     if before_id:
-        # Find index of before_id
-        target_idx = next(
-            (i for i, (b_id, _) in enumerate(all_bubbles) if b_id == before_id),
+        full_idx = next(
+            (i for i, (b_id, _, _) in enumerate(typed_bubbles) if b_id == before_id),
             None,
         )
-        if target_idx is not None:
-            end_idx = target_idx
-            start_idx = max(0, target_idx - limit)
+        if full_idx is not None:
+            end_idx = prefix_included_count[full_idx]
+            start_idx = max(0, end_idx - limit)
         else:
             # Cursor not found: return from the beginning so historical messages are reachable
             start_idx = 0
             end_idx = min(total_bubbles, limit)
     elif after_id:
-        target_idx = next(
-            (i for i, (b_id, _) in enumerate(all_bubbles) if b_id == after_id),
+        full_idx = next(
+            (i for i, (b_id, _, _) in enumerate(typed_bubbles) if b_id == after_id),
             None,
         )
-        if target_idx is not None:
-            start_idx = target_idx + 1
+        if full_idx is not None:
+            cur_included = _is_bubble_included(
+                typed_bubbles[full_idx][2],
+                include_reasoning=include_reasoning,
+                include_tool_calls=include_tool_calls,
+            )
+            start_idx = prefix_included_count[full_idx] + (1 if cur_included else 0)
             end_idx = min(total_bubbles, start_idx + limit)
+        else:
+            start_idx = max(0, total_bubbles - limit)
+            end_idx = total_bubbles
+    elif around_id:
+        full_idx = next(
+            (i for i, (b_id, _, _) in enumerate(typed_bubbles) if b_id == around_id),
+            None,
+        )
+        if full_idx is not None:
+            center_idx = min(total_bubbles - 1, prefix_included_count[full_idx])
+            half = limit // 2
+            start_idx = max(0, center_idx - half)
+            end_idx = min(total_bubbles, start_idx + limit)
+            start_idx = max(0, end_idx - limit)
         else:
             start_idx = max(0, total_bubbles - limit)
             end_idx = total_bubbles
@@ -491,7 +617,7 @@ def paginate_chat_messages(
         start_idx = max(0, total_bubbles - limit)
         end_idx = total_bubbles
 
-    sliced_bubbles = all_bubbles[start_idx:end_idx]
+    sliced_bubbles = filtered_bubbles[start_idx:end_idx]
     if not sliced_bubbles:
         return PaginatedMessagesResponse(
             messages=[],
@@ -524,7 +650,7 @@ def paginate_chat_messages(
             visible_parts = [p for p in msg.parts if p.id in sliced_bubble_keys]
             if visible_parts:
                 visible_calls: list[ToolCallRecordSchema] | None = None
-                if msg.toolCalls:
+                if msg.toolCalls and include_tool_calls:
                     visible_call_ids = {
                         p.toolCall.id for p in visible_parts if p.type == "tool_call" and p.toolCall
                     }
@@ -536,25 +662,43 @@ def paginate_chat_messages(
                 visible_text = "".join(
                     p.content for p in visible_parts if p.type == "text" and p.content
                 )
+                visible_reasoning_parts = [
+                    p.content for p in visible_parts if p.type == "reasoning" and p.content
+                ]
+                visible_reasoning = (
+                    "".join(visible_reasoning_parts) if visible_reasoning_parts else None
+                )
                 msg_copy = msg.model_copy(
                     update={
                         "parts": visible_parts,
                         "toolCalls": visible_calls,
                         "text": visible_text,
+                        "reasoning": visible_reasoning,
+                        "isReasoning": bool(msg.isReasoning and include_reasoning),
                     }
                 )
                 result_messages.append(msg_copy)
-            elif msg.id in sliced_bubble_keys:
-                result_messages.append(msg)
-        elif msg.toolCalls:
-            visible_calls = [tc for tc in msg.toolCalls if tc.id in sliced_bubble_keys]
-            if visible_calls:
-                msg_copy = msg.model_copy(update={"toolCalls": visible_calls})
-                result_messages.append(msg_copy)
-            elif msg.id in sliced_bubble_keys:
-                result_messages.append(msg)
-        elif msg.id in sliced_bubble_keys:
-            result_messages.append(msg)
+        else:
+            has_reasoning = f"{msg.id}-reasoning" in sliced_bubble_keys
+            has_text = f"{msg.id}-text" in sliced_bubble_keys
+            visible_calls = (
+                [tc for tc in msg.toolCalls if tc.id in sliced_bubble_keys]
+                if msg.toolCalls and include_tool_calls
+                else None
+            )
+            if visible_calls == []:
+                visible_calls = None
+            if has_reasoning or has_text or visible_calls or msg.id in sliced_bubble_keys:
+                result_messages.append(
+                    msg.model_copy(
+                        update={
+                            "reasoning": msg.reasoning if has_reasoning else None,
+                            "isReasoning": bool(msg.isReasoning and has_reasoning),
+                            "toolCalls": visible_calls,
+                            "text": msg.text if has_text or msg.id in sliced_bubble_keys else "",
+                        }
+                    )
+                )
 
     return PaginatedMessagesResponse(
         messages=result_messages,

@@ -466,3 +466,101 @@ async def test_enqueue_session_branch_push_deduplicates_by_sha(
     assert jobs[0]["op_type"] == OutboxOpType.PUSH_BRANCH
     assert jobs[0]["repo_key"] == f"session:{session_id}"
     assert jobs[0]["idempotency_key"] == f"push:{session_id}:{sha}"
+
+
+async def test_flush_unpersisted_events_and_leading_gap_recovery(
+    sql_repo: SqlPersistenceRepository,
+    tmp_path: Path,
+) -> None:
+    from unittest.mock import MagicMock, patch
+
+    from seamus.config.models import AgentConfig, InferenceConfig, InferenceFormat
+    from seamus.harness.runner import SessionAgentRunner
+    from seamus.harness.store import HarnessStore
+    from seamus.persistence.backfill import backfill_store_to_sql
+    from seamus.persistence.db.engine import reset_db_manager
+
+    reset_db_manager(sql_repo.db)
+    src_store = HarnessStore()
+    cfg = AgentConfig(
+        inference=InferenceConfig(format=InferenceFormat.STEERABLE, base_url="http://steerable"),
+        model_name="test-model",
+    )
+    agent = src_store.create_agent(cfg, name="gap-agent")
+    sess = src_store.create_session(str(agent.id), name="gap-session")
+    thread = sess.get_open_thread()
+    assert await backfill_store_to_sql(src_store, repo=sql_repo) is True
+
+    # Simulate dispatch_user_input appending seq=0,1,2 and flushing via runner helper
+    thread.append_event({"type": "TEXT_MESSAGE_START", "messageId": "u-0", "role": "user"})
+    thread.append_event({"type": "TEXT_MESSAGE_CONTENT", "messageId": "u-0", "delta": "Hello"})
+    thread.append_event({"type": "TEXT_MESSAGE_END", "messageId": "u-0"})
+
+    fake_agent = MagicMock()
+    fake_agent.config = {}
+    runner = SessionAgentRunner(sess, agent=fake_agent, agent_entity=agent)
+    runner._sql_flushed_seq[thread.id] = 0
+    await runner._flush_unpersisted_events_to_sql(thread)
+
+    ev_rows = await sql_repo.get_thread_events(thread.id)
+    assert [r["seq"] for r in ev_rows] == [0, 1, 2]
+
+    # Now simulate a legacy thread with a leading SQL gap (seq starts at 3) and prefix on disk
+    sess2 = src_store.create_session(str(agent.id), name="gap-session-2")
+    thread2 = sess2.get_open_thread()
+    async with sql_repo.db.transaction() as conn:
+        await sql_repo.upsert_session(
+            conn,
+            session_id=sess2.id,
+            agent_id=agent.id,
+            custom_name=sess2.custom_name,
+            daemon_name=sess2.daemon_name,
+            config_json=sess2.config.model_dump(mode="json"),
+            status=sess2.status.value,
+            active_plan_id=sess2.active_plan_id,
+            provenance_json=None,
+            lineage_json=[],
+            total_exchange_count=0,
+            archived=False,
+            created_at=sess2.created_at,
+            touched_at=sess2.last_touched_at,
+        )
+        await sql_repo.upsert_thread(
+            conn,
+            thread_id=thread2.id,
+            session_id=sess2.id,
+            custom_name=thread2.custom_name,
+            daemon_name=thread2.daemon_name,
+            mode=thread2.mode,
+            phase=thread2.phase,
+            status=thread2.status.value,
+            is_open=thread2.is_open,
+            exchange_count=0,
+            active_skills_json=[],
+            todos_json=[],
+            created_at=thread2.created_at,
+            touched_at=thread2.last_touched_at,
+        )
+        await sql_repo.append_thread_event(
+            conn,
+            thread_id=thread2.id,
+            seq=3,
+            event_type="RUN_STARTED",
+            payload_json={"type": "RUN_STARTED"},
+        )
+
+    mock_ws = MagicMock()
+    mock_ws.load_thread_events.return_value = [
+        {"type": "TEXT_MESSAGE_START", "messageId": "u-disk", "role": "user"},
+        {"type": "TEXT_MESSAGE_CONTENT", "messageId": "u-disk", "delta": "Disk prompt"},
+        {"type": "TEXT_MESSAGE_END", "messageId": "u-disk"},
+    ]
+    hydrated = HarnessStore()
+    with patch("seamus.harness.store.get_workspace_manager", return_value=mock_ws):
+        assert await hydrated.hydrate_from_sql() is True
+
+    restored_t2 = hydrated._agents[agent.id].sessions[sess2.id].threads[thread2.id]
+    assert len(restored_t2.events) == 4
+    assert restored_t2.events[1]["delta"] == "Disk prompt"
+    repaired_rows = await sql_repo.get_thread_events(thread2.id)
+    assert [r["seq"] for r in repaired_rows] == [0, 1, 2, 3]

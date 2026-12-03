@@ -140,3 +140,51 @@ def test_session_stream_replay_false(client: TestClient) -> None:
     )
     assert res_replay.status_code == 200
     assert "Hello past" in res_replay.text
+
+
+def test_messages_endpoints_visibility_filters_and_around_id(client: TestClient) -> None:
+    store = get_harness_store()
+    cfg = AgentConfig(
+        inference=InferenceConfig(
+            format=InferenceFormat.OPENAI,
+            base_url="https://openrouter.ai/api/v1",
+            credential="test-api-key",
+        ),
+        model_name="openai/gpt-oss-120b",
+    )
+    agent = store.create_agent(config=cfg, name="vis-agent")
+    session = store.create_session(str(agent.id), name="vis-session")
+    t1 = session.get_open_thread()
+
+    t1.append_event({"type": "USER_MESSAGE", "id": "u-0", "content": "Start"})
+    t1.append_event({"type": "REASONING_START", "message_id": "r-1"})
+    t1.append_event({"type": "REASONING_MESSAGE_CONTENT", "message_id": "r-1", "delta": "Hmm"})
+    t1.append_event({"type": "REASONING_END", "message_id": "r-1"})
+    t1.append_event({"type": "TOOL_CALL_START", "tool_call_id": "c-1", "tool_call_name": "cmd"})
+    t1.append_event({"type": "TOOL_CALL_END", "tool_call_id": "c-1"})
+    t1.append_event({"type": "TOOL_CALL_RESULT", "tool_call_id": "c-1", "result": "ok"})
+    t1.append_event({"type": "TEXT_MESSAGE_START", "message_id": "t-1", "role": "assistant"})
+    t1.append_event({"type": "TEXT_MESSAGE_CONTENT", "message_id": "t-1", "delta": "Done"})
+    t1.append_event({"type": "TEXT_MESSAGE_END", "message_id": "t-1"})
+
+    # Exclude reasoning & tool calls
+    res_filtered = client.get(
+        f"/api/v-alpha/agent/{agent.id}/session/{session.id}/thread/{t1.id}/messages"
+        "?include_reasoning=false&include_tool_calls=false"
+    )
+    assert res_filtered.status_code == 200
+    data_f = res_filtered.json()
+    assert data_f["total_bubbles"] == 2
+    assert data_f["oldest_bubble_id"] == "u-0"
+    assert data_f["newest_bubble_id"] == "t-1"
+
+    # Upfetch around t-1 with everything enabled and limit=2
+    res_around = client.get(
+        f"/api/v-alpha/agent/{agent.id}/session/{session.id}/messages"
+        "?around_id=t-1&limit=2&include_reasoning=true&include_tool_calls=true"
+    )
+    assert res_around.status_code == 200
+    data_a = res_around.json()
+    assert data_a["total_bubbles"] == 4
+    part_ids = [p["id"] for p in data_a["messages"][0]["parts"]]
+    assert part_ids == ["c-1", "t-1"]

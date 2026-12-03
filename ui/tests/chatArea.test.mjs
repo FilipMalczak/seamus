@@ -138,6 +138,9 @@ function installFetchStub(options = {}) {
     const href = String(url);
     calls.push({ url: href, init });
 
+    if (href.includes("/messages") && options.onMessages) {
+      return options.onMessages(href, init);
+    }
     if (href.includes("/artifact")) {
       return new Response(JSON.stringify(options.artifacts ?? []), {
         status: 200,
@@ -200,6 +203,8 @@ async function renderChatArea(options = {}) {
         phase: null,
       },
       isSessionView: options.isSessionView ?? false,
+      showReasoning: options.showReasoning ?? true,
+      showToolCalls: options.showToolCalls ?? true,
     })
   );
 
@@ -410,4 +415,95 @@ test("REQ-032: a RUN_ERROR event moves the thread into the ERROR status", async 
   assert.equal(sendButton(container).disabled, false);
 
   await unmount();
+});
+
+test("visibility toggles pass include_reasoning/include_tool_calls and upfetch on re-enable without closing SSE", async () => {
+  const stub = installFetchStub({
+    onMessages: (href) => {
+      const url = new URL(href, "http://localhost");
+      const incReasoning = url.searchParams.get("include_reasoning") !== "false";
+      const incTools = url.searchParams.get("include_tool_calls") !== "false";
+      const parts = [];
+      if (incReasoning) parts.push({ type: "reasoning", id: "r-1", content: "Thought" });
+      if (incTools) {
+        parts.push({
+          type: "tool_call",
+          id: "c-1",
+          toolCall: { id: "c-1", name: "execute", args: {}, status: "done" },
+        });
+      }
+      parts.push({ type: "text", id: "t-1", content: "Final reply" });
+      return new Response(
+        JSON.stringify({
+          messages: [
+            {
+              id: "asst-1",
+              role: "assistant",
+              text: "Final reply",
+              parts,
+              timestamp: "2026-01-01T00:00:00Z",
+            },
+          ],
+          total_bubbles: parts.length,
+          has_more_before: false,
+          has_more_after: false,
+          oldest_bubble_id: parts[0].id,
+          newest_bubble_id: parts[parts.length - 1].id,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    },
+  });
+
+  const makeEl = (showReasoning, showToolCalls) =>
+    React.createElement(ChatArea, {
+      agentId: AGENT_ID,
+      agentName: "agent",
+      sessionId: SESSION_ID,
+      sessionName: "session",
+      sessionStatus: "ACTIVE",
+      thread: {
+        id: THREAD_ID,
+        name: "thread",
+        created_at: "2026-01-01T00:00:00Z",
+        last_touched_at: "2026-01-01T00:00:00Z",
+        is_open: true,
+        status: "AWAITING_USER",
+      },
+      showReasoning,
+      showToolCalls,
+    });
+
+  const handle = await renderComponent(makeEl(true, true));
+  await settleInAct(40);
+  assert.match(handle.container.textContent, /Thought process/);
+  assert.match(handle.container.textContent, /execute/);
+
+  // Toggle reasoning & tool calls OFF
+  await handle.rerender(makeEl(false, false));
+  await settleInAct(40);
+  const msgCallsOff = stub.calls.filter((c) => c.url.includes("/messages"));
+  assert.ok(
+    msgCallsOff.some(
+      (c) =>
+        c.url.includes("include_reasoning=false") &&
+        c.url.includes("include_tool_calls=false")
+    ),
+    "expected /messages fetch with include_reasoning=false and include_tool_calls=false"
+  );
+  assert.doesNotMatch(handle.container.textContent, /Thought process/);
+  assert.doesNotMatch(handle.container.textContent, /execute/);
+  assert.equal(stub.stream.closed, false);
+
+  // Re-enable both -> upfetches missing bubbles without closing SSE
+  const callsBeforeReenable = msgCallsOff.length;
+  await handle.rerender(makeEl(true, true));
+  await settleInAct(40);
+  const msgCallsOn = stub.calls.filter((c) => c.url.includes("/messages"));
+  assert.ok(msgCallsOn.length > callsBeforeReenable, "expected upfetch on re-enable");
+  assert.match(handle.container.textContent, /Thought process/);
+  assert.match(handle.container.textContent, /execute/);
+  assert.equal(stub.stream.closed, false);
+
+  await handle.unmount();
 });

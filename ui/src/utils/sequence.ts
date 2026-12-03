@@ -10,14 +10,22 @@ export interface BubbleDescriptor {
   toolCallId?: string;
 }
 
+export interface BubbleVisibilityOptions {
+  showReasoning?: boolean;
+  showToolCalls?: boolean;
+}
+
 /**
  * Extracts individual visual bubbles across a conversation.
  * Each user message, assistant reasoning block, tool call card, text bubble, or artifact
  * constitutes a distinct visual bubble in the conversational flow.
  */
 export function extractBubblesFromMessages(
-  messages: Array<ChatMessage>
+  messages: Array<ChatMessage>,
+  visibility?: BubbleVisibilityOptions
 ): BubbleDescriptor[] {
+  const showReasoning = visibility?.showReasoning ?? true;
+  const showToolCalls = visibility?.showToolCalls ?? true;
   const bubbles: BubbleDescriptor[] = [];
 
   for (let mIdx = 0; mIdx < messages.length; mIdx++) {
@@ -52,15 +60,20 @@ export function extractBubblesFromMessages(
         for (let pIdx = 0; pIdx < msg.parts.length; pIdx++) {
           const part = msg.parts[pIdx];
           if (part.type === "reasoning") {
-            if ((part.content && part.content.trim().length > 0) || part.isStreaming) {
+            if (
+              showReasoning &&
+              ((part.content && part.content.trim().length > 0) || part.isStreaming)
+            ) {
               bubbles.push({ key: part.id, role: "assistant" });
             }
           } else if (part.type === "tool_call") {
-            bubbles.push({
-              key: part.id,
-              role: "assistant",
-              toolCallId: part.toolCall?.id,
-            });
+            if (showToolCalls) {
+              bubbles.push({
+                key: part.id,
+                role: "assistant",
+                toolCallId: part.toolCall?.id,
+              });
+            }
           } else if (part.type === "artifact") {
             bubbles.push({ key: part.id, role: "assistant" });
           } else if (part.type === "text") {
@@ -70,10 +83,13 @@ export function extractBubblesFromMessages(
           }
         }
       } else {
-        if ((msg.reasoning && msg.reasoning.trim().length > 0) || msg.isReasoning) {
+        if (
+          showReasoning &&
+          ((msg.reasoning && msg.reasoning.trim().length > 0) || msg.isReasoning)
+        ) {
           bubbles.push({ key: `${msg.id}-reasoning`, role: "assistant" });
         }
-        if (msg.toolCalls && msg.toolCalls.length > 0) {
+        if (showToolCalls && msg.toolCalls && msg.toolCalls.length > 0) {
           for (const tc of msg.toolCalls) {
             bubbles.push({
               key: tc.id,
@@ -100,10 +116,11 @@ export function extractBubblesFromMessages(
  */
 export function computeBubbleSequenceIndices(
   messages: Array<ChatMessage>,
-  threshold: number = BUBBLE_SEQUENCE_THRESHOLD
+  threshold: number = BUBBLE_SEQUENCE_THRESHOLD,
+  visibility?: BubbleVisibilityOptions
 ): Map<string, number> {
   const result = new Map<string, number>();
-  const bubbles = extractBubblesFromMessages(messages);
+  const bubbles = extractBubblesFromMessages(messages, visibility);
 
   let currentStreakRole: string | null = null;
   let currentStreak: BubbleDescriptor[] = [];

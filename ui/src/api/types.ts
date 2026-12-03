@@ -225,6 +225,7 @@ export type ToolCallRecord = {
   rawArgs?: string;
   result?: unknown;
   timestamp?: string;
+  groupId?: string;
 };
 
 export const SYNTHETIC_MESSAGE_INDICATOR = "<SYNTHETIC MESSAGE INDICATOR>";

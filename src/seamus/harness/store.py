@@ -155,6 +155,41 @@ class HarnessStore:
                 for tr in threads_by_session.get(s_id, []):
                     t_id: UUID = tr["id"]
                     ev_rows = await sql_repo.get_thread_events(t_id)
+                    hydrated_events = [er["payload_json"] for er in ev_rows]
+                    if ev_rows and int(ev_rows[0]["seq"]) > 0:
+                        missing_count = int(ev_rows[0]["seq"])
+                        try:
+                            ws_mgr = get_workspace_manager()
+                            disk_events = ws_mgr.load_thread_events(a_id, s_id, t_id)
+                            if len(disk_events) >= missing_count:
+                                prefix: list[dict[str, Any]] = []
+                                for seq_idx in range(missing_count):
+                                    ev = disk_events[seq_idx]
+                                    if hasattr(ev, "model_dump"):
+                                        ev_dict = ev.model_dump(mode="json")
+                                    elif isinstance(ev, dict):
+                                        ev_dict = dict(ev)
+                                    else:
+                                        ev_dict = {"raw": str(ev)}
+                                    prefix.append(ev_dict)
+                                first_type = str(prefix[0].get("type") or "") if prefix else ""
+                                if prefix and not first_type.endswith("RUN_STARTED"):
+                                    hydrated_events = prefix + hydrated_events
+                                    async with sql_repo.db.transaction() as conn:
+                                        for seq_idx, ev_dict in enumerate(prefix):
+                                            await sql_repo.append_thread_event(
+                                                conn,
+                                                thread_id=t_id,
+                                                seq=seq_idx,
+                                                event_type=str(ev_dict.get("type") or "UNKNOWN"),
+                                                payload_json=ev_dict,
+                                            )
+                        except Exception:
+                            logger.debug(
+                                "Failed to recover leading event gap for thread %s",
+                                t_id,
+                                exc_info=True,
+                            )
                     todos = [TodoItem.model_validate(td) for td in (tr["todos_json"] or [])]
                     thread = Thread(
                         id=t_id,
@@ -167,7 +202,7 @@ class HarnessStore:
                         exchange_count=int(tr["exchange_count"] or 0),
                         active_skills=list(tr["active_skills_json"] or []),
                         todos=todos,
-                        events=[er["payload_json"] for er in ev_rows],
+                        events=hydrated_events,
                         created_at=tr["created_at"],
                         last_touched_at=tr["touched_at"],
                     )
@@ -668,6 +703,12 @@ class HarnessStore:
 
         sql_repo = SqlPersistenceRepository()
         async with sql_repo.db.transaction() as conn:
+            if runner is not None:
+                try:
+                    open_thread = session.get_open_thread()
+                    await runner._flush_unpersisted_events_to_sql(open_thread, conn=conn)
+                except Exception:
+                    pass
             await sql_repo.upsert_session(
                 conn,
                 session_id=session.id,

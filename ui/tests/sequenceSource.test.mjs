@@ -236,3 +236,36 @@ test("extractBubblesFromMessages & computeBubbleSequenceIndices skip empty non-s
   assert.equal(indices.get("r2"), 3);
   assert.equal(indices.get("tc2-part"), 4);
 });
+
+test("extractBubblesFromMessages & computeBubbleSequenceIndices respect visibility filters", () => {
+  const messages = [
+    {
+      id: "asst-vis",
+      role: "assistant",
+      text: "",
+      timestamp: "2026-01-02T03:04:05.000Z",
+      parts: [
+        { type: "reasoning", id: "r1", content: "Thought 1" },
+        { type: "tool_call", id: "tc1", toolCall: { id: "tc1", name: "execute" } },
+        { type: "text", id: "t1", content: "Reply 1" },
+        { type: "text", id: "t2", content: "Reply 2" },
+      ],
+    },
+  ];
+  const filtered = sequence.extractBubblesFromMessages(messages, {
+    showReasoning: false,
+    showToolCalls: false,
+  });
+  assert.deepEqual(
+    filtered.map((b) => b.key),
+    ["t1", "t2"]
+  );
+  const indices = sequence.computeBubbleSequenceIndices(messages, 1, {
+    showReasoning: false,
+    showToolCalls: false,
+  });
+  assert.equal(indices.get("r1"), undefined);
+  assert.equal(indices.get("tc1"), undefined);
+  assert.equal(indices.get("t1"), 1);
+  assert.equal(indices.get("t2"), 2);
+});

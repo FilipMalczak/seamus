@@ -159,8 +159,14 @@ export function useThreadStream(
   sessionStatus?: string,
   onThreadTransition?: (toThreadId: string, mode?: string, phase?: string | null) => void,
   onNamed?: (event: any) => void,
-  apiBatchSize: number = 50
+  apiBatchSize: number = 50,
+  visibility?: { showReasoning?: boolean; showToolCalls?: boolean }
 ) {
+  const showReasoningRef = useRef<boolean>(visibility?.showReasoning ?? true);
+  showReasoningRef.current = visibility?.showReasoning ?? true;
+  const showToolCallsRef = useRef<boolean>(visibility?.showToolCalls ?? true);
+  showToolCallsRef.current = visibility?.showToolCalls ?? true;
+  const visibilityReqIdRef = useRef<number>(0);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [hasMoreBefore, setHasMoreBefore] = useState<boolean>(false);
   const [hasMoreAfter, setHasMoreAfter] = useState<boolean>(false);
@@ -411,9 +417,15 @@ export function useThreadStream(
     let active = true;
     const fetchInitial = async () => {
       try {
+        const queryOpts = {
+          tail: true,
+          limit: apiBatchSize,
+          includeReasoning: showReasoningRef.current,
+          includeToolCalls: showToolCallsRef.current,
+        };
         const res = threadId
-          ? await getThreadMessages(agentId, sessionId, threadId, { tail: true, limit: apiBatchSize })
-          : await getSessionMessages(agentId, sessionId, { tail: true, limit: apiBatchSize });
+          ? await getThreadMessages(agentId, sessionId, threadId, queryOpts)
+          : await getSessionMessages(agentId, sessionId, queryOpts);
         if (!active) return;
         setMessages((prev) => {
           const resIds = new Set((res.messages || []).map((m) => m.id));
@@ -436,8 +448,12 @@ export function useThreadStream(
     };
     void fetchInitial();
 
+    let activeToolGroupId: string | null = null;
     const onEventHandler = (event: any) => {
       const type = event.type || event.event;
+      if (type === "STEP_STARTED") {
+        activeToolGroupId = null;
+      }
 
         if (type === "ARTIFACT_CREATED") {
           const artId = event.artifact_id || event.artifactId;
@@ -640,6 +656,10 @@ export function useThreadStream(
           const eventTime = getEventTimestamp(event);
           const callId = event.tool_call_id || event.toolCallId || "tool-call";
           const callName = event.tool_call_name || event.toolCallName || "tool";
+          if (!activeToolGroupId) {
+            activeToolGroupId = callId;
+          }
+          const currentGroupId: string = activeToolGroupId || callId;
 
           setMessages((prev) => {
             const newCall: ToolCallRecord = {
@@ -649,6 +669,7 @@ export function useThreadStream(
               rawArgs: "",
               args: {},
               timestamp: eventTime,
+              groupId: currentGroupId,
             };
             const toolPart: MessagePart = {
               type: "tool_call",
@@ -893,6 +914,7 @@ export function useThreadStream(
             return copy;
           });
         } else if (type === "TOOL_CALL_RESULT") {
+          activeToolGroupId = null;
           setStatus("AWAITING_LLM");
           const eventTime = getEventTimestamp(event);
           const callId = event.tool_call_id || event.toolCallId;
@@ -952,6 +974,7 @@ export function useThreadStream(
           type === "REASONING_START" ||
           type === "REASONING_MESSAGE_START"
         ) {
+          activeToolGroupId = null;
           setStatus("AWAITING_LLM");
           const eventTime = getEventTimestamp(event);
           const msgId = event.message_id || event.messageId || `reasoning-${Date.now()}`;
@@ -1084,6 +1107,7 @@ export function useThreadStream(
             return prev;
           });
         } else if (type === "TEXT_MESSAGE_START") {
+          activeToolGroupId = null;
           const eventTime = getEventTimestamp(event);
           const msgId = event.message_id || event.messageId || `msg-${Date.now()}`;
           const role = event.role === "user" ? "user" : "assistant";
@@ -1246,6 +1270,7 @@ export function useThreadStream(
             return prev;
           });
         } else if (type === "USER_MESSAGE") {
+          activeToolGroupId = null;
           // Replayed user message
           const eventTime = getEventTimestamp(event);
           const text = event.content?.[0]?.text || event.text || "";
@@ -1490,15 +1515,15 @@ export function useThreadStream(
     loadingOlderRef.current = true;
     setLoadingOlder(true);
     try {
+      const queryOpts = {
+        beforeId: oldestBubbleIdRef.current,
+        limit: apiBatchSize,
+        includeReasoning: showReasoningRef.current,
+        includeToolCalls: showToolCallsRef.current,
+      };
       const res = threadId
-        ? await getThreadMessages(agentId, sessionId, threadId, {
-            beforeId: oldestBubbleIdRef.current,
-            limit: apiBatchSize,
-          })
-        : await getSessionMessages(agentId, sessionId, {
-            beforeId: oldestBubbleIdRef.current,
-            limit: apiBatchSize,
-          });
+        ? await getThreadMessages(agentId, sessionId, threadId, queryOpts)
+        : await getSessionMessages(agentId, sessionId, queryOpts);
 
       if (res.messages && res.messages.length > 0) {
         setMessages((prev) => prependMessages(prev, res.messages));
@@ -1530,15 +1555,15 @@ export function useThreadStream(
     loadingNewerRef.current = true;
     setLoadingNewer(true);
     try {
+      const queryOpts = {
+        afterId: newestBubbleIdRef.current,
+        limit: apiBatchSize,
+        includeReasoning: showReasoningRef.current,
+        includeToolCalls: showToolCallsRef.current,
+      };
       const res = threadId
-        ? await getThreadMessages(agentId, sessionId, threadId, {
-            afterId: newestBubbleIdRef.current,
-            limit: apiBatchSize,
-          })
-        : await getSessionMessages(agentId, sessionId, {
-            afterId: newestBubbleIdRef.current,
-            limit: apiBatchSize,
-          });
+        ? await getThreadMessages(agentId, sessionId, threadId, queryOpts)
+        : await getSessionMessages(agentId, sessionId, queryOpts);
 
       if (res.messages && res.messages.length > 0) {
         setMessages((prev) => appendMessages(prev, res.messages));
@@ -1560,15 +1585,15 @@ export function useThreadStream(
   const jumpToLatest = useCallback(async () => {
     if (!agentId || !sessionId) return;
     try {
+      const queryOpts = {
+        tail: true,
+        limit: apiBatchSize,
+        includeReasoning: showReasoningRef.current,
+        includeToolCalls: showToolCallsRef.current,
+      };
       const res = threadId
-        ? await getThreadMessages(agentId, sessionId, threadId, {
-            tail: true,
-            limit: apiBatchSize,
-          })
-        : await getSessionMessages(agentId, sessionId, {
-            tail: true,
-            limit: apiBatchSize,
-          });
+        ? await getThreadMessages(agentId, sessionId, threadId, queryOpts)
+        : await getSessionMessages(agentId, sessionId, queryOpts);
 
       setMessages(res.messages || []);
       setHasMoreBefore(Boolean(res.has_more_before));
@@ -1584,11 +1609,77 @@ export function useThreadStream(
     }
   }, [agentId, sessionId, threadId, apiBatchSize]);
 
+  const syncVisibilityWindow = useCallback(
+    async ({
+      anchorBubbleId,
+      isAtBottom,
+      showReasoning,
+      showToolCalls,
+    }: {
+      anchorBubbleId: string | null;
+      isAtBottom: boolean;
+      showReasoning: boolean;
+      showToolCalls: boolean;
+    }) => {
+      showReasoningRef.current = showReasoning;
+      showToolCallsRef.current = showToolCalls;
+      if (!agentId || !sessionId) return;
+
+      const reqId = ++visibilityReqIdRef.current;
+      const useTail = isAtBottom || !anchorBubbleId;
+      const queryOpts = useTail
+        ? {
+            tail: true,
+            limit: apiBatchSize,
+            includeReasoning: showReasoning,
+            includeToolCalls: showToolCalls,
+          }
+        : {
+            aroundId: anchorBubbleId,
+            limit: apiBatchSize,
+            includeReasoning: showReasoning,
+            includeToolCalls: showToolCalls,
+          };
+
+      try {
+        const res = threadId
+          ? await getThreadMessages(agentId, sessionId, threadId, queryOpts)
+          : await getSessionMessages(agentId, sessionId, queryOpts);
+        if (reqId !== visibilityReqIdRef.current) return;
+
+        if (useTail && !res.has_more_after) {
+          setMessages((prev) => {
+            const resIds = new Set((res.messages || []).map((m) => m.id));
+            const newLive = prev.filter((m) => !resIds.has(m.id));
+            return [...(res.messages || []), ...newLive];
+          });
+        } else {
+          setMessages(res.messages || []);
+        }
+        setHasMoreBefore(Boolean(res.has_more_before));
+        hasMoreBeforeRef.current = Boolean(res.has_more_before);
+        setHasMoreAfter(Boolean(res.has_more_after));
+        hasMoreAfterRef.current = Boolean(res.has_more_after);
+        setOldestBubbleId(res.oldest_bubble_id || null);
+        oldestBubbleIdRef.current = res.oldest_bubble_id || null;
+        setNewestBubbleId(res.newest_bubble_id || null);
+        newestBubbleIdRef.current = res.newest_bubble_id || null;
+        setTotalBubbles(res.total_bubbles || 0);
+      } catch (err) {
+        console.error("Failed to sync messages after visibility toggle:", err);
+      }
+    },
+    [agentId, sessionId, threadId, apiBatchSize]
+  );
+
   const pruneMemory = useCallback(
     (anchorBubbleId: string, memoryLimit: number) => {
       setMessages((prev) => {
         if (prev.length === 0) return prev;
-        const bubbles = extractBubblesFromMessages(prev);
+        const bubbles = extractBubblesFromMessages(prev, {
+          showReasoning: showReasoningRef.current,
+          showToolCalls: showToolCallsRef.current,
+        });
         if (bubbles.length <= memoryLimit * 2) return prev;
 
         const anchorIdx = bubbles.findIndex((b) => b.key === anchorBubbleId);
@@ -1784,6 +1875,7 @@ export function useThreadStream(
     loadOlderMessages,
     loadNewerMessages,
     jumpToLatest,
+    syncVisibilityWindow,
     pruneMemory,
   };
 }
