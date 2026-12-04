@@ -54,6 +54,22 @@ export function extractBubblesFromMessages(
       continue;
     }
 
+    if (msg.runError) {
+      bubbles.push({
+        key: msg.id || `run-error-${mIdx}`,
+        role: "boundary" as any,
+      });
+      continue;
+    }
+
+    if (msg.inferenceStopped) {
+      bubbles.push({
+        key: msg.id || `inference-stopped-${mIdx}`,
+        role: "boundary" as any,
+      });
+      continue;
+    }
+
     const isSynthetic = Boolean(
       msg.text?.startsWith(SYNTHETIC_MESSAGE_INDICATOR)
     );

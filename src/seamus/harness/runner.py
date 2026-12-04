@@ -3052,13 +3052,41 @@ class SessionAgentRunner:
                             self._turn_finishing = True
                         should_run_autocontinue = False
                         err_reason: str | None = None
+                        err_dict: dict[str, Any] = {}
                         if thread.status == AgentStatus.ERROR:
                             ac_cfg = self.session.config.daemons.autocontinue
+                            if caught_err_event is not None:
+                                err_dict = caught_err_event
+                            else:
+                                last_err_ev: Any = next(
+                                    (
+                                        e
+                                        for e in reversed(thread.events)
+                                        if getattr(e, "type", None) == EventType.RUN_ERROR
+                                        or (
+                                            isinstance(e, dict)
+                                            and str(e.get("type") or "").endswith("RUN_ERROR")
+                                        )
+                                    ),
+                                    {},
+                                )
+                                err_dict = (
+                                    last_err_ev.model_dump(mode="json")
+                                    if hasattr(last_err_ev, "model_dump")
+                                    else (
+                                        dict(last_err_ev) if isinstance(last_err_ev, dict) else {}
+                                    )
+                                )
                             err_reason = (
-                                str(caught_err_event.get("message") or "")
-                                if caught_err_event
-                                else (str(caught_exc) if caught_exc else None)
-                            ) or None
+                                str(
+                                    err_dict.get("message")
+                                    or err_dict.get("error_type")
+                                    or err_dict.get("errorType")
+                                    or ""
+                                ).strip()
+                                or (str(caught_exc).strip() if caught_exc else "")
+                                or None
+                            )
                             should_run_autocontinue = bool(
                                 ac_cfg.enabled and ac_cfg.model and self.session.is_active
                             )
@@ -3088,25 +3116,6 @@ class SessionAgentRunner:
                                     execute_autocontinue,
                                 )
 
-                                if caught_err_event is not None:
-                                    err_dict = caught_err_event
-                                else:
-                                    last_err_ev: Any = next(
-                                        (
-                                            e
-                                            for e in reversed(thread.events)
-                                            if getattr(e, "type", None) == EventType.RUN_ERROR
-                                            or (
-                                                isinstance(e, dict) and e.get("type") == "RUN_ERROR"
-                                            )
-                                        ),
-                                        {},
-                                    )
-                                    err_dict = (
-                                        last_err_ev.model_dump()
-                                        if hasattr(last_err_ev, "model_dump")
-                                        else (last_err_ev if isinstance(last_err_ev, dict) else {})
-                                    )
                                 retried_attempt = await execute_autocontinue(
                                     self, thread, caught_exc, err_dict
                                 )

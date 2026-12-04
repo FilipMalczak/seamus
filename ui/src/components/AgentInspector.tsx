@@ -1002,6 +1002,46 @@ export function AgentInspector({
                 </div>
               </div>
             </div>
+
+            {report.attempts && report.attempts.length > 0 && (
+              <div className="inference-card">
+                <div className="card-header">
+                  <ListOrdered className="size-4 text-emerald-400" />
+                  <h4>Execution Attempts ({report.attempt_count ?? report.attempts.length})</h4>
+                </div>
+                <div className="card-body inspector-attempts-list">
+                  {report.attempts.map((att) => {
+                    const isHead = report.head_attempt_id === att.id;
+                    return (
+                      <div
+                        key={att.id}
+                        className={`inspector-attempt-row status-${att.status.toLowerCase()}`}
+                      >
+                        <div className="inspector-attempt-header">
+                          <span className="inspector-attempt-title">
+                            Attempt #{att.index} ({att.trigger})
+                            {isHead && <span className="inspector-attempt-head-tag">head</span>}
+                          </span>
+                          <span className={`inspector-attempt-status status-${att.status.toLowerCase()}`}>
+                            {att.status}
+                          </span>
+                        </div>
+                        {att.trigger_reason && (
+                          <div className="inspector-attempt-detail">
+                            Trigger: {att.trigger_reason}
+                          </div>
+                        )}
+                        {att.failure_reason && (
+                          <div className="inspector-attempt-failure">
+                            Failure: {att.failure_reason}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
         )}
 

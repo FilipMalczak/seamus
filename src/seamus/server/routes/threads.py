@@ -6,9 +6,11 @@ from fastapi import APIRouter, HTTPException, Request, status
 from fastapi.responses import RedirectResponse, StreamingResponse
 
 from seamus.config.settings import get_system_settings_store
+from seamus.domain.entities import AgentStatus
 from seamus.domain.resolution import EntityNotFoundError, resolve_session, resolve_thread
 from seamus.harness.messages import (
     aggregate_events_to_chat_messages,
+    extract_last_run_error,
     paginate_chat_messages,
 )
 from seamus.harness.runner import get_runner_registry
@@ -147,7 +149,8 @@ async def get_thread_messages(
         sys_settings = get_system_settings_store().get_settings()
         limit = sys_settings.api_batch_size
 
-    chat_messages = aggregate_events_to_chat_messages(thread.events)
+    attempts_by_id = {str(a.id): a for a in session.attempts.values()}
+    chat_messages = aggregate_events_to_chat_messages(thread.events, attempts_by_id=attempts_by_id)
     return paginate_chat_messages(
         chat_messages,
         limit=limit,
@@ -175,7 +178,10 @@ async def get_thread_status(
     except EntityNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
-    return ThreadStatusResponse(status=thread.status)
+    last_error = (
+        extract_last_run_error(thread.events) if thread.status == AgentStatus.ERROR else None
+    )
+    return ThreadStatusResponse(status=thread.status, last_error=last_error)
 
 
 @router.post("/{thread_identifier}", response_model=ThreadResponse)

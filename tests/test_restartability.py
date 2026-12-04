@@ -327,8 +327,10 @@ def test_delta_snapshot_resolution_agui_reconstruction_and_checkpoint_rewind(
     chat_msgs = aggregate_events_to_chat_messages(reconciled)
     assert len(chat_msgs) >= 109
     assert chat_msgs[0].id == "hu-0"
-    assert chat_msgs[-1].text == "Inspected workspace successfully."
-    assert any(tc.id == "tc-55" and tc.status == "done" for tc in (chat_msgs[-1].toolCalls or []))
+    assert chat_msgs[-2].text == "Inspected workspace successfully."
+    assert any(tc.id == "tc-55" and tc.status == "done" for tc in (chat_msgs[-2].toolCalls or []))
+    assert chat_msgs[-1].runError is not None
+    assert "402" in chat_msgs[-1].runError.message
     assert getattr(reconciled[-1], "type", None) == "RUN_ERROR"
 
     # 3. Verify rewind_thread_to_events before tool result lands on pending ('tools',) node!

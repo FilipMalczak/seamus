@@ -372,6 +372,19 @@ export interface AttemptTransitionInfo {
   triggerReason?: string | null;
   fromAttemptStatus?: AttemptStatus | string | null;
   failureReason?: string | null;
+  failureErrorType?: string | null;
+}
+
+export interface RunErrorInfo {
+  message: string;
+  errorType?: string | null;
+  traceback?: string | null;
+}
+
+export interface InferenceStoppedInfo {
+  reason: "empty_response" | string;
+  lastPartKind?: "tool_call" | "reasoning" | "none" | string;
+  runId?: string | null;
 }
 
 export type ChatMessage = {
@@ -385,6 +398,8 @@ export type ChatMessage = {
   timestamp: string;
   threadTransition?: ThreadTransitionInfo;
   attemptTransition?: AttemptTransitionInfo | null;
+  runError?: RunErrorInfo | null;
+  inferenceStopped?: InferenceStoppedInfo | null;
 };
 
 export interface PaginatedMessagesResponse {
@@ -717,11 +732,26 @@ export interface SteerableInspectInfo {
   responses?: SteerableResponse[];
 }
 
+export interface AttemptInspectInfo {
+  id: string;
+  index: number;
+  parent_attempt_id?: string | null;
+  status: string;
+  trigger: string;
+  trigger_reason?: string | null;
+  failure_reason?: string | null;
+  tip_commit?: string | null;
+  thread_count: number;
+}
+
 export interface AgentInspectReport {
   agent_id: string;
   agent_name: string | null;
   session_id: string;
   session_name: string | null;
+  head_attempt_id?: string | null;
+  attempt_count?: number;
+  attempts?: AttemptInspectInfo[];
   thread_id: string;
   thread_name: string | null;
   status: AgentStatus;

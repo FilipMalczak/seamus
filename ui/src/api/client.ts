@@ -15,6 +15,7 @@ import type {
   CredentialType,
   PaginatedMessagesResponse,
   RetryAttemptRequest,
+  RunErrorInfo,
   SessionDetail,
   SessionDiffResponse,
   SessionGitDetailsResponse,
@@ -381,11 +382,11 @@ export async function getThreadStatus(
   agentId: string,
   sessionId: string,
   threadId: string
-): Promise<{ status: AgentStatus }> {
+): Promise<{ status: AgentStatus; last_error?: RunErrorInfo | null }> {
   const res = await fetch(
     `${BASE_URL}/agent/${encodeURIComponent(agentId)}/session/${encodeURIComponent(sessionId)}/thread/${encodeURIComponent(threadId)}/status`
   );
-  return handleResponse<{ status: AgentStatus }>(res);
+  return handleResponse<{ status: AgentStatus; last_error?: RunErrorInfo | null }>(res);
 }
 
 export async function postUserInput(

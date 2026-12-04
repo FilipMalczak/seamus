@@ -665,3 +665,207 @@ test("ChatArea renders attempts strip, switches read-only historical attempt, an
 
   await handle.unmount();
 });
+
+test("ChatArea renders reloaded inline RUN_ERROR and failed-then-retried story across attempts", async () => {
+  const written = [];
+  globalThis.navigator.clipboard = {
+    writeText: async (value) => {
+      written.push(value);
+    },
+  };
+
+  installFetchStub({
+    onMessages: () =>
+      new Response(
+        JSON.stringify({
+          messages: [
+            {
+              id: "attempt-transition-att-2",
+              role: "system",
+              text: "",
+              timestamp: "2026-12-04T08:14:09Z",
+              attemptTransition: {
+                fromAttemptId: "att-1",
+                fromAttemptIndex: 1,
+                toAttemptId: "att-2",
+                toAttemptIndex: 2,
+                trigger: "retry",
+                fromAttemptStatus: "FAILED",
+                failureReason: "403 Key limit exceeded",
+                failureErrorType: "OpenAIPermissionDeniedError",
+              },
+            },
+            {
+              id: "run-error-0",
+              role: "system",
+              text: "",
+              timestamp: "2026-12-04T08:16:13Z",
+              runError: {
+                message: "403 Key limit exceeded ($20.03/$20.00)",
+                errorType: "OpenAIPermissionDeniedError",
+                traceback: "Traceback...\nOpenAIPermissionDeniedError: 403",
+              },
+            },
+          ],
+          total_bubbles: 2,
+          has_more_before: false,
+          has_more_after: false,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      ),
+  });
+
+  const handle = await renderComponent(
+    React.createElement(ChatArea, {
+      agentId: AGENT_ID,
+      agentName: "agent",
+      sessionId: SESSION_ID,
+      sessionName: "session",
+      sessionStatus: "FAILED",
+      isSessionView: true,
+      sessionAttempts: [
+        {
+          id: "att-1",
+          session_id: SESSION_ID,
+          index: 1,
+          created_at: "2026-12-04T08:00:00Z",
+          last_touched_at: "2026-12-04T08:04:11Z",
+          status: "FAILED",
+          trigger: "initial",
+          failure_reason: "403 Key limit exceeded",
+          thread_count: 1,
+          exchange_count: 1,
+        },
+        {
+          id: "att-2",
+          session_id: SESSION_ID,
+          index: 2,
+          parent_attempt_id: "att-1",
+          created_at: "2026-12-04T08:14:09Z",
+          last_touched_at: "2026-12-04T08:16:13Z",
+          status: "FAILED",
+          trigger: "retry",
+          failure_reason: "403 Key limit exceeded ($20.03/$20.00)",
+          thread_count: 1,
+          exchange_count: 1,
+        },
+      ],
+      headAttemptId: "att-2",
+      showReasoning: false,
+      showToolCalls: false,
+      thread: {
+        id: THREAD_ID,
+        name: "thread",
+        created_at: "2026-12-04T08:14:09Z",
+        last_touched_at: "2026-12-04T08:16:13Z",
+        is_open: true,
+        status: "ERROR",
+      },
+    })
+  );
+  await settleInAct(40);
+
+  assert.match(handle.container.textContent, /Attempt #1 failed here/);
+  assert.match(handle.container.textContent, /Retried as Attempt #2/);
+  assert.match(handle.container.textContent, /403 Key limit exceeded \(\$20\.03\/\$20\.00\)/);
+  assert.ok(handle.container.querySelector(".inline-run-error-panel"));
+
+  await click(handle.container.querySelector('button[title="Show full stack trace"]'));
+  assert.match(
+    handle.container.querySelector(".chat-error-traceback").textContent,
+    /OpenAIPermissionDeniedError: 403/
+  );
+
+  await click(handle.container.querySelector('button[title="Copy full error diagnostics"]'));
+  await settleInAct(1900);
+  assert.equal(written.length, 1);
+  assert.match(written[0], /\[OpenAIPermissionDeniedError\]/);
+
+  await handle.unmount();
+});
+
+test("ChatArea renders InferenceStoppedSeparator on live empty RUN_FINISHED and reloaded messages, not when text is emitted", async () => {
+  // 1. Live empty RUN_FINISHED after tool call
+  const { container, unmount, stream } = await renderChatArea();
+  await pushEvent(stream, { type: "RUN_STARTED", run_id: "live-empty-1" });
+  await pushEvent(stream, {
+    type: "TOOL_CALL_START",
+    tool_call_id: "tc-1",
+    tool_call_name: "execute",
+  });
+  await pushEvent(stream, { type: "TOOL_CALL_END", tool_call_id: "tc-1" });
+  await pushEvent(stream, { type: "TOOL_CALL_RESULT", tool_call_id: "tc-1", result: "ok" });
+  await pushEvent(stream, { type: "RUN_FINISHED", run_id: "live-empty-1" });
+
+  assert.ok(
+    container.querySelector(".inference-stopped-separator"),
+    "expected inline InferenceStoppedSeparator after empty RUN_FINISHED"
+  );
+
+  // 2. Normal turn with assistant text does NOT emit another separator
+  await pushEvent(stream, { type: "RUN_STARTED", run_id: "live-ok-2" });
+  await pushEvent(stream, { type: "TEXT_MESSAGE_START", message_id: "m-ok", role: "assistant" });
+  await pushEvent(stream, {
+    type: "TEXT_MESSAGE_CONTENT",
+    message_id: "m-ok",
+    delta: "Finished cleanly.",
+  });
+  await pushEvent(stream, { type: "TEXT_MESSAGE_END", message_id: "m-ok" });
+  await pushEvent(stream, { type: "RUN_FINISHED", run_id: "live-ok-2" });
+
+  assert.equal(
+    container.querySelectorAll(".inference-stopped-separator").length,
+    1,
+    "expected no second InferenceStoppedSeparator when assistant text was emitted"
+  );
+  await unmount();
+
+  // 3. Reloaded inferenceStopped marker from /messages
+  installFetchStub({
+    onMessages: () =>
+      new Response(
+        JSON.stringify({
+          messages: [
+            {
+              id: "inference-stopped-run-reloaded",
+              role: "system",
+              text: "",
+              timestamp: "2026-12-04T00:24:04Z",
+              inferenceStopped: {
+                reason: "empty_response",
+                lastPartKind: "tool_call",
+                runId: "run-reloaded",
+              },
+            },
+          ],
+          total_bubbles: 1,
+          has_more_before: false,
+          has_more_after: false,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      ),
+  });
+
+  const handle = await renderComponent(
+    React.createElement(ChatArea, {
+      agentId: AGENT_ID,
+      agentName: "agent",
+      sessionId: SESSION_ID,
+      sessionName: "session",
+      sessionStatus: "ACTIVE",
+      thread: {
+        id: THREAD_ID,
+        name: "thread",
+        created_at: "2026-12-04T00:00:00Z",
+        last_touched_at: "2026-12-04T00:24:04Z",
+        is_open: true,
+        status: "AWAITING_USER",
+      },
+    })
+  );
+  await settleInAct(40);
+  assert.ok(handle.container.querySelector(".inference-stopped-separator"));
+  assert.match(handle.container.textContent, /Inference stopped here after tool execution/);
+
+  await handle.unmount();
+});

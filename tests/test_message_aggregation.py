@@ -378,3 +378,175 @@ def test_attempt_transition_aggregation_and_build_attempt_chat_messages() -> Non
     assert any(m.role == "user" and m.text == "Run deploy" for m in att_msgs)
     page = paginate_chat_messages(att_msgs, limit=10, tail=True)
     assert page.total_bubbles == 4  # u1, a1, attemptTransition, a2
+
+
+def test_run_error_aggregates_inline_marks_wip_tools_and_survives_filters() -> None:
+    """RUN_ERROR emits inline runError, marks wip tools error, and is never filtered."""
+    events = [
+        {"type": "RUN_STARTED", "run_id": "r1"},
+        {"type": "USER_MESSAGE", "id": "u1", "content": "Build it"},
+        {"type": "TOOL_CALL_START", "tool_call_id": "tc1", "tool_call_name": "execute"},
+        {"type": "TOOL_CALL_END", "tool_call_id": "tc1"},
+        {
+            "type": "RUN_ERROR",
+            "message": "Error code: 403 - Key limit exceeded",
+            "error_type": "OpenAIPermissionDeniedError",
+            "traceback": "Traceback...\nOpenAIPermissionDeniedError",
+        },
+    ]
+
+    msgs = aggregate_events_to_chat_messages(events)
+    assert len(msgs) == 3
+    asst = msgs[1]
+    assert asst.toolCalls is not None
+    assert asst.toolCalls[0].status == "error"
+    err_msg = msgs[2]
+    assert err_msg.role == "system"
+    assert err_msg.runError is not None
+    assert err_msg.runError.errorType == "OpenAIPermissionDeniedError"
+    assert "403" in err_msg.runError.message
+    assert err_msg.runError.traceback is not None
+
+    page = paginate_chat_messages(
+        msgs, limit=10, tail=True, include_reasoning=False, include_tool_calls=False
+    )
+    assert any(m.runError is not None for m in page.messages)
+
+
+def test_legacy_attempt_transition_backfills_failure_reason_from_parent_attempt() -> None:
+    """Legacy ATTEMPT_TRANSITION with failure_reason=None is backfilled from parent RUN_ERROR."""
+    from uuid import uuid4
+
+    from seamus.config.models import AgentConfig, InferenceConfig
+    from seamus.domain.entities import Attempt, AttemptStatus, AttemptTrigger, Thread
+    from seamus.harness.messages import build_attempt_chat_messages
+
+    cfg = AgentConfig(inference=InferenceConfig(credential="test-key"))
+    a1_id = uuid4()
+    a2_id = uuid4()
+    s_id = uuid4()
+    t1 = Thread()
+    t1.events = [
+        {"type": "USER_MESSAGE", "id": "u1", "content": "Run"},
+        {
+            "type": "RUN_ERROR",
+            "message": "403 Key limit exceeded",
+            "error_type": "PermissionDeniedError",
+        },
+    ]
+    a1 = Attempt(
+        id=a1_id,
+        session_id=s_id,
+        index=1,
+        status=AttemptStatus.FAILED,
+        trigger=AttemptTrigger.INITIAL,
+        config=cfg,
+        failure_reason=None,
+        threads={t1.id: t1},
+    )
+
+    t2 = Thread()
+    t2.events = [
+        {"type": "USER_MESSAGE", "id": "u1", "content": "Run"},
+        {
+            "type": "ATTEMPT_TRANSITION",
+            "from_attempt_id": str(a1_id),
+            "from_attempt_index": 1,
+            "from_attempt_status": "FAILED",
+            "to_attempt_id": str(a2_id),
+            "to_attempt_index": 2,
+            "trigger": "retry",
+            "failure_reason": None,
+        },
+        {
+            "type": "RUN_ERROR",
+            "message": "403 Key limit exceeded again",
+            "error_type": "PermissionDeniedError",
+        },
+    ]
+    a2 = Attempt(
+        id=a2_id,
+        session_id=s_id,
+        index=2,
+        parent_attempt_id=a1_id,
+        status=AttemptStatus.FAILED,
+        trigger=AttemptTrigger.RETRY,
+        config=cfg,
+        threads={t2.id: t2},
+    )
+
+    msgs = build_attempt_chat_messages(a2, attempts_by_id={str(a1_id): a1, str(a2_id): a2})
+    transitions = [m for m in msgs if m.attemptTransition is not None]
+    assert len(transitions) == 1
+    assert transitions[0].attemptTransition is not None
+    assert transitions[0].attemptTransition.failureReason == "403 Key limit exceeded"
+    assert transitions[0].attemptTransition.failureErrorType == "PermissionDeniedError"
+    errors = [m for m in msgs if m.runError is not None]
+    assert len(errors) == 1
+    assert errors[0].runError is not None
+    assert errors[0].runError.message == "403 Key limit exceeded again"
+
+
+def test_inference_stopped_emitted_only_on_empty_terminal_run() -> None:
+    """RUN_FINISHED without trailing text emits inferenceStopped unless exempt or normal reply."""
+    empty_after_tool = [
+        {"type": "RUN_STARTED", "run_id": "run-empty"},
+        {"type": "USER_MESSAGE", "id": "u1", "content": "Do UI revamp"},
+        {"type": "TOOL_CALL_START", "tool_call_id": "c1", "tool_call_name": "execute"},
+        {"type": "TOOL_CALL_END", "tool_call_id": "c1"},
+        {"type": "TOOL_CALL_RESULT", "tool_call_id": "c1", "result": "ok"},
+        {"type": "RUN_FINISHED", "run_id": "run-empty"},
+    ]
+    msgs_empty = aggregate_events_to_chat_messages(empty_after_tool)
+    assert msgs_empty[-1].inferenceStopped is not None
+    assert msgs_empty[-1].inferenceStopped.lastPartKind == "tool_call"
+    assert msgs_empty[-1].inferenceStopped.runId == "run-empty"
+    page = paginate_chat_messages(
+        msgs_empty, limit=10, tail=True, include_reasoning=False, include_tool_calls=False
+    )
+    assert any(m.inferenceStopped is not None for m in page.messages)
+
+    normal_reply = [
+        {"type": "RUN_STARTED", "run_id": "run-ok"},
+        {"type": "USER_MESSAGE", "id": "u1", "content": "Hi"},
+        {"type": "TOOL_CALL_START", "tool_call_id": "c1", "tool_call_name": "execute"},
+        {"type": "TOOL_CALL_END", "tool_call_id": "c1"},
+        {"type": "TOOL_CALL_RESULT", "tool_call_id": "c1", "result": "ok"},
+        {"type": "TEXT_MESSAGE_START", "message_id": "t1", "role": "assistant"},
+        {"type": "TEXT_MESSAGE_CONTENT", "message_id": "t1", "delta": "All done!"},
+        {"type": "TEXT_MESSAGE_END", "message_id": "t1"},
+        {"type": "RUN_FINISHED", "run_id": "run-ok"},
+    ]
+    assert not any(
+        m.inferenceStopped is not None for m in aggregate_events_to_chat_messages(normal_reply)
+    )
+
+    exempt_tool = [
+        {"type": "RUN_STARTED", "run_id": "run-plan"},
+        {"type": "TOOL_CALL_START", "tool_call_id": "c1", "tool_call_name": "wait_for_click"},
+        {"type": "TOOL_CALL_END", "tool_call_id": "c1"},
+        {"type": "TOOL_CALL_RESULT", "tool_call_id": "c1", "result": "waiting"},
+        {"type": "RUN_FINISHED", "run_id": "run-plan"},
+    ]
+    assert not any(
+        m.inferenceStopped is not None for m in aggregate_events_to_chat_messages(exempt_tool)
+    )
+
+    with_thread_transition = [
+        {"type": "RUN_STARTED", "run_id": "run-switch"},
+        {"type": "TOOL_CALL_START", "tool_call_id": "c1", "tool_call_name": "execute"},
+        {"type": "TOOL_CALL_END", "tool_call_id": "c1"},
+        {"type": "TOOL_CALL_RESULT", "tool_call_id": "c1", "result": "ok"},
+        {"type": "RUN_FINISHED", "run_id": "run-switch"},
+        {
+            "type": "THREAD_TRANSITION",
+            "to_thread_id": "thread-2",
+            "mode": "plan",
+            "phase": "make",
+            "is_first": False,
+        },
+    ]
+    assert not any(
+        m.inferenceStopped is not None
+        for m in aggregate_events_to_chat_messages(with_thread_transition)
+    )

@@ -5,6 +5,7 @@ import logging
 import os
 import secrets
 import shutil
+import threading
 import time
 from collections.abc import Callable
 from datetime import timedelta
@@ -192,6 +193,7 @@ class SeamusOpenSandboxBackend(OpenSandboxBackend):  # type: ignore[misc]
         self.skill_directories = skill_directories if skill_directories is not None else []
         self.repositories = list(repositories) if repositories else []
         self._active_sandbox: SandboxSync | None = sandbox
+        self._lifecycle_lock = threading.RLock()
         self.native_git_shadow_warning: str | None = None
         if workspace_root is not None:
             self.workspace_root = workspace_root
@@ -213,29 +215,30 @@ class SeamusOpenSandboxBackend(OpenSandboxBackend):  # type: ignore[misc]
         repositories: list[ExternalRepositoryConfig] | None = None,
     ) -> None:
         """Update volume mount flags and recycle the active sandbox if flags or repos changed."""
-        changed = (
-            self.workspace_readonly != workspace_readonly
-            or self.notes_mounted != notes_mounted
-            or self.notes_readonly != notes_readonly
-        )
-        if repositories is not None and repositories != self.repositories:
-            self.repositories = list(repositories)
-            changed = True
-
-        self.workspace_readonly = workspace_readonly
-        self.notes_mounted = notes_mounted
-        self.notes_readonly = notes_readonly
-        if changed and self._active_sandbox is not None:
-            logger.info(
-                "Reconfiguring OpenSandbox mounts for session %s "
-                "(workspace_ro=%s, notes_mounted=%s, notes_ro=%s, repos=%d)",
-                self.session_id,
-                workspace_readonly,
-                notes_mounted,
-                notes_readonly,
-                len(self.repositories),
+        with self._lifecycle_lock:
+            changed = (
+                self.workspace_readonly != workspace_readonly
+                or self.notes_mounted != notes_mounted
+                or self.notes_readonly != notes_readonly
             )
-            self.destroy()
+            if repositories is not None and repositories != self.repositories:
+                self.repositories = list(repositories)
+                changed = True
+
+            self.workspace_readonly = workspace_readonly
+            self.notes_mounted = notes_mounted
+            self.notes_readonly = notes_readonly
+            if changed and self._active_sandbox is not None:
+                logger.info(
+                    "Reconfiguring OpenSandbox mounts for session %s "
+                    "(workspace_ro=%s, notes_mounted=%s, notes_ro=%s, repos=%d)",
+                    self.session_id,
+                    workspace_readonly,
+                    notes_mounted,
+                    notes_readonly,
+                    len(self.repositories),
+                )
+                self.destroy()
 
     @property
     def _sandbox(self) -> SandboxSync:
@@ -475,100 +478,105 @@ class SeamusOpenSandboxBackend(OpenSandboxBackend):  # type: ignore[misc]
 
     def _ensure_sandbox(self) -> SandboxSync:
         """Create the remote OpenSandbox container if not already active."""
-        if self._active_sandbox is None:
-            connection_config = self.build_connection_config()
-            workspace_volume = self.build_workspace_volume()
-            artifact_volume = self.build_artifact_volume()
-            notes_volume = self.build_notes_volume()
-            bundled_volume = self.build_bundled_skill_volume()
-            skill_volumes = self.build_skill_volumes()
-            repository_volumes = self.build_repository_volumes()
-            from seamus.harness.git_shim import (
-                GIT_SHIM_MOUNT_DIR,
-                ensure_git_shim_dir,
-                issue_git_rpc_token,
-            )
+        with self._lifecycle_lock:
+            if self._active_sandbox is None:
+                connection_config = self.build_connection_config()
+                workspace_volume = self.build_workspace_volume()
+                artifact_volume = self.build_artifact_volume()
+                notes_volume = self.build_notes_volume()
+                bundled_volume = self.build_bundled_skill_volume()
+                skill_volumes = self.build_skill_volumes()
+                repository_volumes = self.build_repository_volumes()
+                from seamus.harness.git_shim import (
+                    GIT_SHIM_MOUNT_DIR,
+                    ensure_git_shim_dir,
+                    issue_git_rpc_token,
+                )
 
-            if self.settings.workspace_volume:
-                ensure_git_shim_dir(self.workspace_root / "git_shim")
-                shim_volume = Volume(
-                    name="seamus-git-shim",
-                    mountPath=GIT_SHIM_MOUNT_DIR,
-                    readOnly=True,
-                    pvc=PVC(
-                        claimName=self.settings.workspace_volume,
-                        createIfNotExists=True,
-                        deleteOnSandboxTermination=False,
-                    ),
-                    subPath="git_shim",
-                )
-            else:
-                shim_host_dir = ensure_git_shim_dir()
-                shim_volume = Volume(
-                    name="seamus-git-shim",
-                    host=Host(path=str(shim_host_dir)),
-                    mountPath=GIT_SHIM_MOUNT_DIR,
-                    readOnly=True,
-                )
-            all_volumes = [
-                workspace_volume,
-                artifact_volume,
-                shim_volume,
-                *([notes_volume] if notes_volume is not None else []),
-                *([bundled_volume] if bundled_volume is not None else []),
-                *skill_volumes,
-                *repository_volumes,
-            ]
-            port = os.environ.get("PORT", "8000").strip() or "8000"
-            rpc_url = os.environ.get(
-                "SEAMUS_GIT_RPC_URL",
-                f"http://host.docker.internal:{port}/api/v-alpha/internal/git-rpc",
-            )
-            rpc_token = issue_git_rpc_token(self.agent_id, self.session_id)
-            logger.info(
-                "Creating OpenSandbox (image=%s, domain=%s, workdir=%s, repos=%d) for session %s",
-                self.settings.image,
-                self.settings.domain,
-                self.settings.workdir,
-                len(repository_volumes),
-                self.session_id,
-            )
-            last_create_exc: Exception | None = None
-            for attempt in range(4):
-                try:
-                    self._active_sandbox = SandboxSync.create(
-                        self.settings.image,
-                        connection_config=connection_config,
-                        volumes=all_volumes,
-                        env={
-                            "PATH": (
-                                f"{GIT_SHIM_MOUNT_DIR}:/usr/local/sbin:/usr/local/bin:"
-                                "/usr/sbin:/usr/bin:/sbin:/bin"
-                            ),
-                            "SEAMUS_GIT_RPC_URL": rpc_url,
-                            "SEAMUS_GIT_RPC_TOKEN": rpc_token,
-                        },
-                        timeout=timedelta(seconds=self.settings.sandbox_timeout),
-                        metadata={
-                            "seamus.agent_id": str(self.agent_id),
-                            "seamus.session_id": str(self.session_id),
-                        },
+                if self.settings.workspace_volume:
+                    ensure_git_shim_dir(self.workspace_root / "git_shim")
+                    shim_volume = Volume(
+                        name="seamus-git-shim",
+                        mountPath=GIT_SHIM_MOUNT_DIR,
+                        readOnly=True,
+                        pvc=PVC(
+                            claimName=self.settings.workspace_volume,
+                            createIfNotExists=True,
+                            deleteOnSandboxTermination=False,
+                        ),
+                        subPath="git_shim",
                     )
-                    break
-                except (SandboxApiException, httpx.HTTPError, ConnectionError) as exc:
-                    last_create_exc = exc
-                    is_transient_daemon = isinstance(exc, (httpx.HTTPError, ConnectionError)) or (
-                        isinstance(exc, SandboxApiException) and exc.status_code in (502, 503, 504)
+                else:
+                    shim_host_dir = ensure_git_shim_dir()
+                    shim_volume = Volume(
+                        name="seamus-git-shim",
+                        host=Host(path=str(shim_host_dir)),
+                        mountPath=GIT_SHIM_MOUNT_DIR,
+                        readOnly=True,
                     )
-                    if is_transient_daemon and attempt < 3:
-                        time.sleep(0.4 * (2**attempt))
-                        continue
-                    raise
-            if self._active_sandbox is None and last_create_exc is not None:
-                raise last_create_exc
-            self._probe_native_git_shadowing()
-        assert self._active_sandbox is not None
-        return self._active_sandbox
+                all_volumes = [
+                    workspace_volume,
+                    artifact_volume,
+                    shim_volume,
+                    *([notes_volume] if notes_volume is not None else []),
+                    *([bundled_volume] if bundled_volume is not None else []),
+                    *skill_volumes,
+                    *repository_volumes,
+                ]
+                port = os.environ.get("PORT", "8000").strip() or "8000"
+                rpc_url = os.environ.get(
+                    "SEAMUS_GIT_RPC_URL",
+                    f"http://host.docker.internal:{port}/api/v-alpha/internal/git-rpc",
+                )
+                rpc_token = issue_git_rpc_token(self.agent_id, self.session_id)
+                logger.info(
+                    "Creating OpenSandbox (image=%s, domain=%s, workdir=%s, "
+                    "repos=%d) for session %s",
+                    self.settings.image,
+                    self.settings.domain,
+                    self.settings.workdir,
+                    len(repository_volumes),
+                    self.session_id,
+                )
+                last_create_exc: Exception | None = None
+                for attempt in range(4):
+                    try:
+                        self._active_sandbox = SandboxSync.create(
+                            self.settings.image,
+                            connection_config=connection_config,
+                            volumes=all_volumes,
+                            env={
+                                "PATH": (
+                                    f"{GIT_SHIM_MOUNT_DIR}:/usr/local/sbin:/usr/local/bin:"
+                                    "/usr/sbin:/usr/bin:/sbin:/bin"
+                                ),
+                                "SEAMUS_GIT_RPC_URL": rpc_url,
+                                "SEAMUS_GIT_RPC_TOKEN": rpc_token,
+                            },
+                            timeout=timedelta(seconds=self.settings.sandbox_timeout),
+                            metadata={
+                                "seamus.agent_id": str(self.agent_id),
+                                "seamus.session_id": str(self.session_id),
+                            },
+                        )
+                        break
+                    except (SandboxApiException, httpx.HTTPError, ConnectionError) as exc:
+                        last_create_exc = exc
+                        is_transient_daemon = isinstance(
+                            exc, (httpx.HTTPError, ConnectionError)
+                        ) or (
+                            isinstance(exc, SandboxApiException)
+                            and exc.status_code in (502, 503, 504)
+                        )
+                        if is_transient_daemon and attempt < 3:
+                            time.sleep(0.4 * (2**attempt))
+                            continue
+                        raise
+                if self._active_sandbox is None and last_create_exc is not None:
+                    raise last_create_exc
+                self._probe_native_git_shadowing()
+            assert self._active_sandbox is not None
+            return self._active_sandbox
 
     def _probe_native_git_shadowing(self) -> None:
         """Detect if a custom sandbox image includes native `git` and emit a shadowing warning."""
@@ -594,28 +602,53 @@ class SeamusOpenSandboxBackend(OpenSandboxBackend):  # type: ignore[misc]
         except Exception:
             logger.debug("Native git shadowing probe failed", exc_info=True)
 
-    def _reset_stale_sandbox(self, *, destroy_zombie: bool = False) -> None:
+    def _reset_stale_sandbox(
+        self,
+        *,
+        expected_sandbox_id: str | None = None,
+        destroy_zombie: bool = False,
+    ) -> None:
         """Close local transport (and destroy zombie record if needed) and clear cached sandbox."""
-        stale_id = self._active_sandbox.id if self._active_sandbox is not None else None
-        logger.warning(
-            "OpenSandbox %s unavailable for session %s; resetting to provision a fresh container",
-            stale_id,
-            self.session_id,
-        )
-        if destroy_zombie and self._active_sandbox is not None:
-            with contextlib.suppress(Exception):
-                self._active_sandbox.destroy()
-        self.close()
-        self._active_sandbox = None
+        with self._lifecycle_lock:
+            stale_id = (
+                getattr(self._active_sandbox, "id", None)
+                if self._active_sandbox is not None
+                else None
+            )
+            if expected_sandbox_id is not None and stale_id != expected_sandbox_id:
+                logger.debug(
+                    "Skipping stale sandbox reset for session %s (expected=%s, current=%s)",
+                    self.session_id,
+                    expected_sandbox_id,
+                    stale_id,
+                )
+                return
+            logger.warning(
+                "OpenSandbox %s unavailable for session %s; resetting to provision "
+                "a fresh container",
+                stale_id,
+                self.session_id,
+            )
+            if destroy_zombie and self._active_sandbox is not None:
+                with contextlib.suppress(Exception):
+                    self._active_sandbox.destroy()
+            self.close()
+            self._active_sandbox = None
 
     def run_with_recovery(self, fn: Callable[[], _T]) -> _T:
         """Execute fn, recreating the sandbox once if the remote container vanished or stopped."""
+        failed_id = (
+            getattr(self._active_sandbox, "id", None) if self._active_sandbox is not None else None
+        )
         try:
             return fn()
         except Exception as exc:
             if not is_recoverable_sandbox_error(exc):
                 raise
-            self._reset_stale_sandbox(destroy_zombie=not is_sandbox_not_found(exc))
+            self._reset_stale_sandbox(
+                expected_sandbox_id=failed_id,
+                destroy_zombie=not is_sandbox_not_found(exc),
+            )
             return fn()
 
     def execute(
@@ -641,7 +674,12 @@ class SeamusOpenSandboxBackend(OpenSandboxBackend):  # type: ignore[misc]
             ),
         )
         if any(r.error and "SANDBOX_NOT_FOUND" in r.error for r in responses):
-            self._reset_stale_sandbox()
+            active_id = (
+                getattr(self._active_sandbox, "id", None)
+                if self._active_sandbox is not None
+                else None
+            )
+            self._reset_stale_sandbox(expected_sandbox_id=active_id)
             return cast(list[FileUploadResponse], super().upload_files(files))
         return responses
 
@@ -654,7 +692,12 @@ class SeamusOpenSandboxBackend(OpenSandboxBackend):  # type: ignore[misc]
             ),
         )
         if any(r.error and "SANDBOX_NOT_FOUND" in r.error for r in responses):
-            self._reset_stale_sandbox()
+            active_id = (
+                getattr(self._active_sandbox, "id", None)
+                if self._active_sandbox is not None
+                else None
+            )
+            self._reset_stale_sandbox(expected_sandbox_id=active_id)
             return cast(list[FileDownloadResponse], super().download_files(paths))
         return responses
 
@@ -662,24 +705,28 @@ class SeamusOpenSandboxBackend(OpenSandboxBackend):  # type: ignore[misc]
         """Terminate the remote sandbox container and release local HTTP resources."""
         from seamus.harness.git_shim import revoke_git_rpc_token
 
-        revoke_git_rpc_token(self.session_id)
-        if self._active_sandbox is not None:
-            try:
-                self._active_sandbox.destroy()
-            except Exception:
-                logger.exception("Failed to destroy OpenSandbox for session %s", self.session_id)
-            finally:
-                self._active_sandbox = None
+        with self._lifecycle_lock:
+            revoke_git_rpc_token(self.session_id)
+            if self._active_sandbox is not None:
+                try:
+                    self._active_sandbox.destroy()
+                except Exception:
+                    logger.exception(
+                        "Failed to destroy OpenSandbox for session %s", self.session_id
+                    )
+                finally:
+                    self._active_sandbox = None
 
     def close(self) -> None:
         """Close local HTTP resources without terminating the remote sandbox."""
-        if self._active_sandbox is not None:
-            try:
-                self._active_sandbox.close()
-            except Exception:
-                logger.exception(
-                    "Failed to close OpenSandbox transport for session %s", self.session_id
-                )
+        with self._lifecycle_lock:
+            if self._active_sandbox is not None:
+                try:
+                    self._active_sandbox.close()
+                except Exception:
+                    logger.exception(
+                        "Failed to close OpenSandbox transport for session %s", self.session_id
+                    )
 
     def __repr__(self) -> str:
         active_id: Any = self._active_sandbox.id if self._active_sandbox is not None else None

@@ -188,3 +188,51 @@ def test_messages_endpoints_visibility_filters_and_around_id(client: TestClient)
     assert data_a["total_bubbles"] == 4
     part_ids = [p["id"] for p in data_a["messages"][0]["parts"]]
     assert part_ids == ["c-1", "t-1"]
+
+
+def test_thread_status_and_messages_expose_persisted_run_error(client: TestClient) -> None:
+    """GET .../status exposes last_error and GET .../messages exposes inline runError."""
+    from seamus.domain.entities import AgentStatus
+
+    store = get_harness_store()
+    cfg = AgentConfig(
+        inference=InferenceConfig(
+            format=InferenceFormat.OPENAI,
+            base_url="https://openrouter.ai/api/v1",
+            credential="test-api-key",
+        ),
+        model_name="openai/gpt-oss-120b",
+    )
+    agent = store.create_agent(config=cfg, name="err-api-agent")
+    session = store.create_session(str(agent.id), name="err-api-session")
+    t1 = session.get_open_thread()
+    t1.status = AgentStatus.ERROR
+    t1.append_event({"type": "USER_MESSAGE", "id": "u-err", "content": "Run"})
+    t1.append_event(
+        {
+            "type": "RUN_ERROR",
+            "message": "Error code: 403 - Key limit exceeded",
+            "error_type": "PermissionDeniedError",
+            "traceback": "Traceback (most recent call last):\nPermissionDeniedError",
+        }
+    )
+
+    status_res = client.get(
+        f"/api/v-alpha/agent/{agent.id}/session/{session.id}/thread/{t1.id}/status"
+    )
+    assert status_res.status_code == 200
+    s_data = status_res.json()
+    assert s_data["status"] == "ERROR"
+    assert s_data["last_error"]["errorType"] == "PermissionDeniedError"
+    assert "403" in s_data["last_error"]["message"]
+
+    msg_res = client.get(
+        f"/api/v-alpha/agent/{agent.id}/session/{session.id}/messages"
+        "?include_reasoning=false&include_tool_calls=false"
+    )
+    assert msg_res.status_code == 200
+    msgs = msg_res.json()["messages"]
+    err_msgs = [m for m in msgs if m.get("runError") is not None]
+    assert len(err_msgs) == 1
+    assert err_msgs[0]["runError"]["errorType"] == "PermissionDeniedError"
+    assert "Traceback" in err_msgs[0]["runError"]["traceback"]
