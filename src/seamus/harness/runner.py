@@ -1,6 +1,7 @@
 """Session agent execution runner, DeepAgent lifecycle, and AG-UI event broadcasting."""
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -37,6 +38,8 @@ from langchain_core.outputs import ChatGenerationChunk, ChatResult
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import StructuredTool
 from langchain_openai import ChatOpenAI
+from langgraph.errors import GraphDrained
+from langgraph.runtime import RunControl
 from langgraph.types import Command
 from pydantic import BaseModel, Field, SecretStr, model_validator
 
@@ -332,11 +335,17 @@ class SeamusLangGraphAgent(LangGraphAgent):  # type: ignore[misc]
     async def _handle_stream_events(self, input: RunAgentInput) -> AsyncGenerator[Any, None]:
         """Capture exception type and traceback before LangGraphAgent converts it."""
         self._last_error: tuple[str, str] | None = None
+        self._was_drained: bool = False
+        self._drain_reason: str | None = None
         self._current_run_input: RunAgentInput | None = input
         self._current_agent_state: Any = None
         try:
             async for event in super()._handle_stream_events(input):
                 yield event
+        except GraphDrained as exc:
+            self._was_drained = True
+            self._drain_reason = exc.reason
+            return
         except Exception as exc:
             self._last_error = (type(exc).__name__, traceback.format_exc())
             raise
@@ -383,6 +392,10 @@ class SeamusLangGraphAgent(LangGraphAgent):  # type: ignore[misc]
             context=context,
             fork=fork,
         )
+        run_control = getattr(self, "_run_control", None)
+        if run_control is not None:
+            res["control"] = run_control
+            res["durability"] = "sync"
         return res
 
     def langgraph_default_merge_state(
@@ -760,8 +773,20 @@ class SessionAgentRunner:
         self._pending_phase_transition: tuple[str, str | None, bool] | None = None
         self._pending_retained_skills: list[str] | None = None
         self._pending_attempt_resume: tuple[Thread, UserMessage | None] | None = None
+        self._current_run_control: RunControl | None = None
+        self._pending_pause_wake: bool = False
+        self._pending_pause_naming_threads: list[UUID] = []
+        self._pending_pause_session_naming: bool = False
+        self._pending_pause_autocontinue: (
+            tuple[Thread, Exception | None, dict[str, Any], str | None, str] | None
+        ) = None
         self._pending_clicks: dict[tuple[str, str | None], asyncio.Future[str]] = {}
         self._loaded_secret_versions: dict[tuple[str, str], int] = {}
+        self._loaded_head_attempt_id: UUID | None = session.head_attempt_id
+        self._loaded_sandbox_image: str | None = session.config.sandbox_image
+        self._loaded_repo_snapshots: dict[str, Any] = {
+            r.id: r.model_dump(mode="json") for r in session.config.repositories
+        }
         self._blocked_error: CredentialResolutionError | None = None
         self._resolved_system_prompt: str | None = None
         self._llm: ReasoningChatOpenAI | SteerableChatModel | None = None
@@ -1741,13 +1766,176 @@ class SessionAgentRunner:
                 for rem_id in removed_ids:
                     mount_name = old_mounts.get(rem_id, "repo")
                     ext_mgr.unmount_working_copy(self.session.agent_id, self.session.id, mount_name)
+            new_repo_snapshots = {
+                r.id: r.model_dump(mode="json") for r in session.config.repositories
+            }
+            if self._sandbox_backend is not None and (
+                self._loaded_sandbox_image != session.config.sandbox_image
+                or self._loaded_repo_snapshots != new_repo_snapshots
+            ):
+                self._sandbox_backend.destroy()
+                self._sandbox_backend = None
+            if session.head_attempt_id != self._loaded_head_attempt_id:
+                self._pending_pause_autocontinue = None
             self.session = session
+            self._loaded_head_attempt_id = session.head_attempt_id
+            self._loaded_sandbox_image = session.config.sandbox_image
+            self._loaded_repo_snapshots = new_repo_snapshots
         try:
             self._agent = self._build_deep_agent()
         except CredentialResolutionError as exc:
             self._blocked_error = exc
             self._agent = None
             raise
+
+    def is_draining(self) -> bool:
+        """Return True when pause has been requested while a turn is still finishing."""
+        return bool(
+            self.session.paused and self._active_task is not None and not self._active_task.done()
+        )
+
+    def request_pause(self) -> bool:
+        """Mark session paused and request cooperative drain of any active graph run."""
+        self.session.paused = True
+        self.session.touch()
+        if self._current_run_control is not None:
+            self._current_run_control.request_drain("paused")
+        return self.is_draining()
+
+    async def pause(self) -> bool:
+        """Enable pause for this session and broadcast pause state."""
+        draining = self.request_pause()
+        await self.broadcaster.broadcast(
+            {
+                "type": "SESSION_PAUSED",
+                "session_id": str(self.session.id),
+                "paused": True,
+                "draining": draining,
+            }
+        )
+        return draining
+
+    def _flush_deferred_naming(self) -> None:
+        """Schedule any naming daemon runs that were deferred while paused using current config."""
+        thread_ids = list(dict.fromkeys(self._pending_pause_naming_threads))
+        self._pending_pause_naming_threads.clear()
+        run_session_naming = self._pending_pause_session_naming
+        self._pending_pause_session_naming = False
+
+        if not self.session.is_active:
+            return
+        naming_cfg = self.session.config.daemons.naming
+        if not naming_cfg.enabled or not naming_cfg.model:
+            return
+
+        from seamus.harness.daemons.naming import (
+            execute_session_naming,
+            execute_thread_naming,
+        )
+
+        all_threads = self.session.all_threads()
+        for tid in thread_ids:
+            th = all_threads.get(tid) or self.session.get_open_thread()
+            if th is not None:
+                asyncio.create_task(execute_thread_naming(self, th))
+        if run_session_naming and len(self.session.threads) > 1:
+            asyncio.create_task(execute_session_naming(self))
+
+    async def _run_deferred_autocontinue(
+        self,
+        thread: Thread,
+        caught_exc: Exception | None,
+        err_dict: dict[str, Any],
+        err_reason: str | None,
+        run_id: str,
+    ) -> None:
+        """Run autocontinue evaluation that was deferred while the session was paused."""
+        if not self.session.is_active or self.session.paused:
+            return
+        ac_cfg = self.session.config.daemons.autocontinue
+        retried_attempt = None
+        if ac_cfg.enabled and ac_cfg.model:
+            try:
+                from seamus.harness.daemons.autocontinue import execute_autocontinue
+
+                retried_attempt = await execute_autocontinue(self, thread, caught_exc, err_dict)
+            except Exception:
+                logger.exception("Deferred autocontinue daemon execution failed")
+
+        if retried_attempt is None:
+            if self.session.is_active or self.session.head_attempt.status == AttemptStatus.RETRYING:
+                self.session.fail(reason=err_reason)
+            if self._sandbox_backend is not None:
+                self._sandbox_backend.destroy()
+            try:
+                ws_mgr = get_workspace_manager()
+                agent_entity = self._resolve_agent_entity()
+                if agent_entity is not None:
+                    ws_mgr.close_sync_pr(self.session, agent_entity)
+            except Exception:
+                logger.exception("Failed to close Sync PR on deferred session failure")
+            await self._flush_run_final_state(thread, f"{run_id}-fail")
+            return
+
+        pending_resume = self._pending_attempt_resume
+        self._pending_attempt_resume = None
+        if pending_resume is not None and self.session.is_active and not self.session.paused:
+            next_thread, next_user_msg = pending_resume
+            await self.resume_turn(next_thread, user_message=next_user_msg)
+
+    async def unpause(self) -> bool:
+        """Disable pause for this session and resume pending checkpoint/deferred work."""
+        self.session.paused = False
+        self.session.touch()
+        await self.broadcaster.broadcast(
+            {
+                "type": "SESSION_PAUSED",
+                "session_id": str(self.session.id),
+                "paused": False,
+                "draining": False,
+            }
+        )
+        if self._active_task is not None and not self._active_task.done():
+            return False
+
+        self._flush_deferred_naming()
+
+        if self._pending_pause_autocontinue is not None:
+            ac_thread, ac_exc, ac_err_dict, ac_err_reason, ac_run_id = (
+                self._pending_pause_autocontinue
+            )
+            self._pending_pause_autocontinue = None
+            if self.session.is_active and ac_thread.id in self.session.threads:
+                asyncio.create_task(
+                    self._run_deferred_autocontinue(
+                        ac_thread, ac_exc, ac_err_dict, ac_err_reason, ac_run_id
+                    )
+                )
+                return True
+
+        if not self.session.is_active:
+            return False
+
+        if self._pending_pause_wake:
+            self._pending_pause_wake = False
+            await self.resume_turn(self.session.get_open_thread(), user_message=None)
+            return True
+
+        open_thread = self.session.get_open_thread()
+        graph = getattr(self._agent, "graph", None)
+        if graph is not None and hasattr(graph, "aget_state"):
+            try:
+                state = await graph.aget_state({"configurable": {"thread_id": open_thread.id.hex}})
+                if state is not None and bool(getattr(state, "next", None)):
+                    await self.resume_turn(open_thread, user_message=None)
+                    return True
+            except Exception:
+                logger.debug(
+                    "Failed inspecting checkpoint state on unpause for %s",
+                    self.session.id,
+                    exc_info=True,
+                )
+        return False
 
     def is_awaiting_user(self) -> bool:
         """Check if the session's active thread is currently awaiting user input."""
@@ -1760,6 +1948,11 @@ class SessionAgentRunner:
 
     def kill(self) -> None:
         """Manually terminate the runner task and transition session to KILLED."""
+        self._current_run_control = None
+        self._pending_pause_wake = False
+        self._pending_pause_naming_threads.clear()
+        self._pending_pause_session_naming = False
+        self._pending_pause_autocontinue = None
         was_running = self._active_task is not None and not self._active_task.done()
         if self._active_task is not None and not self._active_task.done():
             self._active_task.cancel()
@@ -2400,7 +2593,7 @@ class SessionAgentRunner:
             phase=resolved_phase,
             retained_skills=retained_skills,
         )
-        if auto_wake:
+        if auto_wake and not self.session.paused:
             new_thread.status = AgentStatus.AWAITING_LLM
         self.sync_sandbox_mounts(new_thread)
 
@@ -2446,14 +2639,17 @@ class SessionAgentRunner:
             "phase": new_thread.phase,
             "mode_label": new_thread.mode_label,
             "active_plan_id": self.session.active_plan_id,
-            "auto_wake": auto_wake,
+            "auto_wake": auto_wake and not self.session.paused,
         }
         await self.broadcaster.broadcast(transition_event)
 
         if auto_wake:
-            self._active_task = asyncio.create_task(
-                self._run_loop(thread=new_thread, user_message=None)
-            )
+            if self.session.paused:
+                self._pending_pause_wake = True
+            else:
+                self._active_task = asyncio.create_task(
+                    self._run_loop(thread=new_thread, user_message=None)
+                )
         return new_thread
 
     def has_open_blocking_artifact(self) -> bool:
@@ -2486,6 +2682,17 @@ class SessionAgentRunner:
                     f"(current status: {self.session.status.value})."
                 )
                 raise SessionBusyError(msg)
+
+            if self.session.paused:
+                pending_fut = self._pending_clicks.get(
+                    (uuid, button_id)
+                ) or self._pending_clicks.get((uuid, None))
+                if pending_fut is None or pending_fut.done():
+                    msg = (
+                        f"Session '{self.session.id}' is paused. "
+                        "Turn off pause to interact with artifacts."
+                    )
+                    raise SessionBusyError(msg)
 
             ws_mgr = get_workspace_manager()
             artifacts_dir = ws_mgr.get_session_artifacts_dir(self.session.agent_id, self.session.id)
@@ -2699,6 +2906,13 @@ class SessionAgentRunner:
                 )
                 raise SessionBusyError(msg)
 
+            if self.session.paused:
+                msg = (
+                    f"Session '{self.session.id}' is paused. "
+                    "Turn off pause before sending messages."
+                )
+                raise SessionBusyError(msg)
+
             if text.startswith(SYNTHETIC_MESSAGE_INDICATOR) and not is_synthetic:
                 raise ValueError(
                     "Synthetic message indicator prefix is reserved for platform notifications."
@@ -2872,14 +3086,24 @@ class SessionAgentRunner:
         if not self.session.is_active:
             return
         thread.exchange_count += 1
+        from seamus.harness.daemons.naming import (
+            execute_session_naming,
+            execute_thread_naming,
+            is_stepback_trigger,
+        )
+
+        if self.session.paused:
+            if is_stepback_trigger(thread.exchange_count):
+                if thread.id not in self._pending_pause_naming_threads:
+                    self._pending_pause_naming_threads.append(thread.id)
+            if len(self.session.threads) > 1 and is_stepback_trigger(
+                self.session.total_exchange_count
+            ):
+                self._pending_pause_session_naming = True
+            return
+
         naming_cfg = self.session.config.daemons.naming
         if naming_cfg.enabled and naming_cfg.model:
-            from seamus.harness.daemons.naming import (
-                execute_session_naming,
-                execute_thread_naming,
-                is_stepback_trigger,
-            )
-
             if is_stepback_trigger(thread.exchange_count):
                 asyncio.create_task(execute_thread_naming(self, thread))
 
@@ -2909,6 +3133,27 @@ class SessionAgentRunner:
         thread_identifier = thread_name or thread_id_str
 
         run_id = uuid4().hex
+        if self.session.paused and user_message is None:
+            thread.status = AgentStatus.AWAITING_USER
+            thread.touch()
+            self.session.touch()
+            await self._flush_run_final_state(thread, run_id)
+            await self.broadcaster.broadcast(
+                {
+                    "type": "SESSION_PAUSED",
+                    "session_id": str(self.session.id),
+                    "paused": True,
+                    "draining": False,
+                }
+            )
+            await self.broadcaster.broadcast(
+                {
+                    "type": "STATUS_CHANGED",
+                    "status": AgentStatus.AWAITING_USER.value,
+                }
+            )
+            return
+
         self._turn_finishing = False
         self._turn_created_artifact_ids.clear()
         self._pending_phase_transition = None
@@ -2962,6 +3207,12 @@ class SessionAgentRunner:
         )
 
         request_agent = self._agent.clone()
+        run_control = RunControl()
+        if self.session.paused:
+            run_control.request_drain("paused")
+        self._current_run_control = run_control
+        with contextlib.suppress(AttributeError):
+            request_agent._run_control = run_control
         caught_exc: Exception | None = None
         caught_err_event: dict[str, Any] | None = None
         with logfire.span(
@@ -3115,6 +3366,8 @@ class SessionAgentRunner:
                         await self._flush_unpersisted_events_to_sql(thread)
                         await self.broadcaster.broadcast(err_event)
                     finally:
+                        self._current_run_control = None
+                        was_drained = bool(getattr(request_agent, "_was_drained", False))
                         pending_transition = self._pending_phase_transition
                         pending_skills = self._pending_retained_skills
                         self._pending_phase_transition = None
@@ -3123,6 +3376,7 @@ class SessionAgentRunner:
                         if pending_transition is None and thread.status != AgentStatus.ERROR:
                             self._turn_finishing = True
                         should_run_autocontinue = False
+                        deferred_autocontinue = False
                         err_reason: str | None = None
                         err_dict: dict[str, Any] = {}
                         if thread.status == AgentStatus.ERROR:
@@ -3164,6 +3418,16 @@ class SessionAgentRunner:
                             )
                             if should_run_autocontinue:
                                 self.session.mark_retrying(reason=err_reason)
+                                if self.session.paused:
+                                    self._pending_pause_autocontinue = (
+                                        thread,
+                                        caught_exc,
+                                        err_dict,
+                                        err_reason,
+                                        run_id,
+                                    )
+                                    should_run_autocontinue = False
+                                    deferred_autocontinue = True
                             else:
                                 if self.session.is_active:
                                     self.session.fail(reason=err_reason)
@@ -3181,6 +3445,45 @@ class SessionAgentRunner:
                         thread.touch()
                         self.session.touch()
                         await self._flush_run_final_state(thread, run_id)
+                        if deferred_autocontinue:
+                            await self.broadcaster.broadcast(
+                                {
+                                    "type": "SESSION_PAUSED",
+                                    "session_id": str(self.session.id),
+                                    "paused": True,
+                                    "draining": False,
+                                }
+                            )
+                            await self.broadcaster.broadcast(
+                                {
+                                    "type": "STATUS_CHANGED",
+                                    "status": AgentStatus.ERROR.value,
+                                }
+                            )
+                        if (
+                            was_drained
+                            and thread.status != AgentStatus.ERROR
+                            and self.session.is_active
+                        ):
+                            if not self.session.paused:
+                                self._flush_deferred_naming()
+                                if self._pending_attempt_resume is None:
+                                    self._pending_attempt_resume = (thread, None)
+                            else:
+                                await self.broadcaster.broadcast(
+                                    {
+                                        "type": "SESSION_PAUSED",
+                                        "session_id": str(self.session.id),
+                                        "paused": True,
+                                        "draining": False,
+                                    }
+                                )
+                                await self.broadcaster.broadcast(
+                                    {
+                                        "type": "STATUS_CHANGED",
+                                        "status": AgentStatus.AWAITING_USER.value,
+                                    }
+                                )
                         if should_run_autocontinue:
                             retried_attempt = None
                             try:
@@ -3226,8 +3529,11 @@ class SessionAgentRunner:
                         pending_resume = self._pending_attempt_resume
                         self._pending_attempt_resume = None
                         if pending_resume is not None and self.session.is_active:
-                            next_thread, next_user_msg = pending_resume
-                            await self.resume_turn(next_thread, user_message=next_user_msg)
+                            if self.session.paused:
+                                self._pending_pause_wake = True
+                            else:
+                                next_thread, next_user_msg = pending_resume
+                                await self.resume_turn(next_thread, user_message=next_user_msg)
 
     async def _flush_run_final_state(self, thread: Thread, suffix: str) -> None:
         """Flush final events and SQL metadata, pushing deliverables only if dirty."""
@@ -3304,6 +3610,7 @@ class SessionAgentRunner:
                     head_attempt_id=self.session.head_attempt_id,
                     config_json=self.session.config.model_dump(mode="json"),
                     status=self.session.status.value,
+                    paused=self.session.paused,
                     active_plan_id=self.session.active_plan_id,
                     provenance_json=(
                         self.session.provenance.model_dump(mode="json")

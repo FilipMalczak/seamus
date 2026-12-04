@@ -391,6 +391,12 @@ Properties and rules that must always hold across the repository.
 - **Justification**: [0087-session-attempt-layer.md](../decisions/0087-session-attempt-layer.md), [threads_modes_personas.md](./threads_modes_personas.md).
 - **Enforcement**: `GitWorkspaceManager.pin_attempt_tip_ref()`, `GitWorkspaceManager.rewind_workspace_to_commit()`, `GitWorkspaceManager.find_commit_for_event()`, `build_attempt_chat_messages()`, `stream_session_events()`, `tests/test_workspace.py`, `tests/test_message_aggregation.py`, `tests/test_session_stream.py`, and `ui/tests/messageItem.test.mjs`.
 
+### INV-075: Post-Checkpointer Pause Drain, Input Gating & Immediate Reconfiguration Resume
+- **Statement**: When `session.paused` is `True`, any active LangGraph superstep completes and persists its checkpoint synchronously (`durability="sync"`), after which `RunControl` + `GraphDrained` halts the graph before any new tool execution or inference request without emitting `RUN_ERROR` or `RUN_FINISHED`. While `session.paused` is `True`, `dispatch_user_input`, idle `dispatch_artifact_click` (when not resolving an active `wait_for_click`), `AttemptTrigger.RETRY` forks, background naming/autocontinue daemons, and `resume_interrupted_sessions()` startup auto-resume must not initiate inference; terminal transitions (`kill()`, `fail()`) clear `paused = False`. Session reconfigurations applied while paused take effect immediately on the next inference or deferred daemon execution when unpaused, preserving `session.paused` and the active Plan phase when `mode` is unchanged.
+- **Rationale**: Guarantees pause operates strictly at durable post-checkpointer boundaries, enforces single-session isolation, and makes mid-pause reconfiguration take effect immediately from that point onward.
+- **Justification**: [REQ-061](./requirements.md#req-061-single-session-pause-toggle--post-checkpointer-reconfiguration), [0089-session-pause-toggle.md](../decisions/0089-session-pause-toggle.md).
+- **Enforcement**: `SeamusLangGraphAgent`, `SessionAgentRunner.pause()` / `unpause()`, `HarnessStore.set_session_paused_async()` / `resume_interrupted_sessions()`, `tests/test_session_pause.py`, `tests/e2e/test_session_pause.py`, `ui/tests/chatArea.test.mjs`, and `ui/tests/sidebar.test.mjs`.
+
 ## Cross-References
 - [backlog.md](./backlog.md)
 - [requirements.md](./requirements.md)
@@ -453,4 +459,5 @@ Properties and rules that must always hold across the repository.
 - [0078-credentials-layer.md](../decisions/0078-credentials-layer.md)
 - [0082-composer-auto-grow-textarea.md](../decisions/0082-composer-auto-grow-textarea.md)
 - [0087-session-attempt-layer.md](../decisions/0087-session-attempt-layer.md)
+- [0089-session-pause-toggle.md](../decisions/0089-session-pause-toggle.md)
 - [persistence.md](./persistence.md)

@@ -326,6 +326,7 @@ class Session(BaseModel):
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     last_touched_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     status: SessionStatus = Field(default=SessionStatus.ACTIVE)
+    paused: bool = False
     provenance: SessionBranchProvenance | None = None
     lineage: list[SessionBranchProvenance] = Field(default_factory=list)
     attempts: dict[UUID, Attempt] = Field(default_factory=dict)
@@ -538,8 +539,10 @@ class Session(BaseModel):
             or self.head_attempt.status == AttemptStatus.ABANDONED
         ):
             self.status = SessionStatus.KILLED
+            self.paused = False
         elif self.head_attempt.status == AttemptStatus.FAILED:
             self.status = SessionStatus.FAILED
+            self.paused = False
         else:
             self.status = SessionStatus.ACTIVE
         return self.status
@@ -551,6 +554,7 @@ class Session(BaseModel):
     def kill(self) -> None:
         """Permanently terminate the session by manual user action."""
         self.status = SessionStatus.KILLED
+        self.paused = False
         if self.head_attempt.status in (AttemptStatus.ACTIVE, AttemptStatus.RETRYING):
             self.head_attempt.status = AttemptStatus.ABANDONED
             self.head_attempt.touch()
@@ -577,6 +581,7 @@ class Session(BaseModel):
     def fail(self, reason: str | None = None) -> None:
         """Permanently terminate the session and head attempt due to an unrecoverable failure."""
         self.status = SessionStatus.FAILED
+        self.paused = False
         head = self.head_attempt
         head.status = AttemptStatus.FAILED
         if reason is not None:

@@ -282,6 +282,7 @@ export function App() {
     createAgent,
     createSession,
     killSession,
+    togglePauseSession,
     archiveAgent,
     deleteAgent,
     archiveSession,
@@ -676,6 +677,7 @@ export function App() {
                 sessionName={activeSession?.name || null}
                 sessionMode={activeSession?.config?.mode ?? activeSession?.mode}
                 sessionStatus={activeSession?.status || "ACTIVE"}
+                sessionPaused={Boolean(activeSession?.paused)}
                 sessionProvenance={activeSession?.provenance || null}
                 sessionLineage={activeSession?.lineage}
                 sessionAttempts={activeSession?.attempts}
@@ -717,6 +719,14 @@ export function App() {
                   if (selectedAgentId && selectedSessionId) {
                     await killSession(selectedAgentId, selectedSessionId);
                   }
+                }}
+                onTogglePauseSession={async () => {
+                  if (selectedAgentId && selectedSessionId) {
+                    await togglePauseSession(selectedAgentId, selectedSessionId);
+                  }
+                }}
+                onSessionPausedChange={() => {
+                  refreshTree();
                 }}
                 onSwitchMode={async (mode) => {
                   if (selectedAgentId && selectedSessionId) {

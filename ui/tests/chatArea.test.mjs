@@ -191,7 +191,9 @@ async function renderChatArea(options = {}) {
       sessionId: SESSION_ID,
       sessionName: "session",
       sessionStatus: options.sessionStatus ?? "ACTIVE",
-      sessionDisabled: options.sessionDisabled ?? false,
+      sessionPaused: options.sessionPaused ?? false,
+      onKillSession: options.onKillSession,
+      onTogglePauseSession: options.onTogglePauseSession,
       thread: {
         id: THREAD_ID,
         name: "thread",
@@ -868,4 +870,86 @@ test("ChatArea renders InferenceStoppedSeparator on live empty RUN_FINISHED and 
   assert.match(handle.container.textContent, /Inference stopped here after tool execution/);
 
   await handle.unmount();
+});
+
+test("REQ-061 / INV-075: Pause toggle button sits directly left of Kill Session, shows blue state, and blocks sending while paused", async () => {
+  let pauseToggles = 0;
+  const { container, unmount, calls, stream } = await renderChatArea({
+    sessionStatus: "ACTIVE",
+    sessionPaused: false,
+    onTogglePauseSession: () => {
+      pauseToggles += 1;
+    },
+    onKillSession: () => {},
+  });
+
+  const actions = container.querySelector(".chat-top-actions");
+  assert.ok(actions, "expected .chat-top-actions container");
+  const pauseBtn = actions.querySelector(".btn-pause-session");
+  const killBtn = actions.querySelector(".btn-kill-session");
+  assert.ok(pauseBtn, "expected .btn-pause-session button");
+  assert.ok(killBtn, "expected .btn-kill-session button");
+  assert.equal(
+    pauseBtn.nextElementSibling,
+    killBtn,
+    "Pause button must sit directly to the left of Kill Session"
+  );
+  assert.equal(pauseBtn.getAttribute("aria-pressed"), "false");
+  assert.match(pauseBtn.textContent, /^Pause$/);
+  assert.ok(pauseBtn.querySelector("svg"), "expected Pause icon SVG");
+
+  await click(pauseBtn);
+  assert.equal(pauseToggles, 1);
+  await unmount();
+
+  // Paused + draining state (while tool is still running)
+  const draining = await renderChatArea({
+    sessionStatus: "ACTIVE",
+    sessionPaused: true,
+    status: "EXECUTING_TOOL",
+    onTogglePauseSession: () => {},
+    onKillSession: () => {},
+  });
+  const drainingBtn = draining.container.querySelector(".btn-pause-session");
+  assert.equal(drainingBtn.getAttribute("aria-pressed"), "true");
+  assert.ok(drainingBtn.classList.contains("active"));
+  assert.match(drainingBtn.textContent, /Pausing\.\.\./);
+  assert.ok(draining.container.querySelector(".status-pill.status-paused"));
+  assert.match(draining.container.querySelector(".status-pill.status-paused").textContent, /Pausing\.\.\./);
+  await draining.unmount();
+
+  // Paused + idle state: disables send, shows blue paused notice, and no empty-turn separator on SESSION_PAUSED
+  const pausedHandle = await renderChatArea({
+    sessionStatus: "ACTIVE",
+    sessionPaused: true,
+    status: "AWAITING_USER",
+    onTogglePauseSession: () => {},
+    onKillSession: () => {},
+  });
+  const activePauseBtn = pausedHandle.container.querySelector(".btn-pause-session");
+  assert.equal(activePauseBtn.getAttribute("aria-pressed"), "true");
+  assert.ok(activePauseBtn.classList.contains("active"));
+  assert.match(activePauseBtn.textContent, /^Paused$/);
+  assert.ok(pausedHandle.container.querySelector(".paused-session-notice"));
+  assert.ok(pausedHandle.container.querySelector(".status-pill.status-paused"));
+
+  await type(composer(pausedHandle.container), "message while paused");
+  assert.equal(sendButton(pausedHandle.container).disabled, true);
+  assert.equal(sendButton(pausedHandle.container).getAttribute("title"), "Session is paused");
+  await click(sendButton(pausedHandle.container));
+  assert.equal(
+    pausedHandle.calls.filter((call) => call.url.includes("/input")).length,
+    0,
+    "a paused session must not issue POST /input"
+  );
+
+  // Receiving SESSION_PAUSED + STATUS_CHANGED(AWAITING_USER) after draining does not emit InferenceStoppedSeparator
+  await pushEvent(pausedHandle.stream, { type: "RUN_STARTED", run_id: "pause-drain-1" });
+  await pushEvent(pausedHandle.stream, { type: "TOOL_CALL_START", tool_call_id: "tc-p", tool_call_name: "execute" });
+  await pushEvent(pausedHandle.stream, { type: "TOOL_CALL_RESULT", tool_call_id: "tc-p", result: "ok" });
+  await pushEvent(pausedHandle.stream, { type: "SESSION_PAUSED", paused: true, draining: false });
+  await pushEvent(pausedHandle.stream, { type: "STATUS_CHANGED", status: "AWAITING_USER" });
+  assert.equal(pausedHandle.container.querySelector(".inference-stopped-separator"), null);
+
+  await pausedHandle.unmount();
 });

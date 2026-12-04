@@ -373,6 +373,12 @@ Requirements, rationale, provenance, and stable IDs.
 - **Provenance**: [0087-session-attempt-layer.md](../decisions/0087-session-attempt-layer.md), [threads_modes_personas.md](./threads_modes_personas.md), `src/seamus/domain/entities.py`, `src/seamus/harness/store.py`, `src/seamus/persistence/workspace.py`, `src/seamus/server/routes/sessions.py`, `ui/src/components/ChatArea.tsx`, `ui/src/components/MessageItem.tsx`.
 - **Linked Invariants**: [INV-029](./invariants.md#inv-029-session-terminal-immutability-resource-teardown--attempt-revival), [INV-034](./invariants.md#inv-034-execution-fingerprint-auto-reconfigure--runner-recompilation-on-save), [INV-065](./invariants.md#inv-065-autocontinue-failure-evaluation-and-in-session-attempt-recovery), [INV-073](./invariants.md#inv-073-single-head-attempt--parent-pointer-dag-invariant), [INV-074](./invariants.md#inv-074-monotonic-main-rewind-tip-ref-pinning--duplicate-free-head-feed).
 
+### REQ-061: Single-Session Pause Toggle & Post-Checkpointer Reconfiguration
+- **Description**: Active sessions must expose a single-session **Pause** toggle (`POST /api/v-alpha/agent/{agent}/session/{session}/pause`, `Session.paused: bool`) rendered in blue with a pause icon directly to the left of **Kill Session** in `ChatArea` (and a blue paused badge in `Sidebar`). When enabled, currently executing tools (or an in-flight model call) run to completion and persist via the checkpointer (`durability="sync"`), after which no new tools, agent inference requests, or background daemon turns may start, and sending user messages is disallowed (`409 Conflict` on backend, disabled send + paused notice in UI) until pause is turned off. While paused, reconfiguring the session (execution or daemon config) takes effect immediately on the next inference or deferred daemon turn when pause is turned off, and paused sessions remain paused across backend restarts.
+- **Rationale**: Allows operators to safely halt autonomous loops after in-flight tool checkpoints, adjust prompts/models/tools/daemons mid-session, and resume cleanly without killing the session.
+- **Provenance**: [0089-session-pause-toggle.md](../decisions/0089-session-pause-toggle.md), `src/seamus/domain/entities.py`, `src/seamus/harness/runner.py`, `src/seamus/harness/store.py`, `src/seamus/server/routes/sessions.py`, `ui/src/components/ChatArea.tsx`, `ui/src/components/Sidebar.tsx`.
+- **Linked Invariants**: [INV-075](./invariants.md#inv-075-post-checkpointer-pause-drain-input-gating--immediate-reconfiguration-resume).
+
 ## Cross-References
 - [backlog.md](./backlog.md)
 - [invariants.md](./invariants.md)
@@ -432,4 +438,5 @@ Requirements, rationale, provenance, and stable IDs.
 - [0082-composer-auto-grow-textarea.md](../decisions/0082-composer-auto-grow-textarea.md)
 - [0087-session-attempt-layer.md](../decisions/0087-session-attempt-layer.md)
 - [0084-unified-static-checks.md](../decisions/0084-unified-static-checks.md)
+- [0089-session-pause-toggle.md](../decisions/0089-session-pause-toggle.md)
 - [persistence.md](./persistence.md)

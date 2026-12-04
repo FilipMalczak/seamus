@@ -422,6 +422,7 @@ class HarnessStore:
                     custom_name=sr["custom_name"],
                     daemon_name=sr["daemon_name"],
                     status=session_status,
+                    paused=bool(sr.get("paused", False)),
                     provenance=prov,
                     lineage=lineage,
                     attempts=hydrated_attempts,
@@ -996,6 +997,7 @@ class HarnessStore:
                 head_attempt_id=session.head_attempt_id,
                 config_json=session.config.model_dump(mode="json"),
                 status=session.status.value,
+                paused=session.paused,
                 active_plan_id=session.active_plan_id,
                 provenance_json=(
                     session.provenance.model_dump(mode="json") if session.provenance else None
@@ -1080,6 +1082,7 @@ class HarnessStore:
                 head_attempt_id=session.head_attempt_id,
                 config_json=session.config.model_dump(mode="json"),
                 status=session.status.value,
+                paused=session.paused,
                 active_plan_id=session.active_plan_id,
                 provenance_json=(
                     session.provenance.model_dump(mode="json") if session.provenance else None
@@ -1100,6 +1103,56 @@ class HarnessStore:
                 payload_json={"agent_id": str(agent.id), "session_id": str(session.id)},
             )
         get_outbox_worker().notify()
+        return session
+
+    async def set_session_paused_async(
+        self,
+        agent_identifier: str,
+        session_identifier: str,
+        paused: bool | None = None,
+    ) -> Session:
+        """Toggle or set session pause state, persist to SQL, and pause/resume the runner."""
+        from seamus.harness.runner import SessionBusyError, get_runner_registry
+        from seamus.persistence.db.repository import SqlPersistenceRepository
+
+        agent = self.resolve_agent(agent_identifier)
+        session = resolve_session(agent, session_identifier)
+        if not session.is_active:
+            msg = f"Cannot pause or resume {session.status.value} session '{session.id}'."
+            raise SessionBusyError(msg)
+
+        target_paused = (not session.paused) if paused is None else paused
+        session.paused = target_paused
+        session.touch()
+
+        sql_repo = SqlPersistenceRepository()
+        async with sql_repo.db.transaction() as conn:
+            await sql_repo.update_session_paused(
+                conn,
+                session_id=session.id,
+                paused=target_paused,
+                touched_at=session.last_touched_at,
+            )
+
+        registry = get_runner_registry()
+        if target_paused:
+            runner = registry.peek_runner(str(session.id))
+            if runner is not None:
+                await runner.pause()
+        else:
+            runner = registry.peek_runner(str(session.id))
+            if runner is None and session.config.is_complete():
+                try:
+                    runner = registry.get_runner(session, agent=agent)
+                except Exception:
+                    logger.debug(
+                        "Runner initialization skipped on unpause for %s",
+                        session.id,
+                        exc_info=True,
+                    )
+            if runner is not None:
+                await runner.unpause()
+
         return session
 
     def archive_session(
@@ -2300,6 +2353,10 @@ class HarnessStore:
             msg = f"Cannot fork attempt on {session.status.value} session '{session.id}'."
             raise ValueError(msg)
 
+        if trigger_enum == AttemptTrigger.RETRY and session.paused:
+            msg = f"Session '{session.id}' is paused. Turn off pause before retrying."
+            raise SessionBusyError(msg)
+
         registry = get_runner_registry()
         runner = registry.peek_runner(str(session.id))
         if not allow_active_runner and runner is not None:
@@ -2488,7 +2545,14 @@ class HarnessStore:
             else source_attempt.config.model_copy(deep=True)
         )
         if new_config is not None:
-            effective_mode, effective_phase = normalize_mode_and_phase(effective_config.mode, None)
+            if effective_config.mode == target_thread.mode:
+                effective_mode, effective_phase = normalize_mode_and_phase(
+                    effective_config.mode, target_thread.phase
+                )
+            else:
+                effective_mode, effective_phase = normalize_mode_and_phase(
+                    effective_config.mode, None
+                )
         else:
             effective_mode, effective_phase = target_thread.mode, target_thread.phase
 
@@ -2923,6 +2987,7 @@ class HarnessStore:
                 head_attempt_id=session.head_attempt_id,
                 config_json=session.config.model_dump(mode="json"),
                 status=session.status.value,
+                paused=session.paused,
                 active_plan_id=session.active_plan_id,
                 provenance_json=(
                     session.provenance.model_dump(mode="json") if session.provenance else None
@@ -3423,6 +3488,7 @@ class HarnessStore:
                 head_attempt_id=session.head_attempt_id,
                 config_json=session.config.model_dump(mode="json"),
                 status=session.status.value,
+                paused=session.paused,
                 active_plan_id=session.active_plan_id,
                 provenance_json=(
                     session.provenance.model_dump(mode="json") if session.provenance else None
@@ -4058,7 +4124,7 @@ class HarnessStore:
             if agent is None:
                 continue
             session = agent.sessions.get(session_id)
-            if session is None or not session.is_active:
+            if session is None or not session.is_active or session.paused:
                 continue
             thread = session.threads.get(thread_id)
             if (

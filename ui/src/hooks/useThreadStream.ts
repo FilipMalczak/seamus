@@ -177,11 +177,13 @@ export function useThreadStream(
     attemptId?: string | null;
     isHistoricalAttempt?: boolean;
     onAttemptTransition?: (event: any) => void;
+    onSessionPausedChange?: (event: any) => void;
   }
 ) {
   const attemptId = visibility?.attemptId ?? null;
   const isHistoricalAttempt = Boolean(visibility?.isHistoricalAttempt);
   const onAttemptTransition = visibility?.onAttemptTransition;
+  const onSessionPausedChange = visibility?.onSessionPausedChange;
   const showReasoningRef = useRef<boolean>(visibility?.showReasoning ?? true);
   showReasoningRef.current = visibility?.showReasoning ?? true;
   const showToolCallsRef = useRef<boolean>(visibility?.showToolCalls ?? true);
@@ -222,6 +224,8 @@ export function useThreadStream(
   onThreadTransitionRef.current = onThreadTransition;
   const onAttemptTransitionRef = useRef(onAttemptTransition);
   onAttemptTransitionRef.current = onAttemptTransition;
+  const onSessionPausedChangeRef = useRef(onSessionPausedChange);
+  onSessionPausedChangeRef.current = onSessionPausedChange;
   const onNamedRef = useRef(onNamed);
   onNamedRef.current = onNamed;
 
@@ -675,6 +679,11 @@ export function useThreadStream(
           }
         } else if (type === "THREAD_NAMED" || type === "SESSION_NAMED") {
           onNamedRef.current?.(event);
+        } else if (type === "SESSION_PAUSED") {
+          if (event.paused && !event.draining) {
+            runActiveRef.current = false;
+          }
+          onSessionPausedChangeRef.current?.(event);
         } else if (type === "STATUS_CHANGED") {
           const nextStatus = event.status as AgentStatus;
           if (nextStatus) {
