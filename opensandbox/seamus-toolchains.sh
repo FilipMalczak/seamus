@@ -227,10 +227,9 @@ manager_versions_json() {
   if [ -x "$PYENV_ROOT/bin/pyenv" ]; then
     pyenv="$("$PYENV_ROOT/bin/pyenv" --version 2>/dev/null | awk '{print $2}' || true)"
   fi
-  if [ -f "$NVM_DIR/nvm.sh" ]; then
-    # Read the declared version rather than sourcing nvm.sh: describe never runs managers.
-    nvm="$(grep -m1 '^NVM_VERSION=' "$NVM_DIR/nvm.sh" 2>/dev/null \
-      | cut -d= -f2- | tr -d "\"' " | sed 's/^v//' || true)"
+  if command -v nvm >/dev/null 2>&1; then
+    # nvm declares no NVM_VERSION variable in 0.41.0; only `nvm --version` reports it.
+    nvm="$(timeout 5 nvm --version 2>/dev/null </dev/null | head -n 1 | sed 's/^v//' || true)"
   fi
   jq -cn --arg sdkman "$sdkman" --arg pyenv "$pyenv" --arg nvm "$nvm" \
     '{} +

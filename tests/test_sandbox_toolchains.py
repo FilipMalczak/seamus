@@ -324,3 +324,54 @@ def test_reconcile_script_help_lists_modes() -> None:
     assert result.returncode == 0
     for mode in ("ensure", "verify", "describe"):
         assert mode in result.stdout
+
+
+def test_describe_reports_every_installed_manager(tmp_path: Path) -> None:
+    """Every manager that is present must appear in the probed catalog.
+
+    nvm 0.41.0 publishes no `NVM_VERSION=` variable, so a variable-grep probe silently
+    reports nothing for it; the version has to come from the `nvm --version` command.
+    """
+    bash = shutil.which("bash")
+    if bash is None or shutil.which("jq") is None:
+        pytest.skip("describe needs bash and jq")
+
+    sdkman = tmp_path / "sdkman"
+    (sdkman / "var").mkdir(parents=True)
+    (sdkman / "var" / "version").write_text("5.24.0\n")
+
+    pyenv = tmp_path / "pyenv"
+    (pyenv / "bin").mkdir(parents=True)
+    pyenv_bin = pyenv / "bin" / "pyenv"
+    pyenv_bin.write_text("#!/bin/sh\necho 'pyenv 2.6.30'\n")
+    pyenv_bin.chmod(0o755)
+
+    nvm = tmp_path / "nvm"
+    nvm.mkdir()
+    # Matches the real 0.41.0 layout: a version string appears only in the --version case.
+    (nvm / "nvm.sh").write_text('case "$1" in "--version") echo 0.41.0 ;; esac\n')
+
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    for name, output in (("nvm", "0.41.0"), ("pyenv", "pyenv 2.6.30")):
+        stub = bindir / name
+        stub.write_text(f"#!/bin/sh\necho '{output}'\n")
+        stub.chmod(0o755)
+
+    env = {
+        "PATH": f"{bindir}:/usr/bin:/bin",
+        "SDKMAN_DIR": str(sdkman),
+        "PYENV_ROOT": str(pyenv),
+        "NVM_DIR": str(nvm),
+        "SEAMUS_TOOL_CATALOG": str(TOOL_CATALOG_JSON),
+    }
+    result = subprocess.run(
+        [bash, str(RECONCILE_SCRIPT), "describe", "--json"],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        env=env,
+    )
+    assert result.returncode == 0, result.stderr
+    managers = json.loads(result.stdout)["managers"]
+    assert managers == {"sdkman": "5.24.0", "pyenv": "2.6.30", "nvm": "0.41.0"}

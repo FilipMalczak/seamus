@@ -51,8 +51,11 @@ RUN mkdir -p /tmp/pyenv \
     && rm -rf /tmp/pyenv
 
 # nvm 0.41.0 with METHOD=script: fetches the raw shell files instead of cloning a repository.
-RUN curl -fsSL https://raw.githubusercontent.com/nvm-sh/nvm/v0.41.0/install.sh -o /tmp/nvm.sh \
-    && METHOD=script NVM_DIR="$NVM_DIR" bash /tmp/nvm.sh \
+# The installer refuses to create a non-default NVM_DIR, so create it first; PROFILE=/dev/null
+# stops it from appending source lines to a shell profile that execd never reads anyway.
+RUN mkdir -p "$NVM_DIR" \
+    && curl -fsSL https://raw.githubusercontent.com/nvm-sh/nvm/v0.41.0/install.sh -o /tmp/nvm.sh \
+    && METHOD=script NVM_DIR="$NVM_DIR" PROFILE=/dev/null bash /tmp/nvm.sh \
     && rm -f /tmp/nvm.sh
 
 # SDKMAN 5.24.0 from the broker zip, plus the state files `get.sdkman.io` would otherwise
@@ -64,6 +67,7 @@ RUN curl -fsSL -o /tmp/sdkman.zip \
     && cp -rf /tmp/sdktmp/sdkman-*/. "$SDKMAN_DIR" \
     && rm -rf /tmp/sdkman.zip /tmp/sdktmp \
     && mkdir -p "$SDKMAN_DIR/var" "$SDKMAN_DIR/tmp" "$SDKMAN_DIR/ext" "$SDKMAN_DIR/candidates" \
+        "$SDKMAN_DIR/etc" \
     && curl -fsSL https://api.sdkman.io/2/candidates/all > "$SDKMAN_DIR/var/candidates" \
     && printf 'linuxx64\n' > "$SDKMAN_DIR/var/platform" \
     && printf '5.24.0\n' > "$SDKMAN_DIR/var/version" \
