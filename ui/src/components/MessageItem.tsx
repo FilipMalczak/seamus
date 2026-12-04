@@ -716,6 +716,7 @@ export function MessageItem({
   onOpenArtifactTab,
   showReasoning = true,
   showToolCalls = true,
+  isSessionPaused = false,
 }: {
   message: ChatMessage;
   sequenceIndex?: number;
@@ -733,6 +734,7 @@ export function MessageItem({
   onOpenArtifactTab?: (kind: string, name: string) => void;
   showReasoning?: boolean;
   showToolCalls?: boolean;
+  isSessionPaused?: boolean;
 }) {
   const isSynthetic = Boolean(
     message.text?.startsWith(SYNTHETIC_MESSAGE_INDICATOR)
@@ -926,6 +928,7 @@ export function MessageItem({
                               <ToolCallItem
                                 toolCall={p.toolCall}
                                 sequenceIndex={toolSeq}
+                                isPaused={isSessionPaused}
                               />
                               {isFirst && (
                                 <BubbleBranchActions
@@ -1046,6 +1049,7 @@ export function MessageItem({
                       <ToolCallItem
                         toolCall={part.toolCall}
                         sequenceIndex={toolSeq}
+                        isPaused={isSessionPaused}
                       />
                       <BubbleBranchActions
                         targetId={part.toolCall.id}
@@ -1289,6 +1293,7 @@ export function MessageItem({
                         <ToolCallItem
                           toolCall={tc}
                           sequenceIndex={getSeq(tc.id)}
+                          isPaused={isSessionPaused}
                         />
                         <BubbleBranchActions
                           targetId={tc.id}
@@ -1338,6 +1343,7 @@ export function MessageItem({
                                 <ToolCallItem
                                   toolCall={tc}
                                   sequenceIndex={getSeq(tc.id)}
+                                  isPaused={isSessionPaused}
                                 />
                                 {isFirst && (
                                   <BubbleBranchActions

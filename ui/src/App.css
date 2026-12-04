@@ -2014,6 +2014,7 @@ body {
 
 .badge-tool-complete,
 .badge-tool-running,
+.badge-tool-paused,
 .badge-tool-pending,
 .badge-tool-error {
   font-size: 0.65rem;
@@ -2038,6 +2039,12 @@ body {
   background: rgba(14, 165, 233, 0.2);
   color: #38bdf8;
   border: 1px solid rgba(56, 189, 248, 0.35);
+}
+
+.badge-tool-paused {
+  background: rgba(59, 130, 246, 0.2);
+  color: #60a5fa;
+  border: 1px solid rgba(59, 130, 246, 0.4);
 }
 
 .badge-tool-pending {

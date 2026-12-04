@@ -281,7 +281,7 @@ export type AgentDetail = {
   sessions: SessionSummary[];
 };
 
-export type ToolCallStatus = "pending" | "wip" | "done" | "error";
+export type ToolCallStatus = "pending" | "wip" | "paused" | "done" | "error";
 
 export type ToolCallRecord = {
   id: string;

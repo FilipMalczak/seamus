@@ -872,9 +872,9 @@ test("ChatArea renders InferenceStoppedSeparator on live empty RUN_FINISHED and 
   await handle.unmount();
 });
 
-test("REQ-061 / INV-075: Pause toggle button sits directly left of Kill Session, shows blue state, and blocks sending while paused", async () => {
+test("REQ-061 / INV-075: Pause toggle sits left of Kill Session, renders paused tool calls, and allows steering user input once drained", async () => {
   let pauseToggles = 0;
-  const { container, unmount, calls, stream } = await renderChatArea({
+  const { container, unmount } = await renderChatArea({
     sessionStatus: "ACTIVE",
     sessionPaused: false,
     onTogglePauseSession: () => {
@@ -902,7 +902,7 @@ test("REQ-061 / INV-075: Pause toggle button sits directly left of Kill Session,
   assert.equal(pauseToggles, 1);
   await unmount();
 
-  // Paused + draining state (while tool is still running)
+  // Paused + draining state (while tool is still running): shows WIP badge and disables send
   const draining = await renderChatArea({
     sessionStatus: "ACTIVE",
     sessionPaused: true,
@@ -910,22 +910,76 @@ test("REQ-061 / INV-075: Pause toggle button sits directly left of Kill Session,
     onTogglePauseSession: () => {},
     onKillSession: () => {},
   });
+  await pushEvent(draining.stream, { type: "RUN_STARTED", run_id: "pause-drain-live" });
+  await pushEvent(draining.stream, {
+    type: "TOOL_CALL_START",
+    tool_call_id: "tc-draining",
+    tool_call_name: "execute",
+  });
+  await pushEvent(draining.stream, { type: "TOOL_CALL_END", tool_call_id: "tc-draining" });
+
   const drainingBtn = draining.container.querySelector(".btn-pause-session");
   assert.equal(drainingBtn.getAttribute("aria-pressed"), "true");
   assert.ok(drainingBtn.classList.contains("active"));
   assert.match(drainingBtn.textContent, /Pausing\.\.\./);
   assert.ok(draining.container.querySelector(".status-pill.status-paused"));
   assert.match(draining.container.querySelector(".status-pill.status-paused").textContent, /Pausing\.\.\./);
-  await draining.unmount();
+  assert.ok(draining.container.querySelector(".badge-tool-running"), "active tool still shows WIP while draining");
+  assert.equal(draining.container.querySelector(".badge-tool-paused"), null);
 
-  // Paused + idle state: disables send, shows blue paused notice, and no empty-turn separator on SESSION_PAUSED
+  await type(composer(draining.container), "message while draining");
+  assert.equal(sendButton(draining.container).disabled, true);
+  assert.equal(sendButton(draining.container).getAttribute("title"), "Agent is busy");
+  await unmount();
+
+  // Paused + idle state with preloaded snapshot containing unfinished tool calls:
+  // renders blue .badge-tool-paused instead of WIP, allows send, and cancels on TOOL_CALL_RESULT
   const pausedHandle = await renderChatArea({
     sessionStatus: "ACTIVE",
     sessionPaused: true,
     status: "AWAITING_USER",
     onTogglePauseSession: () => {},
     onKillSession: () => {},
+    onMessages: async () =>
+      new Response(
+        JSON.stringify({
+          messages: [
+            {
+              id: "asst-queued-1",
+              role: "assistant",
+              text: "",
+              toolCalls: [
+                {
+                  id: "tc-queued-1",
+                  name: "write_file",
+                  args: { file_path: "/workspace/a.txt", content: "hi" },
+                  status: "wip",
+                },
+              ],
+              parts: [
+                {
+                  type: "tool_call",
+                  id: "tc-queued-1",
+                  toolCall: {
+                    id: "tc-queued-1",
+                    name: "write_file",
+                    args: { file_path: "/workspace/a.txt", content: "hi" },
+                    status: "wip",
+                  },
+                },
+              ],
+              timestamp: "2026-12-04T00:00:01Z",
+            },
+          ],
+          has_more_before: false,
+          has_more_after: false,
+          total_bubbles: 1,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      ),
   });
+  await settleInAct(40);
+
   const activePauseBtn = pausedHandle.container.querySelector(".btn-pause-session");
   assert.equal(activePauseBtn.getAttribute("aria-pressed"), "true");
   assert.ok(activePauseBtn.classList.contains("active"));
@@ -933,15 +987,40 @@ test("REQ-061 / INV-075: Pause toggle button sits directly left of Kill Session,
   assert.ok(pausedHandle.container.querySelector(".paused-session-notice"));
   assert.ok(pausedHandle.container.querySelector(".status-pill.status-paused"));
 
-  await type(composer(pausedHandle.container), "message while paused");
-  assert.equal(sendButton(pausedHandle.container).disabled, true);
-  assert.equal(sendButton(pausedHandle.container).getAttribute("title"), "Session is paused");
+  const pausedToolBadge = pausedHandle.container.querySelector(".badge-tool-paused");
+  assert.ok(pausedToolBadge, "expected .badge-tool-paused for queued unfinished tool while paused & idle");
+  assert.match(pausedToolBadge.textContent, /Paused/);
+  assert.ok(pausedToolBadge.querySelector("svg"), "expected Pause icon SVG on tool badge");
+  assert.equal(pausedHandle.container.querySelector(".badge-tool-running"), null);
+
+  // Composer send is enabled while paused & idle and sends POST /input
+  await type(composer(pausedHandle.container), "steer instead of running write_file");
+  assert.equal(sendButton(pausedHandle.container).disabled, false);
+  assert.match(
+    sendButton(pausedHandle.container).getAttribute("title") || "",
+    /cancels pending tools and resumes/i
+  );
   await click(sendButton(pausedHandle.container));
   assert.equal(
     pausedHandle.calls.filter((call) => call.url.includes("/input")).length,
-    0,
-    "a paused session must not issue POST /input"
+    1,
+    "a paused & idle session must issue POST /input when user sends a steering message"
   );
+
+  // Live SSE cancellation transitions paused tool badge to Done with synthetic cancellation text
+  await pushEvent(pausedHandle.stream, {
+    type: "TOOL_CALL_RESULT",
+    tool_call_id: "tc-queued-1",
+    content: "<SYNTHETIC MESSAGE INDICATOR> Cancelled due to user interruption",
+  });
+  await pushEvent(pausedHandle.stream, {
+    type: "SESSION_PAUSED",
+    paused: false,
+    draining: false,
+  });
+  await settleInAct(20);
+  assert.equal(pausedHandle.container.querySelector(".badge-tool-paused"), null);
+  assert.ok(pausedHandle.container.querySelector(".badge-tool-complete"));
 
   // Receiving SESSION_PAUSED + STATUS_CHANGED(AWAITING_USER) after draining does not emit InferenceStoppedSeparator
   await pushEvent(pausedHandle.stream, { type: "RUN_STARTED", run_id: "pause-drain-1" });

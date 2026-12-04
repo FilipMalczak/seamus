@@ -145,6 +145,73 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_RECURSION_LIMIT: int = 5000
 
+CANCELLED_TOOL_RESULT_CONTENT: str = (
+    f"{SYNTHETIC_MESSAGE_INDICATOR} Cancelled due to user interruption"
+)
+
+
+def _find_pending_tool_calls(messages: Sequence[Any]) -> list[tuple[str, str]]:
+    """Return ordered (tool_call_id, name) pairs from AIMessages lacking a ToolMessage."""
+    answered_ids: set[str] = set()
+    for msg in messages:
+        msg_type = getattr(msg, "type", None)
+        tc_id = getattr(msg, "tool_call_id", None)
+        if msg_type == "tool" and tc_id:
+            answered_ids.add(str(tc_id))
+
+    pending: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for msg in messages:
+        if getattr(msg, "type", None) != "ai":
+            continue
+        for tc in getattr(msg, "tool_calls", None) or ():
+            if isinstance(tc, Mapping):
+                raw_id = tc.get("id")
+                raw_name = tc.get("name")
+            else:
+                raw_id = getattr(tc, "id", None)
+                raw_name = getattr(tc, "name", None)
+            tc_id_str = str(raw_id or "").strip()
+            if not tc_id_str or tc_id_str in answered_ids or tc_id_str in seen:
+                continue
+            seen.add(tc_id_str)
+            pending.append((tc_id_str, str(raw_name or "")))
+    return pending
+
+
+def _find_pending_tool_calls_from_events(events: Sequence[Any]) -> list[tuple[str, str]]:
+    """Fallback scan of AG-UI thread events for started tool calls missing TOOL_CALL_RESULT."""
+    answered_ids: set[str] = set()
+    started: list[tuple[str, str]] = []
+    for ev in events:
+        ev_type = normalize_event_type_name(ev)
+        if isinstance(ev, Mapping):
+            raw_id = ev.get("tool_call_id") or ev.get("toolCallId")
+            raw_name = ev.get("tool_call_name") or ev.get("toolCallName") or ev.get("name")
+        else:
+            raw_id = getattr(ev, "tool_call_id", None) or getattr(ev, "toolCallId", None)
+            raw_name = (
+                getattr(ev, "tool_call_name", None)
+                or getattr(ev, "toolCallName", None)
+                or getattr(ev, "name", None)
+            )
+        tc_id = str(raw_id or "").strip()
+        if not tc_id:
+            continue
+        if ev_type == "TOOL_CALL_RESULT":
+            answered_ids.add(tc_id)
+        elif ev_type == "TOOL_CALL_START":
+            started.append((tc_id, str(raw_name or "")))
+
+    pending: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for tc_id, tc_name in started:
+        if tc_id in answered_ids or tc_id in seen:
+            continue
+        seen.add(tc_id)
+        pending.append((tc_id, tc_name))
+    return pending
+
 
 def _extract_reasoning_text(payload: Mapping[str, Any]) -> str | None:
     """Extract reasoning text from OpenAI-compatible or OpenRouter message/delta payloads."""
@@ -2882,6 +2949,78 @@ class SessionAgentRunner:
         click_res = await self.dispatch_artifact_click(kind, name, button_id, data)
         return str(click_res.button_id)
 
+    async def _cancel_pending_tool_calls_for_interruption(self, thread: Thread) -> list[str]:
+        """Inject synthetic cancellation results for yet-to-be-executed tool calls."""
+        graph = getattr(self._agent, "graph", None)
+        pending: list[tuple[str, str]] = []
+        if graph is not None and hasattr(graph, "aget_state"):
+            try:
+                state = await graph.aget_state({"configurable": {"thread_id": thread.id.hex}})
+                messages = (state.values or {}).get("messages", []) if state is not None else []
+                pending = _find_pending_tool_calls(messages)
+            except Exception:
+                logger.debug(
+                    "Failed inspecting checkpoint state for pending tools on %s",
+                    self.session.id,
+                    exc_info=True,
+                )
+        elif graph is not None and hasattr(graph, "get_state"):
+            try:
+                state = graph.get_state({"configurable": {"thread_id": thread.id.hex}})
+                messages = (state.values or {}).get("messages", []) if state is not None else []
+                pending = _find_pending_tool_calls(messages)
+            except Exception:
+                logger.debug(
+                    "Failed inspecting sync checkpoint state for pending tools on %s",
+                    self.session.id,
+                    exc_info=True,
+                )
+
+        if not pending:
+            pending = _find_pending_tool_calls_from_events(thread.events)
+        if not pending:
+            return []
+
+        tool_msgs = [
+            ToolMessage(
+                id=f"tool-cancel-{uuid4().hex}",
+                content=CANCELLED_TOOL_RESULT_CONTENT,
+                tool_call_id=tc_id,
+                name=tc_name or None,
+            )
+            for tc_id, tc_name in pending
+        ]
+        if graph is not None:
+            if hasattr(graph, "aupdate_state"):
+                await graph.aupdate_state(
+                    {"configurable": {"thread_id": thread.id.hex}},
+                    {"messages": tool_msgs},
+                    as_node="tools",
+                )
+            elif hasattr(graph, "update_state"):
+                graph.update_state(
+                    {"configurable": {"thread_id": thread.id.hex}},
+                    {"messages": tool_msgs},
+                    as_node="tools",
+                )
+
+        cancelled_events: list[dict[str, Any]] = []
+        for tc_id, _tc_name in pending:
+            tc_result: dict[str, Any] = {
+                "type": "TOOL_CALL_RESULT",
+                "tool_call_id": tc_id,
+                "content": CANCELLED_TOOL_RESULT_CONTENT,
+                "role": "tool",
+            }
+            thread.append_event(tc_result)
+            cancelled_events.append(tc_result)
+
+        await self._flush_unpersisted_events_to_sql(thread)
+        for tc_result in cancelled_events:
+            await self.broadcaster.broadcast(tc_result)
+
+        return [tc_id for tc_id, _ in pending]
+
     async def dispatch_user_input(
         self,
         text: str,
@@ -2906,10 +3045,10 @@ class SessionAgentRunner:
                 )
                 raise SessionBusyError(msg)
 
-            if self.session.paused:
+            if self.is_draining():
                 msg = (
-                    f"Session '{self.session.id}' is paused. "
-                    "Turn off pause before sending messages."
+                    f"Session '{self.session.id}' is currently pausing while active tools finish. "
+                    "Wait until paused before sending messages."
                 )
                 raise SessionBusyError(msg)
 
@@ -2932,6 +3071,38 @@ class SessionAgentRunner:
                     f"(current status: {thread.status.value})."
                 )
                 raise SessionBusyError(msg)
+
+            if self.session.paused:
+                await self._cancel_pending_tool_calls_for_interruption(thread)
+                self.session.paused = False
+                self._pending_pause_wake = False
+                self.session.touch()
+                try:
+                    from seamus.persistence.db.repository import SqlPersistenceRepository
+
+                    _p_repo = SqlPersistenceRepository()
+                    async with _p_repo.db.transaction() as _conn:
+                        await _p_repo.update_session_paused(
+                            _conn,
+                            session_id=self.session.id,
+                            paused=False,
+                            touched_at=self.session.last_touched_at,
+                        )
+                except Exception:
+                    logger.debug(
+                        "Failed to persist auto-unpause for session %s",
+                        self.session.id,
+                        exc_info=True,
+                    )
+                await self.broadcaster.broadcast(
+                    {
+                        "type": "SESSION_PAUSED",
+                        "session_id": str(self.session.id),
+                        "paused": False,
+                        "draining": False,
+                    }
+                )
+                self._flush_deferred_naming()
 
             thread.status = AgentStatus.AWAITING_LLM
             thread.touch()

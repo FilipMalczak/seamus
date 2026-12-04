@@ -623,7 +623,7 @@ export function ChatArea({
   }, [thread?.id, isOpen, isBusy, sending]);
 
   const handleSend = async () => {
-    if (!inputText.trim() || isBusy || !isOpen || sending || hasOpenBlockingArtifact || sessionPaused) return;
+    if (!inputText.trim() || isBusy || !isOpen || sending || hasOpenBlockingArtifact) return;
     if (inputText.startsWith(SYNTHETIC_MESSAGE_INDICATOR)) {
       alert("Messages starting with the reserved platform indicator cannot be sent directly.");
       return;
@@ -1071,6 +1071,7 @@ export function ChatArea({
                 );
               }
 
+              const isToolsPaused = sessionStatus === "ACTIVE" && sessionPaused && !isBusy;
               return (
                 <div
                   key={msg.id}
@@ -1098,6 +1099,7 @@ export function ChatArea({
                     onOpenArtifactTab={onOpenArtifactTab}
                     showReasoning={showReasoning}
                     showToolCalls={showToolCalls}
+                    isSessionPaused={isToolsPaused}
                   />
                 </div>
               );
@@ -1243,7 +1245,7 @@ export function ChatArea({
           <span>
             {isBusy
               ? "Pause requested — waiting for active tools to finish before suspending."
-              : "Session is paused. You can reconfigure the session now; turn off Pause to resume or send messages."}
+              : "Session is paused. You can reconfigure the session, turn off Pause to resume, or send a message to cancel pending tools and resume."}
           </span>
         </div>
       )}
@@ -1261,7 +1263,9 @@ export function ChatArea({
                   : sessionStatus === "FAILED"
                     ? "This session failed. Branch off any message above or retry a turn."
                     : sessionPaused
-                      ? "Session is paused (drafting enabled; turn off Pause to send)..."
+                      ? isBusy
+                        ? "Pausing — waiting for active tools to finish (drafting enabled)..."
+                        : "Session is paused — send a message to cancel pending tools and resume..."
                       : !isOpen
                         ? "This thread is closed. Select the active open thread to continue."
                         : hasOpenBlockingArtifact
@@ -1301,14 +1305,14 @@ export function ChatArea({
             type="button"
             className="composer-send-btn"
             onClick={handleSend}
-            disabled={!inputText.trim() || !isOpen || isBusy || sending || hasOpenBlockingArtifact || sessionPaused}
+            disabled={!inputText.trim() || !isOpen || isBusy || sending || hasOpenBlockingArtifact}
             title={
-              sessionPaused
-                ? "Session is paused"
-                : hasOpenBlockingArtifact
-                  ? "Questionnaire in progress"
-                  : isBusy
-                    ? "Agent is busy"
+              hasOpenBlockingArtifact
+                ? "Questionnaire in progress"
+                : isBusy
+                  ? "Agent is busy"
+                  : sessionPaused
+                    ? "Send message (cancels pending tools and resumes session)"
                     : "Send message (Enter)"
             }
           >

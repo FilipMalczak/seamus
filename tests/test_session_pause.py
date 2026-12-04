@@ -7,7 +7,7 @@ from typing import Annotated, Any, TypedDict
 
 import httpx
 import pytest
-from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 
@@ -22,6 +22,7 @@ from seamus.config.models import (
 )
 from seamus.config.settings import SystemSettings, SystemSettingsStore, reset_system_settings_store
 from seamus.config.template import ConfigTemplateStore, reset_config_template_store
+from seamus.domain.artifacts import SYNTHETIC_MESSAGE_INDICATOR
 from seamus.domain.entities import AgentStatus, AttemptTrigger, SessionStatus
 from seamus.domain.modes import ModeName, PlanPhase
 from seamus.harness.runner import (
@@ -31,7 +32,9 @@ from seamus.harness.runner import (
     reset_runner_registry,
 )
 from seamus.harness.steerable import (
+    SteerableChatModel,
     SteerableResponse,
+    SteerableToolCall,
     agent_instance_id,
     daemon_instance_id,
     get_steerable_registry,
@@ -89,9 +92,19 @@ def _attach_gated_graph_runner(
     allow_llm_finish: asyncio.Event | None = None,
     tool_started: asyncio.Event | None = None,
     allow_tool_finish: asyncio.Event | None = None,
+    tool_calls: list[dict[str, Any]] | None = None,
+    recorded_invocations: list[list[BaseMessage]] | None = None,
 ) -> tuple[SessionAgentRunner, dict[str, int]]:
     """Build a runner backed by a real StateGraph + GitCheckpointSaver with controllable gates."""
     counts = {"model": 0, "tool": 0}
+    requested_calls = tool_calls or [
+        {
+            "name": "slow_tool",
+            "args": {"step": 1},
+            "id": "call-pause-1",
+            "type": "tool_call",
+        }
+    ]
     ws_mgr = get_workspace_manager()
     agent_entity = store.resolve_agent(str(agent_id))
     ws_mgr.create_session_workspace(session, agent_entity)
@@ -105,6 +118,8 @@ def _attach_gated_graph_runner(
     async def model_node(state: _GraphState) -> dict[str, Any]:
         counts["model"] += 1
         call_idx = counts["model"]
+        if recorded_invocations is not None:
+            recorded_invocations.append(list(state["messages"]))
         if call_idx == 1:
             if llm_started is not None:
                 llm_started.set()
@@ -115,14 +130,7 @@ def _attach_gated_graph_runner(
                     AIMessage(
                         id=f"ai-{call_idx}",
                         content="",
-                        tool_calls=[
-                            {
-                                "name": "slow_tool",
-                                "args": {"step": call_idx},
-                                "id": "call-pause-1",
-                                "type": "tool_call",
-                            }
-                        ],
+                        tool_calls=requested_calls,
                     )
                 ]
             }
@@ -137,11 +145,12 @@ def _attach_gated_graph_runner(
         return {
             "messages": [
                 ToolMessage(
-                    id="tool-msg-1",
+                    id=f"tool-msg-{idx + 1}",
                     content="tool completed",
-                    tool_call_id="call-pause-1",
-                    name="slow_tool",
+                    tool_call_id=tc["id"],
+                    name=tc["name"],
                 )
+                for idx, tc in enumerate(requested_calls)
             ]
         }
 
@@ -196,20 +205,54 @@ async def test_pause_toggle_idle_blocks_input_retry_and_kill_clears_pause(
         assert r_get.status_code == 200
         assert r_get.json()["paused"] is True
 
-        # User input and retry are disallowed while paused
-        r_in = await client.post(
-            f"/api/v-alpha/agent/{agent.id}/session/{session.id}/input",
-            json={"message": "hello while paused"},
-        )
-        assert r_in.status_code == 409
-        assert "paused" in r_in.json()["detail"].lower()
-
+        # Retry remains disallowed while paused
         r_retry = await client.post(
             f"/api/v-alpha/agent/{agent.id}/session/{session.id}/attempts/retry",
             json={"reason": "test"},
         )
         assert r_retry.status_code == 409
         assert "paused" in r_retry.json()["detail"].lower()
+
+        # User input while idle+paused is accepted, auto-unpauses, and runs inference
+        import seamus.harness.runner as runner_module
+        from tests.e2e.stub_sandbox import StubSandboxBackend, StubSandboxSettings
+
+        monkeypatch.setattr(
+            runner_module,
+            "SeamusOpenSandboxBackend",
+            lambda **kwargs: StubSandboxBackend(**{**kwargs, "settings": StubSandboxSettings()}),
+        )
+        agent_inst = get_steerable_registry().get_or_create(
+            agent_instance_id(session.id), role="agent"
+        )
+        agent_inst.push(SteerableResponse(text="Auto-unpaused answer!"))
+
+        r_in = await client.post(
+            f"/api/v-alpha/agent/{agent.id}/session/{session.id}/input",
+            json={"message": "hello while paused"},
+        )
+        assert r_in.status_code == 202
+
+        runner = get_runner_registry().get_runner(session, agent=agent)
+        if runner._active_task is not None:
+            await asyncio.wait_for(runner._active_task, timeout=10.0)
+        assert session.paused is False
+
+        r_get_unpaused = await client.get(f"/api/v-alpha/agent/{agent.id}/session/{session.id}")
+        assert r_get_unpaused.status_code == 200
+        assert r_get_unpaused.json()["paused"] is False
+
+        r_tree_unpaused = await client.get("/api/v-alpha/tree")
+        tree_sessions_2 = {s["id"]: s for s in r_tree_unpaused.json()[0]["sessions"]}
+        assert tree_sessions_2[str(session.id)]["paused"] is False
+
+        # Re-enable pause cleanly before testing explicit /pause off and kill
+        r_on_again = await client.post(
+            f"/api/v-alpha/agent/{agent.id}/session/{session.id}/pause",
+            json={"paused": True},
+        )
+        assert r_on_again.status_code == 200
+        assert r_on_again.json()["paused"] is True
 
         # Explicit unpause
         r_off = await client.post(
@@ -548,4 +591,193 @@ async def test_restart_hydration_skips_paused_session_and_resumes_on_unpause(
     assert open_th.status == AgentStatus.AWAITING_USER
     assert any(
         "Resumed after restart!" in str(getattr(ev, "delta", "")) for ev in open_th.events
+    )
+
+
+@pytest.mark.asyncio
+async def test_pause_before_tool_user_message_cancels_pending_tools_and_auto_unpauses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store, cfg = _setup_store(monkeypatch)
+    agent = store.create_agent(config=cfg, name="cancel-tools-agent")
+    session = store.create_session(agent_identifier=str(agent.id), name="cancel-tools-session")
+
+    llm_started = asyncio.Event()
+    allow_llm_finish = asyncio.Event()
+    recorded_invocations: list[list[BaseMessage]] = []
+    parallel_calls = [
+        {"name": "tool_alpha", "args": {"x": 1}, "id": "call-cancel-1", "type": "tool_call"},
+        {"name": "tool_beta", "args": {"y": 2}, "id": "call-cancel-2", "type": "tool_call"},
+    ]
+    runner, counts = _attach_gated_graph_runner(
+        store,
+        agent.id,
+        session,
+        llm_started=llm_started,
+        allow_llm_finish=allow_llm_finish,
+        tool_calls=parallel_calls,
+        recorded_invocations=recorded_invocations,
+    )
+
+    queue = runner.broadcaster.subscribe()
+    try:
+        await runner.dispatch_user_input("initial task")
+        await asyncio.wait_for(llm_started.wait(), timeout=5.0)
+
+        await store.set_session_paused_async(str(agent.id), str(session.id), paused=True)
+
+        # Sending input while still draining raises SessionBusyError (409)
+        with pytest.raises(Exception, match="currently pausing"):
+            await runner.dispatch_user_input("too early while draining")
+
+        allow_llm_finish.set()
+        assert runner._active_task is not None
+        await asyncio.wait_for(runner._active_task, timeout=5.0)
+
+        assert counts["model"] == 1
+        assert counts["tool"] == 0
+        open_thread = session.get_open_thread()
+        state_paused = await runner.agent.graph.aget_state(
+            {"configurable": {"thread_id": open_thread.id.hex}}
+        )
+        assert state_paused.next == ("tools",)
+
+        # Send new user message while paused & drained -> cancels both pending tools + auto-unpauses
+        await runner.dispatch_user_input("change direction")
+        assert session.paused is False
+        assert runner._active_task is not None
+        await asyncio.wait_for(runner._active_task, timeout=5.0)
+
+        assert counts["tool"] == 0
+        assert counts["model"] == 2
+        expected_cancel = f"{SYNTHETIC_MESSAGE_INDICATOR} Cancelled due to user interruption"
+
+        assert len(recorded_invocations) == 2
+        second_msgs = recorded_invocations[1]
+        tool_msgs = [m for m in second_msgs if isinstance(m, ToolMessage)]
+        assert [(m.tool_call_id, m.content) for m in tool_msgs] == [
+            ("call-cancel-1", expected_cancel),
+            ("call-cancel-2", expected_cancel),
+        ]
+        assert isinstance(second_msgs[-1], HumanMessage)
+        assert "change direction" in str(second_msgs[-1].content)
+
+        # Verify TOOL_CALL_RESULT events + SESSION_PAUSED(paused=False) were persisted/broadcast
+        result_events = [
+            ev
+            for ev in open_thread.events
+            if (getattr(ev, "type", None) or (ev.get("type") if isinstance(ev, dict) else None))
+            == "TOOL_CALL_RESULT"
+        ]
+        assert len(result_events) == 2
+        assert all(ev["content"] == expected_cancel for ev in result_events)
+
+        broadcasted: list[Any] = []
+        while not queue.empty():
+            broadcasted.append(queue.get_nowait())
+        assert any(
+            isinstance(ev, dict)
+            and ev.get("type") == "SESSION_PAUSED"
+            and ev.get("paused") is False
+            for ev in broadcasted
+        )
+        assert (
+            sum(
+                1
+                for ev in broadcasted
+                if isinstance(ev, dict)
+                and ev.get("type") == "TOOL_CALL_RESULT"
+                and ev.get("content") == expected_cancel
+            )
+            == 2
+        )
+    finally:
+        runner.broadcaster.unsubscribe(queue)
+
+
+@pytest.mark.asyncio
+async def test_pause_reconfigure_then_user_message_cancels_pending_tools_on_forked_attempt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store, cfg = _setup_store(monkeypatch)
+    agent = store.create_agent(config=cfg, name="reconf-cancel-agent")
+    session = store.create_session(agent_identifier=str(agent.id), name="reconf-cancel-session")
+
+    import seamus.harness.runner as runner_module
+    from tests.e2e.stub_sandbox import StubSandboxBackend, StubSandboxSettings
+
+    monkeypatch.setattr(
+        runner_module,
+        "SeamusOpenSandboxBackend",
+        lambda **kwargs: StubSandboxBackend(**{**kwargs, "settings": StubSandboxSettings()}),
+    )
+
+    llm_entered = asyncio.Event()
+    allow_llm_exit = asyncio.Event()
+    original_astream = SteerableChatModel._astream
+
+    async def gated_astream(self: SteerableChatModel, *args: Any, **kwargs: Any) -> Any:
+        if not llm_entered.is_set():
+            llm_entered.set()
+            await asyncio.wait_for(allow_llm_exit.wait(), timeout=5.0)
+        async for chunk in original_astream(self, *args, **kwargs):
+            yield chunk
+
+    monkeypatch.setattr(SteerableChatModel, "_astream", gated_astream)
+
+    agent_inst = get_steerable_registry().get_or_create(agent_instance_id(session.id), role="agent")
+    agent_inst.push(
+        SteerableResponse(
+            tool_calls=[
+                SteerableToolCall(
+                    name="write_file",
+                    args={"file_path": "/workspace/x.txt", "content": "x"},
+                )
+            ]
+        )
+    )
+
+    runner = get_runner_registry().get_runner(session, agent=agent)
+    await runner.dispatch_user_input("initial prompt")
+    await asyncio.wait_for(llm_entered.wait(), timeout=5.0)
+    await store.set_session_paused_async(str(agent.id), str(session.id), paused=True)
+    allow_llm_exit.set()
+    assert runner._active_task is not None
+    await asyncio.wait_for(runner._active_task, timeout=10.0)
+
+    new_cfg = session.config.model_copy(
+        update={"system_prompt": "RECONFIG_BEFORE_CANCEL"}, deep=True
+    )
+    agent_inst.push(SteerableResponse(text="Handled new prompt after cancelling pending tool!"))
+
+    updated = await store.update_session_async(
+        str(agent.id), str(session.id), config=new_cfg, name=session.name
+    )
+    assert updated.paused is True
+    assert updated.head_attempt.index == 2
+    forked_thread = updated.get_open_thread()
+
+    reloaded_runner = get_runner_registry().get_runner(updated, agent=agent)
+    await reloaded_runner.dispatch_user_input("skip that tool and answer")
+    assert updated.paused is False
+    assert reloaded_runner._active_task is not None
+    await asyncio.wait_for(reloaded_runner._active_task, timeout=10.0)
+
+    expected_cancel = f"{SYNTHETIC_MESSAGE_INDICATOR} Cancelled due to user interruption"
+    last_msgs = agent_inst.last_invocation or []
+    assert any(
+        getattr(m, "type", None) == "system" and "RECONFIG_BEFORE_CANCEL" in str(m.content)
+        for m in last_msgs
+    )
+    assert any(
+        isinstance(m, ToolMessage) and expected_cancel in str(m.content) for m in last_msgs
+    )
+    assert any(
+        isinstance(m, HumanMessage) and "skip that tool and answer" in str(m.content)
+        for m in last_msgs
+    )
+    assert any(
+        (getattr(ev, "type", None) or (ev.get("type") if isinstance(ev, dict) else None))
+        == "TOOL_CALL_RESULT"
+        for ev in forked_thread.events
     )
