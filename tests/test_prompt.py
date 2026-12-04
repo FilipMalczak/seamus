@@ -596,3 +596,16 @@ def test_prompt_artifacts_implementation_none() -> None:
     assert "<user_inquiry>" not in execute_prompt
     assert "/artifacts" not in execute_prompt
     assert "start_executing" not in execute_prompt
+
+    # 7. Synthetic message indicator explanation is config-independent (present even when NONE)
+    from seamus.domain.artifacts import SYNTHETIC_MESSAGE_INDICATOR
+
+    for rendered in (scaffold, discuss_prompt, make_prompt, execute_prompt):
+        assert SYNTHETIC_MESSAGE_INDICATOR in rendered
+        assert "authoritative harness notification" in rendered
+
+    chat_prompt_none = build_effective_system_prompt(
+        mode="chat",
+        artifacts_implementation=ArtifactsImplementation.NONE,
+    )
+    assert SYNTHETIC_MESSAGE_INDICATOR in chat_prompt_none

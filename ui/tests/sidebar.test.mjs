@@ -515,3 +515,25 @@ test("Sidebar displays compact attempt count badge when session has multiple att
 
   await unmount();
 });
+
+test("Sidebar displays blue paused status badge for active paused sessions", async () => {
+  const { container, unmount } = await renderSidebar({
+    agents: [
+      agent({
+        sessionsMap: {
+          [SESSION_ID]: session({
+            status: "ACTIVE",
+            paused: true,
+          }),
+        },
+      }),
+    ],
+  });
+
+  const badge = container.querySelector(".tree-session-node .session-status-badge.status-paused");
+  assert.ok(badge, "expected .session-status-badge.status-paused");
+  assert.equal(badge.getAttribute("title"), "Session Status: Paused");
+  assert.ok(badge.querySelector("svg"), "expected Pause icon inside badge");
+
+  await unmount();
+});

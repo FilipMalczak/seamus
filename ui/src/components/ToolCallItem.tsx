@@ -6,6 +6,7 @@ import {
   Clock,
   Globe,
   Loader2,
+  Pause,
   Wrench,
   XCircle,
 } from "lucide-react";
@@ -15,11 +16,15 @@ import { formatBubbleTime, formatFullDate } from "../utils/sequence";
 export function ToolCallItem({
   toolCall,
   sequenceIndex,
+  isPaused = false,
 }: {
   toolCall: ToolCallRecord;
   sequenceIndex?: number;
+  isPaused?: boolean;
 }) {
-  const status = toolCall.status || (toolCall.result !== undefined ? "done" : "pending");
+  const rawStatus = toolCall.status || (toolCall.result !== undefined ? "done" : "pending");
+  const status =
+    isPaused && (rawStatus === "wip" || rawStatus === "pending") ? "paused" : rawStatus;
   const isDone = status === "done" || status === "error";
 
   const [userToggled, setUserToggled] = useState<boolean>(false);
@@ -54,6 +59,16 @@ export function ToolCallItem({
           <span className="badge-tool-running" title="Tool executing in sandbox/backend">
             <Loader2 className="size-2.5 animate-spin" />
             <span>WIP</span>
+          </span>
+        );
+      case "paused":
+        return (
+          <span
+            className="badge-tool-paused"
+            title="Tool execution paused (will run after resuming)"
+          >
+            <Pause className="size-2.5" />
+            <span>Paused</span>
           </span>
         );
       case "done":

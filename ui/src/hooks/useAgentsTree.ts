@@ -15,6 +15,7 @@ import {
   getSession,
   killSession,
   switchSessionMode,
+  togglePauseSession,
   updateAgent,
   updateSession,
   updateThread,
@@ -332,6 +333,14 @@ export function useAgentsTree() {
     [refreshTree]
   );
 
+  const handleTogglePauseSession = useCallback(
+    async (agentId: string, sessionId: string, paused?: boolean) => {
+      await togglePauseSession(agentId, sessionId, paused);
+      await refreshTree();
+    },
+    [refreshTree]
+  );
+
   const handleArchiveAgent = useCallback(
     async (agentId: string) => {
       await archiveAgent(agentId);
@@ -449,6 +458,7 @@ export function useAgentsTree() {
     createSession: handleCreateSession,
     createThread: handleCreateThread,
     killSession: handleKillSession,
+    togglePauseSession: handleTogglePauseSession,
     archiveAgent: handleArchiveAgent,
     deleteAgent: handleDeleteAgent,
     archiveSession: handleArchiveSession,

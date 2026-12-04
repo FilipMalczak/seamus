@@ -236,6 +236,7 @@ export type SessionSummary = {
   last_touched_at: string;
   config: AgentConfig;
   status: SessionStatus;
+  paused?: boolean;
   active_plan_id?: string | null;
   provenance?: SessionBranchProvenance | null;
   lineage?: SessionBranchProvenance[];
@@ -253,6 +254,7 @@ export type SessionDetail = {
   mode?: OperationalMode;
   config?: AgentConfig | null;
   status: SessionStatus;
+  paused?: boolean;
   active_plan_id?: string | null;
   provenance?: SessionBranchProvenance | null;
   lineage?: SessionBranchProvenance[];
@@ -280,7 +282,7 @@ export type AgentDetail = {
   sessions: SessionSummary[];
 };
 
-export type ToolCallStatus = "pending" | "wip" | "done" | "error";
+export type ToolCallStatus = "pending" | "wip" | "paused" | "done" | "error";
 
 export type ToolCallRecord = {
   id: string;

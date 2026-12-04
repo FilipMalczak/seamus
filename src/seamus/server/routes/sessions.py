@@ -2,9 +2,9 @@
 
 import asyncio
 import logging
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import APIRouter, HTTPException, Query, Request, status
+from fastapi import APIRouter, Body, HTTPException, Query, Request, status
 from fastapi.responses import StreamingResponse
 
 from seamus.config.models import InferenceFormat, SteerableEmptyQueueStrategy
@@ -47,6 +47,7 @@ from seamus.server.schemas import (
     SessionDiffResponse,
     SessionGitDetailsResponse,
     SessionModeSwitchRequest,
+    SessionPauseRequest,
     SessionUpdateRequest,
     SteerableResponseRequest,
     SteerableStrategyRequest,
@@ -125,6 +126,7 @@ def _to_session_detail(session: Any) -> SessionDetailResponse:
         last_touched_at=session.last_touched_at,
         config=session.config,
         status=session.status,
+        paused=session.paused,
         active_plan_id=session.active_plan_id,
         provenance=session.provenance,
         lineage=session.lineage,
@@ -408,6 +410,30 @@ async def kill_session(
         )
     except EntityNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    return _to_session_detail(session)
+
+
+@router.post("/{session_identifier}/pause", response_model=SessionDetailResponse)
+async def pause_session(
+    agent_identifier: str,
+    session_identifier: str,
+    payload: Annotated[SessionPauseRequest | None, Body()] = None,
+) -> SessionDetailResponse:
+    """Toggle or set pause state for an active session."""
+    store = get_harness_store()
+    try:
+        session = await store.set_session_paused_async(
+            agent_identifier=agent_identifier,
+            session_identifier=session_identifier,
+            paused=payload.paused if payload is not None else None,
+        )
+    except EntityNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except SessionBusyError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
     return _to_session_detail(session)
 

@@ -105,6 +105,7 @@ class SqlPersistenceRepository:
         created_at: datetime,
         touched_at: datetime,
         head_attempt_id: UUID | None = None,
+        paused: bool = False,
     ) -> None:
         stmt = _dialect_upsert(conn, sessions_table).values(
             id=session_id,
@@ -113,6 +114,7 @@ class SqlPersistenceRepository:
             daemon_name=daemon_name,
             config_json=config_json,
             status=status,
+            paused=paused,
             active_plan_id=active_plan_id,
             provenance_json=provenance_json,
             lineage_json=lineage_json,
@@ -129,6 +131,7 @@ class SqlPersistenceRepository:
                 "daemon_name": stmt.excluded.daemon_name,
                 "config_json": stmt.excluded.config_json,
                 "status": stmt.excluded.status,
+                "paused": stmt.excluded.paused,
                 "active_plan_id": stmt.excluded.active_plan_id,
                 "provenance_json": stmt.excluded.provenance_json,
                 "lineage_json": stmt.excluded.lineage_json,
@@ -141,6 +144,20 @@ class SqlPersistenceRepository:
             },
         )
         await conn.execute(stmt)
+
+    async def update_session_paused(
+        self,
+        conn: AsyncConnection,
+        *,
+        session_id: UUID,
+        paused: bool,
+        touched_at: datetime,
+    ) -> None:
+        await conn.execute(
+            update(sessions_table)
+            .where(sessions_table.c.id == session_id)
+            .values(paused=paused, touched_at=touched_at)
+        )
 
     async def upsert_attempt(
         self,

@@ -107,6 +107,7 @@ async def backfill_store_to_sql(
                     daemon_name=session.daemon_name,
                     config_json=session.config.model_dump(mode="json"),
                     status=session.status.value,
+                    paused=session.paused,
                     active_plan_id=session.active_plan_id,
                     provenance_json=(
                         session.provenance.model_dump(mode="json") if session.provenance else None
@@ -436,6 +437,7 @@ async def persist_entities_to_sql(
                 daemon_name=session.daemon_name,
                 config_json=session.config.model_dump(mode="json"),
                 status=session.status.value,
+                paused=session.paused,
                 active_plan_id=session.active_plan_id,
                 provenance_json=(
                     session.provenance.model_dump(mode="json") if session.provenance else None

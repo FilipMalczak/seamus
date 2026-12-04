@@ -56,6 +56,10 @@ def _apply_additive_migrations(sync_conn: Any) -> None:
             sync_conn.exec_driver_sql(
                 f"ALTER TABLE sessions ADD COLUMN head_attempt_id {uuid_col_ddl}"
             )
+        if "paused" not in session_cols:
+            sync_conn.exec_driver_sql(
+                "ALTER TABLE sessions ADD COLUMN paused BOOLEAN NOT NULL DEFAULT FALSE"
+            )
 
     if "attempts" in existing_tables:
         attempt_cols = {col["name"] for col in inspector.get_columns("attempts")}

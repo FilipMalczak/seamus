@@ -60,6 +60,7 @@ sessions_table = Table(
     Column("daemon_name", Text, nullable=True),
     Column("config_json", JSONVariant, nullable=False),
     Column("status", Text, nullable=False),
+    Column("paused", Boolean, nullable=False, server_default=sql.false()),
     Column("active_plan_id", Text, nullable=True),
     Column("provenance_json", JSONVariant, nullable=True),
     Column("lineage_json", JSONVariant, nullable=False),

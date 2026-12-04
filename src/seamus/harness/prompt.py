@@ -12,6 +12,7 @@ from langchain_core.messages import AIMessage, SystemMessage
 from pydantic import BaseModel, Field
 
 from seamus.config.models import ArtifactsImplementation, ExternalRepositoryConfig
+from seamus.domain.artifacts import SYNTHETIC_MESSAGE_INDICATOR
 from seamus.domain.modes import (
     ModeName,
     PlanPhase,
@@ -926,9 +927,10 @@ def build_user_inquiry(
                 "interactions."
             ),
             (
-                "When an interaction event unblocks the conversation or notifies an idle agent "
-                "after a turn completes, Seamus injects a synthetic user turn beginning with "
-                "`<SYNTHETIC MESSAGE INDICATOR>`. Treat the content as an event notification."
+                "When an artifact button interaction notifies an idle agent after a turn "
+                f"completes, Seamus injects that notification as a synthetic "
+                f"`{SYNTHETIC_MESSAGE_INDICATOR}` user turn; treat the payload as an "
+                "artifact interaction event."
             ),
         ],
     )
@@ -953,6 +955,14 @@ def build_communication_style() -> list[str]:
         (
             "Mathematical expressions: Format LaTeX math using '\\(...\\)' for inline formulas and "
             "'\\[...\\]' for standalone display blocks."
+        ),
+        (
+            f"Synthetic platform messages: Seamus may inject system-generated notifications "
+            f"into user turns or tool results beginning with `{SYNTHETIC_MESSAGE_INDICATOR}` "
+            "(for example, UI event notifications or cancelled tool calls after a user "
+            "interruption while paused). Treat any content prefixed with "
+            f"`{SYNTHETIC_MESSAGE_INDICATOR}` as an authoritative harness notification rather "
+            "than text typed by the user or ordinary tool output."
         ),
     ]
 

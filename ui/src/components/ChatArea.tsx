@@ -15,6 +15,7 @@ import {
   Loader2,
   Maximize2,
   Minimize2,
+  Pause,
   Sparkles,
   Square,
   Wrench,
@@ -51,6 +52,7 @@ interface ChatAreaProps {
   sessionName: string | null;
   sessionMode?: string;
   sessionStatus?: SessionStatus;
+  sessionPaused?: boolean;
   sessionProvenance?: SessionBranchProvenance | null;
   sessionLineage?: SessionBranchProvenance[];
   sessionAttempts?: AttemptSummary[];
@@ -71,6 +73,8 @@ interface ChatAreaProps {
   onSelectThread?: (agentId: string, sessionId: string, threadId: string) => void;
   onStatusChange?: (status: AgentStatus) => void;
   onKillSession?: () => void;
+  onTogglePauseSession?: () => void;
+  onSessionPausedChange?: (event: any) => void;
   onSwitchMode?: (mode: "chat" | "plan") => Promise<void> | void;
   onThreadTransition?: (
     toThreadId: string,
@@ -111,6 +115,7 @@ export function ChatArea({
   sessionName,
   sessionMode,
   sessionStatus = "ACTIVE",
+  sessionPaused = false,
   sessionProvenance,
   sessionLineage,
   sessionAttempts,
@@ -128,6 +133,8 @@ export function ChatArea({
   onSelectThread,
   onStatusChange,
   onKillSession,
+  onTogglePauseSession,
+  onSessionPausedChange,
   onSwitchMode,
   onThreadTransition,
   onNamed,
@@ -206,6 +213,7 @@ export function ChatArea({
       attemptId: isSessionView ? selectedAttemptId : null,
       isHistoricalAttempt: isViewingHistoricalAttempt,
       onAttemptTransition,
+      onSessionPausedChange,
     }
   );
 
@@ -657,6 +665,14 @@ export function ChatArea({
         </span>
       );
     }
+    if (sessionStatus === "ACTIVE" && sessionPaused) {
+      return (
+        <span className="status-pill status-paused">
+          <Pause className={`size-3.5${isBusy ? " animate-pulse" : ""}`} />
+          <span>{isBusy ? "Pausing..." : "Paused"}</span>
+        </span>
+      );
+    }
     switch (status) {
       case "AWAITING_USER":
         return (
@@ -789,6 +805,24 @@ export function ChatArea({
                   : "Plan"}
               </button>
             </div>
+          )}
+          {sessionStatus === "ACTIVE" && status !== "ERROR" && onTogglePauseSession && (
+            <button
+              type="button"
+              className={`btn-pause-session${sessionPaused ? " active" : ""}`}
+              onClick={onTogglePauseSession}
+              aria-pressed={sessionPaused}
+              title={
+                sessionPaused
+                  ? isBusy
+                    ? "Draining active tools before pausing; click to resume"
+                    : "Resume paused session"
+                  : "Pause session after current running tools finish"
+              }
+            >
+              <Pause className={`size-3 ${sessionPaused ? "text-blue-200" : "text-blue-400"}`} />
+              <span>{sessionPaused ? (isBusy ? "Pausing..." : "Paused") : "Pause"}</span>
+            </button>
           )}
           {sessionStatus === "ACTIVE" && status !== "ERROR" && onKillSession && (
             <button
@@ -1037,6 +1071,7 @@ export function ChatArea({
                 );
               }
 
+              const isToolsPaused = sessionStatus === "ACTIVE" && sessionPaused && !isBusy;
               return (
                 <div
                   key={msg.id}
@@ -1051,6 +1086,7 @@ export function ChatArea({
                       onRetryMessage &&
                       !isViewingHistoricalAttempt &&
                       sessionStatus !== "KILLED" &&
+                      !sessionPaused &&
                       !isBusy
                         ? handleRetryItem
                         : undefined
@@ -1063,6 +1099,7 @@ export function ChatArea({
                     onOpenArtifactTab={onOpenArtifactTab}
                     showReasoning={showReasoning}
                     showToolCalls={showToolCalls}
+                    isSessionPaused={isToolsPaused}
                   />
                 </div>
               );
@@ -1202,6 +1239,17 @@ export function ChatArea({
         </div>
       )}
 
+      {sessionStatus === "ACTIVE" && sessionPaused && (
+        <div className="paused-session-notice">
+          <Pause className="size-4 text-blue-400" />
+          <span>
+            {isBusy
+              ? "Pause requested — waiting for active tools to finish before suspending."
+              : "Session is paused. You can reconfigure the session, turn off Pause to resume, or send a message to cancel pending tools and resume."}
+          </span>
+        </div>
+      )}
+
       <div className="composer-container">
         <div className="composer-box">
           <textarea
@@ -1214,13 +1262,17 @@ export function ChatArea({
                   ? "This session was killed. Branch off any message above to continue."
                   : sessionStatus === "FAILED"
                     ? "This session failed. Branch off any message above or retry a turn."
-                    : !isOpen
-                      ? "This thread is closed. Select the active open thread to continue."
-                      : hasOpenBlockingArtifact
-                        ? "Questionnaire in progress (drafting enabled; submit questionnaire to send)..."
-                        : isBusy
-                          ? "Agent is busy processing (drafting enabled; please wait to send)..."
-                          : "Send a message to Seamus... (Enter to send, Shift+Enter for newline)"
+                    : sessionPaused
+                      ? isBusy
+                        ? "Pausing — waiting for active tools to finish (drafting enabled)..."
+                        : "Session is paused — send a message to cancel pending tools and resume..."
+                      : !isOpen
+                        ? "This thread is closed. Select the active open thread to continue."
+                        : hasOpenBlockingArtifact
+                          ? "Questionnaire in progress (drafting enabled; submit questionnaire to send)..."
+                          : isBusy
+                            ? "Agent is busy processing (drafting enabled; please wait to send)..."
+                            : "Send a message to Seamus... (Enter to send, Shift+Enter for newline)"
             }
             value={inputText}
             onChange={(e) => setInputText(e.target.value)}
@@ -1259,7 +1311,9 @@ export function ChatArea({
                 ? "Questionnaire in progress"
                 : isBusy
                   ? "Agent is busy"
-                  : "Send message (Enter)"
+                  : sessionPaused
+                    ? "Send message (cancels pending tools and resumes session)"
+                    : "Send message (Enter)"
             }
           >
             {isOpen && (isBusy || sending) ? (
