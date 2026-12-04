@@ -133,11 +133,11 @@ RUN jq -n \
         --arg image "seamus-sandbox:latest" \
         --arg base "ubuntu:24.04" \
         --slurpfile toolchains /etc/seamus-toolchains.json \
-        '{image: $image,
-          base: $base,
-          toolchains: $toolchains[0],
-          managers: {java: "sdkman", python: "pyenv", node: "nvm"},
-          catalog: "/etc/seamus-tool-catalog.json",
+        '{image: $image, \
+          base: $base, \
+          toolchains: $toolchains[0], \
+          managers: {java: "sdkman", python: "pyenv", node: "nvm"}, \
+          catalog: "/etc/seamus-tool-catalog.json", \
           reconcile: "/usr/local/bin/seamus-toolchains"}' \
         > /etc/seamus-sandbox.json
 

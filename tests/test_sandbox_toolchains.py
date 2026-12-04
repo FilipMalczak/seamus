@@ -200,6 +200,27 @@ def test_dockerfile_installs_no_native_git() -> None:
     assert "git \\" not in dockerfile
 
 
+def test_dockerfile_continuations_keep_every_json_line_inside_run() -> None:
+    """A JSON program split across lines must continue them, or Docker ends the RUN early."""
+    dockerfile = DOCKERFILE.read_text(encoding="utf-8")
+    continuing = False
+    previous = ""
+    for lineno, line in enumerate(dockerfile.splitlines(), start=1):
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        # A JSON object member starting a physical line is only legal while a prior line
+        # continues the instruction. Otherwise Docker parses it as its own instruction and
+        # fails with "unknown instruction: base:".
+        if not continuing and "://" not in stripped:
+            assert not re.match(r"^[A-Za-z_][\w-]*:\s", stripped), (
+                f"Dockerfile.sandbox:{lineno} starts a JSON fragment on a new instruction "
+                f"(the previous line {previous!r} did not end with '\\'): {stripped!r}"
+            )
+        continuing = stripped.endswith("\\")
+        previous = stripped
+
+
 @pytest.mark.parametrize("package", ["python3", "python3-minimal", "python3-pip", "nodejs", "npm"])
 def test_dockerfile_drops_distribution_runtimes(package: str) -> None:
     dockerfile = DOCKERFILE.read_text(encoding="utf-8")
