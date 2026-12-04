@@ -130,6 +130,15 @@ An operational SQL table caching locally computed Sync PR diffs (`get_local_sync
 ### Execution Sandbox (`OpenSandbox`)
 An isolated container environment managed by a locally hosted `opensandbox-server` and bridged to DeepAgent via `langchain-sandbox-opensandbox` (`SeamusOpenSandboxBackend`). All agent file operations and shell commands execute inside the sandbox container.
 
+### Toolchain Manifest (`ToolchainManifest`)
+The per-session desired set of sandbox language versions (`java`, `python`, `node`), checkpointed in `AgentConfig.toolchains`. Its defaults equal the image's baked set in `opensandbox/toolchains.json`. Distinct from *manager versions* (SDKMAN/pyenv/nvm are image-pinned, not declared per session) and from *runtime installs* performed by the agent, which are not part of the manifest.
+
+### Toolchain Reconciliation
+The harness-driven step that makes a freshly created or recreated sandbox container agree with its session's `ToolchainManifest` by running `seamus-toolchains ensure`, selecting an already-installed version as the manager default or installing a missing one first. Runs before the agent gets control; unlike a *runtime install*, it is not agent-initiated and is reproduced after every recreation.
+
+### Toolchain Capability Catalog (`toolchain_catalog`)
+The bounded system-prompt section describing available sandbox commands and their versions, consisting of a *declarative* tier derived from the manifest with zero I/O and a *probed* tier from `seamus-toolchains describe --json` once a container exists. Distinct from the static `/etc/seamus-sandbox.json` image metadata, which describes the image rather than one session's resolved selections.
+
 ### Operational Directory (`/workspace`)
 The mount path inside an agent's execution sandbox container where the session's Git-tracked `data/` directory is mounted. Files inside `/workspace` are version-controlled and persisted across checkpoints; all paths outside `/workspace` in the sandbox container are transient.
 

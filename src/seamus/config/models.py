@@ -225,6 +225,33 @@ class DaemonsConfig(BaseModel):
     autocontinue: DaemonAutocontinueConfig = Field(default_factory=DaemonAutocontinueConfig)
 
 
+class ToolchainManifest(BaseModel):
+    """Per-session desired sandbox toolchain versions.
+
+    Defaults mirror `opensandbox/toolchains.json`, so `ToolchainManifest()` denotes exactly
+    the bundled image's baked toolchains and reconciliation becomes a local selection step.
+    Manager versions are deliberately absent: re-pinning a manager would imply reinstalling
+    it, which reconciliation does not support.
+    """
+
+    java: str = "21.0.13.1+2-tem"
+    python: str = "3.13.13"
+    node: str = "22.23.5"
+
+    @model_validator(mode="after")
+    def _validate_versions(self) -> Self:
+        for field_name in ("java", "python", "node"):
+            val = getattr(self, field_name)
+            if not isinstance(val, str) or not val.strip():
+                raise ValueError(f"toolchains.{field_name} must be a non-empty version string.")
+            if "${" in val:
+                raise ValueError(
+                    f"Secret/template expressions ('${{') are not permitted in "
+                    f"'toolchains.{field_name}'."
+                )
+        return self
+
+
 class AgentConfig(BaseModel):
     """Full configuration for an agent or session instance."""
 
@@ -240,6 +267,7 @@ class AgentConfig(BaseModel):
     thread_message_overlap: int = 5
     repositories: list[ExternalRepositoryConfig] = Field(default_factory=list)
     sandbox_image: str | None = None
+    toolchains: ToolchainManifest | None = None
     daemons: DaemonsConfig = Field(default_factory=DaemonsConfig)
     rules_patterns: list[str] = Field(default_factory=lambda: ["AGENTS.md", ".seamus/rules/**"])
     disabled_tools: list[str] = Field(default_factory=list)
@@ -293,6 +321,18 @@ class AgentConfig(BaseModel):
             else:
                 inf_updates[k] = val
         merged_inference = self.inference.model_copy(update=inf_updates)
+
+        if "toolchains" in overrides.model_fields_set:
+            merged_toolchains = (
+                overrides.toolchains.model_copy(deep=True)
+                if overrides.toolchains is not None
+                else None
+            )
+        else:
+            merged_toolchains = (
+                self.toolchains.model_copy(deep=True) if self.toolchains is not None else None
+            )
+
         return self.model_copy(
             update={
                 "inference": merged_inference,
@@ -345,6 +385,7 @@ class AgentConfig(BaseModel):
                     if "sandbox_image" in overrides.model_fields_set
                     else self.sandbox_image
                 ),
+                "toolchains": merged_toolchains,
                 "daemons": (
                     overrides.daemons.model_copy(deep=True)
                     if "daemons" in overrides.model_fields_set

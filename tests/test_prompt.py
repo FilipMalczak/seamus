@@ -12,7 +12,7 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 
-from seamus.config.models import AgentConfig, InferenceConfig
+from seamus.config.models import AgentConfig, InferenceConfig, ToolchainManifest
 from seamus.domain.entities import Agent
 from seamus.harness.prompt import (
     DEFAULT_OPERATIONAL_DIR,
@@ -25,8 +25,10 @@ from seamus.harness.prompt import (
     build_operating_environment,
     build_scaffold_prompt,
     build_tool_usage,
+    build_toolchain_catalog_section,
 )
 from seamus.harness.runner import SessionAgentRunner
+from seamus.harness.toolchains import build_declarative_catalog
 
 
 def test_build_default_identity() -> None:
@@ -136,6 +138,43 @@ def test_build_effective_system_prompt_omits_empty_custom() -> None:
     )
     assert "<custom_instructions>" not in prompt
     assert "<dynamic_context>" not in prompt
+
+
+def test_scaffold_prompt_omits_toolchain_catalog_without_sandbox() -> None:
+    scaffold = build_scaffold_prompt("/workspace")
+    assert "<toolchain_catalog>" not in scaffold
+
+
+def test_scaffold_prompt_renders_toolchain_catalog_with_git_shim() -> None:
+    catalog = build_declarative_catalog(ToolchainManifest(python="3.14.4"))
+    scaffold = build_scaffold_prompt("/workspace", toolchain_catalog=catalog)
+
+    assert "<toolchain_catalog>" in scaffold
+    assert "<manager>pyenv</manager>" in scaffold
+    assert "3.14.4" in scaffold
+    # The Git shim entry is always present and never advertises a rejected verb.
+    assert "<name>git</name>" in scaffold
+    assert "seamus-shim" in scaffold
+    assert "permitted verbs" in scaffold
+
+
+def test_toolchain_catalog_section_is_capped() -> None:
+    base = build_declarative_catalog(ToolchainManifest())
+    fat = base.tools[0].model_copy(update={"usage": "x" * 5000})
+    catalog = base.model_copy(update={"tools": [base.tools[1], fat, base.tools[2]]})
+
+    section = build_toolchain_catalog_section(catalog)
+    assert section is not None
+    assert section.truncated is True
+    assert [tool.name for tool in section.tools] == ["git", base.tools[1].name]
+
+
+def test_effective_prompt_includes_toolchain_catalog() -> None:
+    catalog = build_declarative_catalog(ToolchainManifest())
+    prompt = build_effective_system_prompt(workdir="/workspace", toolchain_catalog=catalog)
+    assert "<toolchain_catalog>" in prompt
+    assert "<manager>sdkman</manager>" in prompt
+    assert "<manager>nvm</manager>" in prompt
 
 
 class _FakeChatModel(BaseChatModel):

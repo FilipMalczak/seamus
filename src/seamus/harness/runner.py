@@ -935,6 +935,7 @@ class SessionAgentRunner:
             settings=sandbox_settings,
             skill_directories=system_settings.skill_directories,
             repositories=self.session.config.repositories,
+            toolchains=self.session.config.toolchains,
         )
         self._sandbox_backend = sandbox_backend
         sandbox_prompt = build_scaffold_prompt(
@@ -943,6 +944,7 @@ class SessionAgentRunner:
             phase=phase,
             active_plan_id=self.session.active_plan_id,
             active_plan_title=self._get_active_plan_title(),
+            toolchain_catalog=sandbox_backend.toolchain_catalog,
         )
         effective_prompt = self.build_effective_system_prompt()
 
@@ -1686,6 +1688,11 @@ class SessionAgentRunner:
             plan=plan_str,
             artifacts_implementation=self.session.config.artifacts_implementation,
             persona=self.session.config.persona,
+            toolchain_catalog=(
+                self._sandbox_backend.toolchain_catalog
+                if self._sandbox_backend is not None
+                else None
+            ),
         )
 
     def get_discovered_skills(self, thread: Thread | None = None) -> list[DiscoveredSkill]:

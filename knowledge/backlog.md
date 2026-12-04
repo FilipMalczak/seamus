@@ -325,9 +325,19 @@ Persistent record of work intentionally left outstanding across the project, mai
 - **Provenance**: `src/seamus/telemetry.py`, `src/seamus/server/app.py`, `docker-compose.yml`.
 
 ### Persistence of Installed Sandbox Tooling and Environment State
-- **Current Problem**: System packages, libraries, and tools installed by the agent during sandbox execution (e.g. via `apt`, `pip`, or `npm`) are ephemeral and discarded across container restarts. While the operational workspace files are persisted via Git, the execution environment state itself resets, breaking multi-turn agent workflows that depend on installed dependencies.
-- **Improvement**: Ensure sandbox environment state and installed tooling persist across session turns and container restarts, rather than resetting to a clean base image.
-- **Provenance**: `src/seamus/harness/sandbox.py`, `src/seamus/harness/prompt.py`, `opensandbox/`.
+- **Current Problem**: System packages, libraries, and tools installed by the agent during sandbox execution (e.g. via `apt`, `pip`, or `npm`, or via runtime `sdk install` / `pyenv install` / `nvm install`) are ephemeral and discarded across container restarts. Only the versions declared in `AgentConfig.toolchains` are reproduced, because reconciliation reinstalls exactly the manifest set; anything an agent adds beyond it is lost. The operational workspace files are persisted via Git, but the rest of the execution environment state resets, breaking multi-turn agent workflows that depend on ad-hoc installed dependencies.
+- **Improvement**: Ensure arbitrary sandbox environment state and agent-installed tooling persist across session turns and container restarts, rather than resetting to a clean base image. A shared package volume or a per-session environment snapshot captured at checkpoint time would both work; the deferred design question is which layer owns that state, given that only `/workspace` is Git-tracked.
+- **Provenance**: [0091-sandbox-toolchain-images.md](../decisions/0091-sandbox-toolchain-images.md), `src/seamus/harness/sandbox.py`, `src/seamus/harness/prompt.py`, `opensandbox/`.
+
+### Duplicated Sandbox `PATH` Constant Between Image and Harness
+- **Current Problem**: `SANDBOX_PATH` in `src/seamus/harness/sandbox.py` and the image's `ENV PATH` in `opensandbox/Dockerfile.sandbox` must be identical strings with manager directories in the same order. They are maintained by hand, so an edit to one without the other makes the image's interactive/build-time environment disagree with what the harness actually supplies at container creation.
+- **Improvement**: Generate one of the two from a single source at build or import time — for example render `ENV PATH` into the Dockerfile from a small template checked by `test_dockerfile_path_matches_harness_constant`, or pass the manager directory list through the toolchain manifest.
+- **Provenance**: [0091-sandbox-toolchain-images.md](../decisions/0091-sandbox-toolchain-images.md), `src/seamus/harness/sandbox.py`, `opensandbox/Dockerfile.sandbox`.
+
+### `_gdbm` Missing From the Prebuilt Sandbox CPython
+- **Current Problem**: The image registers a uv-provided prebuilt CPython under pyenv instead of compiling with `python-build` (≈5 s vs ≈10.6 min per cold image build). That build ships without the `_gdbm` module, so `dbm.gnu`/`shelve` with the `gnu` backend fails, while `ssl`, `sqlite3`, `lzma`, `bz2`, `ctypes`, and `readline` all work.
+- **Improvement**: Either obtain a prebuilt artifact that includes `_gdbm`, or install the module against the prebuilt interpreter (requires the matching `libgdbm` development package and headers). Until then, source builds remain available in-session because the pyenv build dependencies are baked into the image.
+- **Provenance**: [0091-sandbox-toolchain-images.md](../decisions/0091-sandbox-toolchain-images.md), `opensandbox/seamus-toolchains.sh`, `opensandbox/Dockerfile.sandbox`.
 
 ### Config Model Modularization & Grouping (Backend)
 - **Current Problem**: `AgentConfig` in `src/seamus/config/models.py` has grown into a flat list of diverse concerns (inference, planning, skills, search, git mounts, daemons, sandbox image, rules, thread overlap) with fragile manual copying in `copy_with_overrides`. (Note: The UI side in `ui/src/components/ConfigModal.tsx` and `ui/src/components/config/` was modularized into collapsible cards with an overview strip and read-only Inspector links in [0076-ui-config-modularization.md](../decisions/0076-ui-config-modularization.md).)

@@ -85,7 +85,7 @@ Properties and rules that must always hold across the repository.
 - **Enforcement**: `ReasoningChatOpenAI` and `SeamusLangGraphAgent` in `seamus.harness.runner`, `useThreadStream.ts`, `MessageItem.tsx`, and unit/telemetry test suites.
 
 ### INV-017: Git-Tracked Agent Workspace & Config Boundary
-- **Statement**: The agent's persistent filesystem operations and shell execution must run inside an isolated OpenSandbox container (`SeamusOpenSandboxBackend`) with only `<session_workspace>/data/` mounted as the operational directory (`/workspace`). Containers execute with a first-party developer runtime image (`seamus-sandbox:latest` containing Python 3, Astral `uv`, Node.js, npm, Git, and build essentials) or a custom image configured per agent/session via `sandbox_image`. Agents must never have filesystem access or visibility to `agent/` or `.git/`, and the system prompt must explicitly inform the agent that `/workspace` is the Git-tracked operational directory and all paths outside it are transient.
+- **Statement**: The agent's persistent filesystem operations and shell execution must run inside an isolated OpenSandbox container (`SeamusOpenSandboxBackend`) with only `<session_workspace>/data/` mounted as the operational directory (`/workspace`). Containers execute with a first-party developer runtime image (`seamus-sandbox:latest` containing SDKMAN-managed Java, pyenv-managed Python, nvm-managed Node.js, Astral `uv`, build essentials, and the harness Git shim) or a custom image configured per agent/session via `sandbox_image`. Agents must never have filesystem access or visibility to `agent/` or `.git/`, and the system prompt must explicitly inform the agent that `/workspace` is the Git-tracked operational directory and all paths outside it are transient.
 - **Justification**: [REQ-015](./requirements.md#req-015-gitea-backed-versioned-agent-persistence--workspace-isolation), [REQ-017](./requirements.md#req-017-containerized-opensandbox-execution--operational-directory-mount), [0008-SUPERSEDED-git-persistence.md](../decisions/0008-SUPERSEDED-git-persistence.md), [0010-SUPERSEDED-opensandbox-filesystem-sandboxing.md](../decisions/0010-SUPERSEDED-opensandbox-filesystem-sandboxing.md), [0043-dedicated-developer-sandbox-image.md](../decisions/0043-dedicated-developer-sandbox-image.md).
 - **Enforcement**: `SessionAgentRunner._build_deep_agent()` wires `SeamusOpenSandboxBackend` (mounting `data/` at `/workspace`) and `build_sandbox_system_prompt()` into `create_deep_agent`.
 
@@ -391,6 +391,11 @@ Properties and rules that must always hold across the repository.
 - **Justification**: [0087-session-attempt-layer.md](../decisions/0087-session-attempt-layer.md), [threads_modes_personas.md](./threads_modes_personas.md).
 - **Enforcement**: `GitWorkspaceManager.pin_attempt_tip_ref()`, `GitWorkspaceManager.rewind_workspace_to_commit()`, `GitWorkspaceManager.find_commit_for_event()`, `build_attempt_chat_messages()`, `stream_session_events()`, `tests/test_workspace.py`, `tests/test_message_aggregation.py`, `tests/test_session_stream.py`, and `ui/tests/messageItem.test.mjs`.
 
+### INV-076: Reconciled Sandbox Toolchains & `PATH` Parity
+- **Statement**: A sandbox container must never be handed to the agent while it disagrees with its session's `ToolchainManifest`. The harness reconciles immediately after create, again after every recovery/recreate, and again after a `destroy()`, before the agent runs; a failed reconciliation leaves the session unreconciled (so the next turn retries) and raises `ToolchainReconcileError` rather than silently continuing. Reconciliation must not re-enter `_ensure_sandbox` while the lifecycle lock is held, must not treat a missing reconciler in a custom image as an error, and must install nothing when the manifest names an already-baked version. Presence is decided by version directory, never by parsing `java -version` output. The create-time `PATH` must come from the single `SANDBOX_PATH` constant and match the image's `ENV PATH` verbatim, `PYENV_VERSION` must accompany it, and the toolchain capability catalog exposed to the prompt must stay bounded.
+- **Justification**: [REQ-062](./requirements.md#req-062-managed-sandbox-toolchains-checkpointed-versions--harness-driven-reconciliation), [REQ-017](./requirements.md#req-017-containerized-opensandbox-execution--operational-directory-mount), [0091-sandbox-toolchain-images.md](../decisions/0091-sandbox-toolchain-images.md).
+- **Enforcement**: `SeamusOpenSandboxBackend._reconcile_toolchains()`, `SeamusOpenSandboxBackend._reset_stale_sandbox()`, `SeamusOpenSandboxBackend.destroy()`, `SANDBOX_PATH`, `apply_catalog_caps()`, `opensandbox/seamus-toolchains.sh`, and `tests/test_sandbox.py` plus `tests/test_sandbox_toolchains.py`.
+
 ## Cross-References
 - [backlog.md](./backlog.md)
 - [requirements.md](./requirements.md)
@@ -453,4 +458,5 @@ Properties and rules that must always hold across the repository.
 - [0078-credentials-layer.md](../decisions/0078-credentials-layer.md)
 - [0082-composer-auto-grow-textarea.md](../decisions/0082-composer-auto-grow-textarea.md)
 - [0087-session-attempt-layer.md](../decisions/0087-session-attempt-layer.md)
+- [0091-sandbox-toolchain-images.md](../decisions/0091-sandbox-toolchain-images.md)
 - [persistence.md](./persistence.md)
