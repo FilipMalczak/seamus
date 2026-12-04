@@ -506,3 +506,66 @@ def test_seamus_opensandbox_backend_download_files_recovers_on_sandbox_not_found
     assert responses[0].error is None
     assert responses[0].content == b"hello"
     assert backend._active_sandbox is fresh_sandbox
+
+
+def test_seamus_opensandbox_backend_concurrent_recovery_creates_single_sandbox(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Parallel tool calls hitting SANDBOX_NOT_FOUND recover once without leaking containers."""
+    import threading
+
+    stale_sandbox = MagicMock()
+    stale_sandbox.id = "stale-concurrent-sbx"
+    stale_sandbox.commands.run.side_effect = _make_not_found_exc("stale-concurrent-sbx")
+
+    fresh_sandbox = MagicMock()
+    fresh_sandbox.id = "fresh-concurrent-sbx"
+    ok_exec = MagicMock()
+    ok_exec.logs.stdout = [MagicMock(text="ok")]
+    ok_exec.logs.stderr = []
+    ok_exec.exit_code = 0
+    fresh_sandbox.commands.run.return_value = ok_exec
+
+    create_calls = 0
+    create_lock = threading.Lock()
+
+    def slow_create(*args: Any, **kwargs: Any) -> MagicMock:
+        nonlocal create_calls
+        import time
+
+        with create_lock:
+            create_calls += 1
+        time.sleep(0.05)
+        return fresh_sandbox
+
+    monkeypatch.setattr("seamus.harness.sandbox.SandboxSync.create", slow_create)
+
+    backend = SeamusOpenSandboxBackend(
+        agent_id=uuid4(),
+        session_id=uuid4(),
+        data_dir=tmp_path / "data",
+        sandbox=stale_sandbox,
+    )
+
+    barrier = threading.Barrier(4)
+    results: list[Any] = []
+    errors: list[Exception] = []
+
+    def worker() -> None:
+        try:
+            barrier.wait(timeout=5)
+            results.append(backend.execute("echo ok"))
+        except Exception as exc:  # pragma: no cover - test failure diagnostic
+            errors.append(exc)
+
+    threads = [threading.Thread(target=worker) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10)
+
+    assert not errors
+    assert len(results) == 4
+    assert all(r.exit_code == 0 for r in results)
+    assert create_calls == 1
+    assert backend._active_sandbox is fresh_sandbox

@@ -24,6 +24,8 @@ let React;
 let renderToStaticMarkup;
 let MessageItem;
 let AttemptTransitionSeparator;
+let RunErrorCard;
+let InferenceStoppedSeparator;
 let BubbleBranchActions;
 let BranchProvenanceSeparator;
 let ToolGroupProvenanceIndicator;
@@ -38,6 +40,8 @@ before(async () => {
   const mod = await loadModule("components/MessageItem.tsx");
   MessageItem = mod.MessageItem;
   AttemptTransitionSeparator = mod.AttemptTransitionSeparator;
+  RunErrorCard = mod.RunErrorCard;
+  InferenceStoppedSeparator = mod.InferenceStoppedSeparator;
   BubbleBranchActions = mod.BubbleBranchActions;
   BranchProvenanceSeparator = mod.BranchProvenanceSeparator;
   ToolGroupProvenanceIndicator = mod.ToolGroupProvenanceIndicator;
@@ -570,4 +574,60 @@ test("BubbleBranchActions renders Retry button when onRetry is provided", () => 
   assert.match(markup, /branch-before-btn/);
   assert.match(markup, /branch-after-btn/);
   assert.match(markup, /branch-retry-btn/);
+});
+
+test("RunErrorCard renders inline diagnostics with copy/traceback controls and hides traceback initially", () => {
+  const markup = render(
+    h(RunErrorCard, {
+      error: {
+        message: "Error code: 403 - Key limit exceeded",
+        errorType: "OpenAIPermissionDeniedError",
+        traceback: "Traceback...\nOpenAIPermissionDeniedError: 403",
+      },
+      timestamp: "2026-12-04T08:04:11Z",
+    })
+  );
+  assert.match(markup, /chat-error-panel/);
+  assert.match(markup, /inline-run-error-panel/);
+  assert.match(markup, /OpenAIPermissionDeniedError/);
+  assert.match(markup, /Key limit exceeded/);
+  assert.match(markup, /Copy full error diagnostics/);
+  assert.match(markup, /Show full stack trace/);
+  assert.doesNotMatch(markup, /chat-error-traceback/);
+});
+
+test("InferenceStoppedSeparator renders context hint and continue guidance", () => {
+  const markup = render(
+    h(InferenceStoppedSeparator, {
+      info: { reason: "empty_response", lastPartKind: "tool_call", runId: "run-123" },
+      timestamp: "2026-12-04T00:24:04Z",
+    })
+  );
+  assert.match(markup, /inference-stopped-separator/);
+  assert.match(markup, /Inference stopped here after tool execution without a text response/);
+  assert.match(markup, /send a message to continue/);
+});
+
+test("AttemptTransitionSeparator renders failureErrorType and retry/recovery follow-up story", () => {
+  const retryMarkup = render(
+    h(AttemptTransitionSeparator, {
+      transition: {
+        fromAttemptId: "att-1",
+        fromAttemptIndex: 1,
+        toAttemptId: "att-2",
+        toAttemptIndex: 2,
+        trigger: "retry",
+        fromAttemptStatus: "FAILED",
+        failureReason: "Key limit exceeded",
+        failureErrorType: "PermissionDeniedError",
+      },
+      onSelectAttempt: () => {},
+    })
+  );
+  assert.match(retryMarkup, /is-failed/);
+  assert.match(retryMarkup, /Attempt #1 failed here/);
+  assert.match(retryMarkup, /PermissionDeniedError/);
+  assert.match(retryMarkup, /Key limit exceeded/);
+  assert.match(retryMarkup, /Retried as Attempt #2/);
+  assert.match(retryMarkup, /View #1/);
 });

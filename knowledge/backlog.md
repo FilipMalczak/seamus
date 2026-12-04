@@ -4,6 +4,17 @@ Persistent record of work intentionally left outstanding across the project, mai
 
 ## Core harness features
 
+### [CRITICAL] Storage Architecture Split (Git vs. SQL) and State/Event Bloat Deduplication
+> [!CAUTION]
+> **Priority**: CRITICAL — Observed production sessions hit 250 MB–1.2 GB `events.json` files per thread, 2.84 GB in Postgres `thread_events`, and ~24 s retry fork / ~91 s SQL flush stalls due to event and state duplication across Git and SQL.
+
+- **Description**: Decide cleanly what belongs in Git vs. what belongs in SQL, and eliminate storage and compute duplication across the persistence tiers:
+  1. **Git vs. SQL boundary**: Evaluate dropping DeepAgent internals (raw AG-UI event dumps `events.json`, checkpoints `checkpoints.json`, internal state snapshots) from Git repositories and keeping them strictly in SQL, leaving Git focused on user-facing deliverables (`data/`), mounted project code (`/projects/`), and lightweight session/agent configuration.
+  2. **Payload bloat & deduplication**: Eliminate storing full message histories inside `EventType.RAW` and `EventType.STATE_SNAPSHOT` on every step in `thread_events` / `events.json`, and avoid duplicating full event lists across Attempt forks when only a slice or reference is needed.
+- **Rationale**: Duplicating bloated DeepAgent execution internals and full-state snapshots across both Git commits/bundles and SQL rows degrades memory, disk usage, attempt-fork latency, and UI/API responsiveness on long-running sessions.
+- **Provenance**: [0074-SUPERSEDED-persistence-performance-and-wal.md](../decisions/0074-SUPERSEDED-persistence-performance-and-wal.md), [0087-session-attempt-layer.md](../decisions/0087-session-attempt-layer.md), [persistence.md](./persistence.md), `src/seamus/harness/runner.py`, `src/seamus/harness/store.py`, `src/seamus/persistence/workspace.py`.
+
+
 ### Operational Execution Modes and Thread Transition Triggers (act, analyse, routing)
 - **Description**: Following the initial implementation of `chat` and `plan` modes in [0030-operational-modes-and-plan-mode.md](../decisions/0030-operational-modes-and-plan-mode.md), expand the operational mode set to include:
   1. `act`: Direct task execution; executes user commands and edits promptly without upfront planning cycles.
@@ -311,7 +322,7 @@ Persistent record of work intentionally left outstanding across the project, mai
 ### Review and Rethink Error Reporting Architecture and Semantics
 - **Current Problem**: Error reporting across the harness stack is unclear and fragmented. Errors originating from tool execution (e.g. argument validation or malformed artifact specs), sandbox execution, runner loops, and SSE event streaming (`RUN_ERROR` vs `TOOL_CALL_RESULT` with `is_error=True`) lack a clear taxonomy, consistent propagation rules, and transparent visibility in both agent reasoning context and frontend user feedback.
 - **Improvement**: Review and redesign error reporting systematically: define distinct error categories (recoverable tool feedback intended for model correction vs fatal harness/system faults), establish consistent propagation through SSE events and thread status, and provide clear, actionable error indicators in the web UI.
-- **Current State**: `tests/e2e/test_error_diagnostics.py` covers `RUN_ERROR` recording, `error_type` and `traceback` persistence and SSE streaming, and `ERROR` status transitions end-to-end (5 passing tests). The broader taxonomy review across recoverable tool feedback vs fatal faults remains open.
+- **Current State**: `tests/e2e/test_error_diagnostics.py` covers `RUN_ERROR` recording, `error_type` and `traceback` persistence and SSE streaming, and `ERROR` status transitions end-to-end. `SessionAgentRunner._run_loop` now persists `attempts.failure_reason` even when `LangGraphAgent.run()` yields `RUN_ERROR` without raising, `GET .../status` exposes `last_error`, `aggregate_events_to_chat_messages` / `useThreadStream` render `RUN_ERROR` inline in the chat stream, and `ATTEMPT_TRANSITION` markers display inline failure-to-retry narratives. The broader taxonomy review across recoverable tool feedback vs fatal faults remains open.
 - **Provenance**: `src/seamus/harness/runner.py`, [0031-SUPERSEDED-migrate-a2ui-to-adaptive-cards.md](../decisions/0031-SUPERSEDED-migrate-a2ui-to-adaptive-cards.md), [architecture.md](./architecture.md), `tests/e2e/test_error_diagnostics.py`.
 
 ### Artifact Lifecycle and Retention During Thread Acceptance
@@ -340,6 +351,11 @@ Persistent record of work intentionally left outstanding across the project, mai
 - **Provenance**: [0071-paginated-chat-scroll-and-memory-limits.md](../decisions/0071-paginated-chat-scroll-and-memory-limits.md), `src/seamus/harness/messages.py`, `ui/src/hooks/useThreadStream.ts`.
 
 ## TODO
+
+### Static Daemons / Auto-Continue on Empty Terminal Inference
+- **Description**: Extend the `autocontinue` daemon or introduce a deterministic **"static daemon"** class of components (zero-LLM-call rule-based hooks observing run completion) to detect when inference finishes (`RUN_FINISHED`) without an assistant text message (for example, an empty `AIMessage` with `finish_reason: "stop"` emitted right after tool calls or reasoning, excluding interactive/blocking artifacts and thread transitions) and automatically dispatch a `"continue"` turn, guarded by a max-consecutive-continue cap to prevent infinite loops.
+- **Rationale**: Some LLM providers occasionally return an empty final message with `finish_reason: "stop"` mid-task, leaving the session idle in `AWAITING_USER` after a tool call instead of delivering a summary or continuing work. While the UI now renders an inline stop indicator for operator visibility, deterministic static-daemon auto-continuation can recover cleanly without requiring manual intervention.
+- **Provenance**: [0046-daemons-naming.md](../decisions/0046-daemons-naming.md), [0087-session-attempt-layer.md](../decisions/0087-session-attempt-layer.md), `src/seamus/harness/daemons/autocontinue.py`, `src/seamus/harness/runner.py`, `src/seamus/harness/messages.py`.
 
 ### Reconfiguration When Branching Off a Session
 - **Description**: Allow reconfiguring a newly branched session (for example, changing the model, inference provider, or other session config fields) before resuming execution on the new branch. Today, `branch_session` immediately resumes execution when branching from a resumable point (`should_resume=True`) using a deep copy of the parent session's config.

@@ -1,10 +1,12 @@
 import React, { useEffect, useState } from "react";
 import {
+  AlertCircle,
   Bot,
   Brain,
   Check,
   ChevronDown,
   ChevronRight,
+  Clock,
   Copy,
   FileText,
   GitFork,
@@ -17,7 +19,9 @@ import {
   type ArtifactInfo,
   type AttemptTransitionInfo,
   type ChatMessage,
+  type InferenceStoppedInfo,
   type MessagePart,
+  type RunErrorInfo,
   type SessionBranchProvenance,
 } from "../api/types";
 import { formatBubbleTime, formatFullDate } from "../utils/sequence";
@@ -330,6 +334,135 @@ export function CopyBubbleButton({ text }: { text: string }) {
   );
 }
 
+export function RunErrorCard({
+  error,
+  timestamp,
+}: {
+  error: RunErrorInfo;
+  timestamp?: string;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const formattedTime = formatBubbleTime(timestamp);
+  const fullTimestamp = formatFullDate(timestamp);
+
+  const handleCopy = async () => {
+    const fullDiag = [
+      error.errorType ? `[${error.errorType}] ${error.message}` : error.message,
+      error.traceback || "",
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+    try {
+      await copyTextToClipboard(fullDiag);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    } catch (err) {
+      console.error("Failed to copy error diagnostics", err);
+    }
+  };
+
+  return (
+    <div className="chat-error-panel inline-run-error-panel" role="alert">
+      <div className="chat-error-header">
+        <div className="chat-error-main">
+          <AlertCircle className="size-4 shrink-0 text-rose-400" />
+          {error.errorType && (
+            <span className="chat-error-type-badge">{error.errorType}</span>
+          )}
+          <span className="chat-error-message">{error.message}</span>
+          {formattedTime && (
+            <span className="inline-error-time" title={fullTimestamp}>
+              {formattedTime}
+            </span>
+          )}
+        </div>
+        <div className="chat-error-actions">
+          <button
+            type="button"
+            className="chat-error-action-btn"
+            onClick={() => void handleCopy()}
+            title="Copy full error diagnostics"
+          >
+            {copied ? (
+              <>
+                <Check className="size-3.5 text-emerald-400" />
+                <span>Copied</span>
+              </>
+            ) : (
+              <>
+                <Copy className="size-3.5" />
+                <span>Copy</span>
+              </>
+            )}
+          </button>
+          {error.traceback && (
+            <button
+              type="button"
+              className="chat-error-action-btn"
+              onClick={() => setExpanded((prev) => !prev)}
+              title={expanded ? "Hide traceback" : "Show full stack trace"}
+            >
+              {expanded ? (
+                <>
+                  <ChevronDown className="size-3.5" />
+                  <span>Hide Traceback</span>
+                </>
+              ) : (
+                <>
+                  <ChevronRight className="size-3.5" />
+                  <span>Traceback</span>
+                </>
+              )}
+            </button>
+          )}
+        </div>
+      </div>
+      {expanded && error.traceback && (
+        <pre className="chat-error-traceback">{error.traceback}</pre>
+      )}
+    </div>
+  );
+}
+
+export function InferenceStoppedSeparator({
+  info,
+  timestamp,
+}: {
+  info: InferenceStoppedInfo;
+  timestamp?: string;
+}) {
+  const formattedTime = formatBubbleTime(timestamp);
+  const fullTimestamp = formatFullDate(timestamp);
+  const contextHint =
+    info.lastPartKind === "tool_call"
+      ? "after tool execution"
+      : info.lastPartKind === "reasoning"
+        ? "after reasoning"
+        : "";
+
+  return (
+    <div
+      className="inference-stopped-separator"
+      data-run-id={info.runId || undefined}
+      title={fullTimestamp || undefined}
+    >
+      <div className="separator-line" />
+      <div className="separator-content">
+        <Clock className="size-3 text-amber-400" />
+        <span className="separator-text">
+          Inference stopped here{contextHint ? ` ${contextHint}` : ""} without a text
+          response &mdash; send a message to continue
+        </span>
+        {formattedTime && (
+          <span className="inference-stopped-time">{formattedTime}</span>
+        )}
+      </div>
+      <div className="separator-line" />
+    </div>
+  );
+}
+
 export function AttemptTransitionSeparator({
   transition,
   onSelectAttempt,
@@ -337,31 +470,75 @@ export function AttemptTransitionSeparator({
   transition: AttemptTransitionInfo;
   onSelectAttempt?: (attemptId: string) => void;
 }) {
+  const [reasonExpanded, setReasonExpanded] = useState(false);
   const fromIdx = transition.fromAttemptIndex ?? "?";
   const reason = transition.failureReason || transition.triggerReason;
+  const isFailed =
+    transition.fromAttemptStatus === "FAILED" || Boolean(transition.failureReason);
+
   let summaryText = "";
-  if (transition.trigger === "recovery" || transition.trigger === "retry") {
-    summaryText = `Attempt #${fromIdx} ${
-      transition.fromAttemptStatus === "FAILED" ? "failed" : "forked"
-    } here`;
+  let followUpText = "";
+  if (isFailed) {
+    summaryText = `Attempt #${fromIdx} failed here`;
+    if (transition.trigger === "recovery") {
+      followUpText = `Auto-recovered as Attempt #${transition.toAttemptIndex}`;
+    } else if (transition.trigger === "retry") {
+      followUpText = `Retried as Attempt #${transition.toAttemptIndex}`;
+    } else if (transition.trigger === "reconfigure") {
+      followUpText = `Reconfigured → Attempt #${transition.toAttemptIndex}`;
+    } else {
+      followUpText = `Attempt #${transition.toAttemptIndex} (${transition.trigger})`;
+    }
+  } else if (transition.trigger === "recovery" || transition.trigger === "retry") {
+    summaryText = `Attempt #${fromIdx} forked here → Attempt #${transition.toAttemptIndex}`;
   } else if (transition.trigger === "reconfigure") {
     summaryText = `Reconfigured → Attempt #${transition.toAttemptIndex}`;
   } else {
     summaryText = `Attempt #${transition.toAttemptIndex} (${transition.trigger})`;
   }
 
+  const isLongReason = Boolean(reason && reason.length > 120);
+  const displayedReason =
+    reason && isLongReason && !reasonExpanded
+      ? `${reason.slice(0, 117)}...`
+      : reason;
+
   return (
     <div
-      className="attempt-transition-separator"
+      className={`attempt-transition-separator${isFailed ? " is-failed" : ""}`}
       data-attempt-id={transition.toAttemptId}
     >
       <div className="separator-line" />
       <div className="separator-content">
-        <RotateCcw className="size-3 text-amber-400" />
+        {isFailed ? (
+          <AlertCircle className="size-3 text-rose-400 shrink-0" />
+        ) : (
+          <RotateCcw className="size-3 text-amber-400 shrink-0" />
+        )}
         <span className="separator-text">{summaryText}</span>
-        {reason && (
-          <span className="attempt-transition-reason" title={reason}>
-            · {reason.length > 64 ? `${reason.slice(0, 61)}...` : reason}
+        {transition.failureErrorType && (
+          <span className="attempt-error-type-badge">
+            {transition.failureErrorType}
+          </span>
+        )}
+        {displayedReason && (
+          <span className="attempt-transition-reason" title={reason || undefined}>
+            · {displayedReason}
+            {isLongReason && (
+              <button
+                type="button"
+                className="attempt-reason-toggle"
+                onClick={() => setReasonExpanded((prev) => !prev)}
+              >
+                {reasonExpanded ? "less" : "more"}
+              </button>
+            )}
+          </span>
+        )}
+        {followUpText && (
+          <span className="attempt-transition-followup">
+            <RotateCcw className="size-3 text-amber-400 shrink-0" />
+            <span>{followUpText}</span>
           </span>
         )}
         {transition.fromAttemptId && onSelectAttempt && (

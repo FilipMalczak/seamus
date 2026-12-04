@@ -36,8 +36,10 @@ import { useAutoGrowTextarea } from "../hooks/useAutoGrowTextarea";
 import { computeBubbleSequenceIndices, extractBubblesFromMessages } from "../utils/sequence";
 import {
   AttemptTransitionSeparator,
-  MessageItem,
   BranchProvenanceSeparator,
+  InferenceStoppedSeparator,
+  MessageItem,
+  RunErrorCard,
   type BranchHandler,
   type BranchItemType,
 } from "./MessageItem";
@@ -378,7 +380,12 @@ export function ChatArea({
 
     const result: ChatMessage[] = [];
     for (const m of messages) {
-      if (m.threadTransition) {
+      if (
+        m.threadTransition ||
+        m.attemptTransition ||
+        m.runError ||
+        m.inferenceStopped
+      ) {
         if (targetBubbleKeys.has(m.id)) result.push(m);
       } else if (m.role === "user") {
         if (targetBubbleKeys.has(m.id)) result.push(m);
@@ -853,10 +860,17 @@ export function ChatArea({
 
       {sessionStatus === "FAILED" && (
         <div className="terminal-session-notice notice-failed">
-          <AlertTriangle className="size-4 text-rose-400" />
-          <span>
-            This session terminated due to an unrecoverable failure and cannot be continued. You can branch off any completed assistant message above to retry.
-          </span>
+          <AlertTriangle className="size-4 text-rose-400 shrink-0" />
+          <div className="terminal-session-notice-body">
+            <span>
+              This session terminated due to an unrecoverable failure and cannot continue directly. You can retry the session or branch off any completed message above.
+            </span>
+            {headAttempt?.failure_reason && (
+              <span className="terminal-session-failure-detail">
+                Failure reason: {headAttempt.failure_reason}
+              </span>
+            )}
+          </div>
         </div>
       )}
 
@@ -1002,6 +1016,23 @@ export function ChatArea({
                       </span>
                     </div>
                     <div className="separator-line" />
+                  </div>
+                );
+              }
+              if (msg.runError) {
+                return (
+                  <div key={msg.id} data-bubble-id={msg.id}>
+                    <RunErrorCard error={msg.runError} timestamp={msg.timestamp} />
+                  </div>
+                );
+              }
+              if (msg.inferenceStopped) {
+                return (
+                  <div key={msg.id} data-bubble-id={msg.id}>
+                    <InferenceStoppedSeparator
+                      info={msg.inferenceStopped}
+                      timestamp={msg.timestamp}
+                    />
                   </div>
                 );
               }

@@ -195,10 +195,27 @@ class ThreadResponse(BaseModel):
     mode_label: str = "chat"
 
 
+class RunErrorInfoSchema(BaseModel):
+    """Inline execution error diagnostics persisted from RUN_ERROR events."""
+
+    message: str
+    errorType: str | None = None
+    traceback: str | None = None
+
+
+class InferenceStoppedInfoSchema(BaseModel):
+    """Inline indicator emitted when inference finishes without a trailing text reply."""
+
+    reason: Literal["empty_response"] = "empty_response"
+    lastPartKind: Literal["tool_call", "reasoning", "none"] = "none"
+    runId: str | None = None
+
+
 class ThreadStatusResponse(BaseModel):
     """Response model for thread status check."""
 
     status: AgentStatus
+    last_error: RunErrorInfoSchema | None = None
 
 
 class RetryAttemptRequest(BaseModel):
@@ -662,6 +679,7 @@ class AttemptTransitionInfoSchema(BaseModel):
     triggerReason: str | None = None
     fromAttemptStatus: str | None = None
     failureReason: str | None = None
+    failureErrorType: str | None = None
 
 
 class ChatMessageResponse(BaseModel):
@@ -677,6 +695,8 @@ class ChatMessageResponse(BaseModel):
     timestamp: str
     threadTransition: ThreadTransitionInfoSchema | None = None
     attemptTransition: AttemptTransitionInfoSchema | None = None
+    runError: RunErrorInfoSchema | None = None
+    inferenceStopped: InferenceStoppedInfoSchema | None = None
 
 
 class PaginatedMessagesResponse(BaseModel):

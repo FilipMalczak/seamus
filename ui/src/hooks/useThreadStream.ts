@@ -20,6 +20,17 @@ import type {
 } from "../api/types";
 import { extractBubblesFromMessages } from "../utils/sequence";
 
+const EMPTY_TURN_EXEMPT_TOOLS = new Set<string>([
+  "make_questionnaire",
+  "make_form",
+  "make_plan",
+  "make_artifact",
+  "wait_for_click",
+  "plan",
+  "start_executing",
+  "discard",
+]);
+
 function findLastIndex<T>(arr: T[], predicate: (val: T) => boolean): number {
   for (let i = arr.length - 1; i >= 0; i--) {
     if (predicate(arr[i])) return i;
@@ -222,6 +233,14 @@ export function useThreadStream(
   const pendingArtifactsRef = useRef<Map<string, ArtifactInfo>>(new Map());
   const artifactsRef = useRef<ArtifactInfo[]>([]);
   artifactsRef.current = artifacts;
+  const runActiveRef = useRef<boolean>(false);
+  const sawTextInRunRef = useRef<boolean>(false);
+  const lastNonTextKindRef = useRef<"tool_call" | "reasoning" | "none">("none");
+  const lastToolNameRef = useRef<string | null>(null);
+  const sawArtifactInRunRef = useRef<boolean>(false);
+  const hadErrorInRunRef = useRef<boolean>(false);
+  const currentRunIdRef = useRef<string | null>(null);
+  const currentTextMsgRoleRef = useRef<"user" | "assistant">("assistant");
 
   const attachArtifactToMessages = useCallback((art: ArtifactInfo) => {
     if (art.manifest?.exposition === "tabbed") {
@@ -427,6 +446,14 @@ export function useThreadStream(
     setTotalBubbles(0);
     hasOmittedReasoningRef.current = false;
     hasOmittedToolCallsRef.current = false;
+    runActiveRef.current = false;
+    sawTextInRunRef.current = false;
+    lastNonTextKindRef.current = "none";
+    lastToolNameRef.current = null;
+    sawArtifactInRunRef.current = false;
+    hadErrorInRunRef.current = false;
+    currentRunIdRef.current = null;
+    currentTextMsgRoleRef.current = "assistant";
     setStreamError(null);
     setStreamErrorDetails(null);
 
@@ -475,6 +502,7 @@ export function useThreadStream(
       }
 
         if (type === "ARTIFACT_CREATED") {
+          sawArtifactInRunRef.current = true;
           const artId = event.artifact_id || event.artifactId;
           const kind = event.kind || "questionnaires";
           if (artId && agentId && sessionId) {
@@ -497,6 +525,7 @@ export function useThreadStream(
               .catch(() => {});
           }
         } else if (type === "ARTIFACT_UPDATED") {
+          sawArtifactInRunRef.current = true;
           const artId = event.artifact_id || event.artifactId || event.name;
           const kind = event.kind || "plans";
           if (artId && agentId && sessionId) {
@@ -568,6 +597,7 @@ export function useThreadStream(
               .catch(() => {});
           }
         } else if (type === "ATTEMPT_TRANSITION") {
+          runActiveRef.current = false;
           const toAttemptId = String(
             event.to_attempt_id || event.toAttemptId || event.attempt_id || ""
           );
@@ -595,6 +625,8 @@ export function useThreadStream(
                     fromAttemptStatus:
                       event.from_attempt_status || event.fromAttemptStatus || null,
                     failureReason: event.failure_reason || event.failureReason || null,
+                    failureErrorType:
+                      event.failure_error_type || event.failureErrorType || null,
                   },
                 },
               ];
@@ -602,6 +634,7 @@ export function useThreadStream(
             onAttemptTransitionRef.current?.(event);
           }
         } else if (type === "THREAD_TRANSITION") {
+          runActiveRef.current = false;
           const toThreadId =
             event.to_thread_id ||
             event.toThreadId ||
@@ -614,8 +647,12 @@ export function useThreadStream(
                   (m) => m.threadTransition?.threadId === toThreadId
                 );
                 if (alreadyPresent) return prev;
+                const trimmed =
+                  prev.length > 0 && prev[prev.length - 1].inferenceStopped
+                    ? prev.slice(0, -1)
+                    : prev;
                 return [
-                  ...prev,
+                  ...trimmed,
                   {
                     id: `transition-${toThreadId}`,
                     role: "system",
@@ -648,25 +685,74 @@ export function useThreadStream(
             }
           }
         } else if (type === "RUN_STARTED") {
+          runActiveRef.current = true;
+          sawTextInRunRef.current = false;
+          lastNonTextKindRef.current = "none";
+          lastToolNameRef.current = null;
+          sawArtifactInRunRef.current = false;
+          hadErrorInRunRef.current = false;
+          currentRunIdRef.current = event.run_id || event.runId || null;
+          currentTextMsgRoleRef.current = "assistant";
           statusRef.current = "AWAITING_LLM";
           setStatus("AWAITING_LLM");
         } else if (type === "RUN_FINISHED") {
+          const shouldEmitStopped =
+            runActiveRef.current &&
+            !hadErrorInRunRef.current &&
+            !sawTextInRunRef.current &&
+            !sawArtifactInRunRef.current &&
+            !EMPTY_TURN_EXEMPT_TOOLS.has(lastToolNameRef.current || "");
+          const stopRunId = currentRunIdRef.current;
+          const stopLastKind = lastNonTextKindRef.current;
+          runActiveRef.current = false;
           statusRef.current = "AWAITING_USER";
           setStatus("AWAITING_USER");
           flushPendingArtifacts();
+          if (shouldEmitStopped) {
+            const stopId = stopRunId
+              ? `inference-stopped-${stopRunId}`
+              : `inference-stopped-live-${Date.now()}`;
+            const eventTime = getEventTimestamp(event);
+            setMessages((prev) => {
+              if (
+                prev.some(
+                  (m) =>
+                    m.id === stopId ||
+                    (stopRunId && m.inferenceStopped?.runId === stopRunId)
+                ) ||
+                (prev.length > 0 && Boolean(prev[prev.length - 1].inferenceStopped))
+              ) {
+                return prev;
+              }
+              return [
+                ...prev,
+                {
+                  id: stopId,
+                  role: "system",
+                  text: "",
+                  timestamp: eventTime,
+                  inferenceStopped: {
+                    reason: "empty_response",
+                    lastPartKind: stopLastKind,
+                    runId: stopRunId,
+                  },
+                },
+              ];
+            });
+          }
         } else if (type === "RUN_ERROR") {
+          hadErrorInRunRef.current = true;
+          runActiveRef.current = false;
           statusRef.current = "ERROR";
           setStatus("ERROR");
           flushPendingArtifacts();
           const errMsg = event.message || "Execution encountered an error.";
-          setStreamError(errMsg);
-          setStreamErrorDetails({
-            message: errMsg,
-            errorType: event.error_type || event.errorType || undefined,
-            traceback: event.traceback || undefined,
-          });
-          setMessages((prev) =>
-            prev.map((m) => {
+          const errType = event.error_type || event.errorType || null;
+          const errTraceback = event.traceback || null;
+          const errTime = getEventTimestamp(event);
+          const errId = event.id || `run-error-live-${Date.now()}`;
+          setMessages((prev) => {
+            const updated = prev.map((m) => {
               if (m.role !== "assistant") return m;
               const stoppedParts = stopStreamingReasoningParts(m.parts);
               const updatedCalls = (m.toolCalls || []).map((c) =>
@@ -702,13 +788,40 @@ export function useThreadStream(
                 toolCalls: updatedCalls.length > 0 ? updatedCalls : m.toolCalls,
                 parts: finalParts.length > 0 ? finalParts : m.parts,
               };
-            })
-          );
+            });
+            const lastMsg = updated[updated.length - 1];
+            const isDuplicate = Boolean(
+              lastMsg?.runError &&
+                lastMsg.runError.message === errMsg &&
+                (lastMsg.runError.errorType || null) === errType
+            );
+            if (isDuplicate) {
+              return updated;
+            }
+            return [
+              ...updated,
+              {
+                id: errId,
+                role: "system",
+                text: "",
+                timestamp: errTime,
+                runError: {
+                  message: errMsg,
+                  errorType: errType,
+                  traceback: errTraceback,
+                },
+              },
+            ];
+          });
         } else if (type === "TOOL_CALL_START") {
           setStatus("EXECUTING_TOOL");
           const eventTime = getEventTimestamp(event);
           const callId = event.tool_call_id || event.toolCallId || "tool-call";
           const callName = event.tool_call_name || event.toolCallName || "tool";
+          sawTextInRunRef.current = false;
+          lastNonTextKindRef.current = "tool_call";
+          lastToolNameRef.current = callName;
+          sawArtifactInRunRef.current = false;
           if (!activeToolGroupId) {
             activeToolGroupId = callId;
           }
@@ -968,6 +1081,8 @@ export function useThreadStream(
           });
         } else if (type === "TOOL_CALL_RESULT") {
           activeToolGroupId = null;
+          sawTextInRunRef.current = false;
+          lastNonTextKindRef.current = "tool_call";
           setStatus("AWAITING_LLM");
           const eventTime = getEventTimestamp(event);
           const callId = event.tool_call_id || event.toolCallId;
@@ -1082,6 +1197,12 @@ export function useThreadStream(
           const msgId = event.message_id || event.messageId;
           const delta = event.delta || event.content || event.text || "";
           if (!delta) return;
+          if (String(delta).trim()) {
+            sawTextInRunRef.current = false;
+            if (lastNonTextKindRef.current !== "tool_call") {
+              lastNonTextKindRef.current = "reasoning";
+            }
+          }
 
           setMessages((prev) => {
             const last = prev[prev.length - 1];
@@ -1164,6 +1285,7 @@ export function useThreadStream(
           const eventTime = getEventTimestamp(event);
           const msgId = event.message_id || event.messageId || `msg-${Date.now()}`;
           const role = event.role === "user" ? "user" : "assistant";
+          currentTextMsgRoleRef.current = role;
           if (role === "assistant") {
             setStatus("AWAITING_LLM");
           }
@@ -1216,6 +1338,13 @@ export function useThreadStream(
           const eventTime = getEventTimestamp(event);
           const msgId = event.message_id || event.messageId;
           const delta = event.delta || event.content || event.text || "";
+          if (
+            String(delta).trim() &&
+            event.role !== "user" &&
+            currentTextMsgRoleRef.current !== "user"
+          ) {
+            sawTextInRunRef.current = true;
+          }
 
           setMessages((prev) => {
             // If msgId matches an existing message, update it
@@ -1789,7 +1918,12 @@ export function useThreadStream(
 
         const pruned: ChatMessage[] = [];
         for (const m of prev) {
-          if (m.threadTransition || m.attemptTransition) {
+          if (
+            m.threadTransition ||
+            m.attemptTransition ||
+            m.runError ||
+            m.inferenceStopped
+          ) {
             if (keepBubbles.has(m.id)) pruned.push(m);
           } else if (m.role === "user") {
             if (keepBubbles.has(m.id)) pruned.push(m);

@@ -2,6 +2,7 @@
 
 import asyncio
 from collections.abc import AsyncGenerator
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -1077,3 +1078,49 @@ def test_runner_get_active_tools_web_search_filtering() -> None:
     session_enabled.config.web_search = WebSearchImplementation.NONE
     active_tools_disabled = runner.get_active_tools_for_request(web_tools, thread=thread)
     assert len(active_tools_disabled) == 0
+
+
+@pytest.mark.asyncio
+async def test_run_loop_persists_failure_reason_when_agent_yields_run_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Yielded EventType.RUN_ERROR without raising still populates attempts.failure_reason."""
+    from ag_ui.core.events import EventType, RunErrorEvent
+    from ag_ui.core.types import TextInputContent, UserMessage
+
+    from seamus.config.models import DaemonAutocontinueConfig, DaemonsConfig
+    from seamus.domain.entities import AttemptStatus, SessionStatus
+
+    monkeypatch.setenv("SEAMUS_PERSISTENCE_ENABLED", "false")
+    monkeypatch.setenv("SEAMUS_WORKSPACE_DIR", str(tmp_path / "ws"))
+    from seamus.persistence.config import get_persistence_settings
+
+    get_persistence_settings.cache_clear()
+
+    class YieldErrorAgent(FakeAgent):
+        async def run(self, input_data: Any) -> Any:
+            yield RunErrorEvent(
+                type=EventType.RUN_ERROR,
+                message="Error code: 403 - Key limit exceeded",
+            )
+
+    cfg = AgentConfig(
+        inference=InferenceConfig(credential="test-key"),
+        daemons=DaemonsConfig(autocontinue=DaemonAutocontinueConfig(enabled=False)),
+    )
+    agent = Agent(name="yield-err-agent", config=cfg)
+    session = agent.create_session(name="yield-err-session")
+    thread = session.get_open_thread()
+    assert thread is not None
+
+    fake_agent = YieldErrorAgent()
+    fake_agent._last_error = ("PermissionDeniedError", "Traceback...\n403")  # type: ignore[attr-defined]
+    runner = SessionAgentRunner(session=session, agent=fake_agent, agent_entity=agent)
+    runner._sandbox_backend = None
+
+    user_msg = UserMessage(id="u-1", content=[TextInputContent(text="go")])
+    await runner._run_loop(thread, user_message=user_msg)
+
+    assert session.status == SessionStatus.FAILED
+    assert session.head_attempt.status == AttemptStatus.FAILED
+    assert session.head_attempt.failure_reason == "Error code: 403 - Key limit exceeded"

@@ -343,7 +343,8 @@ async def get_session_messages(
         sys_settings = get_system_settings_store().get_settings()
         limit = sys_settings.api_batch_size
 
-    chat_messages = build_attempt_chat_messages(target_attempt)
+    attempts_by_id = {str(a.id): a for a in session.attempts.values()}
+    chat_messages = build_attempt_chat_messages(target_attempt, attempts_by_id=attempts_by_id)
     page = paginate_chat_messages(
         chat_messages,
         limit=limit,

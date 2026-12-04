@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
@@ -10,14 +11,71 @@ from typing import TYPE_CHECKING, Any, Literal
 from seamus.server.schemas import (
     AttemptTransitionInfoSchema,
     ChatMessageResponse,
+    InferenceStoppedInfoSchema,
     MessagePartSchema,
     PaginatedMessagesResponse,
+    RunErrorInfoSchema,
     ThreadTransitionInfoSchema,
     ToolCallRecordSchema,
 )
 
 if TYPE_CHECKING:
     from seamus.domain.entities import Attempt
+
+EMPTY_TURN_EXEMPT_TOOLS: frozenset[str] = frozenset(
+    {
+        "make_questionnaire",
+        "make_form",
+        "make_plan",
+        "make_artifact",
+        "wait_for_click",
+        "plan",
+        "start_executing",
+        "discard",
+    }
+)
+
+
+def _normalize_event_dict(event: Any) -> dict[str, Any] | None:
+    if hasattr(event, "model_dump"):
+        try:
+            dumped = event.model_dump(mode="json")
+            return dumped if isinstance(dumped, dict) else None
+        except Exception:
+            dumped = event.model_dump()
+            return dumped if isinstance(dumped, dict) else None
+    if isinstance(event, dict):
+        return event
+    return None
+
+
+def _normalize_event_type(ev: Mapping[str, Any]) -> str:
+    raw_type = ev.get("type") or ev.get("event")
+    if raw_type is not None and hasattr(raw_type, "value"):
+        raw_type = raw_type.value
+    if not raw_type:
+        return ""
+    ev_type = str(raw_type)
+    if ev_type.startswith("EventType."):
+        ev_type = ev_type[len("EventType.") :]
+    return ev_type
+
+
+def extract_last_run_error(events: Sequence[Any]) -> RunErrorInfoSchema | None:
+    """Return diagnostics from the latest RUN_ERROR event in an event sequence."""
+    for raw_ev in reversed(events):
+        ev = _normalize_event_dict(raw_ev)
+        if ev is None:
+            continue
+        if _normalize_event_type(ev) != "RUN_ERROR":
+            continue
+        err_msg = str(ev.get("message") or "").strip() or "Execution encountered an error."
+        err_type_raw = ev.get("error_type") or ev.get("errorType")
+        err_type = str(err_type_raw).strip() if err_type_raw else None
+        tb_raw = ev.get("traceback")
+        tb = str(tb_raw) if tb_raw else None
+        return RunErrorInfoSchema(message=err_msg, errorType=err_type, traceback=tb)
+    return None
 
 
 def _format_timestamp(raw: Any) -> str:
@@ -47,37 +105,51 @@ def _extract_content_text(content: Any) -> str:
     return ""
 
 
-def aggregate_events_to_chat_messages(events: list[Any]) -> list[ChatMessageResponse]:
+def aggregate_events_to_chat_messages(
+    events: list[Any],
+    *,
+    attempts_by_id: Mapping[str, Attempt] | None = None,
+) -> list[ChatMessageResponse]:
     """Aggregate a chronological stream of raw AG-UI events into structured ChatMessages.
 
-    Handles text chunks, streaming reasoning, tool calls, results, and thread transitions.
+    Handles text chunks, streaming reasoning, tool calls, results, thread/attempt transitions,
+    inline RUN_ERROR diagnostics, and empty-inference-stop indicators.
     """
     messages: list[ChatMessageResponse] = []
     active_tool_batch_id: str | None = None
+    run_error_count = 0
+    stopped_count = 0
+    run_active = False
+    saw_text_since_last_non_text = False
+    last_non_text_kind: Literal["tool_call", "reasoning", "none"] = "none"
+    last_tool_name: str | None = None
+    saw_artifact_since_last_non_text = False
+    had_error_in_run = False
+    current_run_id: str | None = None
 
     for event in events:
-        if hasattr(event, "model_dump"):
-            try:
-                ev = event.model_dump(mode="json")
-            except Exception:
-                ev = event.model_dump()
-        elif isinstance(event, dict):
-            ev = event
-        else:
+        ev = _normalize_event_dict(event)
+        if ev is None:
             continue
 
-        raw_type = ev.get("type") or ev.get("event")
-        if hasattr(raw_type, "value"):
-            raw_type = raw_type.value
-        if not raw_type:
+        ev_type = _normalize_event_type(ev)
+        if not ev_type:
             continue
-        ev_type = str(raw_type)
-        if ev_type.startswith("EventType."):
-            ev_type = ev_type[len("EventType.") :]
 
         ev_time = _format_timestamp(ev.get("timestamp") or ev.get("created_at") or ev.get("time"))
 
-        if ev_type == "THREAD_TRANSITION":
+        if ev_type == "RUN_STARTED":
+            run_active = True
+            saw_text_since_last_non_text = False
+            last_non_text_kind = "none"
+            last_tool_name = None
+            saw_artifact_since_last_non_text = False
+            had_error_in_run = False
+            raw_run_id = ev.get("run_id") or ev.get("runId")
+            current_run_id = str(raw_run_id) if raw_run_id else None
+
+        elif ev_type == "THREAD_TRANSITION":
+            run_active = False
             to_thread_id = str(
                 ev.get("to_thread_id")
                 or ev.get("toThreadId")
@@ -87,6 +159,8 @@ def aggregate_events_to_chat_messages(events: list[Any]) -> list[ChatMessageResp
             )
             is_first = bool(ev.get("is_first"))
             if to_thread_id and not is_first:
+                if messages and messages[-1].inferenceStopped is not None:
+                    messages.pop()
                 # Add system transition marker if not already present
                 if not any(
                     m.threadTransition and m.threadTransition.threadId == to_thread_id
@@ -112,6 +186,7 @@ def aggregate_events_to_chat_messages(events: list[Any]) -> list[ChatMessageResp
                     )
 
         elif ev_type == "ATTEMPT_TRANSITION":
+            run_active = False
             to_attempt_id = str(
                 ev.get("to_attempt_id") or ev.get("toAttemptId") or ev.get("attempt_id") or ""
             )
@@ -127,6 +202,30 @@ def aggregate_events_to_chat_messages(events: list[Any]) -> list[ChatMessageResp
                     to_idx_raw = ev.get("to_attempt_index")
                     if to_idx_raw is None:
                         to_idx_raw = ev.get("toAttemptIndex")
+                    failure_reason = ev.get("failure_reason") or ev.get("failureReason")
+                    failure_error_type = ev.get("failure_error_type") or ev.get("failureErrorType")
+                    if (
+                        (failure_reason is None or failure_error_type is None)
+                        and from_attempt_id
+                        and attempts_by_id is not None
+                    ):
+                        src_att = attempts_by_id.get(str(from_attempt_id))
+                        if src_att is not None:
+                            if failure_reason is None and src_att.failure_reason:
+                                failure_reason = src_att.failure_reason
+                            if failure_reason is None or failure_error_type is None:
+                                for src_th in sorted(
+                                    src_att.threads.values(),
+                                    key=lambda t: t.created_at,
+                                    reverse=True,
+                                ):
+                                    last_err = extract_last_run_error(src_th.events)
+                                    if last_err is not None:
+                                        if failure_reason is None:
+                                            failure_reason = last_err.message
+                                        if failure_error_type is None:
+                                            failure_error_type = last_err.errorType
+                                        break
                     messages.append(
                         ChatMessageResponse(
                             id=f"attempt-transition-{to_attempt_id}",
@@ -145,7 +244,8 @@ def aggregate_events_to_chat_messages(events: list[Any]) -> list[ChatMessageResp
                                 fromAttemptStatus=(
                                     ev.get("from_attempt_status") or ev.get("fromAttemptStatus")
                                 ),
-                                failureReason=ev.get("failure_reason") or ev.get("failureReason"),
+                                failureReason=failure_reason,
+                                failureErrorType=failure_error_type,
                             ),
                         )
                     )
@@ -210,7 +310,7 @@ def aggregate_events_to_chat_messages(events: list[Any]) -> list[ChatMessageResp
             active_tool_batch_id = None
             msg_id = str(ev.get("message_id") or ev.get("messageId") or f"msg-{len(messages)}")
             ev_role = ev.get("role")
-            if hasattr(ev_role, "value"):
+            if ev_role is not None and hasattr(ev_role, "value"):
                 ev_role = ev_role.value
             role: Literal["user", "assistant"] = (
                 "user" if str(ev_role).lower().endswith("user") else "assistant"
@@ -262,6 +362,8 @@ def aggregate_events_to_chat_messages(events: list[Any]) -> list[ChatMessageResp
                 target = messages[-1]
 
             if target is not None:
+                if target.role == "assistant" and delta.strip():
+                    saw_text_since_last_non_text = True
                 target.text = (target.text or "") + delta
                 target.isReasoning = False
                 parts = list(target.parts or [])
@@ -279,6 +381,8 @@ def aggregate_events_to_chat_messages(events: list[Any]) -> list[ChatMessageResp
                     )
                 target.parts = parts
             else:
+                if delta.strip():
+                    saw_text_since_last_non_text = True
                 new_id = msg_id or f"asst-{len(messages)}"
                 messages.append(
                     ChatMessageResponse(
@@ -333,6 +437,10 @@ def aggregate_events_to_chat_messages(events: list[Any]) -> list[ChatMessageResp
             delta = str(ev.get("delta") or ev.get("content") or ev.get("text") or "")
             if not delta:
                 continue
+            if delta.strip():
+                saw_text_since_last_non_text = False
+                if last_non_text_kind != "tool_call":
+                    last_non_text_kind = "reasoning"
 
             target = messages[-1] if (messages and messages[-1].role == "assistant") else None
             if target is not None:
@@ -377,6 +485,10 @@ def aggregate_events_to_chat_messages(events: list[Any]) -> list[ChatMessageResp
         elif ev_type == "TOOL_CALL_START":
             call_id = str(ev.get("tool_call_id") or ev.get("toolCallId") or f"call-{len(messages)}")
             call_name = str(ev.get("tool_call_name") or ev.get("toolCallName") or "tool")
+            saw_text_since_last_non_text = False
+            last_non_text_kind = "tool_call"
+            last_tool_name = call_name
+            saw_artifact_since_last_non_text = False
             if active_tool_batch_id is None:
                 active_tool_batch_id = call_id
             tool_record = ToolCallRecordSchema(
@@ -467,6 +579,8 @@ def aggregate_events_to_chat_messages(events: list[Any]) -> list[ChatMessageResp
 
         elif ev_type == "TOOL_CALL_RESULT":
             active_tool_batch_id = None
+            saw_text_since_last_non_text = False
+            last_non_text_kind = "tool_call"
             call_id = str(ev.get("tool_call_id") or ev.get("toolCallId") or "")
             result = ev.get("result") or ev.get("content")
             for m in reversed(messages):
@@ -484,6 +598,7 @@ def aggregate_events_to_chat_messages(events: list[Any]) -> list[ChatMessageResp
                     break
 
         elif ev_type in ("ARTIFACT_CREATED", "ARTIFACT_UPDATED"):
+            saw_artifact_since_last_non_text = True
             art_id = str(ev.get("artifact_id") or ev.get("artifactId") or ev.get("name") or "")
             if art_id and messages and messages[-1].role == "assistant":
                 art_dict = {"uuid": art_id, "name": art_id, "kind": ev.get("kind") or "artifacts"}
@@ -499,6 +614,85 @@ def aggregate_events_to_chat_messages(events: list[Any]) -> list[ChatMessageResp
                     parts.append(art_part)
                     last.parts = parts
 
+        elif ev_type == "RUN_ERROR":
+            active_tool_batch_id = None
+            had_error_in_run = True
+            run_active = False
+            if messages and messages[-1].role == "assistant":
+                last = messages[-1]
+                last.isReasoning = False
+                if last.toolCalls:
+                    for tc in last.toolCalls:
+                        if tc.status in ("pending", "wip"):
+                            tc.status = "error"
+                            if not tc.result:
+                                tc.result = "Execution interrupted or errored."
+                if last.parts:
+                    for p in last.parts:
+                        if p.type == "reasoning" and p.isStreaming:
+                            p.isStreaming = False
+                        elif (
+                            p.type == "tool_call"
+                            and p.toolCall
+                            and p.toolCall.status
+                            in (
+                                "pending",
+                                "wip",
+                            )
+                        ):
+                            p.toolCall.status = "error"
+                            if not p.toolCall.result:
+                                p.toolCall.result = "Execution interrupted or errored."
+            err_msg = str(ev.get("message") or "").strip() or "Execution encountered an error."
+            err_type_raw = ev.get("error_type") or ev.get("errorType")
+            err_type = str(err_type_raw).strip() if err_type_raw else None
+            err_tb_raw = ev.get("traceback")
+            err_tb = str(err_tb_raw) if err_tb_raw else None
+            err_id = str(ev.get("id") or f"run-error-{run_error_count}")
+            run_error_count += 1
+            messages.append(
+                ChatMessageResponse(
+                    id=err_id,
+                    role="system",
+                    text="",
+                    timestamp=ev_time,
+                    runError=RunErrorInfoSchema(
+                        message=err_msg,
+                        errorType=err_type,
+                        traceback=err_tb,
+                    ),
+                )
+            )
+
+        elif ev_type == "RUN_FINISHED":
+            if (
+                run_active
+                and not had_error_in_run
+                and not saw_text_since_last_non_text
+                and not saw_artifact_since_last_non_text
+                and (last_tool_name not in EMPTY_TURN_EXEMPT_TOOLS)
+            ):
+                stop_id = (
+                    f"inference-stopped-{current_run_id}"
+                    if current_run_id
+                    else f"inference-stopped-{stopped_count}"
+                )
+                stopped_count += 1
+                messages.append(
+                    ChatMessageResponse(
+                        id=stop_id,
+                        role="system",
+                        text="",
+                        timestamp=ev_time,
+                        inferenceStopped=InferenceStoppedInfoSchema(
+                            reason="empty_response",
+                            lastPartKind=last_non_text_kind,
+                            runId=current_run_id,
+                        ),
+                    )
+                )
+            run_active = False
+
     return messages
 
 
@@ -510,6 +704,12 @@ def _extract_typed_bubbles(
     for m_idx, msg in enumerate(messages):
         if msg.threadTransition or msg.attemptTransition:
             bubbles.append((msg.id, m_idx, "transition"))
+            continue
+        if msg.runError:
+            bubbles.append((msg.id, m_idx, "error"))
+            continue
+        if msg.inferenceStopped:
+            bubbles.append((msg.id, m_idx, "inference_stopped"))
             continue
         if msg.role == "user":
             bubbles.append((msg.id, m_idx, "user"))
@@ -678,7 +878,7 @@ def paginate_chat_messages(
 
     for m_idx in msg_indices:
         msg = messages[m_idx]
-        if msg.threadTransition:
+        if msg.threadTransition or msg.attemptTransition or msg.runError or msg.inferenceStopped:
             if msg.id in sliced_bubble_keys:
                 result_messages.append(msg)
             continue
@@ -756,7 +956,11 @@ def paginate_chat_messages(
 _THREAD_MSG_CACHE: dict[str, tuple[int, list[ChatMessageResponse]]] = {}
 
 
-def build_attempt_chat_messages(attempt: Attempt) -> list[ChatMessageResponse]:
+def build_attempt_chat_messages(
+    attempt: Attempt,
+    *,
+    attempts_by_id: Mapping[str, Attempt] | None = None,
+) -> list[ChatMessageResponse]:
     """Assemble all chronological chat messages across an Attempt's threads."""
     sorted_threads = sorted(attempt.threads.values(), key=lambda t: t.created_at)
     all_events: list[Any] = []
@@ -774,7 +978,7 @@ def build_attempt_chat_messages(attempt: Attempt) -> list[ChatMessageResponse]:
             }
         )
         all_events.extend(thread.events)
-    return aggregate_events_to_chat_messages(all_events)
+    return aggregate_events_to_chat_messages(all_events, attempts_by_id=attempts_by_id)
 
 
 def get_cached_thread_messages(thread_id: str, events: list[Any]) -> list[ChatMessageResponse]:

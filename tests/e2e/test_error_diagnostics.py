@@ -220,3 +220,67 @@ async def test_the_streamed_run_error_exposes_the_error_type(
 
     assert stream.status_code == 200
     assert "SteerableQueueEmptyError" in stream.text
+
+
+@pytest.mark.asyncio
+async def test_failed_session_exposes_failure_reason_via_status_messages_and_retry(
+    client: httpx.AsyncClient,
+    steerable_store: Any,
+    resolve_session: Any,
+) -> None:
+    """Persisted failure_reason and inline RUN_ERROR appear on /status, /messages, and retry."""
+    ctx = _make_failing_session(steerable_store, "run-error-e2e-inline")
+
+    input_res = await client.post(
+        f"/api/v-alpha/agent/{ctx['agent_id']}/session/{ctx['session_id']}/input",
+        json={"message": "Trigger failure then retry."},
+    )
+    assert input_res.status_code == 202
+    user_msg_id = input_res.json()["message_id"]
+
+    session = resolve_session(ctx["session_id"])
+    runner = get_runner_registry().get_runner(session)
+    await _drain(runner)
+
+    # Attempt 1 recorded failure_reason
+    assert session.head_attempt.failure_reason
+    assert "empty response queue" in session.head_attempt.failure_reason
+
+    # /status exposes last_error
+    status_res = await client.get(
+        f"/api/v-alpha/agent/{ctx['agent_id']}/session/{ctx['session_id']}"
+        f"/thread/{ctx['thread_id']}/status"
+    )
+    assert status_res.status_code == 200
+    assert status_res.json()["status"] == "ERROR"
+    assert status_res.json()["last_error"]["errorType"] == "SteerableQueueEmptyError"
+
+    # /messages exposes inline runError
+    msgs_res = await client.get(
+        f"/api/v-alpha/agent/{ctx['agent_id']}/session/{ctx['session_id']}/messages"
+    )
+    assert msgs_res.status_code == 200
+    err_msgs = [m for m in msgs_res.json()["messages"] if m.get("runError") is not None]
+    assert len(err_msgs) == 1
+    assert err_msgs[0]["runError"]["errorType"] == "SteerableQueueEmptyError"
+
+    # Retry forks Attempt 2 with ATTEMPT_TRANSITION carrying failureReason + failureErrorType
+    retry_res = await client.post(
+        f"/api/v-alpha/agent/{ctx['agent_id']}/session/{ctx['session_id']}/attempts/retry",
+        json={"target_id": user_msg_id, "position": "after"},
+    )
+    assert retry_res.status_code in (200, 201)
+    reloaded_runner = get_runner_registry().get_runner(session)
+    await _drain(reloaded_runner)
+
+    msgs_after = await client.get(
+        f"/api/v-alpha/agent/{ctx['agent_id']}/session/{ctx['session_id']}/messages"
+    )
+    assert msgs_after.status_code == 200
+    transitions = [
+        m for m in msgs_after.json()["messages"] if m.get("attemptTransition") is not None
+    ]
+    assert len(transitions) == 1
+    assert transitions[0]["attemptTransition"]["fromAttemptStatus"] == "FAILED"
+    assert "empty response queue" in transitions[0]["attemptTransition"]["failureReason"]
+    assert transitions[0]["attemptTransition"]["failureErrorType"] == "SteerableQueueEmptyError"

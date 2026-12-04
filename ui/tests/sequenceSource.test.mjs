@@ -269,3 +269,45 @@ test("extractBubblesFromMessages & computeBubbleSequenceIndices respect visibili
   assert.equal(indices.get("t1"), 1);
   assert.equal(indices.get("t2"), 2);
 });
+
+test("extractBubblesFromMessages treats runError and inferenceStopped as always-visible boundaries", () => {
+  const messages = [
+    { id: "a1", role: "assistant", text: "", parts: [{ type: "text", id: "t1", content: "step 1" }] },
+    { id: "a2", role: "assistant", text: "", parts: [{ type: "text", id: "t2", content: "step 2" }] },
+    {
+      id: "err-1",
+      role: "system",
+      text: "",
+      timestamp: "2026-01-02T03:04:05.000Z",
+      runError: { message: "403 Key limit exceeded", errorType: "PermissionDeniedError" },
+    },
+    { id: "a3", role: "assistant", text: "", parts: [{ type: "text", id: "t3", content: "step 3" }] },
+    {
+      id: "stop-1",
+      role: "system",
+      text: "",
+      timestamp: "2026-01-02T03:04:06.000Z",
+      inferenceStopped: { reason: "empty_response", lastPartKind: "tool_call", runId: "r1" },
+    },
+  ];
+  const bubbles = sequence.extractBubblesFromMessages(messages, {
+    showReasoning: false,
+    showToolCalls: false,
+  });
+  assert.deepEqual(
+    bubbles.map((b) => [b.key, b.role]),
+    [
+      ["t1", "assistant"],
+      ["t2", "assistant"],
+      ["err-1", "boundary"],
+      ["t3", "assistant"],
+      ["stop-1", "boundary"],
+    ]
+  );
+  // Boundary resets assistant streak so t1/t2 (len 2) and t3 (len 1) stay unindexed at threshold=2
+  const indices = sequence.computeBubbleSequenceIndices(messages, 2, {
+    showReasoning: false,
+    showToolCalls: false,
+  });
+  assert.equal(indices.size, 0);
+});

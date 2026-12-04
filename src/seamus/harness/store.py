@@ -2176,6 +2176,21 @@ class HarnessStore:
         )
 
         # 6. Insert inline ATTEMPT_TRANSITION event into new_thread at the exact fork point
+        from seamus.harness.messages import extract_last_run_error
+
+        failure_reason = old_head.failure_reason or source_attempt.failure_reason
+        failure_error_type: str | None = None
+        last_err_info = extract_last_run_error(target_thread.events)
+        if last_err_info is None:
+            for th in sorted(old_head.threads.values(), key=lambda t: t.created_at, reverse=True):
+                last_err_info = extract_last_run_error(th.events)
+                if last_err_info is not None:
+                    break
+        if last_err_info is not None:
+            if not failure_reason:
+                failure_reason = last_err_info.message
+            failure_error_type = last_err_info.errorType
+
         transition_ev: dict[str, Any] = {
             "type": "ATTEMPT_TRANSITION",
             "session_id": str(session.id),
@@ -2190,7 +2205,8 @@ class HarnessStore:
             "to_attempt_index": new_attempt.index,
             "trigger": trigger_enum.value,
             "trigger_reason": trigger_reason,
-            "failure_reason": old_head.failure_reason or source_attempt.failure_reason,
+            "failure_reason": failure_reason,
+            "failure_error_type": failure_error_type,
             "fork_message_id": provenance_id,
             "timestamp": datetime.now(UTC).isoformat(),
         }
