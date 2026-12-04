@@ -67,7 +67,7 @@ async def execute_thread_naming(runner: SessionAgentRunner, thread: Thread) -> s
     occupied: set[str] = {
         t.name for t in runner.session.threads.values() if t.id != thread.id and t.name
     }
-    history_text = format_thread_history(thread.events)
+    history_text = format_thread_history(runner.session.resolve_thread_events(thread.id))
 
     occupied_str = "\n".join(f"- {s}" for s in sorted(occupied)) if occupied else "(none)"
     input_payload = f"Occupied Slugs:\n{occupied_str}\n\nMessages:\n{history_text}"
@@ -105,10 +105,7 @@ async def execute_thread_naming(runner: SessionAgentRunner, thread: Thread) -> s
             runner.session.daemon_name = f"{slug}-{counter}"
 
     try:
-        from uuid import uuid4
-
         from seamus.persistence.db.repository import SqlPersistenceRepository
-        from seamus.persistence.outbox import OutboxOpType, get_outbox_worker
 
         sql_repo = SqlPersistenceRepository()
         async with sql_repo.db.transaction() as conn:
@@ -134,23 +131,18 @@ async def execute_thread_naming(runner: SessionAgentRunner, thread: Thread) -> s
                 exchange_count=thread.exchange_count,
                 active_skills_json=list(thread.active_skills),
                 todos_json=[t.model_dump(mode="json") for t in thread.todos],
+                parent_thread_id=thread.parent_thread_id,
+                parent_event_cutoff=thread.parent_event_cutoff,
+                base_commit_sha=thread.base_commit_sha,
+                event_count=(
+                    len(thread.events) if thread.events_loaded else thread.persisted_event_count
+                ),
+                pending_wait_json=thread.pending_wait,
                 created_at=thread.created_at,
                 touched_at=thread.last_touched_at,
             )
-            await sql_repo.enqueue_outbox_job(
-                conn,
-                repo_key=f"session:{runner.session.id}",
-                session_id=runner.session.id,
-                op_type=OutboxOpType.COMMIT_SESSION_CONFIG,
-                idempotency_key=f"naming-thread:{runner.session.id}:{uuid4().hex}",
-                payload_json={
-                    "agent_id": str(runner.session.agent_id),
-                    "session_id": str(runner.session.id),
-                },
-            )
-        get_outbox_worker().notify()
     except Exception:
-        logger.exception("Failed to enqueue session config after thread naming")
+        logger.exception("Failed to persist thread naming metadata to SQL")
 
     event = {
         "type": "THREAD_NAMED",
@@ -201,10 +193,7 @@ async def execute_session_naming(runner: SessionAgentRunner) -> str | None:
     runner.session.touch()
 
     try:
-        from uuid import uuid4
-
         from seamus.persistence.db.repository import SqlPersistenceRepository
-        from seamus.persistence.outbox import OutboxOpType, get_outbox_worker
 
         sql_repo = SqlPersistenceRepository()
         async with sql_repo.db.transaction() as conn:
@@ -229,20 +218,8 @@ async def execute_session_naming(runner: SessionAgentRunner) -> str | None:
                 created_at=runner.session.created_at,
                 touched_at=runner.session.last_touched_at,
             )
-            await sql_repo.enqueue_outbox_job(
-                conn,
-                repo_key=f"session:{runner.session.id}",
-                session_id=runner.session.id,
-                op_type=OutboxOpType.COMMIT_SESSION_CONFIG,
-                idempotency_key=f"naming-session:{runner.session.id}:{uuid4().hex}",
-                payload_json={
-                    "agent_id": str(runner.session.agent_id),
-                    "session_id": str(runner.session.id),
-                },
-            )
-        get_outbox_worker().notify()
     except Exception:
-        logger.exception("Failed to enqueue session config after session naming")
+        logger.exception("Failed to persist session naming metadata to SQL")
 
     event = {
         "type": "SESSION_NAMED",

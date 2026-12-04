@@ -32,6 +32,7 @@ agents_table = Table(
     Column("custom_name", Text, nullable=True),
     Column("generated_name", Text, nullable=False),
     Column("config_json", JSONVariant, nullable=False),
+    Column("credentials_snapshot_json", JSONVariant, nullable=True),
     Column("archived", Boolean, nullable=False, server_default=sql.false()),
     Column("created_at", DateTime(timezone=True), nullable=False),
     Column("updated_at", DateTime(timezone=True), nullable=False),
@@ -100,6 +101,7 @@ attempts_table = Table(
     Column("trigger_reason", Text, nullable=True),
     Column("failure_reason", Text, nullable=True),
     Column("config_json", JSONVariant, nullable=False),
+    Column("credentials_snapshot_json", JSONVariant, nullable=True),
     Column("active_plan_id", Text, nullable=True),
     Column("secret_versions_json", JSONVariant, nullable=False),
     Column("provenance_json", JSONVariant, nullable=True),
@@ -132,6 +134,14 @@ threads_table = Table(
         nullable=True,
         index=True,
     ),
+    Column(
+        "parent_thread_id",
+        Uuid(as_uuid=True),
+        ForeignKey("threads.id", ondelete="SET NULL"),
+        nullable=True,
+    ),
+    Column("parent_event_cutoff", Integer, nullable=True),
+    Column("base_commit_sha", Text, nullable=True),
     Column("custom_name", Text, nullable=True),
     Column("daemon_name", Text, nullable=True),
     Column("mode", Text, nullable=False),
@@ -139,8 +149,10 @@ threads_table = Table(
     Column("status", Text, nullable=False),
     Column("is_open", Boolean, nullable=False, server_default=sql.true()),
     Column("exchange_count", Integer, nullable=False, server_default="0"),
+    Column("event_count", Integer, nullable=False, server_default="0"),
     Column("active_skills_json", JSONVariant, nullable=False),
     Column("todos_json", JSONVariant, nullable=False),
+    Column("pending_wait_json", JSONVariant, nullable=True),
     Column("created_at", DateTime(timezone=True), nullable=False),
     Column("touched_at", DateTime(timezone=True), nullable=False),
 )
@@ -166,6 +178,7 @@ thread_events_table = Table(
     Column("event_type", Text, nullable=False),
     Column("payload_json", JSONVariant, nullable=False),
     Column("git_commit_sha", Text, nullable=True),
+    Column("checkpoint_id", Text, nullable=True),
     Column("created_at", DateTime(timezone=True), nullable=False),
 )
 Index("ix_thread_events_thread_seq", thread_events_table.c.thread_id, thread_events_table.c.seq)
@@ -205,6 +218,14 @@ lg_checkpoint_writes_table = Table(
     Column("task_path", Text, nullable=False, server_default=""),
 )
 
+lg_blob_data_table = Table(
+    "lg_blob_data",
+    metadata,
+    Column("blob_hash", Text, primary_key=True),
+    Column("blob_type", Text, nullable=False),
+    Column("blob_data", LargeBinary, nullable=False),
+)
+
 lg_checkpoint_blobs_table = Table(
     "lg_checkpoint_blobs",
     metadata,
@@ -213,7 +234,23 @@ lg_checkpoint_blobs_table = Table(
     Column("channel", Text, primary_key=True),
     Column("version", Text, primary_key=True),
     Column("blob_type", Text, nullable=False),
-    Column("blob_data", LargeBinary, nullable=False),
+    Column("blob_hash", Text, nullable=True),
+    Column("blob_data", LargeBinary, nullable=True),
+)
+Index("ix_lg_checkpoint_blobs_hash", lg_checkpoint_blobs_table.c.blob_hash)
+
+thread_external_checkpoints_table = Table(
+    "thread_external_checkpoints",
+    metadata,
+    Column(
+        "thread_id",
+        Uuid(as_uuid=True),
+        ForeignKey("threads.id", ondelete="CASCADE"),
+        primary_key=True,
+    ),
+    Column("checkpoint_id", Text, primary_key=True),
+    Column("manifest_json", JSONVariant, nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False),
 )
 
 git_sync_state_table = Table(

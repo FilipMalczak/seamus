@@ -238,6 +238,11 @@ class GitOutboxWorker:
                         )
                         if clear_bundle:
                             await self.repo.clear_bundles_for_repo(repo_key)
+                        if job["op_type"] in (
+                            OutboxOpType.DELETE_SESSION_GITEA,
+                            OutboxOpType.DELETE_AGENT_GITEA,
+                        ):
+                            await self.repo.purge_outbox_for_repo(repo_key)
                         count += 1
                     except Exception as exc:
                         logger.warning(
@@ -360,17 +365,7 @@ class GitReconciler:
                 remote_head_sha=remote_sha,
             )
 
-        if "agent/config/config.json" in changed_files and on_external_config is not None:
-            has_pending_cfg = await self.repo.has_pending_op(repo_key, OutboxOpType.COMMIT_CONFIG)
-            if not has_pending_cfg:
-                cfg_path = repo_dir / "agent" / "config" / "config.json"
-                if cfg_path.exists():
-                    import json
-
-                    with contextlib.suppress(Exception):
-                        payload = json.loads(cfg_path.read_text(encoding="utf-8"))
-                        if isinstance(payload, dict):
-                            await on_external_config(payload)
+        _ = (changed_files, on_external_config)
         return True
 
 
@@ -385,38 +380,20 @@ async def default_outbox_executor(job: dict[str, Any]) -> str | None:
     op_type = str(job["op_type"])
     repo_key = str(job["repo_key"])
     payload: dict[str, Any] = dict(job.get("payload_json") or {})
-    idempotency_key = str(job["idempotency_key"])
     repo = SqlPersistenceRepository()
 
     def _run_sync() -> tuple[str | None, str | None]:
         agent_id_raw = payload.get("agent_id")
         session_id_raw = payload.get("session_id")
-        thread_id_raw = payload.get("thread_id")
         agent_id = UUID(agent_id_raw) if agent_id_raw else None
         session_id = UUID(session_id_raw) if session_id_raw else None
-        thread_id = UUID(thread_id_raw) if thread_id_raw else None
 
-        if op_type == OutboxOpType.COMMIT_AGENT_CONFIG and agent_id:
-            from seamus.harness.store import get_harness_store
-
-            agent = get_harness_store()._agents.get(agent_id)
-            if agent is not None:
-                ws_mgr.commit_agent_config(agent)
-                agent_dir = ws_mgr.get_agent_workspace_path(agent_id)
-                local_sha = get_local_head_sha(agent_dir)
-                return local_sha, local_sha
-            return None, None
-
-        if op_type == OutboxOpType.COMMIT_SESSION_CONFIG and agent_id and session_id:
-            from seamus.harness.store import get_harness_store
-
-            agent = get_harness_store()._agents.get(agent_id)
-            session = agent.sessions.get(session_id) if agent is not None else None
-            if session is not None:
-                ws_mgr.commit_session_config(session)
-                session_dir = ws_mgr.get_session_workspace_path(agent_id, session_id)
-                local_sha = get_local_head_sha(session_dir)
-                return local_sha, local_sha
+        if op_type in (
+            OutboxOpType.COMMIT_AGENT_CONFIG,
+            OutboxOpType.COMMIT_SESSION_CONFIG,
+            OutboxOpType.COMMIT_STATE_SNAPSHOT,
+        ):
+            # Agent/session configuration and thread state live exclusively in SQL.
             return None, None
 
         if op_type == OutboxOpType.CLOSE_SYNC_PR and agent_id and session_id:
@@ -435,6 +412,7 @@ async def default_outbox_executor(job: dict[str, Any]) -> str | None:
             session = agent.sessions.get(session_id) if agent is not None else None
             if agent is not None and session is not None:
                 session_dir = ws_mgr.get_session_workspace_path(agent_id, session_id)
+                ws_mgr.ensure_sync_pr_branch_commit(agent_id, session_id)
                 if (session_dir / ".git").exists():
                     with get_repo_lock(session_dir):
                         ws_mgr._push_branch_best_effort(session_dir, "main", set_upstream=True)
@@ -442,15 +420,6 @@ async def default_outbox_executor(job: dict[str, Any]) -> str | None:
                 if pr is None:
                     raise RuntimeError(f"Failed to open Sync PR for session {session_id}")
             return None, None
-
-        if op_type == OutboxOpType.COMMIT_STATE_SNAPSHOT and agent_id and session_id and thread_id:
-            session_dir = ws_mgr.get_session_workspace_path(agent_id, session_id)
-            existing_sha = find_commit_by_op_key(session_dir, idempotency_key)
-            if existing_sha:
-                return existing_sha, None
-            ws_mgr.commit_checkpoint_changes(agent_id, session_id, thread_id)
-            local_sha = get_local_head_sha(session_dir)
-            return local_sha, local_sha
 
         if op_type == OutboxOpType.PUSH_BRANCH and agent_id and session_id:
             session_dir = ws_mgr.get_session_workspace_path(agent_id, session_id)

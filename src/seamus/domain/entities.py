@@ -138,6 +138,12 @@ class Thread(BaseModel):
     active_skills: list[str] = Field(default_factory=list)
     todos: list[TodoItem] = Field(default_factory=list)
     events: list[Any] = Field(default_factory=list)
+    parent_thread_id: UUID | None = None
+    parent_event_cutoff: int | None = None
+    base_commit_sha: str | None = None
+    persisted_event_count: int = 0
+    events_loaded: bool = True
+    pending_wait: dict[str, Any] | None = None
 
     def __init__(self, *args: Any, name: str | None = None, **kwargs: Any) -> None:
         if name is not None and "custom_name" not in kwargs:
@@ -177,21 +183,41 @@ class Thread(BaseModel):
         """Update last_touched_at timestamp to current UTC time."""
         self.last_touched_at = datetime.now(UTC)
 
-    def append_event(self, event: Any) -> None:
-        """Append an event to the thread's history, stamping emission timestamp if absent."""
+    def append_event(self, event: Any, *, coalesce: bool = False) -> tuple[int, bool]:
+        """Append an event to the thread's history, stamping emission timestamp if absent.
+
+        When ``coalesce=True``, consecutive streaming delta events of the same kind and
+        target ID merge into the trailing event in place. Returns ``(index, coalesced)``.
+        """
         now_ms = int(time.time() * 1000)
         if isinstance(event, dict):
             if event.get("timestamp") is None:
                 event["timestamp"] = now_ms
         elif hasattr(event, "timestamp") and getattr(event, "timestamp", None) is None:
             event.timestamp = now_ms
+
+        if coalesce and self.events:
+            from seamus.persistence.events import can_coalesce_events, coalesce_event_into
+
+            if can_coalesce_events(self.events[-1], event):
+                self.events[-1] = coalesce_event_into(self.events[-1], event)
+                self.touch()
+                return len(self.events) - 1, True
+
         self.events.append(event)
+        self.persisted_event_count = max(self.persisted_event_count, len(self.events))
+        self.events_loaded = True
         self.touch()
+        return len(self.events) - 1, False
 
     @property
     def is_empty(self) -> bool:
-        """Check if the thread has no recorded events or user exchanges."""
-        return len(self.events) == 0
+        """Check if the thread has no recorded events or inherited prefix."""
+        return (
+            len(self.events) == 0
+            and self.persisted_event_count == 0
+            and self.parent_thread_id is None
+        )
 
 
 class Attempt(BaseModel):
@@ -403,6 +429,51 @@ class Session(BaseModel):
             for tid, thread in attempt.threads.items():
                 combined[tid] = thread
         return combined
+
+    def resolve_thread_events(self, thread_id: UUID) -> list[Any]:
+        """Resolve full event list for ``thread_id``, honoring zero-copy parent prefix slicing."""
+        all_t = self.all_threads()
+        target = all_t.get(thread_id)
+        if target is None:
+            return []
+        if target.parent_thread_id is None:
+            return list(target.events)
+
+        chain: list[tuple[Thread, int | None]] = []
+        visited: set[UUID] = set()
+        curr: Thread | None = target
+        while curr is not None and curr.id not in visited:
+            visited.add(curr.id)
+            chain.append((curr, curr.parent_event_cutoff))
+            if curr.parent_thread_id is None:
+                break
+            curr = all_t.get(curr.parent_thread_id)
+
+        chain.reverse()
+        resolved: list[Any] = []
+        for idx, (th, _cutoff) in enumerate(chain):
+            if idx == 0:
+                resolved = list(th.events)
+            else:
+                cut = th.parent_event_cutoff
+                prefix = resolved[:cut] if cut is not None else resolved
+                resolved = [*prefix, *th.events]
+        return resolved
+
+    def resolve_thread_event_count(self, thread_id: UUID) -> int:
+        """Return total resolved event count for ``thread_id`` without copying events."""
+        all_t = self.all_threads()
+        target = all_t.get(thread_id)
+        if target is None:
+            return 0
+        own = (
+            len(target.events)
+            if target.events_loaded
+            else max(len(target.events), target.persisted_event_count)
+        )
+        if target.parent_thread_id is None or target.parent_event_cutoff is None:
+            return own
+        return int(target.parent_event_cutoff) + own
 
     @property
     def config(self) -> AgentConfig:

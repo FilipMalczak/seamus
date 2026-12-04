@@ -1649,12 +1649,26 @@ async def test_wait_for_click_nonexistent_fresh_and_button_filter(
     wait_task = asyncio.create_task(runner.handle_wait_for_click(art_uuid, fresh=True))
     await asyncio.sleep(0.05)
     assert thread.status == AgentStatus.AWAITING_USER
+    assert thread.pending_wait is not None
+    assert thread.pending_wait["artifact_id"] == art_uuid
     session_dir = ws_mgr.get_session_workspace_path(session.agent_id, session.id)
     pending_wait = (
         session_dir / "agent" / "state" / "threads" / str(thread.id) / "pending_wait.json"
     )
-    assert pending_wait.is_file()
-    assert json.loads(pending_wait.read_text(encoding="utf-8"))["artifact_id"] == art_uuid
+    assert not pending_wait.exists()
+    from sqlalchemy import select
+
+    from seamus.persistence.db.repository import SqlPersistenceRepository
+    from seamus.persistence.db.tables import threads_table
+
+    repo = SqlPersistenceRepository()
+    async with repo.db.connection() as conn:
+        row = (
+            await conn.execute(
+                select(threads_table.c.pending_wait_json).where(threads_table.c.id == thread.id)
+            )
+        ).first()
+    assert row is not None and row._mapping["pending_wait_json"]["artifact_id"] == art_uuid
     assert (art_uuid, None) in runner._pending_clicks
     wait_task.cancel()
     with pytest.raises(asyncio.CancelledError):

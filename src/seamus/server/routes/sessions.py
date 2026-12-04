@@ -15,6 +15,7 @@ from seamus.domain.resolution import (
     EntityNotFoundError,
     resolve_attempt,
     resolve_session,
+    resolve_thread,
 )
 from seamus.harness.inspector import (
     AgentInspectReport,
@@ -211,6 +212,11 @@ async def stream_session(
     except (RuntimeError, ValueError) as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     accept_header = request.headers.get("accept")
+    target_attempt = (
+        resolve_attempt(session, attempt_id) if attempt_id is not None else session.head_attempt
+    )
+    for th in list(target_attempt.threads.values()):
+        await store.ensure_thread_events_loaded(session, th.id)
 
     return StreamingResponse(
         runner.stream_session_events(
@@ -263,15 +269,8 @@ async def retry_session_attempt(
     except EntityNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
-    from seamus.persistence.outbox import get_outbox_worker
-
-    try:
-        await get_outbox_worker().flush_session(session.id, timeout_s=30.0)
-    except TimeoutError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=f"Git outbox for session '{session.id}' is not yet drained: {exc}",
-        ) from exc
+    for th in list(session.all_threads().values()):
+        await store.ensure_thread_events_loaded(session, th.id)
 
     try:
         attempt = await store.fork_attempt_async(
@@ -343,8 +342,13 @@ async def get_session_messages(
         sys_settings = get_system_settings_store().get_settings()
         limit = sys_settings.api_batch_size
 
+    for th in list(target_attempt.threads.values()):
+        await store.ensure_thread_events_loaded(session, th.id)
+
     attempts_by_id = {str(a.id): a for a in session.attempts.values()}
-    chat_messages = build_attempt_chat_messages(target_attempt, attempts_by_id=attempts_by_id)
+    chat_messages = build_attempt_chat_messages(
+        target_attempt, attempts_by_id=attempts_by_id, session=session
+    )
     page = paginate_chat_messages(
         chat_messages,
         limit=limit,
@@ -489,13 +493,13 @@ async def branch_session(
     from seamus.persistence.db.repository import SqlPersistenceRepository
     from seamus.persistence.outbox import OutboxOpType, get_outbox_worker
 
+    for th in list(parent_session.all_threads().values()):
+        await store.ensure_thread_events_loaded(parent_session, th.id)
+
     try:
-        await get_outbox_worker().flush_session(parent_session.id, timeout_s=30.0)
-    except TimeoutError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=f"Git outbox for session '{parent_session.id}' is not yet drained: {exc}",
-        ) from exc
+        await get_outbox_worker().flush_session(parent_session.id)
+    except Exception:
+        logger.debug("Outbox flush before branch_session failed", exc_info=True)
 
     try:
         new_session = store.branch_session(
@@ -601,6 +605,19 @@ async def inspect_session_agent(
     thread_id: str | None = Query(None, description="Optional thread identifier to inspect"),
 ) -> AgentInspectReport:
     """Return an agent inspection report reflecting state as of the latest inference run."""
+    store = get_harness_store()
+    try:
+        agent = store.resolve_agent(agent_identifier)
+        session = resolve_session(agent, session_identifier)
+        target_th = (
+            resolve_thread(session, thread_id)
+            if thread_id is not None
+            else session.get_open_thread()
+        )
+        await store.ensure_thread_events_loaded(session, target_th.id)
+    except EntityNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
     try:
         return build_agent_inspect_report(
             agent_identifier=agent_identifier,

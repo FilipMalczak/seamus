@@ -4,17 +4,6 @@ Persistent record of work intentionally left outstanding across the project, mai
 
 ## Core harness features
 
-### [CRITICAL] Storage Architecture Split (Git vs. SQL) and State/Event Bloat Deduplication
-> [!CAUTION]
-> **Priority**: CRITICAL — Observed production sessions hit 250 MB–1.2 GB `events.json` files per thread, 2.84 GB in Postgres `thread_events`, and ~24 s retry fork / ~91 s SQL flush stalls due to event and state duplication across Git and SQL.
-
-- **Description**: Decide cleanly what belongs in Git vs. what belongs in SQL, and eliminate storage and compute duplication across the persistence tiers:
-  1. **Git vs. SQL boundary**: Evaluate dropping DeepAgent internals (raw AG-UI event dumps `events.json`, checkpoints `checkpoints.json`, internal state snapshots) from Git repositories and keeping them strictly in SQL, leaving Git focused on user-facing deliverables (`data/`), mounted project code (`/projects/`), and lightweight session/agent configuration.
-  2. **Payload bloat & deduplication**: Eliminate storing full message histories inside `EventType.RAW` and `EventType.STATE_SNAPSHOT` on every step in `thread_events` / `events.json`, and avoid duplicating full event lists across Attempt forks when only a slice or reference is needed.
-- **Rationale**: Duplicating bloated DeepAgent execution internals and full-state snapshots across both Git commits/bundles and SQL rows degrades memory, disk usage, attempt-fork latency, and UI/API responsiveness on long-running sessions.
-- **Provenance**: [0074-SUPERSEDED-persistence-performance-and-wal.md](../decisions/0074-SUPERSEDED-persistence-performance-and-wal.md), [0087-session-attempt-layer.md](../decisions/0087-session-attempt-layer.md), [persistence.md](./persistence.md), `src/seamus/harness/runner.py`, `src/seamus/harness/store.py`, `src/seamus/persistence/workspace.py`.
-
-
 ### Operational Execution Modes and Thread Transition Triggers (act, analyse, routing)
 - **Description**: Following the initial implementation of `chat` and `plan` modes in [0030-operational-modes-and-plan-mode.md](../decisions/0030-operational-modes-and-plan-mode.md), expand the operational mode set to include:
   1. `act`: Direct task execution; executes user commands and edits promptly without upfront planning cycles.

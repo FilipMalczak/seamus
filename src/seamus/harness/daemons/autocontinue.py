@@ -65,12 +65,16 @@ def parse_autocontinue_response(raw_output: str | None) -> bool:
     return False
 
 
-def find_last_successful_bubble(thread: Thread) -> tuple[str, str] | None:
+def find_last_successful_bubble(
+    thread: Thread,
+    *,
+    session: Session | None = None,
+) -> tuple[str, str] | None:
     """Locate the last fully successful bubble (message, reasoning span, tool call set) in thread.
 
     Returns a tuple of (target_id, item_type) suitable for branching via store.branch_session.
     """
-    events = thread.events
+    events = session.resolve_thread_events(thread.id) if session is not None else thread.events
     if not events:
         return None
 
@@ -275,7 +279,7 @@ def find_last_successful_bubble_across_attempts(session: Session) -> tuple[str, 
         visited.add(cur.id)
         ordered_threads = sorted(cur.threads.values(), key=lambda t: t.created_at, reverse=True)
         for th in ordered_threads:
-            bubble = find_last_successful_bubble(th)
+            bubble = find_last_successful_bubble(th, session=session)
             if bubble is not None:
                 return str(cur.id), bubble[0], bubble[1]
         if cur.parent_attempt_id is not None:
@@ -292,8 +296,9 @@ def _format_autocontinue_payload(
     err_event: dict[str, Any],
 ) -> str:
     """Format short recent messages, specific failure details, and lineage/retry history."""
+    resolved_events = runner.session.resolve_thread_events(thread.id)
     # 1. Recent short conversation messages
-    history_text = format_thread_history(thread.events)
+    history_text = format_thread_history(resolved_events)
 
     # 2. Failure details
     err_type = err_event.get("error_type") or (type(exc).__name__ if exc else "UnknownError")
@@ -323,14 +328,14 @@ def _format_autocontinue_payload(
         raw_t = getattr(ev, "type", None) or (ev.get("type") if isinstance(ev, dict) else "")
         return str(raw_t).upper()
 
-    thread_errors = [e for e in thread.events if ev_type(e) == "RUN_ERROR"]
+    thread_errors = [e for e in resolved_events if ev_type(e) == "RUN_ERROR"]
     total_thread_errors = len(thread_errors)
     if total_thread_errors == 0 and (exc is not None or err_event.get("error_type")):
         total_thread_errors = 1
 
     failed_tools = [
         e
-        for e in thread.events
+        for e in resolved_events
         if ev_type(e) == "TOOL_CALL_RESULT"
         and (getattr(e, "is_error", None) or (e.get("is_error") if isinstance(e, dict) else False))
     ]

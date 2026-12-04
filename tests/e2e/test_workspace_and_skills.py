@@ -93,14 +93,15 @@ async def test_session_workspace_separates_deliverables_from_harness_state(
     make_session: Any,
     session_dir: Any,
 ) -> None:
-    """INV-017: `data/` and `agent/config/` live side by side in the workspace."""
+    """INV-017: Git workspace holds deliverables (`data/`), with zero harness config/state files."""
     ctx = make_session("workspace-layout", mode="chat")
 
     workspace = session_dir(ctx["session"])["workspace"]
 
     assert (workspace / "data").is_dir(), "the deliverables directory must exist"
-    assert (workspace / "agent" / "config").is_dir(), "the harness config directory must exist"
-    assert (workspace / "agent" / "state").is_dir(), "the harness state directory must exist"
+    assert (workspace / "artifacts").is_dir(), "the artifacts directory must exist"
+    assert (workspace / "data" / "notes").is_dir(), "the notes directory must exist"
+    assert not (workspace / "agent").exists(), "harness config/state must not be written to Git"
 
 
 @pytest.mark.asyncio
@@ -110,14 +111,19 @@ async def test_session_configuration_is_persisted_next_to_the_deliverables(
     make_session: Any,
     session_dir: Any,
 ) -> None:
-    """INV-018 / INV-032: the session config is written into `agent/config/`."""
+    """INV-018: session configuration lives in SQL instead of Git `agent/config/`."""
+    from uuid import UUID
+
+    from seamus.persistence.db.repository import SqlPersistenceRepository
+
     ctx = make_session("workspace-config", mode="chat")
 
     workspace = session_dir(ctx["session"])["workspace"]
-    config_file = workspace / "agent" / "config" / "config.json"
+    assert not (workspace / "agent" / "config").exists()
 
-    assert config_file.is_file(), "the session configuration must be persisted"
-    assert ctx["session_id"] in config_file.read_text(encoding="utf-8")
+    repo = SqlPersistenceRepository()
+    _, sessions_rows, _ = await repo.load_all_active_entities()
+    assert any(s["id"] == UUID(ctx["session_id"]) for s in sessions_rows)
 
 
 @pytest.mark.asyncio

@@ -103,6 +103,8 @@ async def stream_thread(
     except EntityNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
+    await store.ensure_thread_events_loaded(session, thread.id)
+
     registry = get_runner_registry()
     runner = registry.get_runner(session, agent=agent)
     accept_header = request.headers.get("accept")
@@ -145,12 +147,16 @@ async def get_thread_messages(
     except EntityNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
+    await store.ensure_thread_events_loaded(session, thread.id)
     if limit is None:
         sys_settings = get_system_settings_store().get_settings()
         limit = sys_settings.api_batch_size
 
     attempts_by_id = {str(a.id): a for a in session.attempts.values()}
-    chat_messages = aggregate_events_to_chat_messages(thread.events, attempts_by_id=attempts_by_id)
+    chat_messages = aggregate_events_to_chat_messages(
+        session.resolve_thread_events(thread.id),
+        attempts_by_id=attempts_by_id,
+    )
     return paginate_chat_messages(
         chat_messages,
         limit=limit,
@@ -178,8 +184,11 @@ async def get_thread_status(
     except EntityNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
+    await store.ensure_thread_events_loaded(session, thread.id)
     last_error = (
-        extract_last_run_error(thread.events) if thread.status == AgentStatus.ERROR else None
+        extract_last_run_error(session.resolve_thread_events(thread.id))
+        if thread.status == AgentStatus.ERROR
+        else None
     )
     return ThreadStatusResponse(status=thread.status, last_error=last_error)
 

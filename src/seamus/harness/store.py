@@ -5,6 +5,8 @@ import json
 import logging
 import shutil
 import threading
+from collections import OrderedDict
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -54,6 +56,13 @@ from seamus.persistence import (
 logger = logging.getLogger(__name__)
 
 
+def _build_credentials_snapshot_dict(config: AgentConfig) -> dict[str, Any]:
+    """Serialize resolved non-secret credential metadata snapshot for SQL storage."""
+    from seamus.credentials.resolver import build_credential_snapshot
+
+    return build_credential_snapshot(config).model_dump(mode="json", by_alias=True)
+
+
 @dataclass
 class _AssistantTurn:
     turn_index: int
@@ -88,16 +97,213 @@ class HarnessStore:
         self._hydrated: bool = False
         self._hydration_lock = threading.RLock()
         self._interrupted_resumptions: list[tuple[UUID, UUID, UUID]] = []
+        self._cold_loaded_threads: OrderedDict[UUID, tuple[UUID, UUID]] = OrderedDict()
+        self._cold_thread_limit: int = 64
 
     def ensure_hydrated(self) -> bool:
-        """Hydrate store from Gitea if not yet hydrated, retrying once Gitea becomes reachable."""
+        """Hydrate store from SQL if seeded, otherwise fall back to legacy Gitea hydration."""
         if self._hydrated:
             return True
+        try:
+            from seamus.persistence.db.repository import SqlPersistenceRepository
+            from seamus.persistence.sql_checkpointer import _run_coro_sync
+
+            sql_repo = SqlPersistenceRepository()
+            if _run_coro_sync(sql_repo.count_agents()) > 0:
+                if _run_coro_sync(self.hydrate_from_sql()):
+                    return True
+        except Exception:
+            logger.debug(
+                "SQL check in ensure_hydrated failed; falling back to Gitea", exc_info=True
+            )
         with self._hydration_lock:
             if self._hydrated:
                 return True
             self.hydrate_from_gitea()
             return self._hydrated
+
+    def _evict_session_cold_threads(self, session: Session) -> None:
+        for th in session.all_threads().values():
+            self._cold_loaded_threads.pop(th.id, None)
+
+    def _touch_cold_thread(self, agent_id: UUID, session_id: UUID, thread_id: UUID) -> None:
+        self._cold_loaded_threads[thread_id] = (agent_id, session_id)
+        self._cold_loaded_threads.move_to_end(thread_id)
+        while len(self._cold_loaded_threads) > self._cold_thread_limit:
+            oldest_tid, (old_aid, old_sid) = self._cold_loaded_threads.popitem(last=False)
+            if oldest_tid == thread_id:
+                continue
+            old_agent = self._agents.get(old_aid)
+            old_sess = old_agent.sessions.get(old_sid) if old_agent is not None else None
+            if old_sess is None:
+                continue
+            referenced = {
+                t.parent_thread_id
+                for t in old_sess.head_attempt.threads.values()
+                if t.is_open and t.parent_thread_id is not None
+            }
+            if oldest_tid in referenced:
+                continue
+            old_th = old_sess.all_threads().get(oldest_tid)
+            if old_th is not None and not old_th.is_open:
+                old_th.events.clear()
+                old_th.events_loaded = False
+
+    async def _reconcile_thread_events_from_sql_checkpoints(
+        self,
+        sql_repo: Any,
+        thread: Thread,
+        *,
+        existing_rows: Sequence[dict[str, Any]] | None = None,
+    ) -> None:
+        """Heal truncated SQL ``thread_events`` from authoritative SQL checkpoints."""
+        if not thread.is_open or thread.parent_thread_id is not None:
+            return
+        from seamus.persistence.events import serialize_event_for_storage
+        from seamus.persistence.sql_checkpointer import AsyncSqlCheckpointSaver
+
+        sql_saver = AsyncSqlCheckpointSaver()
+        loaded_sql = await sql_saver.load_thread_from_sql(thread.id)
+        if loaded_sql <= 0:
+            return
+        cp_msgs = resolve_checkpoint_messages(sql_saver._cache, str(thread.id))
+        cp_err = get_head_checkpoint_error(sql_saver._cache, str(thread.id))
+        if not (cp_msgs or cp_err):
+            return
+        reconciled, ev_changed = reconstruct_agui_events_from_messages(
+            cp_msgs,
+            thread.events,
+            thread_id=thread.id.hex,
+            error_message=cp_err,
+        )
+        if not ev_changed:
+            return
+
+        anchor_by_idx: dict[int, tuple[str | None, str | None]] = {}
+        if existing_rows:
+            for idx, er in enumerate(existing_rows):
+                anchor_by_idx[idx] = (er.get("git_commit_sha"), er.get("checkpoint_id"))
+
+        from sqlalchemy import select
+
+        from seamus.persistence.db.tables import lg_checkpoints_table
+        from seamus.persistence.sql_checkpointer import _thread_id_variants
+
+        t_keys = _thread_id_variants(thread.id)
+        async with sql_repo.db.connection() as conn:
+            cp_meta_rows = (
+                await conn.execute(
+                    select(
+                        lg_checkpoints_table.c.checkpoint_id,
+                        lg_checkpoints_table.c.git_commit_sha,
+                    )
+                    .where(lg_checkpoints_table.c.thread_id.in_(t_keys))
+                    .order_by(lg_checkpoints_table.c.created_at.asc())
+                )
+            ).all()
+
+        id_to_anchor: dict[str, tuple[str | None, str | None]] = {}
+        running_sha: str | None = None
+        for r in cp_meta_rows:
+            cp_id = str(r._mapping["checkpoint_id"])
+            cp_sha = str(r._mapping["git_commit_sha"]) if r._mapping["git_commit_sha"] else None
+            if cp_sha:
+                running_sha = cp_sha
+            msgs = resolve_checkpoint_messages(sql_saver._cache, str(thread.id), cp_id)
+            for m_idx, msg in enumerate(msgs):
+                m_keys: list[str] = []
+                m_id = msg.get("id") if isinstance(msg, dict) else getattr(msg, "id", None)
+                if m_id:
+                    m_keys.append(str(m_id))
+                tc_id = (
+                    msg.get("tool_call_id")
+                    if isinstance(msg, dict)
+                    else getattr(msg, "tool_call_id", None)
+                )
+                if tc_id:
+                    m_keys.append(str(tc_id))
+                tcs = (
+                    msg.get("tool_calls")
+                    if isinstance(msg, dict)
+                    else getattr(msg, "tool_calls", None)
+                ) or []
+                for tc in tcs:
+                    if isinstance(tc, dict) and tc.get("id"):
+                        m_keys.append(str(tc["id"]))
+                for k in m_keys:
+                    if k not in id_to_anchor:
+                        id_to_anchor[k] = (running_sha, cp_id)
+                    elif cp_sha is not None and m_idx == len(msgs) - 1:
+                        id_to_anchor[k] = (cp_sha, cp_id)
+
+        thread.events = [parse_stored_event(ev) for ev in reconciled]
+        thread.persisted_event_count = len(thread.events)
+        curr_sha: str | None = None
+        curr_cp: str | None = None
+        rows = []
+        for idx, ev in enumerate(thread.events):
+            ev_type, payload = serialize_event_for_storage(ev)
+            existing_sha, existing_cp = anchor_by_idx.get(idx, (None, None))
+            mapped_sha: str | None = None
+            mapped_cp: str | None = None
+            for attr in ("message_id", "messageId", "tool_call_id", "toolCallId", "id"):
+                val = getattr(ev, attr, None)
+                if val is None and isinstance(ev, dict):
+                    val = ev.get(attr)
+                if val and str(val) in id_to_anchor:
+                    m_sha, m_cp = id_to_anchor[str(val)]
+                    mapped_sha = m_sha or mapped_sha
+                    mapped_cp = m_cp or mapped_cp
+            curr_sha = existing_sha or mapped_sha or curr_sha
+            curr_cp = existing_cp or mapped_cp or curr_cp
+            rows.append((idx, ev_type, payload, curr_sha, curr_cp))
+        async with sql_repo.db.transaction() as conn:
+            await sql_repo.replace_thread_events(conn, thread_id=thread.id, events=rows)
+
+    async def ensure_thread_events_loaded(self, session: Session, thread_id: UUID) -> None:
+        """Lazily hydrate ``thread_id`` (and any ``parent_thread_id`` ancestors) from SQL."""
+        all_threads = session.all_threads()
+        visited: set[UUID] = set()
+        chain: list[Thread] = []
+        curr_id: UUID | None = thread_id
+        while curr_id is not None and curr_id not in visited:
+            visited.add(curr_id)
+            th = all_threads.get(curr_id)
+            if th is None:
+                break
+            chain.append(th)
+            curr_id = th.parent_thread_id
+
+        if not chain:
+            return
+
+        need_load = [th for th in reversed(chain) if not th.events_loaded]
+        if need_load:
+            from seamus.persistence.db.repository import SqlPersistenceRepository
+
+            sql_repo = SqlPersistenceRepository()
+            for th in need_load:
+                ev_rows = await sql_repo.get_thread_events(th.id)
+                th.events = [parse_stored_event(er["payload_json"]) for er in ev_rows]
+                th.persisted_event_count = max(th.persisted_event_count, len(th.events))
+                th.events_loaded = True
+                if th.is_open and th.parent_thread_id is None:
+                    await self._reconcile_thread_events_from_sql_checkpoints(
+                        sql_repo, th, existing_rows=ev_rows
+                    )
+
+        for th in chain:
+            if not th.is_open:
+                self._touch_cold_thread(session.agent_id, session.id, th.id)
+
+    def ensure_thread_events_loaded_sync(self, session: Session, thread_id: UUID) -> None:
+        """Synchronously hydrate ``thread_id`` and its parent slice ancestors from SQL."""
+        from seamus.persistence.sql_checkpointer import _run_coro_sync
+
+        try:
+            _run_coro_sync(self.ensure_thread_events_loaded(session, thread_id))
+        except Exception:
+            logger.debug("Sync lazy load failed for thread %s", thread_id, exc_info=True)
 
     async def hydrate_from_sql(self) -> bool:
         """Hydrate store directly from PostgreSQL/SQLite without crawling Gitea."""
@@ -223,44 +429,32 @@ class HarnessStore:
                     created_at=sr["created_at"],
                     last_touched_at=sr["touched_at"],
                 )
+                hot_parent_ids: list[UUID] = []
                 for tr in threads_by_session.get(s_id, []):
                     t_id: UUID = tr["id"]
-                    ev_rows = await sql_repo.get_thread_events(t_id)
-                    hydrated_events = [er["payload_json"] for er in ev_rows]
-                    if ev_rows and int(ev_rows[0]["seq"]) > 0:
-                        missing_count = int(ev_rows[0]["seq"])
-                        try:
-                            ws_mgr = get_workspace_manager()
-                            disk_events = ws_mgr.load_thread_events(a_id, s_id, t_id)
-                            if len(disk_events) >= missing_count:
-                                prefix: list[dict[str, Any]] = []
-                                for seq_idx in range(missing_count):
-                                    ev = disk_events[seq_idx]
-                                    if hasattr(ev, "model_dump"):
-                                        ev_dict = ev.model_dump(mode="json")
-                                    elif isinstance(ev, dict):
-                                        ev_dict = dict(ev)
-                                    else:
-                                        ev_dict = {"raw": str(ev)}
-                                    prefix.append(ev_dict)
-                                first_type = str(prefix[0].get("type") or "") if prefix else ""
-                                if prefix and not first_type.endswith("RUN_STARTED"):
-                                    hydrated_events = prefix + hydrated_events
-                                    async with sql_repo.db.transaction() as conn:
-                                        for seq_idx, ev_dict in enumerate(prefix):
-                                            await sql_repo.append_thread_event(
-                                                conn,
-                                                thread_id=t_id,
-                                                seq=seq_idx,
-                                                event_type=str(ev_dict.get("type") or "UNKNOWN"),
-                                                payload_json=ev_dict,
-                                            )
-                        except Exception:
-                            logger.debug(
-                                "Failed to recover leading event gap for thread %s",
-                                t_id,
-                                exc_info=True,
-                            )
+                    target_att_id = tr.get("attempt_id")
+                    target_att = (
+                        session.attempts.get(target_att_id) if target_att_id is not None else None
+                    ) or session.head_attempt
+                    is_hot = (
+                        session_status == SessionStatus.ACTIVE
+                        and target_att.id == session.head_attempt_id
+                        and bool(tr["is_open"])
+                    )
+                    ev_count = int(tr.get("event_count") or 0)
+                    hydrated_events: list[Any] = []
+                    events_loaded = False
+                    loaded_ev_rows: list[dict[str, Any]] | None = None
+                    if is_hot:
+                        loaded_ev_rows = await sql_repo.get_thread_events(t_id)
+                        hydrated_events = [
+                            parse_stored_event(er["payload_json"]) for er in loaded_ev_rows
+                        ]
+                        ev_count = max(ev_count, len(hydrated_events))
+                        events_loaded = True
+                        if tr.get("parent_thread_id") is not None:
+                            hot_parent_ids.append(tr["parent_thread_id"])
+
                     todos = [TodoItem.model_validate(td) for td in (tr["todos_json"] or [])]
                     thread = Thread(
                         id=t_id,
@@ -274,21 +468,30 @@ class HarnessStore:
                         active_skills=list(tr["active_skills_json"] or []),
                         todos=todos,
                         events=hydrated_events,
+                        parent_thread_id=tr.get("parent_thread_id"),
+                        parent_event_cutoff=tr.get("parent_event_cutoff"),
+                        base_commit_sha=tr.get("base_commit_sha"),
+                        persisted_event_count=ev_count,
+                        events_loaded=events_loaded,
+                        pending_wait=tr.get("pending_wait_json"),
                         created_at=tr["created_at"],
                         last_touched_at=tr["touched_at"],
                     )
-                    target_att_id = tr.get("attempt_id")
-                    target_att = (
-                        session.attempts.get(target_att_id) if target_att_id is not None else None
-                    ) or session.head_attempt
+                    if is_hot and thread.parent_thread_id is None:
+                        await self._reconcile_thread_events_from_sql_checkpoints(
+                            sql_repo, thread, existing_rows=loaded_ev_rows
+                        )
                     target_att.threads[t_id] = thread
-                    if (
-                        target_att.id == session.head_attempt_id
-                        and thread.is_open
-                        and session.status == SessionStatus.ACTIVE
-                        and thread.status in (AgentStatus.AWAITING_LLM, AgentStatus.EXECUTING_TOOL)
+                    if is_hot and thread.status in (
+                        AgentStatus.AWAITING_LLM,
+                        AgentStatus.EXECUTING_TOOL,
                     ):
                         self._interrupted_resumptions.append((a_id, s_id, t_id))
+
+                # Preload ancestor slices for active open forked threads
+                for parent_tid in hot_parent_ids:
+                    await self.ensure_thread_events_loaded(session, parent_tid)
+
                 agent.sessions[s_id] = session
             reconstructed[a_id] = agent
 
@@ -371,8 +574,15 @@ class HarnessStore:
             try:
                 ws_mgr = get_workspace_manager()
                 ws_mgr.initialize_agent_repo(agent)
-                ws_mgr.create_session_workspace(initial_session, agent)
+                session_dir = ws_mgr.create_session_workspace(initial_session, agent)
+                ws_mgr.ensure_sync_pr_branch_commit(agent.id, initial_session.id)
                 ws_mgr.open_sync_pr(initial_session, agent)
+                from seamus.persistence.outbox import get_local_head_sha
+
+                base_sha = get_local_head_sha(session_dir)
+                if base_sha:
+                    for th in initial_session.threads.values():
+                        th.base_commit_sha = base_sha
             except Exception:
                 logger.exception("Failed to initialize git repository for agent %s", agent.id)
 
@@ -414,9 +624,29 @@ class HarnessStore:
             agent.touch()
 
             try:
-                get_workspace_manager().commit_agent_config(agent)
+                from seamus.persistence.db.repository import SqlPersistenceRepository
+                from seamus.persistence.sql_checkpointer import _run_coro_sync
+
+                async def _persist() -> None:
+                    repo = SqlPersistenceRepository()
+                    async with repo.db.transaction() as conn:
+                        await repo.upsert_agent(
+                            conn,
+                            agent_id=agent.id,
+                            custom_name=agent.custom_name,
+                            generated_name=agent.generated_name or "",
+                            config_json=agent.config.model_dump(mode="json"),
+                            credentials_snapshot_json=_build_credentials_snapshot_dict(
+                                agent.config
+                            ),
+                            archived=getattr(agent, "archived", False),
+                            created_at=agent.created_at,
+                            updated_at=agent.last_touched_at,
+                        )
+
+                _run_coro_sync(_persist())
             except Exception:
-                logger.exception("Failed to commit updated agent config for %s", agent.id)
+                logger.debug("Sync SQL update_agent failed for %s", agent.id, exc_info=True)
 
             return agent
 
@@ -426,7 +656,7 @@ class HarnessStore:
         config: AgentConfig,
         name: str | None = None,
     ) -> Agent:
-        """Update agent in memory and SQL, enqueueing Gitea config commit in git_outbox."""
+        """Update agent in memory and SQL (configurations live exclusively in SQL)."""
         agent = self.resolve_agent(identifier)
         config.validate_complete()
         self._ensure_agent_slug_unique(name, current_agent_id=agent.id)
@@ -434,10 +664,7 @@ class HarnessStore:
         agent.config = config.model_copy(deep=True)
         agent.touch()
 
-        from uuid import uuid4
-
         from seamus.persistence.db.repository import SqlPersistenceRepository
-        from seamus.persistence.outbox import OutboxOpType, get_outbox_worker
 
         sql_repo = SqlPersistenceRepository()
         async with sql_repo.db.transaction() as conn:
@@ -447,22 +674,15 @@ class HarnessStore:
                 custom_name=agent.custom_name,
                 generated_name=agent.generated_name or "",
                 config_json=agent.config.model_dump(mode="json"),
+                credentials_snapshot_json=_build_credentials_snapshot_dict(agent.config),
                 archived=getattr(agent, "archived", False),
                 created_at=agent.created_at,
                 updated_at=agent.last_touched_at,
             )
-            await sql_repo.enqueue_outbox_job(
-                conn,
-                repo_key=f"agent:{agent.id}",
-                op_type=OutboxOpType.COMMIT_AGENT_CONFIG,
-                idempotency_key=f"update-agent:{agent.id}:{uuid4().hex}",
-                payload_json={"agent_id": str(agent.id)},
-            )
-        get_outbox_worker().notify()
         return agent
 
     def archive_agent(self, agent_identifier: str) -> None:
-        """Archive agent: archive all sessions, rename Gitea org, and purge local files."""
+        """Archive agent: archive all sessions, mark archived in SQL, rename Gitea org."""
         agent = self.resolve_agent(agent_identifier)
 
         for session in list(agent.sessions.values()):
@@ -485,6 +705,19 @@ class HarnessStore:
 
         self._agents.pop(agent.id, None)
 
+        try:
+            from seamus.persistence.db.repository import SqlPersistenceRepository
+            from seamus.persistence.sql_checkpointer import _run_coro_sync
+
+            async def _archive_sql() -> None:
+                repo = SqlPersistenceRepository()
+                async with repo.db.transaction() as conn:
+                    await repo.archive_agent_sql(conn, agent.id)
+
+            _run_coro_sync(_archive_sql())
+        except Exception:
+            logger.debug("Sync SQL archive_agent_sql failed for %s", agent.id, exc_info=True)
+
     async def archive_agent_async(self, agent_identifier: str) -> None:
         """Archive agent in SQL & memory immediately, enqueueing Gitea/disk archive in outbox."""
         agent = self.resolve_agent(agent_identifier)
@@ -493,29 +726,19 @@ class HarnessStore:
 
         registry = get_runner_registry()
         for session in list(agent.sessions.values()):
-            runner = registry._runners.get(str(session.id))
+            self._evict_session_cold_threads(session)
+            runner = registry._runners.pop(str(session.id), None)
             if runner is not None:
                 await asyncio.to_thread(runner.kill)
 
         self._agents.pop(agent.id, None)
-
-        from datetime import UTC, datetime
 
         from seamus.persistence.db.repository import SqlPersistenceRepository
         from seamus.persistence.outbox import OutboxOpType, get_outbox_worker
 
         sql_repo = SqlPersistenceRepository()
         async with sql_repo.db.transaction() as conn:
-            await sql_repo.upsert_agent(
-                conn,
-                agent_id=agent.id,
-                custom_name=agent.custom_name,
-                generated_name=agent.generated_name or "",
-                config_json=agent.config.model_dump(mode="json"),
-                archived=True,
-                created_at=agent.created_at,
-                updated_at=datetime.now(UTC),
-            )
+            await sql_repo.archive_agent_sql(conn, agent.id)
             for s in list(agent.sessions.values()):
                 await sql_repo.enqueue_outbox_job(
                     conn,
@@ -535,14 +758,15 @@ class HarnessStore:
         get_outbox_worker().notify()
 
     def delete_agent(self, agent_identifier: str) -> None:
-        """Hard-delete agent: remove all org repos, delete Gitea org, and purge local files."""
+        """Hard-delete agent: remove org repos/Gitea org, purge local files & SQL state."""
         agent = self.resolve_agent(agent_identifier)
 
         from seamus.harness.runner import get_runner_registry
 
         registry = get_runner_registry()
         for session in list(agent.sessions.values()):
-            runner = registry._runners.get(str(session.id))
+            self._evict_session_cold_threads(session)
+            runner = registry._runners.pop(str(session.id), None)
             if runner is not None:
                 runner.kill()
 
@@ -570,15 +794,32 @@ class HarnessStore:
 
         self._agents.pop(agent.id, None)
 
+        try:
+            from seamus.persistence.db.repository import SqlPersistenceRepository
+            from seamus.persistence.sql_checkpointer import _run_coro_sync
+
+            async def _purge_sql() -> None:
+                repo = SqlPersistenceRepository()
+                async with repo.db.transaction() as conn:
+                    await repo.purge_agent_sql(conn, agent.id)
+                await repo.purge_outbox_for_repo(f"agent:{agent.id}")
+                for s in agent.sessions.values():
+                    await repo.purge_outbox_for_repo(f"session:{s.id}")
+
+            _run_coro_sync(_purge_sql())
+        except Exception:
+            logger.debug("Sync SQL purge_agent_sql failed for %s", agent.id, exc_info=True)
+
     async def delete_agent_async(self, agent_identifier: str) -> None:
-        """Kill active runners, delete agent from SQL & memory, and enqueue Gitea/disk cleanup."""
+        """Kill active runners, purge agent from SQL & memory, and enqueue Gitea/disk cleanup."""
         agent = self.resolve_agent(agent_identifier)
 
         from seamus.harness.runner import get_runner_registry
 
         registry = get_runner_registry()
         for session in list(agent.sessions.values()):
-            runner = registry._runners.get(str(session.id))
+            self._evict_session_cold_threads(session)
+            runner = registry._runners.pop(str(session.id), None)
             if runner is not None:
                 await asyncio.to_thread(runner.kill)
 
@@ -589,7 +830,7 @@ class HarnessStore:
 
         sql_repo = SqlPersistenceRepository()
         async with sql_repo.db.transaction() as conn:
-            await sql_repo.delete_agent(conn, agent.id)
+            await sql_repo.purge_agent_sql(conn, agent.id)
             await sql_repo.enqueue_outbox_job(
                 conn,
                 repo_key=f"agent:{agent.id}",
@@ -630,8 +871,15 @@ class HarnessStore:
 
                 try:
                     ws_mgr = get_workspace_manager()
-                    ws_mgr.create_session_workspace(session, agent)
+                    session_dir = ws_mgr.create_session_workspace(session, agent)
+                    ws_mgr.ensure_sync_pr_branch_commit(agent.id, session.id)
                     ws_mgr.open_sync_pr(session, agent)
+                    from seamus.persistence.outbox import get_local_head_sha
+
+                    base_sha = get_local_head_sha(session_dir)
+                    if base_sha:
+                        for th in session.threads.values():
+                            th.base_commit_sha = base_sha
                 except Exception:
                     logger.exception("Failed to initialize session workspace for %s", session.id)
 
@@ -688,9 +936,11 @@ class HarnessStore:
             agent.touch()
 
             try:
-                get_workspace_manager().commit_session_config(session)
+                from seamus.persistence.backfill import persist_entities_to_sql_sync
+
+                persist_entities_to_sql_sync(agent, session, list(session.all_threads().values()))
             except Exception:
-                logger.exception("Failed to commit updated session config for %s", session.id)
+                logger.debug("Sync SQL update_session failed for %s", session.id, exc_info=True)
 
             return session
 
@@ -732,10 +982,7 @@ class HarnessStore:
         session.touch()
         agent.touch()
 
-        from uuid import uuid4
-
         from seamus.persistence.db.repository import SqlPersistenceRepository
-        from seamus.persistence.outbox import OutboxOpType, get_outbox_worker
 
         head_att = session.head_attempt
         sql_repo = SqlPersistenceRepository()
@@ -760,15 +1007,6 @@ class HarnessStore:
                 touched_at=session.last_touched_at,
             )
             await self._upsert_attempt_row(conn, sql_repo, session.id, head_att)
-            await sql_repo.enqueue_outbox_job(
-                conn,
-                repo_key=f"session:{session.id}",
-                session_id=session.id,
-                op_type=OutboxOpType.COMMIT_SESSION_CONFIG,
-                idempotency_key=f"update-session:{session.id}:{uuid4().hex}",
-                payload_json={"agent_id": str(agent.id), "session_id": str(session.id)},
-            )
-        get_outbox_worker().notify()
         return session
 
     def kill_session(
@@ -791,10 +1029,16 @@ class HarnessStore:
 
         try:
             ws_mgr = get_workspace_manager()
-            ws_mgr.commit_session_config(session)
             ws_mgr.close_sync_pr(session, agent)
         except Exception:
-            logger.exception("Failed to update workspace on killing session %s", session.id)
+            logger.exception("Failed to close Sync PR on killing session %s", session.id)
+
+        try:
+            from seamus.persistence.backfill import persist_entities_to_sql_sync
+
+            persist_entities_to_sql_sync(agent, session, list(session.all_threads().values()))
+        except Exception:
+            logger.debug("Sync SQL kill_session persist failed for %s", session.id, exc_info=True)
 
         return session
 
@@ -803,7 +1047,7 @@ class HarnessStore:
         agent_identifier: str,
         session_identifier: str,
     ) -> Session:
-        """Kill session, update SQL, and enqueue config + Sync PR close in git_outbox."""
+        """Kill session, update SQL, and enqueue Sync PR close in git_outbox."""
         agent = self.resolve_agent(agent_identifier)
         session = resolve_session(agent, session_identifier)
 
@@ -815,8 +1059,6 @@ class HarnessStore:
             await asyncio.to_thread(runner.kill)
         else:
             session.kill()
-
-        from uuid import uuid4
 
         from seamus.persistence.db.repository import SqlPersistenceRepository
         from seamus.persistence.outbox import OutboxOpType, get_outbox_worker
@@ -853,14 +1095,6 @@ class HarnessStore:
                 conn,
                 repo_key=f"session:{session.id}",
                 session_id=session.id,
-                op_type=OutboxOpType.COMMIT_SESSION_CONFIG,
-                idempotency_key=f"kill-cfg:{session.id}:{uuid4().hex}",
-                payload_json={"agent_id": str(agent.id), "session_id": str(session.id)},
-            )
-            await sql_repo.enqueue_outbox_job(
-                conn,
-                repo_key=f"session:{session.id}",
-                session_id=session.id,
                 op_type=OutboxOpType.CLOSE_SYNC_PR,
                 idempotency_key=f"kill-pr:{session.id}:{uuid4().hex}",
                 payload_json={"agent_id": str(agent.id), "session_id": str(session.id)},
@@ -873,36 +1107,23 @@ class HarnessStore:
         agent_identifier: str,
         session_identifier: str,
     ) -> None:
-        """Archive session: checkpoint state, archive repo & forks in Gitea, clean local clone."""
+        """Archive session: archive SQL state, repo & forks in Gitea, clean local clone."""
         agent = self.resolve_agent(agent_identifier)
         session = resolve_session(agent, session_identifier)
+        self._evict_session_cold_threads(session)
 
         from seamus.harness.runner import get_runner_registry
 
         registry = get_runner_registry()
-        runner = registry._runners.get(str(session.id))
+        runner = registry._runners.pop(str(session.id), None)
         if runner is not None:
             runner.kill()
 
         ws_mgr = get_workspace_manager()
-        open_thread = next(
-            (t for t in session.threads.values() if t.is_open),
-            next(iter(session.threads.values()), None),
-        )
-        thread_id = open_thread.id if open_thread else None
-
-        # Guarantee full checkpoint before archiving
-        if thread_id is not None:
-            try:
-                ws_mgr.commit_checkpoint_changes(agent.id, session.id, thread_id)
-            except Exception:
-                logger.exception("Failed to commit checkpoint changes for session %s", session.id)
-
         try:
-            ws_mgr.commit_session_config(session)
             ws_mgr.close_sync_pr(session, agent)
         except Exception:
-            logger.exception("Failed to checkpoint session %s before archiving", session.id)
+            logger.exception("Failed to close Sync PR before archiving session %s", session.id)
 
         try:
             ext_mgr = get_external_repo_manager()
@@ -950,6 +1171,19 @@ class HarnessStore:
 
         agent.sessions.pop(session.id, None)
 
+        try:
+            from seamus.persistence.db.repository import SqlPersistenceRepository
+            from seamus.persistence.sql_checkpointer import _run_coro_sync
+
+            async def _archive_sql() -> None:
+                repo = SqlPersistenceRepository()
+                async with repo.db.transaction() as conn:
+                    await repo.archive_session_sql(conn, session.id)
+
+            _run_coro_sync(_archive_sql())
+        except Exception:
+            logger.debug("Sync SQL archive_session_sql failed for %s", session.id, exc_info=True)
+
     async def archive_session_async(
         self,
         agent_identifier: str,
@@ -958,11 +1192,12 @@ class HarnessStore:
         """Archive session in SQL & memory immediately, enqueueing Gitea/disk archive."""
         agent = self.resolve_agent(agent_identifier)
         session = resolve_session(agent, session_identifier)
+        self._evict_session_cold_threads(session)
 
         from seamus.harness.runner import get_runner_registry
 
         registry = get_runner_registry()
-        runner = registry._runners.get(str(session.id))
+        runner = registry._runners.pop(str(session.id), None)
         if runner is not None:
             await asyncio.to_thread(runner.kill)
 
@@ -973,25 +1208,7 @@ class HarnessStore:
 
         sql_repo = SqlPersistenceRepository()
         async with sql_repo.db.transaction() as conn:
-            await sql_repo.upsert_session(
-                conn,
-                session_id=session.id,
-                agent_id=agent.id,
-                custom_name=session.custom_name,
-                daemon_name=session.daemon_name,
-                head_attempt_id=session.head_attempt_id,
-                config_json=session.config.model_dump(mode="json"),
-                status=session.status.value,
-                active_plan_id=session.active_plan_id,
-                provenance_json=(
-                    session.provenance.model_dump(mode="json") if session.provenance else None
-                ),
-                lineage_json=[p.model_dump(mode="json") for p in session.lineage],
-                total_exchange_count=session.total_exchange_count,
-                archived=True,
-                created_at=session.created_at,
-                touched_at=session.last_touched_at,
-            )
+            await sql_repo.archive_session_sql(conn, session.id)
             await sql_repo.enqueue_outbox_job(
                 conn,
                 repo_key=f"session:{session.id}",
@@ -1015,14 +1232,15 @@ class HarnessStore:
         agent_identifier: str,
         session_identifier: str,
     ) -> None:
-        """Hard delete session: remove repo and mount forks from Gitea and purge local clone."""
+        """Hard delete session: remove repo/forks from Gitea, purge local files & SQL."""
         agent = self.resolve_agent(agent_identifier)
         session = resolve_session(agent, session_identifier)
+        self._evict_session_cold_threads(session)
 
         from seamus.harness.runner import get_runner_registry
 
         registry = get_runner_registry()
-        runner = registry._runners.get(str(session.id))
+        runner = registry._runners.pop(str(session.id), None)
         if runner is not None:
             runner.kill()
 
@@ -1059,19 +1277,34 @@ class HarnessStore:
 
         agent.sessions.pop(session.id, None)
 
+        try:
+            from seamus.persistence.db.repository import SqlPersistenceRepository
+            from seamus.persistence.sql_checkpointer import _run_coro_sync
+
+            async def _purge_sql() -> None:
+                repo = SqlPersistenceRepository()
+                async with repo.db.transaction() as conn:
+                    await repo.purge_session_sql(conn, session.id)
+                await repo.purge_outbox_for_repo(f"session:{session.id}")
+
+            _run_coro_sync(_purge_sql())
+        except Exception:
+            logger.debug("Sync SQL purge_session_sql failed for %s", session.id, exc_info=True)
+
     async def delete_session_async(
         self,
         agent_identifier: str,
         session_identifier: str,
     ) -> None:
-        """Kill active runner, delete session from SQL & memory, and enqueue Gitea/disk cleanup."""
+        """Kill active runner, purge session from SQL & memory, enqueue Gitea/disk cleanup."""
         agent = self.resolve_agent(agent_identifier)
         session = resolve_session(agent, session_identifier)
+        self._evict_session_cold_threads(session)
 
         from seamus.harness.runner import get_runner_registry
 
         registry = get_runner_registry()
-        runner = registry._runners.get(str(session.id))
+        runner = registry._runners.pop(str(session.id), None)
         if runner is not None:
             await asyncio.to_thread(runner.kill)
 
@@ -1082,7 +1315,7 @@ class HarnessStore:
 
         sql_repo = SqlPersistenceRepository()
         async with sql_repo.db.transaction() as conn:
-            await sql_repo.delete_session(conn, session.id)
+            await sql_repo.purge_session_sql(conn, session.id)
             await sql_repo.enqueue_outbox_job(
                 conn,
                 repo_key=f"session:{session.id}",
@@ -1104,6 +1337,7 @@ class HarnessStore:
         item_type: str | None = None,
         retry_inference: bool = False,
         is_legacy_call: bool = False,
+        events_override: Sequence[Any] | None = None,
     ) -> _BranchSliceResult | None:
         """Locate exact slice point and resumption parameters for any conversation element.
 
@@ -1114,7 +1348,7 @@ class HarnessStore:
         def ev_attr(ev: Any, attr: str) -> Any:
             return getattr(ev, attr, None) or (ev.get(attr) if isinstance(ev, dict) else None)
 
-        events = thread.events
+        events = list(events_override) if events_override is not None else thread.events
         if not events:
             return None
 
@@ -1146,7 +1380,10 @@ class HarnessStore:
         # 0. Legacy Retry Inference or Legacy Message-ID Call
         if retry_inference or is_legacy_call:
             legacy_res = HarnessStore._find_assistant_turn(
-                thread, target_id, retry_inference=retry_inference
+                thread,
+                target_id,
+                retry_inference=retry_inference,
+                events_override=events,
             )
             if legacy_res is not None:
                 slice_idx, rep_id = legacy_res
@@ -1159,7 +1396,7 @@ class HarnessStore:
                         status=AgentStatus.AWAITING_LLM,
                     )
                 if position == "before":
-                    turns = HarnessStore._collect_assistant_turns(thread)
+                    turns = HarnessStore._collect_assistant_turns(thread, events_override=events)
                     for turn in turns:
                         if rep_id == turn.rep_id or target_id in turn.associated_ids:
                             return _BranchSliceResult(
@@ -1294,7 +1531,7 @@ class HarnessStore:
 
         # 5. Final Legacy Assistant Turn Fallback
         legacy_res = HarnessStore._find_assistant_turn(
-            thread, target_id, retry_inference=retry_inference
+            thread, target_id, retry_inference=retry_inference, events_override=events
         )
         if legacy_res is not None:
             slice_idx, rep_id = legacy_res
@@ -1307,7 +1544,7 @@ class HarnessStore:
                     status=AgentStatus.AWAITING_LLM,
                 )
             if position == "before":
-                turns = HarnessStore._collect_assistant_turns(thread)
+                turns = HarnessStore._collect_assistant_turns(thread, events_override=events)
                 for turn in turns:
                     if rep_id == turn.rep_id or target_id in turn.associated_ids:
                         return _BranchSliceResult(
@@ -1328,8 +1565,13 @@ class HarnessStore:
         return None
 
     @staticmethod
-    def _collect_assistant_turns(thread: Thread) -> list[_AssistantTurn]:
+    def _collect_assistant_turns(
+        thread: Thread,
+        *,
+        events_override: Sequence[Any] | None = None,
+    ) -> list[_AssistantTurn]:
         """Collect all assistant turns with their event indices and tool results."""
+        events = list(events_override) if events_override is not None else thread.events
         turns: list[_AssistantTurn] = []
         current_turn_events: list[tuple[int, Any]] = []
         in_assistant_turn = False
@@ -1419,7 +1661,7 @@ class HarnessStore:
             in_assistant_turn = False
 
         current_role: str | None = None
-        for idx, ev in enumerate(thread.events):
+        for idx, ev in enumerate(events):
             role = getattr(ev, "role", None) or (ev.get("role") if isinstance(ev, dict) else None)
             ev_type = getattr(ev, "type", None) or (
                 ev.get("type") if isinstance(ev, dict) else None
@@ -1461,7 +1703,11 @@ class HarnessStore:
 
     @staticmethod
     def _find_assistant_turn(
-        thread: Thread, message_id: str, retry_inference: bool = False
+        thread: Thread,
+        message_id: str,
+        retry_inference: bool = False,
+        *,
+        events_override: Sequence[Any] | None = None,
     ) -> tuple[int, str] | None:
         """Locate the target assistant turn and its slice index in a thread's events.
 
@@ -1469,7 +1715,8 @@ class HarnessStore:
         timestamp identifier (e.g. 'asst-1793565453328').
         Returns (slice_index, representative_id) or None if not found.
         """
-        turns = HarnessStore._collect_assistant_turns(thread)
+        events = list(events_override) if events_override is not None else thread.events
+        turns = HarnessStore._collect_assistant_turns(thread, events_override=events)
         if not turns:
             return None
 
@@ -1523,7 +1770,7 @@ class HarnessStore:
         # 4. Fallback: check if message_id is a substring in events of that assistant turn
         for turn in turns:
             for idx in turn.event_indices:
-                ev = thread.events[idx]
+                ev = events[idx]
                 if message_id in str(ev):
                     return get_turn_result(turn)
 
@@ -1559,6 +1806,7 @@ class HarnessStore:
             config_json=attempt.config.model_dump(mode="json"),
             active_plan_id=attempt.active_plan_id,
             secret_versions_json=dict(attempt.secret_versions),
+            credentials_snapshot_json=_build_credentials_snapshot_dict(attempt.config),
             provenance_json=(
                 attempt.provenance.model_dump(mode="json") if attempt.provenance else None
             ),
@@ -1588,6 +1836,9 @@ class HarnessStore:
         branch_res: _BranchSliceResult | None = None
 
         for thread in search_threads:
+            if not thread.events_loaded:
+                self.ensure_thread_events_loaded_sync(session, thread.id)
+            resolved_events = session.resolve_thread_events(thread.id)
             branch_res = self._find_branch_slice_point(
                 thread,
                 resolved_id,
@@ -1595,6 +1846,7 @@ class HarnessStore:
                 item_type=item_type,
                 retry_inference=retry_inference,
                 is_legacy_call=is_legacy,
+                events_override=resolved_events,
             )
             if branch_res is not None:
                 target_thread = thread
@@ -1630,8 +1882,10 @@ class HarnessStore:
         dest_thread: Thread,
         sliced_events: list[Any],
         exclude_uid: str | None,
+        target_checkpoint_id: str | None = None,
     ) -> Any:
-        """Copy LangGraph checkpoints from source_thread to dest_thread and rewind them."""
+        """Copy LangGraph checkpoints from source_thread to dest_thread via SQL and rewind."""
+        _ = ws_mgr
         from seamus.harness.runner import get_runner_registry
 
         registry = get_runner_registry()
@@ -1654,38 +1908,61 @@ class HarnessStore:
                     if k_b not in dest_runner.checkpointer.blobs:
                         dest_runner.checkpointer.blobs[k_b] = v_b
 
-            source_keys = {str(source_thread.id), source_thread.id.hex}
-            if not (source_keys & set(dest_runner.checkpointer.storage.keys())):
-                try:
-                    parent_dumps = ws_mgr.load_all_thread_checkpoints(agent.id, source_session_id)
-                    if isinstance(parent_dumps, list):
-                        for dump in parent_dumps:
-                            if isinstance(dump, dict):
-                                dest_runner.checkpointer.load_state(dump)
-                except Exception:
-                    logger.debug(
-                        "Unable to load source checkpoints from disk for %s",
-                        source_session_id,
-                        exc_info=True,
-                    )
-                sql_saver = getattr(dest_runner.checkpointer, "_sql_saver", None)
-                if sql_saver is not None:
-                    sql_saver.load_thread_from_sql_sync(source_thread.id)
-
             dest_runner.checkpointer.copy_thread(str(source_thread.id), str(dest_thread.id))
             dest_runner.checkpointer.rewind_thread_to_events(
                 str(dest_thread.id),
                 sliced_events,
                 exclude_user_message_id=exclude_uid,
+                target_checkpoint_id=target_checkpoint_id,
             )
-            try:
-                ws_mgr.commit_checkpoint_changes(agent.id, dest_session.id, dest_thread.id)
-            except Exception:
-                logger.debug(
-                    "Deferred git commit of checkpoints for %s",
-                    dest_session.id,
-                    exc_info=True,
-                )
+            if source_session_id == dest_session.id and source_thread.id != dest_thread.id:
+                dest_runner.checkpointer.evict_thread(source_thread.id)
+        return dest_runner
+
+    @staticmethod
+    async def _copy_and_rewind_checkpoints_async(
+        *,
+        agent: Agent,
+        source_session_id: UUID,
+        dest_session: Session,
+        source_thread: Thread,
+        dest_thread: Thread,
+        sliced_events: list[Any],
+        exclude_uid: str | None,
+        target_checkpoint_id: str | None = None,
+    ) -> Any:
+        """Async SQL-first checkpoint copy and rewind from source_thread to dest_thread."""
+        from seamus.harness.runner import get_runner_registry
+
+        registry = get_runner_registry()
+        source_runner = registry._runners.get(str(source_session_id))
+        dest_runner = registry.get_runner(dest_session, agent=agent)
+
+        if dest_runner.checkpointer is not None:
+            if (
+                source_runner is not None
+                and source_runner is not dest_runner
+                and source_runner.checkpointer is not None
+            ):
+                for k_s, v_s in source_runner.checkpointer.storage.items():
+                    if k_s not in dest_runner.checkpointer.storage:
+                        dest_runner.checkpointer.storage[k_s] = v_s
+                for k_w, v_w in source_runner.checkpointer.writes.items():
+                    if k_w not in dest_runner.checkpointer.writes:
+                        dest_runner.checkpointer.writes[k_w] = v_w
+                for k_b, v_b in source_runner.checkpointer.blobs.items():
+                    if k_b not in dest_runner.checkpointer.blobs:
+                        dest_runner.checkpointer.blobs[k_b] = v_b
+
+            await dest_runner.checkpointer.acopy_and_rewind_thread(
+                str(source_thread.id),
+                str(dest_thread.id),
+                sliced_events,
+                exclude_user_message_id=exclude_uid,
+                target_checkpoint_id=target_checkpoint_id,
+            )
+            if source_session_id == dest_session.id and source_thread.id != dest_thread.id:
+                dest_runner.checkpointer.evict_thread(source_thread.id)
         return dest_runner
 
     @staticmethod
@@ -1697,14 +1974,32 @@ class HarnessStore:
         parent_session_id: UUID,
         source_thread_id: UUID,
         provision_missing: bool,
+        checkpoint_id: str | None = None,
+        ext_cp_override: dict[str, Any] | None = None,
     ) -> None:
-        """Restore mounted external repository working copies from thread checkpoints."""
+        """Restore mounted external repository working copies from SQL or legacy checkpoints."""
         if not session.config.repositories:
             return
         ext_mgr = get_external_repo_manager()
-        ext_cp = ws_mgr.load_thread_external_checkpoints(
-            agent.id, session.id, source_thread_id
-        ) or ws_mgr.load_thread_external_checkpoints(agent.id, parent_session_id, source_thread_id)
+        ext_cp = ext_cp_override
+        if ext_cp is None:
+            try:
+                from seamus.persistence.db.repository import SqlPersistenceRepository
+                from seamus.persistence.sql_checkpointer import _run_coro_sync
+
+                ext_cp = _run_coro_sync(
+                    SqlPersistenceRepository().get_external_checkpoint(
+                        source_thread_id, checkpoint_id
+                    )
+                )
+            except Exception:
+                ext_cp = None
+        if ext_cp is None:
+            ext_cp = ws_mgr.load_thread_external_checkpoints(
+                agent.id, session.id, source_thread_id
+            ) or ws_mgr.load_thread_external_checkpoints(
+                agent.id, parent_session_id, source_thread_id
+            )
         mount_paths = calculate_mount_paths(session.config.repositories)
         for repo_cfg in session.config.repositories:
             mount_name = mount_paths.get(repo_cfg.id, "repo")
@@ -1775,24 +2070,40 @@ class HarnessStore:
         )
         ws_mgr = get_workspace_manager()
         branch_commit: str | None = None
+        selected_cp_id: str | None = None
         try:
-            branch_commit = ws_mgr.find_commit_for_event(
-                agent.id,
-                parent_session.id,
-                provenance_id,
-                before=(position == "before"),
-                ref=search_ref,
+            from seamus.persistence.db.repository import SqlPersistenceRepository
+            from seamus.persistence.sql_checkpointer import _run_coro_sync
+
+            sql_repo = SqlPersistenceRepository()
+            branch_commit = _run_coro_sync(
+                sql_repo.resolve_git_commit_sha_at_slice(target_thread.id, branch_res.slice_index)
             )
-            if not branch_commit and target_rep_id != provenance_id:
+            selected_cp_id = _run_coro_sync(
+                sql_repo.resolve_checkpoint_id_at_slice(target_thread.id, branch_res.slice_index)
+            )
+        except Exception:
+            logger.debug("SQL branch anchor resolution skipped", exc_info=True)
+
+        if branch_commit is None:
+            try:
                 branch_commit = ws_mgr.find_commit_for_event(
                     agent.id,
                     parent_session.id,
-                    target_rep_id,
+                    provenance_id,
                     before=(position == "before"),
                     ref=search_ref,
                 )
-        except Exception:
-            branch_commit = None
+                if not branch_commit and target_rep_id != provenance_id:
+                    branch_commit = ws_mgr.find_commit_for_event(
+                        agent.id,
+                        parent_session.id,
+                        target_rep_id,
+                        before=(position == "before"),
+                        ref=search_ref,
+                    )
+            except Exception:
+                branch_commit = None
 
         provenance = SessionBranchProvenance(
             parent_session_id=parent_session.id,
@@ -1804,8 +2115,9 @@ class HarnessStore:
             commit_sha=branch_commit[:8] if branch_commit else None,
         )
 
-        # Sliced events for new session (strip internal Attempt markers so new Session starts clean)
-        raw_sliced = list(target_thread.events[: branch_res.slice_index])
+        # Materialize compacted resolved events for independent new session lifecycle
+        resolved_source = parent_session.resolve_thread_events(target_thread.id)
+        raw_sliced = list(resolved_source[: branch_res.slice_index])
         sliced_events = [e for e in raw_sliced if not self._is_attempt_transition_event(e)]
         sliced_event_ids: set[str] = set()
         for ev in sliced_events:
@@ -1848,6 +2160,9 @@ class HarnessStore:
                 is_open=True,
                 status=branch_res.status,
                 events=sliced_events,
+                base_commit_sha=branch_commit,
+                persisted_event_count=len(sliced_events),
+                events_loaded=True,
                 mode=target_thread.mode,
                 phase=target_thread.phase,
             )
@@ -1869,9 +2184,11 @@ class HarnessStore:
                     session_dir = ws_mgr.create_session_workspace(
                         new_session, agent, branch_from=branch_from
                     )
-                    ws_mgr.save_thread_events(
-                        agent.id, new_session.id, new_thread.id, new_thread.events
-                    )
+                    if not new_thread.base_commit_sha:
+                        from seamus.persistence.outbox import get_local_head_sha
+
+                        new_thread.base_commit_sha = get_local_head_sha(session_dir)
+                    ws_mgr.ensure_sync_pr_branch_commit(agent.id, new_session.id)
                     pr = ws_mgr.open_sync_pr(new_session, agent)
                     if pr is None and ws_mgr.settings.enabled:
                         if (session_dir / ".git").exists():
@@ -1890,6 +2207,7 @@ class HarnessStore:
                         parent_session_id=parent_session.id,
                         source_thread_id=target_thread.id,
                         provision_missing=True,
+                        checkpoint_id=selected_cp_id,
                     )
                 except Exception:
                     logger.exception(
@@ -1911,6 +2229,7 @@ class HarnessStore:
                     dest_thread=new_thread,
                     sliced_events=sliced_events,
                     exclude_uid=exclude_uid,
+                    target_checkpoint_id=selected_cp_id,
                 )
 
                 if branch_res.should_resume:
@@ -1930,6 +2249,28 @@ class HarnessStore:
                 persist_entities_to_sql_sync(
                     agent, new_session, list(new_session.all_threads().values())
                 )
+                try:
+                    from seamus.persistence.db.repository import SqlPersistenceRepository
+                    from seamus.persistence.sql_checkpointer import _run_coro_sync
+
+                    async def _copy_sql_anchors() -> None:
+                        sql_repo = SqlPersistenceRepository()
+                        async with sql_repo.db.transaction() as conn:
+                            await sql_repo.copy_resolved_events_to_thread(
+                                conn,
+                                source_thread_id=target_thread.id,
+                                slice_index=branch_res.slice_index,
+                                target_thread_id=new_thread.id,
+                                strip_attempt_transitions=True,
+                            )
+
+                    _run_coro_sync(_copy_sql_anchors())
+                except Exception:
+                    logger.debug(
+                        "Failed copying historical SQL anchors for branched thread %s",
+                        new_thread.id,
+                        exc_info=True,
+                    )
                 return new_session
 
     def _prepare_attempt_fork(
@@ -2007,7 +2348,8 @@ class HarnessStore:
                     attempt=source_attempt,
                 )
             )
-            sliced_events = list(target_thread.events[: branch_res.slice_index])
+            resolved_target_events = session.resolve_thread_events(target_thread.id)
+            sliced_events = list(resolved_target_events[: branch_res.slice_index])
             should_resume = branch_res.should_resume if auto_resume is None else auto_resume
             next_thread_status = branch_res.status if should_resume else AgentStatus.AWAITING_USER
             user_msg_to_dispatch = branch_res.user_message_to_dispatch if should_resume else None
@@ -2016,12 +2358,15 @@ class HarnessStore:
             open_th = source_attempt.get_open_thread(allow_create=True)
             assert open_th is not None
             target_thread = open_th
-            sliced_events = list(target_thread.events)
+            if not target_thread.events_loaded:
+                self.ensure_thread_events_loaded_sync(session, target_thread.id)
+            resolved_target_events = session.resolve_thread_events(target_thread.id)
+            sliced_events = list(resolved_target_events)
             should_resume = False if auto_resume is None else auto_resume
             next_thread_status = (
                 AgentStatus.AWAITING_LLM if should_resume else AgentStatus.AWAITING_USER
             )
-            slice_index = len(target_thread.events)
+            slice_index = len(resolved_target_events)
 
         source_ref = (
             "HEAD"
@@ -2037,6 +2382,7 @@ class HarnessStore:
             "source_attempt": source_attempt,
             "source_ref": source_ref,
             "target_thread": target_thread,
+            "resolved_target_events": resolved_target_events,
             "branch_res": branch_res,
             "target_rep_id": target_rep_id,
             "provenance_id": provenance_id,
@@ -2056,6 +2402,10 @@ class HarnessStore:
         self,
         ctx: dict[str, Any],
         target_commit: str | None,
+        *,
+        selected_cp_id: str | None = None,
+        ext_cp_override: dict[str, Any] | None = None,
+        is_async: bool = False,
     ) -> dict[str, Any]:
         """Mutate domain entities, Git workspace (G1), and checkpoints for an Attempt fork."""
         from seamus.harness.runner import get_runner_registry
@@ -2067,6 +2417,7 @@ class HarnessStore:
         old_head: Attempt = ctx["old_head"]
         source_attempt: Attempt = ctx["source_attempt"]
         target_thread: Thread = ctx["target_thread"]
+        resolved_target_events: list[Any] = ctx["resolved_target_events"]
         branch_res: _BranchSliceResult | None = ctx["branch_res"]
         provenance_id: str | None = ctx["provenance_id"]
         position: Literal["before", "after"] = ctx["position"]
@@ -2087,9 +2438,26 @@ class HarnessStore:
         except Exception:
             logger.debug("Failed to pin tip ref for attempt %s", old_head.id, exc_info=True)
 
-        # 2. Load external repo checkpoints before any rewind commit
-        ext_cp = None
-        if provenance_id is not None and session.config.repositories:
+        # 2. Load external repo checkpoints (prefer SQL snapshot, legacy fallback)
+        ext_cp = ext_cp_override
+        if (
+            ext_cp is None
+            and not is_async
+            and provenance_id is not None
+            and session.config.repositories
+        ):
+            try:
+                from seamus.persistence.db.repository import SqlPersistenceRepository
+                from seamus.persistence.sql_checkpointer import _run_coro_sync
+
+                ext_cp = _run_coro_sync(
+                    SqlPersistenceRepository().get_external_checkpoint(
+                        target_thread.id, selected_cp_id
+                    )
+                )
+            except Exception:
+                ext_cp = None
+        if ext_cp is None and provenance_id is not None and session.config.repositories:
             try:
                 ext_cp = ws_mgr.load_thread_external_checkpoints(
                     agent.id, session.id, target_thread.id
@@ -2112,7 +2480,7 @@ class HarnessStore:
                     th.touch()
         old_head.touch()
 
-        # 4. Build new Attempt + initial Thread
+        # 4. Build new Attempt + zero-copy sliced Thread (with depth-1 path compression)
         next_index = max((a.index for a in session.attempts.values()), default=0) + 1
         effective_config = (
             new_config.model_copy(deep=True)
@@ -2124,11 +2492,29 @@ class HarnessStore:
         else:
             effective_mode, effective_phase = target_thread.mode, target_thread.phase
 
+        base_cutoff = target_thread.parent_event_cutoff or 0
+        if target_thread.parent_thread_id is not None and slice_index <= base_cutoff:
+            zero_copy_parent_id = target_thread.parent_thread_id
+            zero_copy_cutoff = slice_index
+        else:
+            zero_copy_parent_id = target_thread.id
+            zero_copy_cutoff = slice_index
+
+        session_dir = ws_mgr.get_session_workspace_path(agent.id, session.id)
+        from seamus.persistence.outbox import get_local_head_sha
+
+        current_head_sha = get_local_head_sha(session_dir)
+
         new_thread = Thread(
             custom_name=None,
             is_open=True,
             status=next_thread_status,
-            events=list(sliced_events),
+            events=[],
+            parent_thread_id=zero_copy_parent_id,
+            parent_event_cutoff=zero_copy_cutoff,
+            base_commit_sha=target_commit or current_head_sha,
+            persisted_event_count=0,
+            events_loaded=True,
             mode=effective_mode,
             phase=effective_phase,
             active_skills=list(target_thread.active_skills),
@@ -2160,30 +2546,34 @@ class HarnessStore:
         session.touch()
         agent.touch()
 
-        # 5. Copy & rewind LangGraph checkpoints BEFORE appending inline ATTEMPT_TRANSITION marker
+        # 5. Copy & rewind LangGraph checkpoints (sync; async runs in fork_attempt_async)
         exclude_uid = (
             ctx["user_msg_to_dispatch"].id if ctx["user_msg_to_dispatch"] is not None else None
         )
-        runner = self._copy_and_rewind_checkpoints(
-            ws_mgr,
-            agent=agent,
-            source_session_id=session.id,
-            dest_session=session,
-            source_thread=target_thread,
-            dest_thread=new_thread,
-            sliced_events=sliced_events,
-            exclude_uid=exclude_uid,
-        )
+        registry = get_runner_registry()
+        runner = registry.peek_runner(str(session.id))
+        if not is_async:
+            runner = self._copy_and_rewind_checkpoints(
+                ws_mgr,
+                agent=agent,
+                source_session_id=session.id,
+                dest_session=session,
+                source_thread=target_thread,
+                dest_thread=new_thread,
+                sliced_events=sliced_events,
+                exclude_uid=exclude_uid,
+                target_checkpoint_id=selected_cp_id,
+            )
 
-        # 6. Insert inline ATTEMPT_TRANSITION event into new_thread at the exact fork point
+        # 6. Insert ONLY inline ATTEMPT_TRANSITION event into zero-copy new_thread
         from seamus.harness.messages import extract_last_run_error
 
         failure_reason = old_head.failure_reason or source_attempt.failure_reason
         failure_error_type: str | None = None
-        last_err_info = extract_last_run_error(target_thread.events)
+        last_err_info = extract_last_run_error(resolved_target_events)
         if last_err_info is None:
             for th in sorted(old_head.threads.values(), key=lambda t: t.created_at, reverse=True):
-                last_err_info = extract_last_run_error(th.events)
+                last_err_info = extract_last_run_error(session.resolve_thread_events(th.id))
                 if last_err_info is not None:
                     break
         if last_err_info is not None:
@@ -2210,16 +2600,8 @@ class HarnessStore:
             "fork_message_id": provenance_id,
             "timestamp": datetime.now(UTC).isoformat(),
         }
-        if not new_thread.events or not (
-            self._is_attempt_transition_event(new_thread.events[-1])
-            and (
-                new_thread.events[-1].get("to_attempt_id")
-                if isinstance(new_thread.events[-1], dict)
-                else None
-            )
-            == str(new_attempt.id)
-        ):
-            new_thread.events.append(transition_ev)
+        new_thread.events.append(transition_ev)
+        new_thread.persisted_event_count = len(new_thread.events)
 
         # 7. Sync external repos on config change or historical rewind
         if new_config is not None:
@@ -2259,11 +2641,10 @@ class HarnessStore:
                         parent_session_id=session.id,
                     )
 
-        # 8. Persist thread events + G1 monotonic workspace rewind (or config commit)
-        secret_versions = runner._loaded_secret_versions if runner is not None else None
-        try:
-            ws_mgr.save_thread_events(agent.id, session.id, new_thread.id, new_thread.events)
-            if target_commit:
+        # 8. G1 monotonic workspace rewind ONLY when target_commit differs from current HEAD
+        if target_commit and target_commit != current_head_sha:
+            try:
+                secret_versions = runner._loaded_secret_versions if runner is not None else None
                 ws_mgr.rewind_workspace_to_commit(
                     agent.id,
                     session.id,
@@ -2273,15 +2654,13 @@ class HarnessStore:
                     session,
                     secret_versions=secret_versions,
                 )
-            else:
-                ws_mgr.write_session_config_file(session, secret_versions=secret_versions)
-                ws_mgr.commit_session_config(session)
-        except Exception:
-            logger.exception("Failed workspace persistence during attempt fork for %s", session.id)
+            except Exception:
+                logger.exception("Failed workspace rewind during attempt fork for %s", session.id)
 
         reopen_sync_pr = False
         if was_failed:
             try:
+                ws_mgr.ensure_sync_pr_branch_commit(agent.id, session.id)
                 pr = ws_mgr.open_sync_pr(session, agent)
                 if pr is None and ws_mgr.settings.enabled:
                     reopen_sync_pr = True
@@ -2289,16 +2668,22 @@ class HarnessStore:
                 logger.debug("Deferred Sync PR reopen on attempt revival for %s", session.id)
                 reopen_sync_pr = ws_mgr.settings.enabled
 
-        registry = get_runner_registry()
-        registry.reload_session_runner(session)
-        reloaded_runner = registry.peek_runner(str(session.id))
+        fp_changed = (
+            runner is None
+            or old_head.config.execution_fingerprint() != effective_config.execution_fingerprint()
+        )
+        reloaded_runner = runner
+        if fp_changed:
+            registry.reload_session_runner(session)
+            reloaded_runner = registry.peek_runner(str(session.id))
         if reloaded_runner is not None:
             reloaded_runner.sync_sandbox_mounts(new_thread)
+            reloaded_runner._sql_flushed_seq[new_thread.id] = 0
 
         return {
             "new_attempt": new_attempt,
             "new_thread": new_thread,
-            "runner": reloaded_runner or runner,
+            "runner": reloaded_runner,
             "transition_ev": transition_ev,
             "reopen_sync_pr": reopen_sync_pr,
             "old_status_before": old_status_before,
@@ -2337,7 +2722,24 @@ class HarnessStore:
         )
         ws_mgr = get_workspace_manager()
         target_commit: str | None = None
-        if ctx["provenance_id"]:
+        selected_cp_id: str | None = None
+        try:
+            from seamus.persistence.db.repository import SqlPersistenceRepository
+            from seamus.persistence.sql_checkpointer import _run_coro_sync
+
+            sql_repo = SqlPersistenceRepository()
+            target_commit = _run_coro_sync(
+                sql_repo.resolve_git_commit_sha_at_slice(
+                    ctx["target_thread"].id, ctx["slice_index"]
+                )
+            )
+            selected_cp_id = _run_coro_sync(
+                sql_repo.resolve_checkpoint_id_at_slice(ctx["target_thread"].id, ctx["slice_index"])
+            )
+        except Exception:
+            logger.debug("Sync SQL fork anchor lookup skipped", exc_info=True)
+
+        if target_commit is None and ctx["provenance_id"]:
             try:
                 target_commit = ws_mgr.find_commit_for_event(
                     ctx["agent"].id,
@@ -2357,7 +2759,12 @@ class HarnessStore:
             except Exception:
                 target_commit = None
 
-        res = self._apply_attempt_fork(ctx, target_commit)
+        res = self._apply_attempt_fork(
+            ctx,
+            target_commit,
+            selected_cp_id=selected_cp_id,
+            is_async=False,
+        )
         session: Session = ctx["session"]
         agent: Agent = ctx["agent"]
         new_attempt: Attempt = res["new_attempt"]
@@ -2370,6 +2777,8 @@ class HarnessStore:
         from seamus.persistence.backfill import persist_entities_to_sql_sync
 
         persist_entities_to_sql_sync(agent, session, list(session.all_threads().values()))
+        if runner is not None:
+            runner._sql_flushed_seq[new_thread.id] = len(new_thread.events)
 
         if ctx["should_resume"] and runner is not None:
             if ctx["defer_resume"]:
@@ -2402,6 +2811,12 @@ class HarnessStore:
         defer_resume: bool = False,
     ) -> Attempt:
         """Fork a new Attempt inside an existing Session (async SQL-first + outbox entrypoint)."""
+        pre_agent = self.resolve_agent(agent_identifier)
+        pre_session = resolve_session(pre_agent, session_identifier)
+        for th in list(pre_session.all_threads().values()):
+            if not th.events_loaded:
+                await self.ensure_thread_events_loaded(pre_session, th.id)
+
         ctx = self._prepare_attempt_fork(
             agent_identifier,
             session_identifier,
@@ -2420,53 +2835,84 @@ class HarnessStore:
         session: Session = ctx["session"]
         ws_mgr = get_workspace_manager()
         target_commit: str | None = None
+        selected_cp_id: str | None = None
+        ext_cp_override: dict[str, Any] | None = None
 
-        if ctx["provenance_id"]:
-            search_ids = [ctx["provenance_id"]]
-            if ctx["target_rep_id"] and ctx["target_rep_id"] != ctx["provenance_id"]:
-                search_ids.append(ctx["target_rep_id"])
-            if position == "after":
-                try:
-                    from seamus.persistence.db.repository import SqlPersistenceRepository
+        from seamus.persistence.db.repository import SqlPersistenceRepository
+        from seamus.persistence.outbox import OutboxOpType, get_local_head_sha, get_outbox_worker
 
-                    sql_repo = SqlPersistenceRepository()
-                    target_commit = await sql_repo.find_event_git_commit_sha(
-                        ctx["target_thread"].id, search_ids
-                    )
-                except Exception:
-                    target_commit = None
-            if not target_commit:
-                try:
+        sql_repo = SqlPersistenceRepository()
+        try:
+            target_commit = await sql_repo.resolve_git_commit_sha_at_slice(
+                ctx["target_thread"].id, ctx["slice_index"]
+            )
+            selected_cp_id = await sql_repo.resolve_checkpoint_id_at_slice(
+                ctx["target_thread"].id, ctx["slice_index"]
+            )
+            if session.config.repositories and ctx["provenance_id"] is not None:
+                ext_cp_override = await sql_repo.get_external_checkpoint(
+                    ctx["target_thread"].id, selected_cp_id
+                )
+        except Exception:
+            logger.debug("Async SQL fork anchor lookup skipped", exc_info=True)
+
+        if target_commit is None and ctx["provenance_id"]:
+            try:
+                target_commit = await asyncio.to_thread(
+                    ws_mgr.find_commit_for_event,
+                    agent.id,
+                    session.id,
+                    ctx["provenance_id"],
+                    before=(position == "before"),
+                    ref=ctx["source_ref"],
+                )
+                if not target_commit and ctx["target_rep_id"] != ctx["provenance_id"]:
                     target_commit = await asyncio.to_thread(
                         ws_mgr.find_commit_for_event,
                         agent.id,
                         session.id,
-                        ctx["provenance_id"],
+                        ctx["target_rep_id"],
                         before=(position == "before"),
                         ref=ctx["source_ref"],
                     )
-                    if not target_commit and ctx["target_rep_id"] != ctx["provenance_id"]:
-                        target_commit = await asyncio.to_thread(
-                            ws_mgr.find_commit_for_event,
-                            agent.id,
-                            session.id,
-                            ctx["target_rep_id"],
-                            before=(position == "before"),
-                            ref=ctx["source_ref"],
-                        )
-                except Exception:
-                    target_commit = None
+            except Exception:
+                target_commit = None
 
-        res = self._apply_attempt_fork(ctx, target_commit)
+        session_dir = ws_mgr.get_session_workspace_path(agent.id, session.id)
+        head_before = get_local_head_sha(session_dir)
+
+        res = self._apply_attempt_fork(
+            ctx,
+            target_commit,
+            selected_cp_id=selected_cp_id,
+            ext_cp_override=ext_cp_override,
+            is_async=True,
+        )
         new_attempt: Attempt = res["new_attempt"]
         new_thread: Thread = res["new_thread"]
         old_head: Attempt = ctx["old_head"]
-        runner = res["runner"]
 
-        from seamus.persistence.db.repository import SqlPersistenceRepository
-        from seamus.persistence.outbox import OutboxOpType, get_outbox_worker
+        exclude_uid = (
+            ctx["user_msg_to_dispatch"].id if ctx["user_msg_to_dispatch"] is not None else None
+        )
+        runner = await self._copy_and_rewind_checkpoints_async(
+            agent=agent,
+            source_session_id=session.id,
+            dest_session=session,
+            source_thread=ctx["target_thread"],
+            dest_thread=new_thread,
+            sliced_events=ctx["sliced_events"],
+            exclude_uid=exclude_uid,
+            target_checkpoint_id=selected_cp_id,
+        )
+        if res["runner"] is not None:
+            runner = res["runner"]
+        if runner is not None:
+            runner.sync_sandbox_mounts(new_thread)
 
-        sql_repo = SqlPersistenceRepository()
+        head_after = get_local_head_sha(session_dir)
+        workspace_changed = bool(head_after and head_after != head_before)
+
         async with sql_repo.db.transaction() as conn:
             await sql_repo.upsert_session(
                 conn,
@@ -2509,9 +2955,28 @@ class HarnessStore:
                     exchange_count=th.exchange_count,
                     active_skills_json=list(th.active_skills),
                     todos_json=[t.model_dump(mode="json") for t in th.todos],
+                    parent_thread_id=th.parent_thread_id,
+                    parent_event_cutoff=th.parent_event_cutoff,
+                    base_commit_sha=th.base_commit_sha,
+                    event_count=len(th.events) if th.events_loaded else th.persisted_event_count,
+                    pending_wait_json=th.pending_wait,
                     created_at=th.created_at,
                     touched_at=th.last_touched_at,
                 )
+            await sql_repo.append_thread_events_batch(
+                conn,
+                thread_id=new_thread.id,
+                rows=[
+                    (
+                        0,
+                        "ATTEMPT_TRANSITION",
+                        dict(res["transition_ev"]),
+                        new_thread.base_commit_sha,
+                        selected_cp_id,
+                    )
+                ],
+                total_event_count=len(new_thread.events),
+            )
             if old_head.tip_commit:
                 await sql_repo.enqueue_outbox_job(
                     conn,
@@ -2525,14 +2990,15 @@ class HarnessStore:
                         "ref_name": f"refs/seamus/attempts/{old_head.id}/tip",
                     },
                 )
-            await sql_repo.enqueue_outbox_job(
-                conn,
-                repo_key=f"session:{session.id}",
-                session_id=session.id,
-                op_type=OutboxOpType.PUSH_BRANCH,
-                idempotency_key=f"fork-att:{new_attempt.id}:{uuid4().hex}",
-                payload_json={"agent_id": str(agent.id), "session_id": str(session.id)},
-            )
+            if workspace_changed:
+                await sql_repo.enqueue_outbox_job(
+                    conn,
+                    repo_key=f"session:{session.id}",
+                    session_id=session.id,
+                    op_type=OutboxOpType.PUSH_BRANCH,
+                    idempotency_key=f"fork-att:{new_attempt.id}:{uuid4().hex}",
+                    payload_json={"agent_id": str(agent.id), "session_id": str(session.id)},
+                )
             if res["reopen_sync_pr"]:
                 await sql_repo.enqueue_outbox_job(
                     conn,
@@ -2542,9 +3008,11 @@ class HarnessStore:
                     idempotency_key=f"reopen-pr:{session.id}:{uuid4().hex}",
                     payload_json={"agent_id": str(agent.id), "session_id": str(session.id)},
                 )
-        get_outbox_worker().notify()
+        if old_head.tip_commit or workspace_changed or res["reopen_sync_pr"]:
+            get_outbox_worker().notify()
 
         if runner is not None:
+            runner._sql_flushed_seq[new_thread.id] = len(new_thread.events)
             await runner.broadcaster.broadcast(res["transition_ev"])
 
         if ctx["should_resume"] and runner is not None:
@@ -2595,11 +3063,15 @@ class HarnessStore:
                 ):
                     agent.touch()
                     try:
-                        get_workspace_manager().commit_session_config(session)
+                        ws_mgr = get_workspace_manager()
+                        from seamus.persistence.outbox import get_local_head_sha
+
+                        session_dir = ws_mgr.get_session_workspace_path(agent.id, session.id)
+                        base_sha = get_local_head_sha(session_dir)
+                        if base_sha:
+                            thread.base_commit_sha = base_sha
                     except Exception:
-                        logger.exception(
-                            "Failed to commit session thread creation for %s", session.id
-                        )
+                        pass
 
                     from seamus.persistence.backfill import persist_entities_to_sql_sync
 
@@ -2633,11 +3105,6 @@ class HarnessStore:
             thread.touch()
             session.touch()
             agent.touch()
-
-            try:
-                get_workspace_manager().commit_session_config(session)
-            except Exception:
-                logger.exception("Failed to commit session thread update for %s", session.id)
 
             from seamus.persistence.backfill import persist_entities_to_sql_sync
 
@@ -2693,7 +3160,7 @@ class HarnessStore:
                                 "kind": "plans",
                             }
                         )
-                    ws_mgr.commit_checkpoint_changes(agent.id, session.id, thread.id)
+                    ws_mgr.commit_local_data_changes(agent.id, session.id, thread.id)
                 except Exception:
                     logger.exception(
                         "Failed to close active plan upon Sync PR accept for session %s",
@@ -2706,22 +3173,23 @@ class HarnessStore:
             session.touch()
             agent.touch()
 
-            # 3. Commit closed thread state to session branch
-            try:
-                ws_mgr.commit_session_config(session)
-            except Exception:
-                logger.exception(
-                    "Failed to commit session config upon thread close for %s", session.id
-                )
-
-            # 4. Approve and merge active Sync PR into main
+            # 3. Approve and merge active Sync PR into main
             try:
                 ws_mgr.merge_sync_pr(session, agent)
             except Exception:
                 logger.exception("Failed to merge Sync PR for session %s", session.id)
 
-            # 5. Open a new thread on the same session branch (Plan mode resets to Discuss)
+            # 4. Open a new thread on the same session branch (Plan mode resets to Discuss)
             new_thread = session.create_thread(mode=thread.mode, phase=None)
+            try:
+                from seamus.persistence.outbox import get_local_head_sha
+
+                session_dir = ws_mgr.get_session_workspace_path(agent.id, session.id)
+                base_sha = get_local_head_sha(session_dir)
+                if base_sha:
+                    new_thread.base_commit_sha = base_sha
+            except Exception:
+                pass
             session.touch()
             agent.touch()
 
@@ -2745,13 +3213,9 @@ class HarnessStore:
             except Exception:
                 logger.exception("Failed to sync runner mounts after accept_thread")
 
-            # 6. Commit session config with the new thread and open a renewed Sync PR
+            # 5. Open a renewed Sync PR (adding empty marker commit if session HEAD == agent HEAD)
             try:
-                ws_mgr.commit_session_config(session)
-            except Exception:
-                logger.exception("Failed to commit session config for new thread in %s", session.id)
-
-            try:
+                ws_mgr.ensure_sync_pr_branch_commit(agent.id, session.id)
                 ws_mgr.open_sync_pr(session, agent)
             except Exception:
                 logger.exception("Failed to open renewed Sync PR for session %s", session.id)
@@ -2817,6 +3281,15 @@ class HarnessStore:
 
         session.config.mode = target_mode
         new_thread = session.create_thread(mode=target_mode, phase=target_phase)
+        try:
+            from seamus.persistence.outbox import get_local_head_sha
+
+            session_dir = ws_mgr.get_session_workspace_path(agent.id, session.id)
+            base_sha = get_local_head_sha(session_dir)
+            if base_sha:
+                new_thread.base_commit_sha = base_sha
+        except Exception:
+            pass
         session.touch()
         agent.touch()
 
@@ -2837,10 +3310,16 @@ class HarnessStore:
             )
 
         try:
-            ws_mgr.commit_checkpoint_changes(agent.id, session.id, old_thread.id)
-            ws_mgr.commit_session_config(session)
+            ws_mgr.commit_local_data_changes(agent.id, session.id, old_thread.id)
         except Exception:
-            logger.exception("Failed to commit session mode switch for %s", session.id)
+            logger.exception("Failed to commit deliverables during mode switch for %s", session.id)
+
+        try:
+            from seamus.persistence.backfill import persist_entities_to_sql_sync
+
+            persist_entities_to_sql_sync(agent, session, list(session.all_threads().values()))
+        except Exception:
+            logger.debug("Sync SQL persist_entities failed on switch_session_mode", exc_info=True)
 
         return session
 
@@ -2898,6 +3377,15 @@ class HarnessStore:
 
         session.config.mode = target_mode
         new_thread = session.create_thread(mode=target_mode, phase=target_phase)
+        try:
+            from seamus.persistence.outbox import get_local_head_sha
+
+            session_dir = ws_mgr.get_session_workspace_path(agent.id, session.id)
+            base_sha = await asyncio.to_thread(get_local_head_sha, session_dir)
+            if base_sha:
+                new_thread.base_commit_sha = base_sha
+        except Exception:
+            pass
         session.touch()
         agent.touch()
 
@@ -2917,7 +3405,9 @@ class HarnessStore:
                 }
             )
 
-        from uuid import uuid4
+        local_sha = await asyncio.to_thread(
+            ws_mgr.commit_local_data_changes, agent.id, session.id, old_thread.id
+        )
 
         from seamus.persistence.db.repository import SqlPersistenceRepository
         from seamus.persistence.outbox import OutboxOpType, get_outbox_worker
@@ -2963,31 +3453,25 @@ class HarnessStore:
                     exchange_count=th.exchange_count,
                     active_skills_json=list(th.active_skills),
                     todos_json=[t.model_dump(mode="json") for t in th.todos],
+                    parent_thread_id=th.parent_thread_id,
+                    parent_event_cutoff=th.parent_event_cutoff,
+                    base_commit_sha=th.base_commit_sha,
+                    event_count=len(th.events) if th.events_loaded else th.persisted_event_count,
+                    pending_wait_json=th.pending_wait,
                     created_at=th.created_at,
                     touched_at=th.last_touched_at,
                 )
-            op_uid = uuid4().hex
-            await sql_repo.enqueue_outbox_job(
-                conn,
-                repo_key=f"session:{session.id}",
-                session_id=session.id,
-                op_type=OutboxOpType.COMMIT_STATE_SNAPSHOT,
-                idempotency_key=f"mode-snap:{session.id}:{op_uid}",
-                payload_json={
-                    "agent_id": str(agent.id),
-                    "session_id": str(session.id),
-                    "thread_id": str(old_thread.id),
-                },
-            )
-            await sql_repo.enqueue_outbox_job(
-                conn,
-                repo_key=f"session:{session.id}",
-                session_id=session.id,
-                op_type=OutboxOpType.COMMIT_SESSION_CONFIG,
-                idempotency_key=f"mode-cfg:{session.id}:{op_uid}",
-                payload_json={"agent_id": str(agent.id), "session_id": str(session.id)},
-            )
-        get_outbox_worker().notify()
+            if local_sha is not None:
+                await sql_repo.enqueue_outbox_job(
+                    conn,
+                    repo_key=f"session:{session.id}",
+                    session_id=session.id,
+                    op_type=OutboxOpType.PUSH_BRANCH,
+                    idempotency_key=f"mode-push:{session.id}:{uuid4().hex}",
+                    payload_json={"agent_id": str(agent.id), "session_id": str(session.id)},
+                )
+        if local_sha is not None:
+            get_outbox_worker().notify()
         return session
 
     @staticmethod
@@ -3567,7 +4051,6 @@ class HarnessStore:
         pending = list(self._interrupted_resumptions)
         self._interrupted_resumptions.clear()
         resumed = 0
-        ws_mgr = get_workspace_manager()
         registry = get_runner_registry()
 
         for agent_id, session_id, thread_id in pending:
@@ -3590,6 +4073,9 @@ class HarnessStore:
                 if runner._active_task is not None and not runner._active_task.done():
                     continue
 
+                await self.ensure_thread_events_loaded(session, thread.id)
+                resolved_events = session.resolve_thread_events(thread.id)
+
                 state = runner._agent.graph.get_state(
                     {"configurable": {"thread_id": thread.id.hex}}
                 )
@@ -3605,7 +4091,7 @@ class HarnessStore:
                     resumed += 1
                     continue
 
-                chat_msgs = aggregate_events_to_chat_messages(thread.events)
+                chat_msgs = aggregate_events_to_chat_messages(resolved_events)
                 cp_msgs = state.values.get("messages", []) if state and state.values else []
                 cp_ids = {
                     str(getattr(m, "id", "")) for m in cp_msgs if getattr(m, "id", None) is not None
@@ -3639,10 +4125,31 @@ class HarnessStore:
                             last_u_end_idx = ev_i
                     if last_u_end_idx is not None and last_u_end_idx + 1 < len(thread.events):
                         thread.events = list(thread.events[: last_u_end_idx + 1])
-                        ws_mgr.save_thread_events(agent.id, session.id, thread.id, thread.events)
+                        thread.persisted_event_count = len(thread.events)
+                        runner._sql_flushed_seq[thread.id] = len(thread.events)
+                        try:
+                            from seamus.persistence.db.repository import SqlPersistenceRepository
+                            from seamus.persistence.events import serialize_event_for_storage
+
+                            sql_repo = SqlPersistenceRepository()
+                            rows: list[tuple[int, str, dict[str, Any], str | None, str | None]] = [
+                                (
+                                    i,
+                                    *serialize_event_for_storage(ev),
+                                    None,
+                                    None,
+                                )
+                                for i, ev in enumerate(thread.events)
+                            ]
+                            async with sql_repo.db.transaction() as conn:
+                                await sql_repo.replace_thread_events(
+                                    conn, thread_id=thread.id, events=rows
+                                )
+                        except Exception:
+                            logger.debug("SQL trim replace failed on resume", exc_info=True)
                         if runner.checkpointer is not None:
-                            runner.checkpointer.rewind_thread_to_events(
-                                thread.id.hex, thread.events
+                            await runner.checkpointer.arewind_thread_to_events(
+                                thread.id.hex, session.resolve_thread_events(thread.id)
                             )
 
                     user_msg = UserMessage(
@@ -3663,7 +4170,16 @@ class HarnessStore:
                     thread.status = AgentStatus.AWAITING_USER
                     thread.touch()
                     session.touch()
-                    ws_mgr.commit_session_config(session)
+                    try:
+                        from seamus.persistence.db.repository import SqlPersistenceRepository
+
+                        sql_repo = SqlPersistenceRepository()
+                        async with sql_repo.db.transaction() as conn:
+                            await sql_repo.update_thread_status(
+                                conn, thread_id=thread.id, status=thread.status.value
+                            )
+                    except Exception:
+                        logger.debug("SQL thread status update failed on resume", exc_info=True)
             except Exception:
                 logger.exception(
                     "Failed to resume interrupted session %s thread %s",

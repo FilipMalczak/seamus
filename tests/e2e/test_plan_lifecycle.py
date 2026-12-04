@@ -8,7 +8,6 @@ disk, the Proceed transition and the blocking-questionnaire handshake.
 from __future__ import annotations
 
 import asyncio
-import json
 from typing import Any
 
 import httpx
@@ -395,17 +394,32 @@ async def test_wait_for_click_suspends_turn_until_artifact_click(
     )
 
     # The turn is suspended: the thread waits for the user and the
-    # restart-safe pending-wait marker has been written.
+    # restart-safe pending-wait marker has been written to SQL.
     thread = await _wait_for_status(session, AgentStatus.AWAITING_USER)
     assert runner._active_task is not None
     assert not runner._active_task.done()
+    assert thread.pending_wait is not None
+    assert thread.pending_wait["artifact_id"] == uuid
 
     dirs = session_dir(session)
     pending_wait = (
         dirs["workspace"] / "agent" / "state" / "threads" / str(thread.id) / "pending_wait.json"
     )
-    assert pending_wait.is_file()
-    assert json.loads(pending_wait.read_text(encoding="utf-8"))["artifact_id"] == uuid
+    assert not pending_wait.exists()
+
+    from sqlalchemy import select
+
+    from seamus.persistence.db.repository import SqlPersistenceRepository
+    from seamus.persistence.db.tables import threads_table
+
+    repo = SqlPersistenceRepository()
+    async with repo.db.connection() as conn:
+        row = (
+            await conn.execute(
+                select(threads_table.c.pending_wait_json).where(threads_table.c.id == thread.id)
+            )
+        ).first()
+    assert row is not None and row._mapping["pending_wait_json"]["artifact_id"] == uuid
 
     click = await client.post(
         f"/api/v-alpha/agent/{ctx['agent_id']}/session/{ctx['session_id']}"
