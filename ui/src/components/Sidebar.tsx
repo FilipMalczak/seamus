@@ -14,6 +14,7 @@ import {
   KeyRound,
   Loader2,
   MessageSquare,
+  Pause,
   Pencil,
   Plus,
   Settings,
@@ -555,13 +556,15 @@ export function Sidebar({
                               )}
 
                               <span
-                                className={`session-status-badge status-${session.status === "KILLED" ? "killed" : session.status === "FAILED" ? "failed" : sessionStatus.toLowerCase().replace(/_/g, "-")}`}
-                                title={`Session Status: ${session.status === "KILLED" ? "Killed" : session.status === "FAILED" ? "Failed" : formatStatusLabel(sessionStatus)}`}
+                                className={`session-status-badge status-${session.status === "KILLED" ? "killed" : session.status === "FAILED" ? "failed" : session.paused ? "paused" : sessionStatus.toLowerCase().replace(/_/g, "-")}`}
+                                title={`Session Status: ${session.status === "KILLED" ? "Killed" : session.status === "FAILED" ? "Failed" : session.paused ? "Paused" : formatStatusLabel(sessionStatus)}`}
                               >
                                 {session.status === "KILLED" ? (
                                   <Ban size={13} className="text-zinc-400" />
                                 ) : session.status === "FAILED" ? (
                                   <AlertTriangle size={13} className="text-rose-400" />
+                                ) : session.paused ? (
+                                  <Pause size={13} className="text-blue-400" />
                                 ) : (
                                   renderSessionStatusIcon(sessionStatus)
                                 )}

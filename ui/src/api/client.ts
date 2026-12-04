@@ -202,6 +202,22 @@ export async function killSession(agentId: string, sessionId: string): Promise<S
   return handleResponse<SessionDetail>(res);
 }
 
+export async function togglePauseSession(
+  agentId: string,
+  sessionId: string,
+  paused?: boolean
+): Promise<SessionDetail> {
+  const res = await fetch(
+    `${BASE_URL}/agent/${encodeURIComponent(agentId)}/session/${encodeURIComponent(sessionId)}/pause`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(paused !== undefined ? { paused } : {}),
+    }
+  );
+  return handleResponse<SessionDetail>(res);
+}
+
 export async function archiveSession(agentId: string, sessionId: string): Promise<void> {
   const res = await fetch(
     `${BASE_URL}/agent/${encodeURIComponent(agentId)}/session/${encodeURIComponent(sessionId)}/archive`,

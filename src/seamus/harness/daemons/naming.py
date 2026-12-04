@@ -206,6 +206,7 @@ async def execute_session_naming(runner: SessionAgentRunner) -> str | None:
                 daemon_name=runner.session.daemon_name,
                 config_json=runner.session.config.model_dump(mode="json"),
                 status=runner.session.status.value,
+                paused=runner.session.paused,
                 active_plan_id=runner.session.active_plan_id,
                 provenance_json=(
                     runner.session.provenance.model_dump(mode="json")

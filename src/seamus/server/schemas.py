@@ -48,6 +48,7 @@ __all__ = [
     "SessionCreateRequest",
     "SessionDetailResponse",
     "SessionModeSwitchRequest",
+    "SessionPauseRequest",
     "SessionSummaryResponse",
     "SessionUpdateRequest",
     "SkillInspectInfo",
@@ -121,6 +122,12 @@ class SessionModeSwitchRequest(BaseModel):
     """Request payload for switching the operational mode of a session."""
 
     mode: Literal["chat", "plan"]
+
+
+class SessionPauseRequest(BaseModel):
+    """Request payload for toggling or setting session pause state."""
+
+    paused: bool | None = None
 
 
 class BranchSessionRequest(BaseModel):
@@ -274,6 +281,7 @@ class SessionSummaryResponse(BaseModel):
     last_touched_at: datetime
     config: AgentConfig
     status: SessionStatus = SessionStatus.ACTIVE
+    paused: bool = False
     active_plan_id: str | None = None
     provenance: SessionBranchProvenance | None = None
     lineage: list[SessionBranchProvenance] = Field(default_factory=list)
@@ -292,6 +300,7 @@ class SessionDetailResponse(BaseModel):
     last_touched_at: datetime
     config: AgentConfig
     status: SessionStatus = SessionStatus.ACTIVE
+    paused: bool = False
     active_plan_id: str | None = None
     provenance: SessionBranchProvenance | None = None
     lineage: list[SessionBranchProvenance] = Field(default_factory=list)
@@ -334,6 +343,7 @@ class TreeSessionResponse(BaseModel):
     mode: OperationalMode | str = OperationalMode.PLAN
     config: AgentConfig | None = None
     status: SessionStatus = SessionStatus.ACTIVE
+    paused: bool = False
     active_plan_id: str | None = None
     provenance: SessionBranchProvenance | None = None
     lineage: list[SessionBranchProvenance] = Field(default_factory=list)
