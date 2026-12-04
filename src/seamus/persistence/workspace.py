@@ -492,17 +492,9 @@ class GitWorkspaceManager:
             self._configure_git_identity(agent_dir)
             self._run_git(agent_dir, ["remote", "add", "origin", clone_url])
 
-            # Initialize repo structure: agent/config/, agent/state/, data/
-            config_dir = agent_dir / "agent" / "config"
-            state_dir = agent_dir / "agent" / "state"
+            # Initialize repo structure: data/ only (agent config/state live in SQL)
             data_dir = agent_dir / "data"
-            config_dir.mkdir(parents=True, exist_ok=True)
-            state_dir.mkdir(parents=True, exist_ok=True)
             data_dir.mkdir(parents=True, exist_ok=True)
-
-            state_gitkeep = state_dir / ".gitkeep"
-            if not state_gitkeep.exists():
-                state_gitkeep.touch()
 
             data_gitkeep = data_dir / ".gitkeep"
             if not data_gitkeep.exists():
@@ -513,27 +505,10 @@ class GitWorkspaceManager:
             if not gitignore_file.exists():
                 atomic_write_text(gitignore_file, DEFAULT_WORKSPACE_GITIGNORE)
 
-            # Write initial config
-            config_payload = {
-                "id": str(agent.id),
-                "name": agent.name,
-                "created_at": agent.created_at.isoformat(),
-                "config": agent.config.model_dump(),
-            }
-            atomic_write_json(config_dir / "config.json", config_payload)
-
-            from seamus.credentials.resolver import build_credential_snapshot
-
-            snapshot = build_credential_snapshot(agent.config)
-            atomic_write_json(
-                config_dir / "credentials.json",
-                snapshot.model_dump(mode="json", by_alias=True),
-            )
-
             self._run_git(agent_dir, ["add", "-A"])
             self._run_git(
                 agent_dir,
-                ["commit", "-m", f"config: initialize agent [agent={agent.id}]"],
+                ["commit", "-m", f"workspace: initialize agent [agent={agent.id}]"],
             )
             self._push_branch_best_effort(agent_dir, "main", set_upstream=True)
         else:
@@ -542,45 +517,9 @@ class GitWorkspaceManager:
         return agent_dir
 
     def commit_agent_config(self, agent: Agent) -> None:
-        """Commit and push updated agent configuration directory on main branch."""
-        if not self.settings.enabled:
-            return
-
-        agent_dir = self.get_agent_workspace_path(agent.id)
-        if not (agent_dir / ".git").exists():
-            self.initialize_agent_repo(agent)
-        else:
-            clean_stale_locks(agent_dir)
-
-        with get_repo_lock(agent_dir):
-            config_dir = agent_dir / "agent" / "config"
-            config_dir.mkdir(parents=True, exist_ok=True)
-            config_payload = {
-                "id": str(agent.id),
-                "name": agent.name,
-                "custom_name": agent.custom_name,
-                "generated_name": agent.generated_name,
-                "created_at": agent.created_at.isoformat(),
-                "config": agent.config.model_dump(),
-            }
-            atomic_write_json(config_dir / "config.json", config_payload)
-
-            from seamus.credentials.resolver import build_credential_snapshot
-
-            snapshot = build_credential_snapshot(agent.config)
-            atomic_write_json(
-                config_dir / "credentials.json",
-                snapshot.model_dump(mode="json", by_alias=True),
-            )
-
-            status = self._run_git(agent_dir, ["status", "--porcelain", "agent/config/"])
-            if status.stdout.strip():
-                self._run_git(agent_dir, ["add", "-A", "agent/config/"])
-                self._run_git(
-                    agent_dir,
-                    ["commit", "-m", f"config: update agent config [agent={agent.id}]"],
-                )
-                self._push_branch_best_effort(agent_dir, "main")
+        """Deprecated no-op: agent configuration is persisted authoritatively in SQL."""
+        _ = agent
+        return
 
     def initialize_system_repo(
         self,
@@ -842,7 +781,14 @@ class GitWorkspaceManager:
             self._configure_git_identity(session_dir)
 
             if branch_from:
-                self._run_git(session_dir, ["checkout", "-B", branch_name, branch_from])
+                try:
+                    self._run_git(session_dir, ["checkout", "-B", branch_name, branch_from])
+                except GitWorkspaceError:
+                    if (source_dir / ".git").exists():
+                        self._run_git(session_dir, ["fetch", str(source_dir), branch_from])
+                        self._run_git(session_dir, ["checkout", "-B", branch_name, "FETCH_HEAD"])
+                    else:
+                        raise
                 self._run_git(session_dir, ["push", "--force", "-u", "origin", branch_name])
             else:
                 try:
@@ -854,13 +800,10 @@ class GitWorkspaceManager:
             self._configure_git_identity(session_dir)
             self.sync_session_workspace(session)
 
-        # Write session config
-        self.commit_session_config(session)
         (session_dir / "data").mkdir(exist_ok=True)
         (session_dir / "data" / "skills").mkdir(parents=True, exist_ok=True)
         (session_dir / "data" / ".skills").mkdir(parents=True, exist_ok=True)
         (session_dir / "data" / "notes").mkdir(parents=True, exist_ok=True)
-        (session_dir / "agent" / "state").mkdir(parents=True, exist_ok=True)
         artifacts_dir = self.get_session_artifacts_dir(session.agent_id, session.id)
         artifacts_dir.mkdir(parents=True, exist_ok=True)
         from seamus.harness.artifacts import seed_default_artifacts
@@ -1036,37 +979,42 @@ class GitWorkspaceManager:
         config_dict: dict[str, Any] | None = None,
         secret_versions: dict[tuple[str, str], int] | Mapping[Any, int] | None = None,
     ) -> None:
-        """Serialize and commit session configuration directory to session branch."""
-        if not self.settings.enabled:
-            return
+        """Deprecated no-op: session configuration is persisted authoritatively in SQL."""
+        _ = (session, config_dict, secret_versions)
+        return
 
-        session_dir = self.get_session_workspace_path(session.agent_id, session.id)
+    def ensure_sync_pr_branch_commit(
+        self,
+        agent_id: UUID,
+        session_id: UUID,
+        message: str | None = None,
+    ) -> bool:
+        """Ensure session main branch has at least one commit ahead of agent main for Gitea PRs."""
+        if not self.settings.enabled:
+            return False
+
+        session_dir = self.get_session_workspace_path(agent_id, session_id)
+        agent_dir = self.get_agent_workspace_path(agent_id)
         if not (session_dir / ".git").exists():
-            return
+            return False
 
         with get_repo_lock(session_dir):
             clean_stale_locks(session_dir)
-
-            self.write_session_config_file(
-                session, config_dict=config_dict, secret_versions=secret_versions
+            sess_head = self._run_git(
+                session_dir, ["rev-parse", "HEAD"], check=False
+            ).stdout.strip()
+            agent_head = (
+                self._run_git(agent_dir, ["rev-parse", "HEAD"], check=False).stdout.strip()
+                if (agent_dir / ".git").exists()
+                else ""
             )
+            if not sess_head or (agent_head and sess_head != agent_head):
+                return False
 
-            status = self._run_git(session_dir, ["status", "--porcelain", "agent/config/"])
-            if status.stdout.strip():
-                active_branch = (
-                    self._run_git(
-                        session_dir, ["rev-parse", "--abbrev-ref", "HEAD"], check=False
-                    ).stdout.strip()
-                    or "main"
-                )
-                if not active_branch or active_branch == "HEAD":
-                    active_branch = "main"
-                self._run_git(session_dir, ["add", "-A", "agent/config/"])
-                self._run_git(
-                    session_dir,
-                    ["commit", "-m", f"config: update session config [session={session.id}]"],
-                )
-                self._push_branch_best_effort(session_dir, active_branch, set_upstream=True)
+            msg = message or f"sync: open PR branch [session={session_id}]"
+            self._run_git(session_dir, ["commit", "--allow-empty", "-m", msg])
+            self._push_branch_best_effort(session_dir, "main", set_upstream=True)
+            return True
 
     def get_active_sync_pr(self, session: Session, agent: Agent) -> dict[str, Any] | None:
         """Find the active open cross-fork Sync PR from session repo to agent repo."""
@@ -1376,7 +1324,7 @@ class GitWorkspaceManager:
         """
         session_dir = self.get_session_workspace_path(agent_id, session_id)
         if not self.settings.enabled or not (session_dir / ".git").exists():
-            self.write_session_config_file(session, secret_versions=secret_versions)
+            _ = secret_versions
             return None
 
         with get_repo_lock(session_dir):
@@ -1417,13 +1365,7 @@ class GitWorkspaceManager:
                     (session_dir / "data" / "notes").mkdir(parents=True, exist_ok=True)
                     (session_dir / "artifacts").mkdir(parents=True, exist_ok=True)
 
-            self.write_session_config_file(session, secret_versions=secret_versions)
-
-            stage_paths = [
-                p
-                for p in ("data", "artifacts", "notes", "agent/config")
-                if (session_dir / p).exists()
-            ]
+            stage_paths = [p for p in ("data", "artifacts", "notes") if (session_dir / p).exists()]
             exclusions = (
                 self._collect_nested_git_exclusions(session_dir, "data")
                 if "data" in stage_paths
@@ -1760,9 +1702,7 @@ class GitWorkspaceManager:
             clean_stale_locks(session_dir)
 
             paths_to_check = [
-                p
-                for p in ["data", "agent/state", "agent/config", "artifacts", "notes"]
-                if (session_dir / p).exists()
+                p for p in ["data", "artifacts", "notes"] if (session_dir / p).exists()
             ]
             if not paths_to_check:
                 return False
@@ -1849,9 +1789,7 @@ class GitWorkspaceManager:
         with get_repo_lock(session_dir):
             clean_stale_locks(session_dir)
             paths_to_check = [
-                p
-                for p in ["data", "artifacts", "notes", "agent/state/external_checkpoints.json"]
-                if (session_dir / p).exists()
+                p for p in ["data", "artifacts", "notes"] if (session_dir / p).exists()
             ]
             if not paths_to_check:
                 return None

@@ -6,6 +6,7 @@ import threading
 import time
 from pathlib import Path
 from unittest.mock import MagicMock
+from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
@@ -184,10 +185,10 @@ def test_workspace_manager_self_healing_from_index_lock(
     stale_lock.write_text("")
     assert stale_lock.exists()
 
-    # Modifying session configuration calls _run_git(["add", "-A", "agent/config/"])
+    # Committing local workspace deliverable changes calls _run_git(["add", "-A", "data/"])
     # With the fix, this should automatically remove stale_lock, retry, and succeed!
-    session.custom_name = "New Custom Name"
-    manager.commit_session_config(session)
+    (session_dir / "data" / "heal.txt").write_text("healed\n", encoding="utf-8")
+    assert manager.commit_local_data_changes(agent.id, session.id, uuid4()) is not None
 
     assert not stale_lock.exists()
 

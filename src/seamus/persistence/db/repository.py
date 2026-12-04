@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
@@ -18,9 +19,14 @@ from seamus.persistence.db.tables import (
     diff_cache_table,
     git_outbox_table,
     git_sync_state_table,
+    lg_blob_data_table,
+    lg_checkpoint_blobs_table,
+    lg_checkpoint_writes_table,
+    lg_checkpoints_table,
     sessions_table,
     system_state_table,
     thread_events_table,
+    thread_external_checkpoints_table,
     threads_table,
 )
 
@@ -50,6 +56,7 @@ class SqlPersistenceRepository:
         custom_name: str | None,
         generated_name: str,
         config_json: dict[str, Any],
+        credentials_snapshot_json: dict[str, Any] | None = None,
         archived: bool,
         created_at: datetime,
         updated_at: datetime,
@@ -59,6 +66,7 @@ class SqlPersistenceRepository:
             custom_name=custom_name,
             generated_name=generated_name,
             config_json=config_json,
+            credentials_snapshot_json=credentials_snapshot_json,
             archived=archived,
             created_at=created_at,
             updated_at=updated_at,
@@ -69,6 +77,10 @@ class SqlPersistenceRepository:
                 "custom_name": stmt.excluded.custom_name,
                 "generated_name": stmt.excluded.generated_name,
                 "config_json": stmt.excluded.config_json,
+                "credentials_snapshot_json": func.coalesce(
+                    stmt.excluded.credentials_snapshot_json,
+                    agents_table.c.credentials_snapshot_json,
+                ),
                 "archived": stmt.excluded.archived,
                 "updated_at": stmt.excluded.updated_at,
             },
@@ -143,6 +155,7 @@ class SqlPersistenceRepository:
         trigger_reason: str | None,
         failure_reason: str | None,
         config_json: dict[str, Any],
+        credentials_snapshot_json: dict[str, Any] | None = None,
         active_plan_id: str | None,
         secret_versions_json: dict[str, int],
         provenance_json: dict[str, Any] | None,
@@ -160,6 +173,7 @@ class SqlPersistenceRepository:
             trigger_reason=trigger_reason,
             failure_reason=failure_reason,
             config_json=config_json,
+            credentials_snapshot_json=credentials_snapshot_json,
             active_plan_id=active_plan_id,
             secret_versions_json=secret_versions_json,
             provenance_json=provenance_json,
@@ -174,6 +188,10 @@ class SqlPersistenceRepository:
                 "trigger_reason": stmt.excluded.trigger_reason,
                 "failure_reason": stmt.excluded.failure_reason,
                 "config_json": stmt.excluded.config_json,
+                "credentials_snapshot_json": func.coalesce(
+                    stmt.excluded.credentials_snapshot_json,
+                    attempts_table.c.credentials_snapshot_json,
+                ),
                 "active_plan_id": stmt.excluded.active_plan_id,
                 "secret_versions_json": stmt.excluded.secret_versions_json,
                 "provenance_json": stmt.excluded.provenance_json,
@@ -190,6 +208,9 @@ class SqlPersistenceRepository:
         thread_id: UUID,
         session_id: UUID,
         attempt_id: UUID | None = None,
+        parent_thread_id: UUID | None = None,
+        parent_event_cutoff: int | None = None,
+        base_commit_sha: str | None = None,
         custom_name: str | None,
         daemon_name: str | None,
         mode: str,
@@ -197,8 +218,10 @@ class SqlPersistenceRepository:
         status: str,
         is_open: bool,
         exchange_count: int,
+        event_count: int | None = None,
         active_skills_json: list[str],
         todos_json: list[dict[str, Any]],
+        pending_wait_json: dict[str, Any] | None = None,
         created_at: datetime,
         touched_at: datetime,
     ) -> None:
@@ -219,6 +242,9 @@ class SqlPersistenceRepository:
             id=thread_id,
             session_id=session_id,
             attempt_id=attempt_id,
+            parent_thread_id=parent_thread_id,
+            parent_event_cutoff=parent_event_cutoff,
+            base_commit_sha=base_commit_sha,
             custom_name=custom_name,
             daemon_name=daemon_name,
             mode=mode,
@@ -226,8 +252,10 @@ class SqlPersistenceRepository:
             status=status,
             is_open=is_open,
             exchange_count=exchange_count,
+            event_count=event_count if event_count is not None else 0,
             active_skills_json=active_skills_json,
             todos_json=todos_json,
+            pending_wait_json=pending_wait_json,
             created_at=created_at,
             touched_at=touched_at,
         )
@@ -235,6 +263,15 @@ class SqlPersistenceRepository:
             index_elements=[threads_table.c.id],
             set_={
                 "attempt_id": func.coalesce(stmt.excluded.attempt_id, threads_table.c.attempt_id),
+                "parent_thread_id": func.coalesce(
+                    stmt.excluded.parent_thread_id, threads_table.c.parent_thread_id
+                ),
+                "parent_event_cutoff": func.coalesce(
+                    stmt.excluded.parent_event_cutoff, threads_table.c.parent_event_cutoff
+                ),
+                "base_commit_sha": func.coalesce(
+                    stmt.excluded.base_commit_sha, threads_table.c.base_commit_sha
+                ),
                 "custom_name": stmt.excluded.custom_name,
                 "daemon_name": stmt.excluded.daemon_name,
                 "mode": stmt.excluded.mode,
@@ -242,12 +279,46 @@ class SqlPersistenceRepository:
                 "status": stmt.excluded.status,
                 "is_open": stmt.excluded.is_open,
                 "exchange_count": stmt.excluded.exchange_count,
+                "event_count": (
+                    stmt.excluded.event_count
+                    if event_count is not None
+                    else threads_table.c.event_count
+                ),
                 "active_skills_json": stmt.excluded.active_skills_json,
                 "todos_json": stmt.excluded.todos_json,
+                "pending_wait_json": func.coalesce(
+                    stmt.excluded.pending_wait_json, threads_table.c.pending_wait_json
+                ),
                 "touched_at": stmt.excluded.touched_at,
             },
         )
         await conn.execute(stmt)
+
+    async def update_thread_todos(
+        self,
+        conn: AsyncConnection,
+        *,
+        thread_id: UUID,
+        todos_json: list[dict[str, Any]],
+    ) -> None:
+        await conn.execute(
+            update(threads_table)
+            .where(threads_table.c.id == thread_id)
+            .values(todos_json=todos_json, touched_at=datetime.now(UTC))
+        )
+
+    async def set_thread_pending_wait(
+        self,
+        conn: AsyncConnection,
+        *,
+        thread_id: UUID,
+        pending_wait_json: dict[str, Any] | None,
+    ) -> None:
+        await conn.execute(
+            update(threads_table)
+            .where(threads_table.c.id == thread_id)
+            .values(pending_wait_json=pending_wait_json, touched_at=datetime.now(UTC))
+        )
 
     async def update_thread_status(
         self,
@@ -263,10 +334,183 @@ class SqlPersistenceRepository:
         )
 
     async def delete_agent(self, conn: AsyncConnection, agent_id: UUID) -> None:
-        await conn.execute(delete(agents_table).where(agents_table.c.id == agent_id))
+        await self.purge_agent_sql(conn, agent_id)
 
     async def delete_session(self, conn: AsyncConnection, session_id: UUID) -> None:
+        await self.purge_session_sql(conn, session_id)
+
+    async def archive_session_sql(self, conn: AsyncConnection, session_id: UUID) -> None:
+        """Mark session archived, close open threads, clear diff cache, and drop pending jobs."""
+        now = datetime.now(UTC)
+        repo_key = f"session:{session_id}"
+        await conn.execute(
+            update(sessions_table)
+            .where(sessions_table.c.id == session_id)
+            .values(archived=True, touched_at=now)
+        )
+        await conn.execute(
+            update(threads_table)
+            .where(
+                and_(
+                    threads_table.c.session_id == session_id,
+                    threads_table.c.is_open.is_(True),
+                )
+            )
+            .values(is_open=False, touched_at=now)
+        )
+        await conn.execute(
+            diff_cache_table.delete().where(diff_cache_table.c.session_id == session_id)
+        )
+        await conn.execute(
+            delete(git_outbox_table).where(
+                and_(
+                    (git_outbox_table.c.session_id == session_id)
+                    | (git_outbox_table.c.repo_key == repo_key),
+                    git_outbox_table.c.status == "PENDING",
+                    git_outbox_table.c.op_type.notin_(
+                        ["ARCHIVE_SESSION_GITEA", "CLOSE_SYNC_PR", "DELETE_SESSION_GITEA"]
+                    ),
+                )
+            )
+        )
+
+    async def archive_agent_sql(self, conn: AsyncConnection, agent_id: UUID) -> list[UUID]:
+        """Mark agent and all its sessions archived; return child session UUIDs."""
+        now = datetime.now(UTC)
+        await conn.execute(
+            update(agents_table)
+            .where(agents_table.c.id == agent_id)
+            .values(archived=True, updated_at=now)
+        )
+        s_rows = (
+            await conn.execute(
+                select(sessions_table.c.id).where(sessions_table.c.agent_id == agent_id)
+            )
+        ).all()
+        session_ids = [r[0] for r in s_rows]
+        for sid in session_ids:
+            await self.archive_session_sql(conn, sid)
+        await conn.execute(
+            delete(git_outbox_table).where(
+                and_(
+                    git_outbox_table.c.repo_key == f"agent:{agent_id}",
+                    git_outbox_table.c.status == "PENDING",
+                    git_outbox_table.c.op_type.notin_(
+                        ["ARCHIVE_AGENT_GITEA", "DELETE_AGENT_GITEA"]
+                    ),
+                )
+            )
+        )
+        return session_ids
+
+    async def _sweep_unreferenced_blobs(self, conn: AsyncConnection) -> None:
+        referenced = select(lg_checkpoint_blobs_table.c.blob_hash).where(
+            lg_checkpoint_blobs_table.c.blob_hash.is_not(None)
+        )
+        await conn.execute(
+            delete(lg_blob_data_table).where(lg_blob_data_table.c.blob_hash.notin_(referenced))
+        )
+
+    async def purge_session_sql(self, conn: AsyncConnection, session_id: UUID) -> None:
+        """Hard-delete a session and all un-FK'd checkpoints, sync state, and orphaned blobs."""
+        t_rows = (
+            await conn.execute(
+                select(threads_table.c.id).where(threads_table.c.session_id == session_id)
+            )
+        ).all()
+        thread_keys: list[str] = []
+        for (tid,) in t_rows:
+            thread_keys.append(str(tid))
+            if isinstance(tid, UUID):
+                thread_keys.append(tid.hex)
+            else:
+                try:
+                    thread_keys.append(UUID(str(tid)).hex)
+                except ValueError:
+                    pass
+
+        if thread_keys:
+            await conn.execute(
+                delete(lg_checkpoints_table).where(
+                    lg_checkpoints_table.c.thread_id.in_(thread_keys)
+                )
+            )
+            await conn.execute(
+                delete(lg_checkpoint_writes_table).where(
+                    lg_checkpoint_writes_table.c.thread_id.in_(thread_keys)
+                )
+            )
+            await conn.execute(
+                delete(lg_checkpoint_blobs_table).where(
+                    lg_checkpoint_blobs_table.c.thread_id.in_(thread_keys)
+                )
+            )
+
+        thread_ids: list[UUID] = [r[0] for r in t_rows]
+        if thread_ids:
+            await conn.execute(
+                delete(thread_events_table).where(thread_events_table.c.thread_id.in_(thread_ids))
+            )
+            await conn.execute(
+                delete(thread_external_checkpoints_table).where(
+                    thread_external_checkpoints_table.c.thread_id.in_(thread_ids)
+                )
+            )
+        await conn.execute(
+            delete(diff_cache_table).where(diff_cache_table.c.session_id == session_id)
+        )
+
+        repo_key = f"session:{session_id}"
+        await conn.execute(
+            delete(git_sync_state_table).where(git_sync_state_table.c.repo_key == repo_key)
+        )
+        await conn.execute(
+            delete(git_outbox_table).where(
+                and_(
+                    (git_outbox_table.c.session_id == session_id)
+                    | (git_outbox_table.c.repo_key == repo_key),
+                    git_outbox_table.c.op_type != "DELETE_SESSION_GITEA",
+                )
+            )
+        )
+        await conn.execute(delete(threads_table).where(threads_table.c.session_id == session_id))
+        await conn.execute(delete(attempts_table).where(attempts_table.c.session_id == session_id))
         await conn.execute(delete(sessions_table).where(sessions_table.c.id == session_id))
+        await self._sweep_unreferenced_blobs(conn)
+
+    async def purge_agent_sql(self, conn: AsyncConnection, agent_id: UUID) -> None:
+        """Hard-delete an agent, all child sessions/threads/checkpoints, and orphaned blobs."""
+        s_rows = (
+            await conn.execute(
+                select(sessions_table.c.id).where(sessions_table.c.agent_id == agent_id)
+            )
+        ).all()
+        session_ids = [r[0] for r in s_rows]
+        for sid in session_ids:
+            await self.purge_session_sql(conn, sid)
+
+        await conn.execute(
+            delete(git_sync_state_table).where(
+                git_sync_state_table.c.repo_key == f"agent:{agent_id}"
+            )
+        )
+        await conn.execute(
+            delete(git_outbox_table).where(
+                and_(
+                    git_outbox_table.c.repo_key == f"agent:{agent_id}",
+                    git_outbox_table.c.op_type != "DELETE_AGENT_GITEA",
+                )
+            )
+        )
+        await conn.execute(delete(agents_table).where(agents_table.c.id == agent_id))
+        await self._sweep_unreferenced_blobs(conn)
+
+    async def purge_outbox_for_repo(self, repo_key: str) -> None:
+        """Remove all outbox rows for a hard-deleted repository after Gitea cleanup succeeds."""
+        async with self.db.transaction() as conn:
+            await conn.execute(
+                delete(git_outbox_table).where(git_outbox_table.c.repo_key == repo_key)
+            )
 
     async def count_agents(self) -> int:
         async with self.db.connection() as conn:
@@ -335,53 +579,116 @@ class SqlPersistenceRepository:
         event_type: str,
         payload_json: dict[str, Any],
         git_commit_sha: str | None = None,
+        checkpoint_id: str | None = None,
     ) -> None:
-        stmt = _dialect_upsert(conn, thread_events_table).values(
+        await self.append_thread_events_batch(
+            conn,
             thread_id=thread_id,
-            seq=seq,
-            event_type=event_type,
-            payload_json=payload_json,
-            git_commit_sha=git_commit_sha,
-            created_at=datetime.now(UTC),
+            rows=[(seq, event_type, payload_json, git_commit_sha, checkpoint_id)],
         )
-        stmt = stmt.on_conflict_do_update(
-            index_elements=[thread_events_table.c.thread_id, thread_events_table.c.seq],
-            set_={
-                "event_type": stmt.excluded.event_type,
-                "payload_json": stmt.excluded.payload_json,
-                "git_commit_sha": func.coalesce(
-                    stmt.excluded.git_commit_sha, thread_events_table.c.git_commit_sha
-                ),
-            },
-        )
-        await conn.execute(stmt)
 
-    async def replace_thread_events(
+    async def append_thread_events_batch(
         self,
         conn: AsyncConnection,
         *,
         thread_id: UUID,
-        events: list[tuple[int, str, dict[str, Any], str | None]],
+        rows: Sequence[tuple[int, str, dict[str, Any], str | None, str | None]],
+        total_event_count: int | None = None,
     ) -> None:
-        await conn.execute(
-            delete(thread_events_table).where(thread_events_table.c.thread_id == thread_id)
-        )
-        if not events:
+        """Upsert a batch of thread events in chunked multi-row SQL statements."""
+        if not rows:
             return
         now = datetime.now(UTC)
-        await conn.execute(
-            thread_events_table.insert(),
-            [
+        max_seq = max(seq for seq, *_ in rows)
+        chunk_size = 100
+        for start in range(0, len(rows), chunk_size):
+            chunk = rows[start : start + chunk_size]
+            values = [
                 {
                     "thread_id": thread_id,
                     "seq": seq,
                     "event_type": ev_type,
                     "payload_json": payload,
                     "git_commit_sha": sha,
+                    "checkpoint_id": cp_id,
                     "created_at": now,
                 }
-                for seq, ev_type, payload, sha in events
-            ],
+                for seq, ev_type, payload, sha, cp_id in chunk
+            ]
+            stmt = _dialect_upsert(conn, thread_events_table).values(values)
+            stmt = stmt.on_conflict_do_update(
+                index_elements=[thread_events_table.c.thread_id, thread_events_table.c.seq],
+                set_={
+                    "event_type": stmt.excluded.event_type,
+                    "payload_json": stmt.excluded.payload_json,
+                    "git_commit_sha": func.coalesce(
+                        stmt.excluded.git_commit_sha, thread_events_table.c.git_commit_sha
+                    ),
+                    "checkpoint_id": func.coalesce(
+                        stmt.excluded.checkpoint_id, thread_events_table.c.checkpoint_id
+                    ),
+                },
+            )
+            await conn.execute(stmt)
+
+        effective_count = total_event_count if total_event_count is not None else (max_seq + 1)
+        await conn.execute(
+            update(threads_table)
+            .where(threads_table.c.id == thread_id)
+            .values(
+                event_count=func.max(threads_table.c.event_count, effective_count)
+                if conn.dialect.name == "sqlite"
+                else func.greatest(threads_table.c.event_count, effective_count),
+                touched_at=now,
+            )
+        )
+
+    async def replace_thread_events(
+        self,
+        conn: AsyncConnection,
+        *,
+        thread_id: UUID,
+        events: Sequence[
+            tuple[int, str, dict[str, Any], str | None]
+            | tuple[int, str, dict[str, Any], str | None, str | None]
+        ],
+    ) -> None:
+        await conn.execute(
+            delete(thread_events_table).where(thread_events_table.c.thread_id == thread_id)
+        )
+        now = datetime.now(UTC)
+        if not events:
+            await conn.execute(
+                update(threads_table)
+                .where(threads_table.c.id == thread_id)
+                .values(event_count=0, touched_at=now)
+            )
+            return
+        formatted: list[dict[str, Any]] = []
+        for item in events:
+            if len(item) == 4:
+                seq, ev_type, payload, sha = item
+                cp_id = None
+            else:
+                seq, ev_type, payload, sha, cp_id = item
+            formatted.append(
+                {
+                    "thread_id": thread_id,
+                    "seq": seq,
+                    "event_type": ev_type,
+                    "payload_json": payload,
+                    "git_commit_sha": sha,
+                    "checkpoint_id": cp_id,
+                    "created_at": now,
+                }
+            )
+        chunk_size = 100
+        for start in range(0, len(formatted), chunk_size):
+            await conn.execute(thread_events_table.insert(), formatted[start : start + chunk_size])
+        await conn.execute(
+            update(threads_table)
+            .where(threads_table.c.id == thread_id)
+            .values(event_count=len(formatted), touched_at=now)
         )
 
     async def update_event_git_sha(
@@ -411,6 +718,297 @@ class SqlPersistenceRepository:
                 .order_by(thread_events_table.c.seq)
             )
             return [dict(r._mapping) for r in res]
+
+    async def get_thread_events_resolved(
+        self, thread_id: UUID, *, conn: AsyncConnection | None = None
+    ) -> list[dict[str, Any]]:
+        """Resolve full chronological event rows walking ``parent_thread_id``/``cutoff``."""
+
+        async def _load(c: AsyncConnection) -> list[dict[str, Any]]:
+            chain: list[tuple[UUID, int | None]] = []
+            visited: set[UUID] = set()
+            curr_id: UUID | None = thread_id
+            while curr_id is not None and curr_id not in visited:
+                visited.add(curr_id)
+                t_row = (
+                    await c.execute(
+                        select(
+                            threads_table.c.parent_thread_id,
+                            threads_table.c.parent_event_cutoff,
+                        ).where(threads_table.c.id == curr_id)
+                    )
+                ).first()
+                if t_row is None:
+                    chain.append((curr_id, None))
+                    break
+                p_id = t_row._mapping["parent_thread_id"]
+                cutoff = t_row._mapping["parent_event_cutoff"]
+                chain.append((curr_id, int(cutoff) if cutoff is not None else None))
+                curr_id = p_id
+
+            chain.reverse()
+            resolved: list[dict[str, Any]] = []
+            for idx, (tid, cutoff) in enumerate(chain):
+                ev_rows = [
+                    dict(r._mapping)
+                    for r in await c.execute(
+                        select(thread_events_table)
+                        .where(thread_events_table.c.thread_id == tid)
+                        .order_by(thread_events_table.c.seq)
+                    )
+                ]
+                if idx == 0:
+                    resolved = ev_rows
+                else:
+                    prefix = resolved[:cutoff] if cutoff is not None else resolved
+                    resolved = [*prefix, *ev_rows]
+            return resolved
+
+        if conn is not None:
+            return await _load(conn)
+        async with self.db.connection() as ro_conn:
+            return await _load(ro_conn)
+
+    async def resolve_git_commit_sha_at_slice(
+        self, thread_id: UUID, slice_index: int
+    ) -> str | None:
+        """Resolve exact workspace ``git_commit_sha`` at ``slice_index`` in O(1) SQL queries."""
+        async with self.db.connection() as conn:
+            visited: set[UUID] = set()
+            curr_id: UUID | None = thread_id
+            remaining_slice = max(0, slice_index)
+            while curr_id is not None and curr_id not in visited:
+                visited.add(curr_id)
+                t_row = (
+                    await conn.execute(
+                        select(
+                            threads_table.c.parent_thread_id,
+                            threads_table.c.parent_event_cutoff,
+                            threads_table.c.base_commit_sha,
+                        ).where(threads_table.c.id == curr_id)
+                    )
+                ).first()
+                if t_row is None:
+                    return None
+                p_id = t_row._mapping["parent_thread_id"]
+                cutoff = t_row._mapping["parent_event_cutoff"]
+                base_sha = t_row._mapping["base_commit_sha"]
+
+                if p_id is not None and cutoff is not None:
+                    cut = int(cutoff)
+                    if remaining_slice > cut:
+                        own_limit = remaining_slice - cut
+                        ev_res = (
+                            await conn.execute(
+                                select(thread_events_table.c.git_commit_sha)
+                                .where(
+                                    and_(
+                                        thread_events_table.c.thread_id == curr_id,
+                                        thread_events_table.c.seq < own_limit,
+                                        thread_events_table.c.git_commit_sha.is_not(None),
+                                    )
+                                )
+                                .order_by(thread_events_table.c.seq.desc())
+                                .limit(1)
+                            )
+                        ).first()
+                        if ev_res and ev_res[0]:
+                            return str(ev_res[0])
+                        if base_sha:
+                            return str(base_sha)
+                        remaining_slice = cut
+                    curr_id = p_id
+                    continue
+
+                if remaining_slice > 0:
+                    ev_res = (
+                        await conn.execute(
+                            select(thread_events_table.c.git_commit_sha)
+                            .where(
+                                and_(
+                                    thread_events_table.c.thread_id == curr_id,
+                                    thread_events_table.c.seq < remaining_slice,
+                                    thread_events_table.c.git_commit_sha.is_not(None),
+                                )
+                            )
+                            .order_by(thread_events_table.c.seq.desc())
+                            .limit(1)
+                        )
+                    ).first()
+                    if ev_res and ev_res[0]:
+                        return str(ev_res[0])
+                return str(base_sha) if base_sha else None
+        return None
+
+    async def resolve_checkpoint_id_at_slice(self, thread_id: UUID, slice_index: int) -> str | None:
+        """Resolve latest ``checkpoint_id`` recorded at or before ``slice_index``."""
+        async with self.db.connection() as conn:
+            visited: set[UUID] = set()
+            curr_id: UUID | None = thread_id
+            remaining_slice = max(0, slice_index)
+            while curr_id is not None and curr_id not in visited:
+                visited.add(curr_id)
+                t_row = (
+                    await conn.execute(
+                        select(
+                            threads_table.c.parent_thread_id,
+                            threads_table.c.parent_event_cutoff,
+                        ).where(threads_table.c.id == curr_id)
+                    )
+                ).first()
+                if t_row is None:
+                    return None
+                p_id = t_row._mapping["parent_thread_id"]
+                cutoff = t_row._mapping["parent_event_cutoff"]
+
+                if p_id is not None and cutoff is not None:
+                    cut = int(cutoff)
+                    if remaining_slice > cut:
+                        own_limit = remaining_slice - cut
+                        ev_res = (
+                            await conn.execute(
+                                select(thread_events_table.c.checkpoint_id)
+                                .where(
+                                    and_(
+                                        thread_events_table.c.thread_id == curr_id,
+                                        thread_events_table.c.seq < own_limit,
+                                        thread_events_table.c.checkpoint_id.is_not(None),
+                                    )
+                                )
+                                .order_by(thread_events_table.c.seq.desc())
+                                .limit(1)
+                            )
+                        ).first()
+                        if ev_res and ev_res[0]:
+                            return str(ev_res[0])
+                        remaining_slice = cut
+                    curr_id = p_id
+                    continue
+
+                if remaining_slice > 0:
+                    ev_res = (
+                        await conn.execute(
+                            select(thread_events_table.c.checkpoint_id)
+                            .where(
+                                and_(
+                                    thread_events_table.c.thread_id == curr_id,
+                                    thread_events_table.c.seq < remaining_slice,
+                                    thread_events_table.c.checkpoint_id.is_not(None),
+                                )
+                            )
+                            .order_by(thread_events_table.c.seq.desc())
+                            .limit(1)
+                        )
+                    ).first()
+                    if ev_res and ev_res[0]:
+                        return str(ev_res[0])
+                return None
+        return None
+
+    async def copy_resolved_events_to_thread(
+        self,
+        conn: AsyncConnection,
+        *,
+        source_thread_id: UUID,
+        slice_index: int,
+        target_thread_id: UUID,
+        strip_attempt_transitions: bool = True,
+    ) -> int:
+        """Copy sliced resolved events (with git/checkpoint anchors) into a branched thread."""
+        rows = await self.get_thread_events_resolved(source_thread_id, conn=conn)
+        sliced = rows[: max(0, slice_index)]
+        formatted: list[tuple[int, str, dict[str, Any], str | None, str | None]] = []
+        for er in sliced:
+            ev_type = str(er.get("event_type") or "")
+            if ev_type.upper().startswith("EVENTTYPE."):
+                ev_type = ev_type[len("EVENTTYPE.") :]
+            if strip_attempt_transitions and ev_type.upper() == "ATTEMPT_TRANSITION":
+                continue
+            formatted.append(
+                (
+                    len(formatted),
+                    ev_type,
+                    dict(er["payload_json"]),
+                    er.get("git_commit_sha"),
+                    er.get("checkpoint_id"),
+                )
+            )
+        await self.replace_thread_events(conn, thread_id=target_thread_id, events=formatted)
+        return len(formatted)
+
+    async def upsert_external_checkpoint(
+        self,
+        conn: AsyncConnection,
+        *,
+        thread_id: UUID,
+        checkpoint_id: str,
+        manifest_json: dict[str, Any],
+    ) -> None:
+        now = datetime.now(UTC)
+        stmt = _dialect_upsert(conn, thread_external_checkpoints_table).values(
+            thread_id=thread_id,
+            checkpoint_id=checkpoint_id,
+            manifest_json=manifest_json,
+            created_at=now,
+        )
+        stmt = stmt.on_conflict_do_update(
+            index_elements=[
+                thread_external_checkpoints_table.c.thread_id,
+                thread_external_checkpoints_table.c.checkpoint_id,
+            ],
+            set_={
+                "manifest_json": stmt.excluded.manifest_json,
+                "created_at": now,
+            },
+        )
+        await conn.execute(stmt)
+
+    async def get_external_checkpoint(
+        self,
+        thread_id: UUID,
+        checkpoint_id: str | None = None,
+    ) -> dict[str, Any] | None:
+        """Fetch external repo checkpoint manifest for exact ``checkpoint_id`` or latest."""
+        async with self.db.connection() as conn:
+            visited: set[UUID] = set()
+            curr_id: UUID | None = thread_id
+            while curr_id is not None and curr_id not in visited:
+                visited.add(curr_id)
+                if checkpoint_id:
+                    exact = (
+                        await conn.execute(
+                            select(thread_external_checkpoints_table.c.manifest_json).where(
+                                and_(
+                                    thread_external_checkpoints_table.c.thread_id == curr_id,
+                                    thread_external_checkpoints_table.c.checkpoint_id
+                                    == checkpoint_id,
+                                )
+                            )
+                        )
+                    ).first()
+                    if exact and isinstance(exact[0], dict):
+                        return dict(exact[0])
+
+                latest = (
+                    await conn.execute(
+                        select(thread_external_checkpoints_table.c.manifest_json)
+                        .where(thread_external_checkpoints_table.c.thread_id == curr_id)
+                        .order_by(thread_external_checkpoints_table.c.created_at.desc())
+                        .limit(1)
+                    )
+                ).first()
+                if latest and isinstance(latest[0], dict):
+                    return dict(latest[0])
+
+                t_row = (
+                    await conn.execute(
+                        select(threads_table.c.parent_thread_id).where(
+                            threads_table.c.id == curr_id
+                        )
+                    )
+                ).first()
+                curr_id = t_row[0] if t_row else None
+        return None
 
     async def find_event_git_commit_sha(
         self,

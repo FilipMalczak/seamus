@@ -20,7 +20,7 @@ from seamus.server.schemas import (
 )
 
 if TYPE_CHECKING:
-    from seamus.domain.entities import Attempt
+    from seamus.domain.entities import Attempt, Thread
 
 EMPTY_TURN_EXEMPT_TOOLS: frozenset[str] = frozenset(
     {
@@ -956,10 +956,48 @@ def paginate_chat_messages(
 _THREAD_MSG_CACHE: dict[str, tuple[int, list[ChatMessageResponse]]] = {}
 
 
+def _resolve_thread_events_for_attempt(
+    thread: Thread,
+    *,
+    attempts_by_id: Mapping[str, Attempt] | None = None,
+    session: Any | None = None,
+) -> list[Any]:
+    """Resolve zero-copy parent prefix slices for ``thread`` via session or attempts map."""
+    if session is not None and hasattr(session, "resolve_thread_events"):
+        return list(session.resolve_thread_events(thread.id))
+    if thread.parent_thread_id is None or not attempts_by_id:
+        return list(thread.events)
+
+    all_t: dict[Any, Thread] = {}
+    for att in attempts_by_id.values():
+        for tid, th in att.threads.items():
+            all_t[tid] = th
+
+    chain: list[Thread] = []
+    visited: set[Any] = set()
+    curr: Thread | None = thread
+    while curr is not None and curr.id not in visited:
+        visited.add(curr.id)
+        chain.append(curr)
+        curr = all_t.get(curr.parent_thread_id) if curr.parent_thread_id is not None else None
+    chain.reverse()
+
+    resolved: list[Any] = []
+    for idx, th in enumerate(chain):
+        if idx == 0:
+            resolved = list(th.events)
+        else:
+            cut = th.parent_event_cutoff
+            prefix = resolved[:cut] if cut is not None else resolved
+            resolved = [*prefix, *th.events]
+    return resolved
+
+
 def build_attempt_chat_messages(
     attempt: Attempt,
     *,
     attempts_by_id: Mapping[str, Attempt] | None = None,
+    session: Any | None = None,
 ) -> list[ChatMessageResponse]:
     """Assemble all chronological chat messages across an Attempt's threads."""
     sorted_threads = sorted(attempt.threads.values(), key=lambda t: t.created_at)
@@ -977,7 +1015,11 @@ def build_attempt_chat_messages(
                 "created_at": thread.created_at.isoformat(),
             }
         )
-        all_events.extend(thread.events)
+        all_events.extend(
+            _resolve_thread_events_for_attempt(
+                thread, attempts_by_id=attempts_by_id, session=session
+            )
+        )
     return aggregate_events_to_chat_messages(all_events, attempts_by_id=attempts_by_id)
 
 

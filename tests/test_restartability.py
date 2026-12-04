@@ -203,11 +203,16 @@ async def test_concurrent_checkpoint_aput_and_aput_writes_no_sigbus(tmp_path: Pa
         *(writer_pending(i) for i in range(12)),
     )
 
-    # Export snapshot to disk after concurrent supersteps and verify atomic JSON integrity.
-    saver._save_checkpoint_to_disk(run_cfg, empty_checkpoint())
-    cp_file = manager.get_thread_state_dir(agent.id, session.id, thread.id) / "checkpoints.json"
-    parsed = json.loads(cp_file.read_text(encoding="utf-8"))
-    assert "storage" in parsed
+    # Verify SQL checkpoints & writes exist while no legacy files or lock artifacts remain.
+    assert await saver._sql_saver.count_thread_checkpoints_sql(thread.id) >= 6
+    saver2 = GitCheckpointSaver(
+        agent_id=agent.id,
+        session_id=session.id,
+        workspace_manager=manager,
+        session=session,
+    )
+    restored = await saver2.aget_tuple(run_cfg)
+    assert restored is not None
     assert not list(session_dir.rglob(f"*{TEMP_FILE_MARKER}*"))
     assert not list((session_dir / ".git").rglob("*.lock"))
 
@@ -288,14 +293,7 @@ def test_delta_snapshot_resolution_agui_reconstruction_and_checkpoint_rewind(
         graph.invoke({"messages": [HumanMessage(content=f"msg-{idx}", id=f"hu-{idx}")]}, lg_cfg)
     graph.invoke({"messages": [HumanMessage(content="run-tool-turn", id="hu-tool")]}, lg_cfg)
 
-    # 1. Verify messages.json has real decoded messages (never role='unknown')
-    persisted_msgs = manager.load_thread_messages(agent.id, session.id, thread.id)
-    assert len(persisted_msgs) == 54 * 2 + 4
-    assert all(m["role"] != "unknown" for m in persisted_msgs)
-    assert persisted_msgs[-1]["content"] == "Inspected workspace successfully."
-    assert persisted_msgs[-1]["reasoning"] == "Tool output looks clean."
-
-    # Also verify extract_readable_messages directly on a reload from disk
+    # 1. Verify fresh saver reloads decoded messages cleanly from SQL (never role='unknown')
     reloaded_saver = GitCheckpointSaver(
         agent_id=agent.id,
         session_id=session.id,
@@ -310,6 +308,9 @@ def test_delta_snapshot_resolution_agui_reconstruction_and_checkpoint_rewind(
         latest_tuple.checkpoint, saver=reloaded_saver, config=latest_tuple.config
     )
     assert len(extracted) == 112
+    assert all(m["role"] != "unknown" for m in extracted)
+    assert extracted[-1]["content"] == "Inspected workspace successfully."
+    assert extracted[-1]["reasoning"] == "Tool output looks clean."
 
     # 2. Simulate exact 231feb90 failure: events.json only had initial 3 user events + 402 error
     stale_events = [
@@ -384,54 +385,86 @@ def test_nested_git_directories_in_data_never_halt_checkpoint_commits(tmp_path: 
     subprocess.run(["git", "init", str(unborn_repo)], check=True)
     (unborn_repo / "draft.txt").write_text("unborn", encoding="utf-8")
 
-    # 3. Valid deliverable + state files
+    # 3. Valid deliverable only (agent/state/ is no longer written or tracked in Git)
     deliverable = session_dir / "data" / "pythagoras-thales" / "Basic.lean"
     deliverable.parent.mkdir(parents=True)
     deliverable.write_text("theorem thales : True := trivial\n", encoding="utf-8")
-    manager.save_thread_events(
-        agent.id,
-        session.id,
-        thread.id,
-        [{"type": "TEXT_MESSAGE_START", "message_id": "m1", "role": "user"}],
-    )
 
-    assert manager.commit_checkpoint_changes(agent.id, session.id, thread.id, "cp-lean") is True
+    assert manager.commit_local_data_changes(agent.id, session.id, thread.id) is not None
     tracked = subprocess.check_output(
         ["git", "-C", str(session_dir), "ls-files"], text=True
     ).splitlines()
     assert "data/pythagoras-thales/Basic.lean" in tracked
-    assert f"agent/state/threads/{thread.id}/events.json" in tracked
+    assert not any(p.startswith("agent/state/") for p in tracked)
 
 
 def test_hydrate_from_gitea_is_empty_404_fallback_and_zero_phantom_sessions(
     tmp_path: Path,
 ) -> None:
-    """When Gitea /raw/ returns 404 (is_empty), hydration clones via Git HTTP without phantoms."""
+    """When Gitea /raw/ returns 404 (is_empty), legacy Git repos still hydrate via clone."""
     manager, mock_client, _bare = _init_local_git_env(tmp_path)
     cfg = _test_agent_config()
     agent = Agent(name="hound-agent", config=cfg)
-    manager.initialize_agent_repo(agent)
+    agent_dir = manager.initialize_agent_repo(agent)
     session = Session(agent_id=agent.id, name="original-session", config=cfg)
     thread = session.create_thread(name="t1")
     session_dir = manager.create_session_workspace(session, agent)
-    manager.save_thread_events(
-        agent.id,
-        session.id,
-        thread.id,
-        [
-            {"type": "TEXT_MESSAGE_START", "message_id": "u1", "role": "user"},
-            {"type": "TEXT_MESSAGE_CONTENT", "message_id": "u1", "delta": "Prove Thales"},
-            {"type": "TEXT_MESSAGE_END", "message_id": "u1"},
-        ],
+
+    # Seed pre-0088 legacy files directly in Git repos & push to bare remotes (404 fallback)
+    (agent_dir / "agent" / "config").mkdir(parents=True, exist_ok=True)
+    (agent_dir / "agent" / "config" / "config.json").write_text(
+        json.dumps(
+            {
+                "id": str(agent.id),
+                "name": agent.name,
+                "created_at": agent.created_at.isoformat(),
+                "config": cfg.model_dump(mode="json"),
+            }
+        ),
+        encoding="utf-8",
     )
-    manager.commit_checkpoint_changes(agent.id, session.id, thread.id, "cp-1")
-    manager.commit_session_config(session)
+    subprocess.run(["git", "-C", str(agent_dir), "add", "-A"], check=True)
+    subprocess.run(["git", "-C", str(agent_dir), "commit", "-m", "legacy agent cfg"], check=True)
+    subprocess.run(["git", "-C", str(agent_dir), "push", "origin", "main"], check=True)
+
+    legacy_t_dir = session_dir / "agent" / "state" / "threads" / str(thread.id)
+    legacy_t_dir.mkdir(parents=True, exist_ok=True)
+    (legacy_t_dir / "events.json").write_text(
+        json.dumps(
+            [
+                {"type": "TEXT_MESSAGE_START", "message_id": "u1", "role": "user"},
+                {"type": "TEXT_MESSAGE_CONTENT", "message_id": "u1", "delta": "Prove Thales"},
+                {"type": "TEXT_MESSAGE_END", "message_id": "u1"},
+            ]
+        ),
+        encoding="utf-8",
+    )
+    (session_dir / "agent" / "config").mkdir(parents=True, exist_ok=True)
+    (session_dir / "agent" / "config" / "config.json").write_text(
+        json.dumps(
+            {
+                "id": str(session.id),
+                "name": session.name,
+                "created_at": session.created_at.isoformat(),
+                "config": cfg.model_dump(mode="json"),
+                "threads": [
+                    {"id": str(thread.id), "name": thread.name, "mode": "chat", "is_open": True}
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "-C", str(session_dir), "add", "-A"], check=True)
+    subprocess.run(
+        ["git", "-C", str(session_dir), "commit", "-m", "legacy session cfg"], check=True
+    )
+    subprocess.run(["git", "-C", str(session_dir), "push", "origin", "main"], check=True)
 
     # Wipe local session clone so hydration MUST recover when Gitea /raw/ returns None (404)!
     import shutil
 
     shutil.rmtree(session_dir)
-    shutil.rmtree(manager.get_agent_workspace_path(agent.id))
+    shutil.rmtree(agent_dir)
 
     org_name = manager.get_agent_org_name(agent.id)
     mock_client.list_orgs.return_value = [{"name": org_name}]
@@ -486,12 +519,50 @@ def test_staggered_wakeup_hydration_retry_and_unpushed_commit_sync(tmp_path: Pat
     manager, mock_client, bare_root = _init_local_git_env(tmp_path)
     cfg = _test_agent_config()
     agent = Agent(name="staggered-agent", config=cfg)
-    manager.initialize_agent_repo(agent)
+    agent_dir = manager.initialize_agent_repo(agent)
     session = Session(agent_id=agent.id, name="staggered-session", config=cfg)
     thread = session.create_thread(name="t1")
     session_dir = manager.create_session_workspace(session, agent)
 
-    # Simulate Gitea going offline while agent creates a local checkpoint commit
+    # Seed legacy agent/session config files for fallback Gitea hydration test
+    (agent_dir / "agent" / "config").mkdir(parents=True, exist_ok=True)
+    (agent_dir / "agent" / "config" / "config.json").write_text(
+        json.dumps(
+            {
+                "id": str(agent.id),
+                "name": agent.name,
+                "created_at": agent.created_at.isoformat(),
+                "config": cfg.model_dump(mode="json"),
+            }
+        ),
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "-C", str(agent_dir), "add", "-A"], check=True)
+    subprocess.run(["git", "-C", str(agent_dir), "commit", "-m", "legacy agent cfg"], check=True)
+    subprocess.run(["git", "-C", str(agent_dir), "push", "origin", "main"], check=True)
+
+    (session_dir / "agent" / "config").mkdir(parents=True, exist_ok=True)
+    (session_dir / "agent" / "config" / "config.json").write_text(
+        json.dumps(
+            {
+                "id": str(session.id),
+                "name": session.name,
+                "created_at": session.created_at.isoformat(),
+                "config": cfg.model_dump(mode="json"),
+                "threads": [
+                    {"id": str(thread.id), "name": thread.name, "mode": "chat", "is_open": True}
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "-C", str(session_dir), "add", "-A"], check=True)
+    subprocess.run(
+        ["git", "-C", str(session_dir), "commit", "-m", "legacy session cfg"], check=True
+    )
+    subprocess.run(["git", "-C", str(session_dir), "push", "origin", "main"], check=True)
+
+    # Simulate Gitea going offline while agent creates a local deliverable commit
     (session_dir / "data" / "offline_note.md").write_text("# Created while Gitea down\n")
     orig_clone_url = mock_client.get_authenticated_clone_url.side_effect
     subprocess.run(
@@ -507,7 +578,7 @@ def test_staggered_wakeup_hydration_retry_and_unpushed_commit_sync(tmp_path: Pat
         check=True,
     )
     # Local commit succeeds without raising even though origin is unreachable!
-    assert manager.commit_checkpoint_changes(agent.id, session.id, thread.id, "cp-offline") is True
+    assert manager.commit_local_data_changes(agent.id, session.id, thread.id) is not None
 
     # Restore valid remote URL and verify sync_unpushed_local_commits pushes it when Gitea wakes up
     real_remote = orig_clone_url(

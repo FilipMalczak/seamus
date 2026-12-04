@@ -154,7 +154,7 @@ To suspend execution within the current turn until the user interacts with the a
 ```python
 result_json = wait_for_click(artifact_id=uuid, button_id="submit_btn", fresh=True)
 ```
-- Suspends execution and writes `pending_wait.json` to `<session_dir>/agent/state/threads/{thread_id}/pending_wait.json`.
+- Suspends execution and records the pending wait payload in SQL (`threads.pending_wait_json`) rather than on disk.
 - When the user clicks the button, execution resumes seamlessly within the same turn (even across server restarts!).
 - Returns a JSON string of `ClickResult`: `{ "artifact_id": str, "button_id": str, "event": str, "data": dict, "context": dict, "timestamp": str }`.
 

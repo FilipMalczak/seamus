@@ -56,6 +56,7 @@ async def _app_lifespan(_app: FastAPI) -> AsyncIterator[None]:
             BACKFILL_SCHEMA_VERSION,
             BACKFILL_STATE_KEY,
             backfill_store_to_sql,
+            run_schema_v3_compaction_migration,
         )
         from seamus.persistence.db.engine import get_db_manager
         from seamus.persistence.db.repository import SqlPersistenceRepository
@@ -72,10 +73,13 @@ async def _app_lifespan(_app: FastAPI) -> AsyncIterator[None]:
         sql_repo = SqlPersistenceRepository()
         backfill_status = await sql_repo.get_system_value(BACKFILL_STATE_KEY)
         if backfill_status and backfill_status.get("completed") is True:
+            current_ver = int(backfill_status.get("schema_version") or 1)
+            if current_ver < BACKFILL_SCHEMA_VERSION:
+                await run_schema_v3_compaction_migration(sql_repo)
             sql_store = HarnessStore()
             await sql_store.hydrate_from_sql()
             store = reset_harness_store(sql_store)
-            if int(backfill_status.get("schema_version") or 1) < BACKFILL_SCHEMA_VERSION:
+            if current_ver < 2:
                 await backfill_store_to_sql(store, force=True)
             await store.resume_interrupted_sessions()
         else:

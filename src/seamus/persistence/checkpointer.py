@@ -47,6 +47,7 @@ from seamus.persistence.external_repo import (
     get_external_repo_manager,
 )
 from seamus.persistence.git_lock import get_repo_lock
+from seamus.persistence.sql_checkpointer import _run_coro_sync
 from seamus.persistence.workspace import GitWorkspaceManager, get_workspace_manager
 
 logger = logging.getLogger(__name__)
@@ -616,7 +617,7 @@ def reconstruct_agui_events_from_messages(
 
 
 class GitCheckpointSaver(MemorySaver):
-    """Checkpointer that persists checkpoint state to disk and commits changes to Git."""
+    """SQL-backed LangGraph checkpointer with local Git deliverable commits."""
 
     def __init__(
         self,
@@ -637,57 +638,284 @@ class GitCheckpointSaver(MemorySaver):
         self.secret_versions_provider = secret_versions_provider
         self.external_repo_manager = external_repo_manager
         self._last_repo_checkpoints: dict[str, MountedRepositoryCheckpointRecord] = {}
+        self._last_checkpoint_id_by_thread: dict[str, str] = {}
+        self._last_commit_sha_by_thread: dict[str, str] = {}
+        self._pending_commit_sha_by_thread: dict[str, str] = {}
+        self._last_persisted_cred_snapshot: dict[str, Any] | None = None
         from seamus.persistence.sql_checkpointer import AsyncSqlCheckpointSaver
 
         self._sql_saver = AsyncSqlCheckpointSaver()
         self._sql_saver._cache = self
-        self._load_from_workspace()
+
+    def _canonical_tid_key(self, thread_id: str | UUID) -> str:
+        parsed = thread_id if isinstance(thread_id, UUID) else parse_uuid(str(thread_id))
+        return parsed.hex if parsed is not None else str(thread_id)
+
+    def get_last_commit_sha(self, thread_id: str | UUID) -> str | None:
+        """Return the latest workspace commit SHA recorded for ``thread_id``."""
+        return self._last_commit_sha_by_thread.get(self._canonical_tid_key(thread_id))
+
+    def record_tool_commit_sha(self, thread_id: str | UUID, commit_sha: str) -> None:
+        """Record a commit created by runner TOOL_CALL_RESULT so the next checkpoint attaches it."""
+        key = self._canonical_tid_key(thread_id)
+        self._last_commit_sha_by_thread[key] = commit_sha
+        self._pending_commit_sha_by_thread[key] = commit_sha
+
+    def get_last_checkpoint_id(self, thread_id: str | UUID) -> str | None:
+        """Return the latest checkpoint_id recorded for ``thread_id``, if any."""
+        parsed = thread_id if isinstance(thread_id, UUID) else parse_uuid(str(thread_id))
+        candidates = [str(thread_id)]
+        if parsed is not None:
+            candidates.extend([parsed.hex, str(parsed)])
+        for key in candidates:
+            if key in self._last_checkpoint_id_by_thread:
+                return self._last_checkpoint_id_by_thread[key]
+        return None
+
+    def evict_thread(self, thread_id: str | UUID) -> None:
+        """Evict a closed/cold thread from the in-memory checkpoint cache."""
+        self._sql_saver.evict_thread_from_cache(thread_id)
+
+    def _ensure_thread_loaded_sync(self, thread_id: str | UUID) -> None:
+        if thread_id and not self._sql_saver.is_thread_cached(thread_id):
+            self._sql_saver.load_thread_from_sql_sync(thread_id)
+
+    async def _ensure_thread_loaded(self, thread_id: str | UUID) -> None:
+        if thread_id and not self._sql_saver.is_thread_cached(thread_id):
+            await self._sql_saver.load_thread_from_sql(thread_id)
+
+    def _copy_thread_memory(self, source_thread_id: str, target_thread_id: str) -> None:
+        src_keys = [source_thread_id]
+        tgt_keys = [target_thread_id]
+        src_uuid = parse_uuid(source_thread_id)
+        if src_uuid:
+            src_keys.extend([src_uuid.hex, str(src_uuid)])
+        tgt_uuid = parse_uuid(target_thread_id)
+        if tgt_uuid:
+            tgt_keys.extend([tgt_uuid.hex, str(tgt_uuid)])
+
+        found_src = next((k for k in src_keys if k in self.storage), None)
+        if found_src:
+            for tgt in dict.fromkeys(tgt_keys):
+                self.storage[tgt] = {ns: dict(cps) for ns, cps in self.storage[found_src].items()}
+
+        for (t_id, ns, cp_id), w_dict in list(self.writes.items()):
+            if t_id in src_keys:
+                for tgt in dict.fromkeys(tgt_keys):
+                    self.writes[(tgt, ns, cp_id)] = dict(w_dict)
+
+        for (t_id, ns, ch, ver), blob in list(self.blobs.items()):
+            if t_id in src_keys:
+                for tgt in dict.fromkeys(tgt_keys):
+                    self.blobs[(tgt, ns, ch, ver)] = blob
 
     def copy_thread(self, source_thread_id: str, target_thread_id: str) -> None:
-        """Copy all checkpoints, writes, and blobs from one thread to another."""
-        session_dir = self.workspace_manager.get_session_workspace_path(
-            self.agent_id, self.session_id
-        )
-        with get_repo_lock(session_dir):
-            src_keys = [source_thread_id]
-            tgt_keys = [target_thread_id]
-            src_uuid = parse_uuid(source_thread_id)
-            if src_uuid:
-                src_keys.extend([src_uuid.hex, str(src_uuid)])
-            tgt_uuid = parse_uuid(target_thread_id)
-            if tgt_uuid:
-                tgt_keys.extend([tgt_uuid.hex, str(tgt_uuid)])
+        """Copy all checkpoints, writes, and content-addressed blob refs in memory & SQL."""
+        self._ensure_thread_loaded_sync(source_thread_id)
+        self._copy_thread_memory(source_thread_id, target_thread_id)
+        try:
+            self._sql_saver.copy_and_rewind_thread_sql_sync(source_thread_id, target_thread_id)
+        except Exception:
+            logger.debug(
+                "SQL copy_thread failed for %s -> %s",
+                source_thread_id,
+                target_thread_id,
+                exc_info=True,
+            )
 
-            found_src = None
-            for k in src_keys:
-                if k in self.storage:
-                    found_src = k
-                    break
+    async def acopy_thread(self, source_thread_id: str, target_thread_id: str) -> None:
+        """Async copy checkpoints, writes, and content-addressed blob refs in memory & SQL."""
+        await self._ensure_thread_loaded(source_thread_id)
+        self._copy_thread_memory(source_thread_id, target_thread_id)
+        try:
+            await self._sql_saver.copy_and_rewind_thread_sql(source_thread_id, target_thread_id)
+        except Exception:
+            logger.debug(
+                "Async SQL copy_thread failed for %s -> %s",
+                source_thread_id,
+                target_thread_id,
+                exc_info=True,
+            )
 
-            if found_src:
-                for tgt in dict.fromkeys(tgt_keys):
-                    self.storage[tgt] = {
-                        ns: dict(cps) for ns, cps in self.storage[found_src].items()
-                    }
+    def _compute_rewind_plan(
+        self,
+        target_thread_id: str,
+        sliced_events: Sequence[Any],
+        *,
+        exclude_user_message_id: str | None = None,
+        target_checkpoint_id: str | None = None,
+    ) -> tuple[str | None, set[str], set[str]]:
+        """Determine ``(selected_cp_id, keep_cps, strict_ancestors)`` and prune memory."""
+        tgt_keys = [target_thread_id]
+        tgt_uuid = parse_uuid(target_thread_id)
+        if tgt_uuid is not None:
+            tgt_keys.extend([str(tgt_uuid), tgt_uuid.hex])
+        tgt_key_set = set(tgt_keys)
 
-            for (t_id, ns, cp_id), w_dict in list(self.writes.items()):
-                if t_id in src_keys:
-                    for tgt in dict.fromkeys(tgt_keys):
-                        self.writes[(tgt, ns, cp_id)] = dict(w_dict)
+        resolved_tgt = _resolve_thread_storage_key(self, target_thread_id)
+        if resolved_tgt not in self.storage:
+            return None, set(), set()
 
-            for (t_id, ns, ch, ver), blob in list(self.blobs.items()):
-                if t_id in src_keys:
-                    for tgt in dict.fromkeys(tgt_keys):
-                        self.blobs[(tgt, ns, ch, ver)] = blob
+        allowed_msg_ids: set[str] = set()
+        allowed_tool_starts: set[str] = set()
+        completed_tool_results: set[str] = set()
+        allowed_user_count = 0
+        in_user_msg = False
 
-            if tgt_uuid:
-                try:
-                    dump = self.dump_state(target_uuid=tgt_uuid)
-                    self.workspace_manager.save_thread_checkpoints(
-                        self.agent_id, self.session_id, tgt_uuid, dump
+        for ev in sliced_events:
+            ev_type = str(_ev_field(ev, "type", "event") or "").upper()
+            if ev_type.startswith("EVENTTYPE."):
+                ev_type = ev_type[len("EVENTTYPE.") :]
+            role = str(_ev_field(ev, "role") or "").lower()
+
+            for attr in (
+                "id",
+                "message_id",
+                "messageId",
+                "parent_message_id",
+                "parentMessageId",
+            ):
+                raw_val = _ev_field(ev, attr)
+                if raw_val:
+                    s_val = str(raw_val)
+                    if exclude_user_message_id and s_val == exclude_user_message_id:
+                        continue
+                    allowed_msg_ids.add(s_val)
+
+            if ev_type in ("USER_MESSAGE", "USER_INPUT") or (
+                ev_type == "TEXT_MESSAGE_START" and role == "user"
+            ):
+                mid = str(_ev_field(ev, "message_id", "messageId", "id") or "")
+                if not (exclude_user_message_id and mid == exclude_user_message_id):
+                    allowed_user_count += 1
+                in_user_msg = True
+            elif ev_type == "TEXT_MESSAGE_END" and in_user_msg:
+                in_user_msg = False
+            elif ev_type == "TOOL_CALL_START":
+                tc_id = _ev_field(ev, "tool_call_id", "toolCallId")
+                if tc_id:
+                    allowed_tool_starts.add(str(tc_id))
+            elif ev_type == "TOOL_CALL_RESULT":
+                tc_id = _ev_field(ev, "tool_call_id", "toolCallId")
+                if tc_id:
+                    completed_tool_results.add(str(tc_id))
+
+        def clear_all_for_thread() -> None:
+            for k in tgt_key_set:
+                self.storage.pop(k, None)
+            for w_key in list(self.writes.keys()):
+                if w_key[0] in tgt_key_set:
+                    del self.writes[w_key]
+            for b_key in list(self.blobs.keys()):
+                if b_key[0] in tgt_key_set:
+                    del self.blobs[b_key]
+
+        if (
+            allowed_user_count == 0
+            and not allowed_tool_starts
+            and not completed_tool_results
+            and not allowed_msg_ids
+        ):
+            clear_all_for_thread()
+            return None, set(), set()
+
+        _ = target_checkpoint_id
+        selected_cp_id: str | None = None
+        list_cfg: RunnableConfig = {
+            "configurable": {"thread_id": resolved_tgt, "checkpoint_ns": ""}
+        }
+        cp_ids_ordered: list[str] = []
+        for cp_tuple in super().list(list_cfg):
+            cp_id_raw = cp_tuple.config.get("configurable", {}).get("checkpoint_id")
+            if cp_id_raw and str(cp_id_raw) not in cp_ids_ordered:
+                cp_ids_ordered.append(str(cp_id_raw))
+
+        for cp_id in cp_ids_ordered:
+            msgs = [
+                m
+                for m in resolve_checkpoint_messages(self, resolved_tgt, cp_id)
+                if _message_role(m) != "system"
+            ]
+
+            compatible = True
+            human_seen = 0
+            for msg in msgs:
+                m_role = _message_role(msg)
+                m_id_raw = msg.get("id") if isinstance(msg, Mapping) else getattr(msg, "id", None)
+                m_id = str(m_id_raw) if m_id_raw else ""
+
+                if m_role == "human":
+                    human_seen += 1
+                    if exclude_user_message_id and m_id == exclude_user_message_id:
+                        compatible = False
+                        break
+                    if human_seen > allowed_user_count:
+                        compatible = False
+                        break
+                elif m_role == "tool":
+                    tc_id_raw = (
+                        msg.get("tool_call_id")
+                        if isinstance(msg, Mapping)
+                        else getattr(msg, "tool_call_id", None)
                     )
-                except Exception:
-                    logger.exception("Failed to save copied checkpoints to disk for %s", tgt_uuid)
+                    if str(tc_id_raw or "") not in completed_tool_results:
+                        compatible = False
+                        break
+                elif m_role == "ai":
+                    tcs = (
+                        msg.get("tool_calls")
+                        if isinstance(msg, Mapping)
+                        else getattr(msg, "tool_calls", None)
+                    ) or []
+                    if tcs:
+                        if any(
+                            str(tc.get("id") or "") not in allowed_tool_starts
+                            for tc in tcs
+                            if isinstance(tc, Mapping)
+                        ):
+                            compatible = False
+                            break
+                    else:
+                        if (
+                            m_id not in allowed_msg_ids
+                            and f"reasoning-{m_id}" not in allowed_msg_ids
+                        ):
+                            compatible = False
+                            break
+
+            if compatible:
+                selected_cp_id = cp_id
+                break
+
+        if selected_cp_id is None:
+            clear_all_for_thread()
+            return None, set(), set()
+
+        root_ns = self.storage.get(resolved_tgt, {}).get("", {})
+        strict_ancestors: set[str] = set()
+        cur = root_ns[selected_cp_id][2] if selected_cp_id in root_ns else None
+        while cur is not None and cur in root_ns:
+            strict_ancestors.add(cur)
+            cur = root_ns[cur][2]
+        keep_cps = strict_ancestors | {selected_cp_id}
+
+        for k in tgt_key_set:
+            if k not in self.storage:
+                continue
+            for ns in list(self.storage[k].keys()):
+                if ns != "":
+                    del self.storage[k][ns]
+                    continue
+                for cp_id in list(self.storage[k][ns].keys()):
+                    if cp_id not in keep_cps:
+                        del self.storage[k][ns][cp_id]
+
+        for w_key in list(self.writes.keys()):
+            t_id, ns, cp_id = w_key
+            if t_id in tgt_key_set and (ns != "" or cp_id not in strict_ancestors):
+                del self.writes[w_key]
+
+        return selected_cp_id, keep_cps, strict_ancestors
 
     def rewind_thread_to_events(
         self,
@@ -695,218 +923,121 @@ class GitCheckpointSaver(MemorySaver):
         sliced_events: Sequence[Any],
         *,
         exclude_user_message_id: str | None = None,
+        target_checkpoint_id: str | None = None,
     ) -> str | None:
         """Prune checkpoints and pending writes on target_thread_id to match sliced_events."""
-        session_dir = self.workspace_manager.get_session_workspace_path(
-            self.agent_id, self.session_id
+        self._ensure_thread_loaded_sync(target_thread_id)
+        selected_cp_id, keep_cps, _strict = self._compute_rewind_plan(
+            target_thread_id,
+            sliced_events,
+            exclude_user_message_id=exclude_user_message_id,
+            target_checkpoint_id=target_checkpoint_id,
         )
-        with get_repo_lock(session_dir):
-            tgt_keys = [target_thread_id]
-            tgt_uuid = parse_uuid(target_thread_id)
-            if tgt_uuid is not None:
-                tgt_keys.extend([str(tgt_uuid), tgt_uuid.hex])
-            tgt_key_set = set(tgt_keys)
+        try:
+            self._sql_saver.prune_checkpoints_sql_sync(
+                target_thread_id,
+                keep_cps,
+                head_checkpoint_id=selected_cp_id,
+            )
+        except Exception:
+            logger.debug("SQL prune_checkpoints failed for %s", target_thread_id, exc_info=True)
+        return selected_cp_id
 
-            resolved_tgt = _resolve_thread_storage_key(self, target_thread_id)
-            if resolved_tgt not in self.storage:
-                return None
+    async def arewind_thread_to_events(
+        self,
+        target_thread_id: str,
+        sliced_events: Sequence[Any],
+        *,
+        exclude_user_message_id: str | None = None,
+        target_checkpoint_id: str | None = None,
+    ) -> str | None:
+        """Async prune checkpoints and pending writes on target_thread_id to match sliced_events."""
+        await self._ensure_thread_loaded(target_thread_id)
+        selected_cp_id, keep_cps, _strict = self._compute_rewind_plan(
+            target_thread_id,
+            sliced_events,
+            exclude_user_message_id=exclude_user_message_id,
+            target_checkpoint_id=target_checkpoint_id,
+        )
+        try:
+            await self._sql_saver.prune_checkpoints_sql(
+                target_thread_id,
+                keep_cps,
+                head_checkpoint_id=selected_cp_id,
+            )
+        except Exception:
+            logger.debug(
+                "Async SQL prune_checkpoints failed for %s", target_thread_id, exc_info=True
+            )
+        return selected_cp_id
 
-            allowed_msg_ids: set[str] = set()
-            allowed_tool_starts: set[str] = set()
-            completed_tool_results: set[str] = set()
-            allowed_user_count = 0
-            in_user_msg = False
+    async def acopy_and_rewind_thread(
+        self,
+        source_thread_id: str,
+        target_thread_id: str,
+        sliced_events: Sequence[Any],
+        *,
+        exclude_user_message_id: str | None = None,
+        target_checkpoint_id: str | None = None,
+    ) -> str | None:
+        """Copy source checkpoints to target in memory + SQL, pruning post-slice state."""
+        await self._ensure_thread_loaded(source_thread_id)
+        self._copy_thread_memory(source_thread_id, target_thread_id)
+        selected_cp_id, keep_cps, _strict = self._compute_rewind_plan(
+            target_thread_id,
+            sliced_events,
+            exclude_user_message_id=exclude_user_message_id,
+            target_checkpoint_id=target_checkpoint_id,
+        )
+        try:
+            await self._sql_saver.copy_and_rewind_thread_sql(
+                source_thread_id,
+                target_thread_id,
+                keep_checkpoint_ids=keep_cps,
+                head_checkpoint_id=selected_cp_id,
+            )
+        except Exception:
+            logger.debug(
+                "Async copy_and_rewind_thread_sql failed for %s -> %s",
+                source_thread_id,
+                target_thread_id,
+                exc_info=True,
+            )
+        return selected_cp_id
 
-            for ev in sliced_events:
-                ev_type = str(_ev_field(ev, "type", "event") or "").upper()
-                if ev_type.startswith("EVENTTYPE."):
-                    ev_type = ev_type[len("EVENTTYPE.") :]
-                role = str(_ev_field(ev, "role") or "").lower()
-
-                for attr in (
-                    "id",
-                    "message_id",
-                    "messageId",
-                    "parent_message_id",
-                    "parentMessageId",
-                ):
-                    raw_val = _ev_field(ev, attr)
-                    if raw_val:
-                        s_val = str(raw_val)
-                        if exclude_user_message_id and s_val == exclude_user_message_id:
-                            continue
-                        allowed_msg_ids.add(s_val)
-
-                if ev_type in ("USER_MESSAGE", "USER_INPUT") or (
-                    ev_type == "TEXT_MESSAGE_START" and role == "user"
-                ):
-                    mid = str(_ev_field(ev, "message_id", "messageId", "id") or "")
-                    if not (exclude_user_message_id and mid == exclude_user_message_id):
-                        allowed_user_count += 1
-                    in_user_msg = True
-                elif ev_type == "TEXT_MESSAGE_END" and in_user_msg:
-                    in_user_msg = False
-                elif ev_type == "TOOL_CALL_START":
-                    tc_id = _ev_field(ev, "tool_call_id", "toolCallId")
-                    if tc_id:
-                        allowed_tool_starts.add(str(tc_id))
-                elif ev_type == "TOOL_CALL_RESULT":
-                    tc_id = _ev_field(ev, "tool_call_id", "toolCallId")
-                    if tc_id:
-                        completed_tool_results.add(str(tc_id))
-
-            def clear_all_for_thread() -> None:
-                for k in tgt_key_set:
-                    self.storage.pop(k, None)
-                for w_key in list(self.writes.keys()):
-                    if w_key[0] in tgt_key_set:
-                        del self.writes[w_key]
-                for b_key in list(self.blobs.keys()):
-                    if b_key[0] in tgt_key_set:
-                        del self.blobs[b_key]
-
-            if (
-                allowed_user_count == 0
-                and not allowed_tool_starts
-                and not completed_tool_results
-                and not allowed_msg_ids
-            ):
-                clear_all_for_thread()
-                if tgt_uuid is not None:
-                    self.workspace_manager.save_thread_checkpoints(
-                        self.agent_id,
-                        self.session_id,
-                        tgt_uuid,
-                        self.dump_state(target_uuid=tgt_uuid),
-                    )
-                    self.workspace_manager.save_thread_messages(
-                        self.agent_id, self.session_id, tgt_uuid, []
-                    )
-                return None
-
-            selected_cp_id: str | None = None
-            list_cfg: RunnableConfig = {
-                "configurable": {"thread_id": resolved_tgt, "checkpoint_ns": ""}
-            }
-            for cp_tuple in self.list(list_cfg):
-                cp_id_raw = cp_tuple.config.get("configurable", {}).get("checkpoint_id")
-                if not cp_id_raw:
-                    continue
-                cp_id = str(cp_id_raw)
-                msgs = [
-                    m
-                    for m in resolve_checkpoint_messages(self, resolved_tgt, cp_id)
-                    if _message_role(m) != "system"
-                ]
-
-                compatible = True
-                human_seen = 0
-                for msg in msgs:
-                    m_role = _message_role(msg)
-                    m_id_raw = (
-                        msg.get("id") if isinstance(msg, Mapping) else getattr(msg, "id", None)
-                    )
-                    m_id = str(m_id_raw) if m_id_raw else ""
-
-                    if m_role == "human":
-                        human_seen += 1
-                        if exclude_user_message_id and m_id == exclude_user_message_id:
-                            compatible = False
-                            break
-                        if human_seen > allowed_user_count:
-                            compatible = False
-                            break
-                        if m_id and allowed_msg_ids and m_id not in allowed_msg_ids:
-                            # Allow matching by count only when sliced events lacked explicit IDs
-                            if human_seen > allowed_user_count:
-                                compatible = False
-                                break
-                    elif m_role == "tool":
-                        tc_id_raw = (
-                            msg.get("tool_call_id")
-                            if isinstance(msg, Mapping)
-                            else getattr(msg, "tool_call_id", None)
-                        )
-                        if str(tc_id_raw or "") not in completed_tool_results:
-                            compatible = False
-                            break
-                    elif m_role == "ai":
-                        tcs = (
-                            msg.get("tool_calls")
-                            if isinstance(msg, Mapping)
-                            else getattr(msg, "tool_calls", None)
-                        ) or []
-                        if tcs:
-                            if any(
-                                str(tc.get("id") or "") not in allowed_tool_starts
-                                for tc in tcs
-                                if isinstance(tc, Mapping)
-                            ):
-                                compatible = False
-                                break
-                        else:
-                            if (
-                                m_id not in allowed_msg_ids
-                                and f"reasoning-{m_id}" not in allowed_msg_ids
-                            ):
-                                compatible = False
-                                break
-
-                if compatible:
-                    selected_cp_id = cp_id
-                    break
-
-            if selected_cp_id is None:
-                clear_all_for_thread()
-                if tgt_uuid is not None:
-                    self.workspace_manager.save_thread_checkpoints(
-                        self.agent_id,
-                        self.session_id,
-                        tgt_uuid,
-                        self.dump_state(target_uuid=tgt_uuid),
-                    )
-                    self.workspace_manager.save_thread_messages(
-                        self.agent_id, self.session_id, tgt_uuid, []
-                    )
-                return None
-
-            root_ns = self.storage.get(resolved_tgt, {}).get("", {})
-            strict_ancestors: set[str] = set()
-            cur = root_ns[selected_cp_id][2] if selected_cp_id in root_ns else None
-            while cur is not None and cur in root_ns:
-                strict_ancestors.add(cur)
-                cur = root_ns[cur][2]
-            keep_cps = strict_ancestors | {selected_cp_id}
-
-            for k in tgt_key_set:
-                if k not in self.storage:
-                    continue
-                for ns in list(self.storage[k].keys()):
-                    if ns != "":
-                        del self.storage[k][ns]
-                        continue
-                    for cp_id in list(self.storage[k][ns].keys()):
-                        if cp_id not in keep_cps:
-                            del self.storage[k][ns][cp_id]
-
-            for w_key in list(self.writes.keys()):
-                t_id, ns, cp_id = w_key
-                if t_id in tgt_key_set and (ns != "" or cp_id not in strict_ancestors):
-                    del self.writes[w_key]
-
-            if tgt_uuid is not None:
-                dump = self.dump_state(target_uuid=tgt_uuid)
-                self.workspace_manager.save_thread_checkpoints(
-                    self.agent_id, self.session_id, tgt_uuid, dump
-                )
-                rewound_msgs = format_readable_messages(
-                    resolve_checkpoint_messages(self, resolved_tgt, selected_cp_id)
-                )
-                self.workspace_manager.save_thread_messages(
-                    self.agent_id, self.session_id, tgt_uuid, rewound_msgs
-                )
-
-            return selected_cp_id
+    def copy_and_rewind_thread(
+        self,
+        source_thread_id: str,
+        target_thread_id: str,
+        sliced_events: Sequence[Any],
+        *,
+        exclude_user_message_id: str | None = None,
+        target_checkpoint_id: str | None = None,
+    ) -> str | None:
+        """Sync copy source checkpoints to target in memory + SQL, pruning post-slice state."""
+        self._ensure_thread_loaded_sync(source_thread_id)
+        self._copy_thread_memory(source_thread_id, target_thread_id)
+        selected_cp_id, keep_cps, _strict = self._compute_rewind_plan(
+            target_thread_id,
+            sliced_events,
+            exclude_user_message_id=exclude_user_message_id,
+            target_checkpoint_id=target_checkpoint_id,
+        )
+        try:
+            self._sql_saver.copy_and_rewind_thread_sql_sync(
+                source_thread_id,
+                target_thread_id,
+                keep_checkpoint_ids=keep_cps,
+                head_checkpoint_id=selected_cp_id,
+            )
+        except Exception:
+            logger.debug(
+                "Sync copy_and_rewind_thread_sql failed for %s -> %s",
+                source_thread_id,
+                target_thread_id,
+                exc_info=True,
+            )
+        return selected_cp_id
 
     def dump_state(self, target_uuid: UUID | None = None) -> dict[str, Any]:
         """Serialize internal storage, writes, and blobs to a JSON-compatible dict."""
@@ -996,137 +1127,29 @@ class GitCheckpointSaver(MemorySaver):
             )
             self.blobs[blob_key] = (str(b["blob_type"]), base64.b64decode(b["blob_data"]))
 
-    def _load_from_workspace(self) -> None:
-        """Load any persisted thread checkpoints from the session workspace."""
-        try:
-            checkpoint_dumps = self.workspace_manager.load_all_thread_checkpoints(
-                self.agent_id, self.session_id
-            )
-            for dump in checkpoint_dumps:
-                self.load_state(dump)
-            if checkpoint_dumps:
-                logger.info(
-                    "Restored %d thread checkpoints from workspace for session %s",
-                    len(checkpoint_dumps),
-                    self.session_id,
-                )
-            if self.session is not None:
-                for t_id in self.session.threads:
-                    self._sql_saver.load_thread_from_sql_sync(t_id)
-            else:
-                self._sql_saver.load_thread_from_sql_sync(self.session_id)
-        except Exception:
-            logger.exception(
-                "Error restoring checkpoints from workspace for agent %s session %s",
-                self.agent_id,
-                self.session_id,
-            )
-
-    def _save_checkpoint_to_disk(
-        self,
-        config: RunnableConfig,
-        checkpoint: Checkpoint,
-    ) -> None:
-        """Save checkpoint data, messages, events, todos, and session config atomically to disk."""
-        session_dir = self.workspace_manager.get_session_workspace_path(
-            self.agent_id, self.session_id
+    def _record_last_checkpoint_id(self, config: RunnableConfig, checkpoint: Checkpoint) -> None:
+        """Record the most recent checkpoint_id for the thread in memory."""
+        configurable = config.get("configurable", {}) if isinstance(config, dict) else {}
+        thread_raw = configurable.get("thread_id")
+        cp_id = str(configurable.get("checkpoint_id") or "") or (
+            str(checkpoint.get("id") or "") if isinstance(checkpoint, dict) else ""
         )
-        try:
-            with get_repo_lock(session_dir):
-                configurable = config.get("configurable", {}) if isinstance(config, dict) else {}
-                thread_raw = configurable.get("thread_id")
-                thread_uuid = parse_uuid(thread_raw) if thread_raw else self.session_id
-                target_uuid = thread_uuid or self.session_id
-
-                dump = self.dump_state(target_uuid=target_uuid)
-                self.workspace_manager.save_thread_checkpoints(
-                    self.agent_id, self.session_id, target_uuid, dump
-                )
-
-                messages = extract_readable_messages(checkpoint, saver=self, config=config)
-                if messages:
-                    self.workspace_manager.save_thread_messages(
-                        self.agent_id, self.session_id, target_uuid, messages
-                    )
-
-                todos = extract_readable_todos(checkpoint)
-                if todos:
-                    self.workspace_manager.save_thread_todos(
-                        self.agent_id, self.session_id, target_uuid, todos
-                    )
-
-                if self.session is not None:
-                    thread_obj = self.session.threads.get(target_uuid)
-                    if thread_obj is not None and thread_obj.events:
-                        self.workspace_manager.save_thread_events(
-                            self.agent_id,
-                            self.session_id,
-                            target_uuid,
-                            list(thread_obj.events),
-                        )
-
-                    version_map = (
-                        self.secret_versions_provider()
-                        if self.secret_versions_provider is not None
-                        else {}
-                    )
-                    self.workspace_manager.write_session_config_file(
-                        self.session,
-                        secret_versions=version_map,
-                    )
-        except Exception:
-            logger.exception("Failed to save checkpoint to disk for session %s", self.session_id)
-
-    def _save_writes_to_disk(self, config: RunnableConfig) -> None:
-        """Persist updated checkpoint writes atomically under the repository lock."""
-        session_dir = self.workspace_manager.get_session_workspace_path(
-            self.agent_id, self.session_id
-        )
-        try:
-            with get_repo_lock(session_dir):
-                configurable = config.get("configurable", {}) if isinstance(config, dict) else {}
-                thread_raw = configurable.get("thread_id")
-                thread_uuid = parse_uuid(thread_raw) if thread_raw else self.session_id
-                target_uuid = thread_uuid or self.session_id
-                dump = self.dump_state(target_uuid=target_uuid)
-                self.workspace_manager.save_thread_checkpoints(
-                    self.agent_id, self.session_id, target_uuid, dump
-                )
-        except Exception:
-            logger.exception("Failed to save writes to disk for session %s", self.session_id)
-
-    def _trigger_git_commit(
-        self,
-        config: RunnableConfig,
-        checkpoint: Checkpoint,
-    ) -> None:
-        try:
-            configurable = config.get("configurable", {}) if isinstance(config, dict) else {}
-            thread_raw = configurable.get("thread_id")
-            thread_uuid = parse_uuid(thread_raw) if thread_raw else self.session_id
-            cp_id = checkpoint.get("id") if isinstance(checkpoint, dict) else None
-
-            self.workspace_manager.commit_checkpoint_changes(
-                agent_id=self.agent_id,
-                session_id=self.session_id,
-                thread_id=thread_uuid or self.session_id,
-                checkpoint_id=str(cp_id) if cp_id else None,
-            )
-        except Exception:
-            logger.exception(
-                "Error committing checkpoint changes for agent %s session %s",
-                self.agent_id,
-                self.session_id,
-            )
-
-    def _checkpoint_external_repositories(
-        self,
-        config: RunnableConfig,
-        checkpoint: Checkpoint,
-    ) -> None:
-        """Capture snapshots for all mounted external repositories before agent repo commit."""
-        if self.session is None or not self.session.config.repositories:
+        if not thread_raw or not cp_id:
             return
+        parsed = parse_uuid(str(thread_raw))
+        self._last_checkpoint_id_by_thread[str(thread_raw)] = cp_id
+        if parsed is not None:
+            self._last_checkpoint_id_by_thread[parsed.hex] = cp_id
+            self._last_checkpoint_id_by_thread[str(parsed)] = cp_id
+
+    def _snapshot_external_repositories(
+        self,
+        config: RunnableConfig,
+        checkpoint: Checkpoint,
+    ) -> tuple[UUID, str, dict[str, Any]] | None:
+        """Capture snapshots for all mounted external repositories and return manifest."""
+        if self.session is None or not self.session.config.repositories:
+            return None
 
         session_dir = self.workspace_manager.get_session_workspace_path(
             self.agent_id, self.session_id
@@ -1156,27 +1179,178 @@ class GitCheckpointSaver(MemorySaver):
                 self._last_repo_checkpoints[repo_cfg.id] = rec
                 manifest_records[repo_cfg.id] = rec.model_dump(mode="json")
 
-            if manifest_records:
-                manifest_dict = {
+            if not manifest_records:
+                return None
+
+            return (
+                target_uuid,
+                cp_id,
+                {
                     "checkpoint_id": cp_id,
                     "repositories": manifest_records,
-                }
-                self.workspace_manager.save_thread_external_checkpoints(
+                },
+            )
+
+    async def _persist_external_manifest_sql(
+        self,
+        thread_id: UUID,
+        checkpoint_id: str,
+        manifest_dict: dict[str, Any],
+    ) -> None:
+        from seamus.persistence.db.repository import SqlPersistenceRepository
+
+        repo = SqlPersistenceRepository()
+        async with repo.db.transaction() as conn:
+            await repo.upsert_external_checkpoint(
+                conn,
+                thread_id=thread_id,
+                checkpoint_id=checkpoint_id,
+                manifest_json=manifest_dict,
+            )
+
+    async def _persist_credentials_snapshot_sql(self) -> None:
+        """Persist version-pinned credential metadata snapshot into SQL attempts table."""
+        if self.session is None or self.secret_versions_provider is None:
+            return
+        from sqlalchemy import select, update
+
+        from seamus.credentials.resolver import build_credential_snapshot
+        from seamus.persistence.db.repository import SqlPersistenceRepository
+        from seamus.persistence.db.tables import agents_table, attempts_table, sessions_table
+
+        versions = self.secret_versions_provider()
+        snap = build_credential_snapshot(self.session.config, version_map=versions).model_dump(
+            mode="json", by_alias=True
+        )
+        if snap == self._last_persisted_cred_snapshot:
+            return
+
+        repo = SqlPersistenceRepository()
+        att = self.session.head_attempt
+        async with repo.db.transaction() as conn:
+            res = await conn.execute(
+                update(attempts_table)
+                .where(attempts_table.c.id == att.id)
+                .values(credentials_snapshot_json=snap)
+            )
+            if res.rowcount == 0:
+                existing_agent = (
+                    await conn.execute(
+                        select(agents_table.c.id).where(agents_table.c.id == self.agent_id)
+                    )
+                ).first()
+                if existing_agent is None:
+                    await repo.upsert_agent(
+                        conn,
+                        agent_id=self.agent_id,
+                        custom_name=None,
+                        generated_name=f"agent-{self.agent_id.hex[:8]}",
+                        config_json=self.session.config.model_dump(mode="json"),
+                        credentials_snapshot_json=snap,
+                        archived=False,
+                        created_at=self.session.created_at,
+                        updated_at=self.session.last_touched_at,
+                    )
+                existing_session = (
+                    await conn.execute(
+                        select(sessions_table.c.id).where(sessions_table.c.id == self.session.id)
+                    )
+                ).first()
+                if existing_session is None:
+                    await repo.upsert_session(
+                        conn,
+                        session_id=self.session.id,
+                        agent_id=self.agent_id,
+                        custom_name=self.session.custom_name,
+                        daemon_name=self.session.daemon_name,
+                        head_attempt_id=att.id,
+                        config_json=self.session.config.model_dump(mode="json"),
+                        status=self.session.status.value,
+                        active_plan_id=self.session.active_plan_id,
+                        provenance_json=None,
+                        lineage_json=[],
+                        total_exchange_count=self.session.total_exchange_count,
+                        archived=False,
+                        created_at=self.session.created_at,
+                        touched_at=self.session.last_touched_at,
+                    )
+                await repo.upsert_attempt(
+                    conn,
+                    attempt_id=att.id,
+                    session_id=self.session.id,
+                    index=att.index,
+                    parent_attempt_id=att.parent_attempt_id,
+                    status=att.status.value,
+                    trigger=(
+                        att.trigger.value if hasattr(att.trigger, "value") else str(att.trigger)
+                    ),
+                    trigger_reason=att.trigger_reason,
+                    failure_reason=att.failure_reason,
+                    config_json=att.config.model_dump(mode="json"),
+                    credentials_snapshot_json=snap,
+                    active_plan_id=att.active_plan_id,
+                    secret_versions_json=dict(att.secret_versions),
+                    provenance_json=(
+                        att.provenance.model_dump(mode="json") if att.provenance else None
+                    ),
+                    tip_commit=att.tip_commit,
+                    created_at=att.created_at,
+                    touched_at=att.last_touched_at,
+                )
+        self._last_persisted_cred_snapshot = snap
+
+    def _persist_checkpoint_sync(
+        self,
+        res: RunnableConfig,
+        orig_config: RunnableConfig,
+        checkpoint: Checkpoint,
+        new_versions: ChannelVersions,
+    ) -> None:
+        """Persist external repo snapshots, local data/ Git commit, and SQL checkpoint rows."""
+        ext_snapshot: tuple[UUID, str, dict[str, Any]] | None = None
+        if self.session is not None and self.session.config.repositories:
+            try:
+                ext_snapshot = self._snapshot_external_repositories(res, checkpoint)
+            except Exception:
+                logger.exception(
+                    "Error checkpointing external repositories for agent %s session %s",
                     self.agent_id,
                     self.session_id,
-                    target_uuid,
-                    manifest_dict,
                 )
 
-    def _persist_checkpoint_sync(self, res: RunnableConfig, checkpoint: Checkpoint) -> None:
-        """Persist external repository snapshots, checkpoint JSON, and Git commit."""
-        session_dir = self.workspace_manager.get_session_workspace_path(
-            self.agent_id, self.session_id
+        configurable = res.get("configurable", {}) if isinstance(res, dict) else {}
+        thread_raw = configurable.get("thread_id")
+        thread_uuid = parse_uuid(thread_raw) if thread_raw else self.session_id
+        local_sha = self.workspace_manager.commit_local_data_changes(
+            self.agent_id,
+            self.session_id,
+            thread_uuid or self.session_id,
         )
-        with get_repo_lock(session_dir):
-            self._checkpoint_external_repositories(res, checkpoint)
-            self._save_checkpoint_to_disk(res, checkpoint)
-            self._trigger_git_commit(res, checkpoint)
+        canon_tid = self._canonical_tid_key(thread_raw or self.session_id)
+        if local_sha is not None:
+            self._last_commit_sha_by_thread[canon_tid] = local_sha
+            self._pending_commit_sha_by_thread.pop(canon_tid, None)
+        effective_sha = local_sha or self._pending_commit_sha_by_thread.pop(canon_tid, None)
+
+        try:
+            _run_coro_sync(
+                self._sql_saver._persist_put_sql(
+                    res,
+                    orig_config,
+                    checkpoint,
+                    new_versions,
+                    git_commit_sha=effective_sha,
+                )
+            )
+            if ext_snapshot is not None:
+                ext_tid, ext_cp_id, ext_manifest = ext_snapshot
+                _run_coro_sync(
+                    self._persist_external_manifest_sql(ext_tid, ext_cp_id, ext_manifest)
+                )
+            if self.secret_versions_provider is not None:
+                _run_coro_sync(self._persist_credentials_snapshot_sql())
+        except Exception:
+            logger.debug("Sync SQL checkpoint persist failed", exc_info=True)
 
     def put(
         self,
@@ -1194,7 +1368,11 @@ class GitCheckpointSaver(MemorySaver):
                 if self.inner is not None
                 else super().put(config, checkpoint, metadata, new_versions)
             )
-        self._persist_checkpoint_sync(res, checkpoint)
+        self._record_last_checkpoint_id(res, checkpoint)
+        t_id = str((res.get("configurable") or {}).get("thread_id") or "")
+        if t_id:
+            self._sql_saver._touch_cached_thread(t_id)
+        self._persist_checkpoint_sync(res, config, checkpoint, new_versions)
         return res
 
     async def aput(
@@ -1213,15 +1391,17 @@ class GitCheckpointSaver(MemorySaver):
             with get_repo_lock(session_dir):
                 res = super().put(config, checkpoint, metadata, new_versions)
 
-        # Hot-path: O(1) incremental SQL persist + local-only data/ commit (no Gitea push).
-        try:
-            await self._sql_saver._persist_put_sql(res, config, checkpoint, new_versions)
-        except Exception:
-            logger.debug("Async SQL checkpoint persist failed", exc_info=True)
+        self._record_last_checkpoint_id(res, checkpoint)
+        t_id = str((res.get("configurable") or {}).get("thread_id") or "")
+        if t_id:
+            self._sql_saver._touch_cached_thread(t_id)
 
+        ext_snapshot: tuple[UUID, str, dict[str, Any]] | None = None
         if self.session is not None and self.session.config.repositories:
             try:
-                await asyncio.to_thread(self._checkpoint_external_repositories, res, checkpoint)
+                ext_snapshot = await asyncio.to_thread(
+                    self._snapshot_external_repositories, res, checkpoint
+                )
             except Exception:
                 logger.exception(
                     "Error checkpointing external repositories for agent %s session %s",
@@ -1229,7 +1409,7 @@ class GitCheckpointSaver(MemorySaver):
                     self.session_id,
                 )
 
-        configurable = config.get("configurable", {}) if isinstance(config, dict) else {}
+        configurable = res.get("configurable", {}) if isinstance(res, dict) else {}
         thread_raw = configurable.get("thread_id")
         thread_uuid = parse_uuid(thread_raw) if thread_raw else self.session_id
         local_sha = await asyncio.to_thread(
@@ -1238,6 +1418,29 @@ class GitCheckpointSaver(MemorySaver):
             self.session_id,
             thread_uuid or self.session_id,
         )
+        canon_tid = self._canonical_tid_key(thread_raw or self.session_id)
+        if local_sha is not None:
+            self._last_commit_sha_by_thread[canon_tid] = local_sha
+            self._pending_commit_sha_by_thread.pop(canon_tid, None)
+        effective_sha = local_sha or self._pending_commit_sha_by_thread.pop(canon_tid, None)
+
+        # Hot-path: O(1) incremental SQL persist + local-only data/ commit (no Gitea push).
+        try:
+            await self._sql_saver._persist_put_sql(
+                res,
+                config,
+                checkpoint,
+                new_versions,
+                git_commit_sha=effective_sha,
+            )
+            if ext_snapshot is not None:
+                ext_tid, ext_cp_id, ext_manifest = ext_snapshot
+                await self._persist_external_manifest_sql(ext_tid, ext_cp_id, ext_manifest)
+            if self.secret_versions_provider is not None:
+                await self._persist_credentials_snapshot_sql()
+        except Exception:
+            logger.debug("Async SQL checkpoint persist failed", exc_info=True)
+
         if local_sha is not None:
             try:
                 from seamus.persistence.db.repository import SqlPersistenceRepository
@@ -1261,12 +1464,30 @@ class GitCheckpointSaver(MemorySaver):
     def get_tuple(self, config: RunnableConfig) -> CheckpointTuple | None:
         if self.inner is not None:
             return self.inner.get_tuple(config)
-        return super().get_tuple(config)
+        t_id = str((config.get("configurable") or {}).get("thread_id") or "")
+        if t_id and not self._sql_saver.is_thread_cached(t_id):
+            try:
+                self._ensure_thread_loaded_sync(t_id)
+            except Exception:
+                logger.debug("Lazy sync SQL checkpoint load failed", exc_info=True)
+        res = super().get_tuple(config)
+        if res is not None and t_id:
+            self._sql_saver._touch_cached_thread(t_id)
+        return res
 
     async def aget_tuple(self, config: RunnableConfig) -> CheckpointTuple | None:
         if self.inner is not None:
             return await self.inner.aget_tuple(config)
-        return await super().aget_tuple(config)
+        t_id = str((config.get("configurable") or {}).get("thread_id") or "")
+        if t_id and not self._sql_saver.is_thread_cached(t_id):
+            try:
+                await self._ensure_thread_loaded(t_id)
+            except Exception:
+                logger.debug("Lazy async SQL checkpoint load failed", exc_info=True)
+        res = super().get_tuple(config)
+        if res is not None and t_id:
+            self._sql_saver._touch_cached_thread(t_id)
+        return res
 
     def list(
         self,
@@ -1278,6 +1499,13 @@ class GitCheckpointSaver(MemorySaver):
     ) -> Iterator[CheckpointTuple]:
         if self.inner is not None:
             return self.inner.list(config, filter=filter, before=before, limit=limit)
+        if config is not None:
+            t_id = str((config.get("configurable") or {}).get("thread_id") or "")
+            if t_id and not self._sql_saver.is_thread_cached(t_id):
+                try:
+                    self._ensure_thread_loaded_sync(t_id)
+                except Exception:
+                    logger.debug("Lazy sync SQL checkpoint list load failed", exc_info=True)
         return super().list(config, filter=filter, before=before, limit=limit)
 
     async def alist(
@@ -1291,9 +1519,16 @@ class GitCheckpointSaver(MemorySaver):
         if self.inner is not None:
             async for item in self.inner.alist(config, filter=filter, before=before, limit=limit):
                 yield item
-        else:
-            async for item in super().alist(config, filter=filter, before=before, limit=limit):
-                yield item
+            return
+        if config is not None:
+            t_id = str((config.get("configurable") or {}).get("thread_id") or "")
+            if t_id and not self._sql_saver.is_thread_cached(t_id):
+                try:
+                    await self._ensure_thread_loaded(t_id)
+                except Exception:
+                    logger.debug("Lazy async SQL checkpoint list load failed", exc_info=True)
+        async for item in super().alist(config, filter=filter, before=before, limit=limit):
+            yield item
 
     def put_writes(
         self,
@@ -1310,7 +1545,10 @@ class GitCheckpointSaver(MemorySaver):
                 self.inner.put_writes(config, writes, task_id, task_path=task_path)
             else:
                 super().put_writes(config, writes, task_id, task_path=task_path)
-        self._save_writes_to_disk(config)
+        try:
+            _run_coro_sync(self._sql_saver._persist_writes_sql(config, task_id))
+        except Exception:
+            logger.debug("Sync SQL checkpoint writes persist failed", exc_info=True)
 
     async def aput_writes(
         self,

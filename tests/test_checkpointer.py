@@ -34,12 +34,12 @@ def test_git_checkpoint_saver_put_triggers_commit() -> None:
     res = saver.put(config, checkpoint, {}, {})
     assert res["configurable"]["thread_id"] == thread_id.hex
 
-    mock_ws.commit_checkpoint_changes.assert_called_once_with(
-        agent_id=agent_id,
-        session_id=session_id,
-        thread_id=thread_id,
-        checkpoint_id=checkpoint["id"],
+    mock_ws.commit_local_data_changes.assert_called_once_with(
+        agent_id,
+        session_id,
+        thread_id,
     )
+    mock_ws.commit_checkpoint_changes.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -136,12 +136,12 @@ def test_git_checkpoint_saver_disk_reload(tmp_path: Path) -> None:
     res_cfg = saver1.put(config, cp, {"source": "input", "step": 1, "parents": {}}, {"messages": 1})
     saver1.put_writes(res_cfg, [("messages", HumanMessage(content="Hello world"))], "task-1")
 
-    # Verify state files created on disk
+    # Verify legacy state files are NOT created on disk; SQL holds the checkpoint state
     thread_dir = ws_mgr.get_thread_state_dir(agent_id, session_id, thread_id)
-    assert (thread_dir / "checkpoints.json").exists()
-    assert (thread_dir / "messages.json").exists()
+    assert not (thread_dir / "checkpoints.json").exists()
+    assert not (thread_dir / "messages.json").exists()
 
-    # Second saver loads state from disk
+    # Second saver lazily loads state from SQL
     saver2 = GitCheckpointSaver(
         agent_id=agent_id,
         session_id=session_id,

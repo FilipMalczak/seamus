@@ -399,9 +399,13 @@ async def test_async_update_and_kill_enqueue_outbox_jobs(
 
     jobs = await sql_repo.fetch_due_outbox_jobs()
     op_types = [j["op_type"] for j in jobs]
-    assert OutboxOpType.COMMIT_AGENT_CONFIG in op_types
-    assert OutboxOpType.COMMIT_SESSION_CONFIG in op_types
+    assert OutboxOpType.COMMIT_AGENT_CONFIG not in op_types
+    assert OutboxOpType.COMMIT_SESSION_CONFIG not in op_types
     assert OutboxOpType.CLOSE_SYNC_PR in op_types
+
+    agents_rows, sessions_rows, _threads_rows = await sql_repo.load_all_active_entities()
+    assert next(a for a in agents_rows if a["id"] == agent.id)["custom_name"] == "upd-agent-2"
+    assert next(s for s in sessions_rows if s["id"] == sess.id)["custom_name"] == "upd-sess-2"
 
 
 async def test_sql_first_startup_hydration_reconstructs_store(
@@ -505,7 +509,13 @@ async def test_flush_unpersisted_events_and_leading_gap_recovery(
     ev_rows = await sql_repo.get_thread_events(thread.id)
     assert [r["seq"] for r in ev_rows] == [0, 1, 2]
 
-    # Now simulate a legacy thread with a leading SQL gap (seq starts at 3) and prefix on disk
+    # Now simulate a crashed thread whose SQL thread_events only has initial seq=0
+    # while SQL checkpoints hold the full conversation turn.
+    from langchain_core.messages import AIMessage, HumanMessage
+    from langgraph.checkpoint.base import empty_checkpoint
+
+    from seamus.persistence.checkpointer import GitCheckpointSaver
+
     sess2 = src_store.create_session(str(agent.id), name="gap-session-2")
     thread2 = sess2.get_open_thread()
     async with sql_repo.db.transaction() as conn:
@@ -544,26 +554,36 @@ async def test_flush_unpersisted_events_and_leading_gap_recovery(
         await sql_repo.append_thread_event(
             conn,
             thread_id=thread2.id,
-            seq=3,
-            event_type="RUN_STARTED",
-            payload_json={"type": "RUN_STARTED"},
+            seq=0,
+            event_type="TEXT_MESSAGE_START",
+            payload_json={"type": "TEXT_MESSAGE_START", "message_id": "u-sql", "role": "user"},
         )
 
-    mock_ws = MagicMock()
-    mock_ws.load_thread_events.return_value = [
-        {"type": "TEXT_MESSAGE_START", "messageId": "u-disk", "role": "user"},
-        {"type": "TEXT_MESSAGE_CONTENT", "messageId": "u-disk", "delta": "Disk prompt"},
-        {"type": "TEXT_MESSAGE_END", "messageId": "u-disk"},
-    ]
+    saver2 = GitCheckpointSaver(agent_id=agent.id, session_id=sess2.id, session=sess2)
+    cp2 = empty_checkpoint()
+    cp2["id"] = "cp-recover-1"
+    cp2["channel_values"] = {
+        "messages": [
+            HumanMessage(content="Recovered prompt", id="u-sql"),
+            AIMessage(content="Recovered reply", id="a-sql"),
+        ]
+    }
+    cp2["channel_versions"] = {"messages": "1"}
+    await saver2.aput(
+        {"configurable": {"thread_id": thread2.id.hex, "checkpoint_ns": ""}},
+        cp2,
+        {"source": "loop", "step": 1, "parents": {}},
+        {"messages": "1"},
+    )
+
     hydrated = HarnessStore()
-    with patch("seamus.harness.store.get_workspace_manager", return_value=mock_ws):
-        assert await hydrated.hydrate_from_sql() is True
+    assert await hydrated.hydrate_from_sql() is True
 
     restored_t2 = hydrated._agents[agent.id].sessions[sess2.id].threads[thread2.id]
-    assert len(restored_t2.events) == 4
-    assert restored_t2.events[1]["delta"] == "Disk prompt"
+    assert len(restored_t2.events) > 1
     repaired_rows = await sql_repo.get_thread_events(thread2.id)
-    assert [r["seq"] for r in repaired_rows] == [0, 1, 2, 3]
+    assert len(repaired_rows) == len(restored_t2.events)
+    assert [r["seq"] for r in repaired_rows] == list(range(len(repaired_rows)))
 
 
 async def test_pre_0087_additive_sql_migration_and_multi_attempt_roundtrip(

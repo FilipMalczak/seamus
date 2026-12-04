@@ -50,7 +50,6 @@ from seamus.harness.web_search import (
 from seamus.persistence import (
     calculate_mount_paths,
     derive_project_id,
-    extract_readable_messages,
     get_external_repo_manager,
     get_workspace_manager,
 )
@@ -671,119 +670,70 @@ def extract_thread_messages(
     agent_id: UUID,
     session_id: UUID,
     thread: Thread,
+    *,
+    session: Any | None = None,
 ) -> tuple[list[MessageHistoryItem], int]:
-    """Extract message history and checkpoint count for a thread."""
-    ws_mgr = get_workspace_manager()
+    """Extract message history from resolved thread events and checkpoint count from SQL."""
+    _ = (agent_id, session_id)
+    events = session.resolve_thread_events(thread.id) if session is not None else thread.events
 
-    # 1. Try loading from messages.json
-    raw_msgs = ws_mgr.load_thread_messages(agent_id, session_id, thread.id)
     checkpoint_step = 0
+    try:
+        from seamus.persistence.sql_checkpointer import AsyncSqlCheckpointSaver
 
-    # Read checkpoint count
-    cp_data = ws_mgr.load_thread_checkpoints(agent_id, session_id, thread.id)
-    if cp_data and isinstance(cp_data, dict):
-        storage = cp_data.get("storage", {})
-        for ns_dict in storage.values():
-            for cp_dict in ns_dict.values():
-                checkpoint_step += len(cp_dict)
+        checkpoint_step = AsyncSqlCheckpointSaver().count_thread_checkpoints_sql_sync(thread.id)
+    except Exception:
+        checkpoint_step = 0
 
-    if raw_msgs:
-        items = [
+    from seamus.harness.messages import aggregate_events_to_chat_messages
+
+    aggregated = aggregate_events_to_chat_messages(events)
+    items: list[MessageHistoryItem] = []
+    for m in aggregated:
+        if m.role not in ("user", "assistant"):
+            continue
+        items.append(
             MessageHistoryItem(
-                id=str(m.get("id")) if m.get("id") else None,
-                role=_normalize_inspect_role(m.get("role", "unknown")),
-                content=_normalize_inspect_content(m.get("content")),
-                tool_calls=m.get("tool_calls"),
-                tool_call_id=m.get("tool_call_id"),
+                id=m.id,
+                role=_normalize_inspect_role(m.role),
+                content=_normalize_inspect_content(m.text),
+                tool_calls=[tc.model_dump(mode="json") for tc in (m.toolCalls or [])]
+                if m.toolCalls
+                else None,
             )
-            for m in raw_msgs
-        ]
-        return items, checkpoint_step
+        )
 
-    # 2. Try loading from checkpoints.json if messages.json was not yet created
-    if cp_data and isinstance(cp_data, dict):
-        # Extract messages from latest checkpoint tuple
-        storage = cp_data.get("storage", {})
-        latest_cp: Any = None
-        for ns_dict in storage.values():
-            for cp_dict in ns_dict.values():
-                for cp_entry in cp_dict.values():
-                    latest_cp = cp_entry  # last one
+    if not items and checkpoint_step > 0:
+        try:
+            from seamus.persistence.checkpointer import extract_readable_messages
+            from seamus.persistence.sql_checkpointer import AsyncSqlCheckpointSaver
 
-        if latest_cp:
-            try:
-                # cp_entry is (cp_data, meta_data, parent_id)
-                # where cp_data is (val_type, base64_blob)
-                from base64 import b64decode
-
-                from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
-
-                val_type = latest_cp[0][0]
-                blob = b64decode(latest_cp[0][1])
-                try:
-                    cp_obj = JsonPlusSerializer().loads_typed((val_type, blob))
-                except Exception:
-                    import pickle
-
-                    cp_obj = pickle.loads(blob)
-                extracted = extract_readable_messages(cp_obj)
-                items = [
-                    MessageHistoryItem(
-                        id=str(m.get("id")) if m.get("id") else None,
-                        role=_normalize_inspect_role(m.get("role", "unknown")),
-                        content=_normalize_inspect_content(m.get("content")),
-                        tool_calls=m.get("tool_calls"),
-                        tool_call_id=m.get("tool_call_id"),
-                    )
-                    for m in extracted
-                ]
-                if items:
-                    return items, checkpoint_step
-            except Exception:
-                logger.exception("Failed to decode checkpoint")
-
-    # 3. Fall back to thread.events if present
-    items = []
-    open_messages: dict[str, dict[str, Any]] = {}
-    for ev in thread.events:
-        ev_type = getattr(ev, "type", None) or (ev.get("type") if isinstance(ev, dict) else None)
-        ev_type_str = str(getattr(ev_type, "value", ev_type) or "")
-        if ev_type_str == "TEXT_MESSAGE_START":
-            msg_id = getattr(ev, "message_id", None) or (
-                ev.get("message_id") if isinstance(ev, dict) else None
+            sql_saver = AsyncSqlCheckpointSaver()
+            cp_tuple = sql_saver.get_tuple(
+                {"configurable": {"thread_id": str(thread.id), "checkpoint_ns": ""}}
+            ) or sql_saver.get_tuple(
+                {"configurable": {"thread_id": thread.id.hex, "checkpoint_ns": ""}}
             )
-            role = (
-                getattr(ev, "role", None)
-                or (ev.get("role") if isinstance(ev, dict) else None)
-                or "assistant"
-            )
-            if msg_id:
-                open_messages[str(msg_id)] = {"role": str(role), "chunks": []}
-        elif ev_type_str == "TEXT_MESSAGE_CONTENT":
-            msg_id = getattr(ev, "message_id", None) or (
-                ev.get("message_id") if isinstance(ev, dict) else None
-            )
-            delta = getattr(ev, "delta", None) or (ev.get("delta") if isinstance(ev, dict) else "")
-            if msg_id and str(msg_id) in open_messages and delta:
-                open_messages[str(msg_id)]["chunks"].append(str(delta))
-        elif ev_type_str == "TEXT_MESSAGE_END":
-            msg_id = getattr(ev, "message_id", None) or (
-                ev.get("message_id") if isinstance(ev, dict) else None
-            )
-            if msg_id and str(msg_id) in open_messages:
-                entry = open_messages.pop(str(msg_id))
-                items.append(
-                    MessageHistoryItem(
-                        id=str(msg_id),
-                        role=entry["role"],
-                        content="".join(entry["chunks"]),
-                    )
+            if cp_tuple is not None:
+                raw_msgs = extract_readable_messages(
+                    cp_tuple.checkpoint, saver=sql_saver._cache, config=cp_tuple.config
                 )
-        elif ev_type_str == "USER_INPUT":
-            txt = getattr(ev, "input", None) or (ev.get("input") if isinstance(ev, dict) else "")
-            items.append(MessageHistoryItem(role="user", content=txt))
+                for rm in raw_msgs:
+                    norm_role = _normalize_inspect_role(rm.get("role"))
+                    if norm_role not in ("user", "assistant"):
+                        continue
+                    items.append(
+                        MessageHistoryItem(
+                            id=str(rm["id"]) if rm.get("id") is not None else None,
+                            role=norm_role,
+                            content=_normalize_inspect_content(rm.get("content")),
+                            tool_calls=rm.get("tool_calls") or None,
+                        )
+                    )
+        except Exception:
+            logger.debug("Could not extract messages from SQL checkpoint for thread %s", thread.id)
 
-    return items, checkpoint_step or len(thread.events)
+    return items, checkpoint_step or len(events)
 
 
 def extract_thread_todos(
@@ -792,7 +742,8 @@ def extract_thread_todos(
     thread: Thread,
     runner: SessionAgentRunner | None = None,
 ) -> list[TodoInspectItem]:
-    """Extract task todos for a thread from live thread entities, workspace, or checkpoints."""
+    """Extract task todos for a thread from live thread entities or checkpoint state."""
+    _ = (agent_id, session_id)
     # 0. Try live thread.todos entity collection
     if thread.todos:
         from seamus.harness.todos import compute_hierarchical_paths
@@ -829,74 +780,29 @@ def extract_thread_todos(
         except Exception:
             logger.debug("Could not get todos from live graph state for thread %s", thread.id)
 
-    # 2. Try loading from workspace todos.json
-    ws_mgr = get_workspace_manager()
-    raw_todos = ws_mgr.load_thread_todos(agent_id, session_id, thread.id)
-    if raw_todos:
-        if any("id" in t for t in raw_todos if isinstance(t, dict)):
-            from seamus.domain.entities import TodoItem
-            from seamus.harness.todos import compute_hierarchical_paths
+    # 2. Fallback to latest SQL LangGraph checkpoint (DeepAgents todos live in channel_values)
+    try:
+        from seamus.persistence.checkpointer import extract_readable_todos
+        from seamus.persistence.sql_checkpointer import AsyncSqlCheckpointSaver
 
-            items = [
-                TodoItem.model_validate(t) for t in raw_todos if isinstance(t, dict) and "id" in t
-            ]
-            rendered = compute_hierarchical_paths(items)
-            return [
-                TodoInspectItem(
-                    id=r.item.id,
-                    content=r.item.content,
-                    status=r.item.status,
-                    parent_id=r.item.parent_id,
-                    path=r.path,
-                    depth=r.depth,
-                )
-                for r in rendered
-            ]
-        return [
-            TodoInspectItem(
-                content=str(t.get("content", "")),
-                status=str(t.get("status", "pending")),
-            )
-            for t in raw_todos
-            if isinstance(t, dict)
-        ]
-
-    # 3. Try loading from checkpoints.json
-    cp_data = ws_mgr.load_thread_checkpoints(agent_id, session_id, thread.id)
-    if cp_data and isinstance(cp_data, dict):
-        storage = cp_data.get("storage", {})
-        latest_cp: Any = None
-        for ns_dict in storage.values():
-            for cp_dict in ns_dict.values():
-                for cp_entry in cp_dict.values():
-                    latest_cp = cp_entry
-        if latest_cp:
-            try:
-                from base64 import b64decode
-
-                from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
-
-                from seamus.persistence.checkpointer import extract_readable_todos
-
-                val_type = latest_cp[0][0]
-                blob = b64decode(latest_cp[0][1])
-                try:
-                    cp_obj = JsonPlusSerializer().loads_typed((val_type, blob))
-                except Exception:
-                    import pickle
-
-                    cp_obj = pickle.loads(blob)
-                extracted = extract_readable_todos(cp_obj)
-                if extracted:
-                    return [
-                        TodoInspectItem(
-                            content=str(t.get("content", "")),
-                            status=str(t.get("status", "pending")),
-                        )
-                        for t in extracted
-                    ]
-            except Exception:
-                logger.debug("Could not decode checkpoint for todos")
+        sql_saver = AsyncSqlCheckpointSaver()
+        cp_tuple = sql_saver.get_tuple(
+            {"configurable": {"thread_id": str(thread.id), "checkpoint_ns": ""}}
+        ) or sql_saver.get_tuple(
+            {"configurable": {"thread_id": thread.id.hex, "checkpoint_ns": ""}}
+        )
+        if cp_tuple is not None:
+            raw_todos = extract_readable_todos(cp_tuple.checkpoint)
+            if raw_todos:
+                return [
+                    TodoInspectItem(
+                        content=str(t.get("content", "")),
+                        status=str(t.get("status", "pending")),
+                    )
+                    for t in raw_todos
+                ]
+    except Exception:
+        logger.debug("Could not get todos from SQL checkpoint for thread %s", thread.id)
 
     return []
 
@@ -1215,7 +1121,9 @@ def build_agent_inspect_report(
         t.enabled = t.name not in disabled_tools
 
     # Message History
-    messages, checkpoint_step = extract_thread_messages(agent.id, session.id, thread)
+    messages, checkpoint_step = extract_thread_messages(
+        agent.id, session.id, thread, session=session
+    )
     history_info = HistoryInspectInfo(
         message_count=len(messages),
         checkpoint_step=checkpoint_step,

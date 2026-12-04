@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
@@ -25,6 +26,9 @@ def test_config() -> AgentConfig:
 
 
 def test_harness_store_persistence_hooks(test_config: AgentConfig) -> None:
+    from seamus.persistence.db.repository import SqlPersistenceRepository
+    from seamus.persistence.sql_checkpointer import _run_coro_sync
+
     store = HarnessStore()
     mock_ws = MagicMock()
 
@@ -34,19 +38,32 @@ def test_harness_store_persistence_hooks(test_config: AgentConfig) -> None:
         assert mock_ws.create_session_workspace.called
 
         store.update_agent(str(agent.id), test_config, "agent-1-renamed")
-        assert mock_ws.commit_agent_config.called
+        assert not mock_ws.commit_agent_config.called
 
         session = store.create_session(str(agent.id), config=test_config, name="session-2")
         assert mock_ws.create_session_workspace.call_count >= 2
 
         store.update_session(str(agent.id), str(session.id), test_config, "session-2-renamed")
-        assert mock_ws.commit_session_config.called
+        assert not mock_ws.commit_session_config.called
 
         thread = store.create_thread(str(agent.id), str(session.id), "thread-2")
-        assert mock_ws.commit_session_config.call_count >= 2
+        assert not mock_ws.commit_session_config.called
 
         store.update_thread(str(agent.id), str(session.id), str(thread.id), "thread-2-renamed")
-        assert mock_ws.commit_session_config.call_count >= 3
+        assert not mock_ws.commit_session_config.called
+
+    async def _fetch_sql() -> tuple[Any, Any, Any]:
+        repo = SqlPersistenceRepository()
+        agents, sessions, threads = await repo.load_all_active_entities()
+        a_row = next(a for a in agents if a["id"] == agent.id)
+        s_row = next(s for s in sessions if s["id"] == session.id)
+        t_row = next(t for t in threads if t["id"] == thread.id)
+        return a_row, s_row, t_row
+
+    a_row, s_row, t_row = _run_coro_sync(_fetch_sql())
+    assert a_row["custom_name"] == "agent-1-renamed"
+    assert s_row["custom_name"] == "session-2-renamed"
+    assert t_row["custom_name"] == "thread-2-renamed"
 
 
 def test_harness_store_hydrate_from_gitea(test_config: AgentConfig) -> None:
@@ -250,10 +267,26 @@ def test_harness_store_archive_session(test_config: AgentConfig, tmp_path: Path)
 
         store.archive_session(str(agent.id), str(session.id))
 
-        # Checkpoints committed
-        assert mock_ws.commit_checkpoint_changes.called
-        assert mock_ws.commit_session_config.called
+        # No legacy Git config/state commits triggered; Sync PR closed cleanly
+        assert not mock_ws.commit_session_config.called
         assert mock_ws.close_sync_pr.called
+
+        # SQL archived flag persisted
+        from sqlalchemy import select
+
+        from seamus.persistence.db.repository import SqlPersistenceRepository
+        from seamus.persistence.db.tables import sessions_table
+        from seamus.persistence.sql_checkpointer import _run_coro_sync
+
+        async def _is_archived() -> bool:
+            repo = SqlPersistenceRepository()
+            async with repo.db.connection() as conn:
+                res = await conn.execute(
+                    select(sessions_table.c.archived).where(sessions_table.c.id == session.id)
+                )
+                return bool(res.scalar_one())
+
+        assert _run_coro_sync(_is_archived()) is True
 
         # Repos archived in Gitea
         mock_client.archive_repo.assert_any_call(f"session-{session.id}", owner=org_name)

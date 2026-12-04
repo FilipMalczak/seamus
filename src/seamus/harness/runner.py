@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import os
+import time
 import traceback
 import urllib.error
 import urllib.request
@@ -126,11 +127,14 @@ from seamus.harness.web_search import (
     get_web_search_tools,
 )
 from seamus.persistence import (
+    STRUCTURAL_FLUSH_TYPES,
     GitCheckpointSaver,
-    atomic_write_json,
     calculate_mount_paths,
     get_external_repo_manager,
     get_workspace_manager,
+    is_persisted_event,
+    normalize_event_type_name,
+    serialize_event_for_storage,
 )
 from seamus.vault import get_default_vault_client
 
@@ -764,6 +768,10 @@ class SessionAgentRunner:
         self._sql_flushed_seq: dict[UUID, int] = {
             t.id: len(t.events) for t in session.all_threads().values()
         }
+        self._sql_dirty_tail: dict[UUID, bool] = {}
+        self._last_sql_flush_monotonic: dict[UUID, float] = {}
+        self._buffered_delta_bytes: dict[UUID, int] = {}
+        self._current_workspace_sha: str | None = None
 
         if agent is not None:
             self._agent = agent
@@ -1133,6 +1141,7 @@ class SessionAgentRunner:
             graph=graph,
             description=f"DeepAgent for session {self.session.id}",
             config={"recursion_limit": self.recursion_limit},
+            emit_raw_events=False,
         )
 
     def _ensure_steerable_daemon_instance(self, resolved_config: Any) -> None:
@@ -1804,13 +1813,6 @@ class SessionAgentRunner:
             thread.status = AgentStatus.ERROR
             thread.touch()
             try:
-                ws_mgr = get_workspace_manager()
-                ws_mgr.save_thread_events(
-                    self.session.agent_id, self.session.id, thread.id, thread.events
-                )
-            except Exception:
-                pass
-            try:
                 loop = asyncio.get_running_loop()
                 loop.create_task(self._flush_unpersisted_events_to_sql(thread))
             except RuntimeError:
@@ -1838,11 +1840,17 @@ class SessionAgentRunner:
             target_thread.touch()
             self.session.touch()
             try:
-                get_workspace_manager().write_session_config_file(
-                    self.session, secret_versions=self._loaded_secret_versions
-                )
+                from seamus.persistence.db.repository import SqlPersistenceRepository
+
+                _repo = SqlPersistenceRepository()
+                async with _repo.db.transaction() as _conn:
+                    await _repo.update_thread_status(
+                        _conn,
+                        thread_id=target_thread.id,
+                        status=target_thread.status.value,
+                    )
             except Exception:
-                logger.debug("Failed to flush session config on resume_turn", exc_info=True)
+                logger.debug("Failed to flush thread status on resume_turn", exc_info=True)
 
             self._active_task = asyncio.create_task(
                 self._run_loop(target_thread, user_message=user_message)
@@ -2130,24 +2138,40 @@ class SessionAgentRunner:
         if not tool_call_id:
             tool_call_id = f"call_{uuid4().hex[:12]}"
 
-        session_dir = ws_mgr.get_session_workspace_path(self.session.agent_id, self.session.id)
-        state_dir = session_dir / "agent" / "state" / "threads" / str(thread.id)
-        state_dir.mkdir(parents=True, exist_ok=True)
-        pending_wait_file = state_dir / "pending_wait.json"
-
         wait_payload = {
             "artifact_id": artifact_id,
             "button_id": button_id,
             "tool_call_id": tool_call_id,
             "thread_id": str(thread.id),
         }
-        atomic_write_json(pending_wait_file, wait_payload)
+        thread.pending_wait = wait_payload
+
+        local_sha = await asyncio.to_thread(
+            ws_mgr.commit_local_data_changes,
+            self.session.agent_id,
+            self.session.id,
+            thread.id,
+        )
+        if local_sha:
+            self._current_workspace_sha = local_sha
+        await self._flush_unpersisted_events_to_sql(thread)
+        try:
+            from seamus.persistence.db.repository import SqlPersistenceRepository
+
+            _wait_repo = SqlPersistenceRepository()
+            async with _wait_repo.db.transaction() as _conn:
+                await _wait_repo.set_thread_pending_wait(
+                    _conn, thread_id=thread.id, pending_wait_json=wait_payload
+                )
+                await _wait_repo.update_thread_status(
+                    _conn, thread_id=thread.id, status=AgentStatus.AWAITING_USER.value
+                )
+        except Exception:
+            logger.debug("Failed persisting pending_wait in SQL for thread %s", thread.id)
 
         thread.status = AgentStatus.AWAITING_USER
         thread.touch()
         self.session.touch()
-        ws_mgr.save_thread_events(self.session.agent_id, self.session.id, thread.id, thread.events)
-        ws_mgr.commit_checkpoint_changes(self.session.agent_id, self.session.id, thread.id)
 
         # Broadcast status change to AWAITING_USER so frontend knows execution
         # is suspended waiting for user interaction
@@ -2170,11 +2194,17 @@ class SessionAgentRunner:
             return res
         finally:
             self._pending_clicks.pop(key, None)
-            if pending_wait_file.exists():
-                try:
-                    pending_wait_file.unlink()
-                except OSError:
-                    pass
+            thread.pending_wait = None
+            try:
+                from seamus.persistence.db.repository import SqlPersistenceRepository
+
+                _clr_repo = SqlPersistenceRepository()
+                async with _clr_repo.db.transaction() as _conn:
+                    await _clr_repo.set_thread_pending_wait(
+                        _conn, thread_id=thread.id, pending_wait_json=None
+                    )
+            except Exception:
+                logger.debug("Failed clearing pending_wait in SQL for thread %s", thread.id)
 
     def handle_plan(self, retained_skills: list[str] | None = None) -> str:
         """Transition from Plan/Discuss to Plan/Make in a new thread and auto-wake."""
@@ -2375,12 +2405,37 @@ class SessionAgentRunner:
         self.sync_sandbox_mounts(new_thread)
 
         try:
-            ws_mgr = get_workspace_manager()
-            ws_mgr.save_thread_events(
-                self.session.agent_id, self.session.id, new_thread.id, new_thread.events
-            )
-            ws_mgr.commit_state_changes(self.session.agent_id, self.session.id, new_thread.id)
-            ws_mgr.commit_session_config(self.session, secret_versions=self._loaded_secret_versions)
+            from seamus.persistence.db.repository import SqlPersistenceRepository
+
+            _tr_repo = SqlPersistenceRepository()
+            async with _tr_repo.db.transaction() as _conn:
+                for t_existing in self.session.head_attempt.threads.values():
+                    if t_existing.id != new_thread.id:
+                        await _tr_repo.update_thread_status(
+                            _conn, thread_id=t_existing.id, status=t_existing.status.value
+                        )
+                await _tr_repo.upsert_thread(
+                    _conn,
+                    thread_id=new_thread.id,
+                    attempt_id=self.session.head_attempt_id,
+                    session_id=self.session.id,
+                    custom_name=new_thread.custom_name,
+                    daemon_name=new_thread.daemon_name,
+                    mode=new_thread.mode,
+                    phase=new_thread.phase,
+                    status=new_thread.status.value,
+                    is_open=new_thread.is_open,
+                    active_skills_json=list(new_thread.active_skills),
+                    todos_json=[t.model_dump(mode="json") for t in new_thread.todos],
+                    exchange_count=new_thread.exchange_count,
+                    parent_thread_id=new_thread.parent_thread_id,
+                    parent_event_cutoff=new_thread.parent_event_cutoff,
+                    base_commit_sha=new_thread.base_commit_sha,
+                    event_count=len(new_thread.events),
+                    pending_wait_json=new_thread.pending_wait,
+                    created_at=new_thread.created_at,
+                    touched_at=new_thread.last_touched_at,
+                )
         except Exception:
             logger.exception("Failed to persist thread transition for session %s", self.session.id)
 
@@ -2485,20 +2540,27 @@ class SessionAgentRunner:
                 await self.broadcaster.broadcast(art_closed)
 
             await self._flush_unpersisted_events_to_sql(thread)
+            click_sha = await asyncio.to_thread(
+                ws_mgr.commit_local_data_changes,
+                self.session.agent_id,
+                self.session.id,
+                thread.id,
+            )
+            if click_sha:
+                self._current_workspace_sha = click_sha
 
             # Handle plan proceed transition
             if family == "plans" and button_id in ("proceed_btn", "proceed-btn", "proceed"):
                 PlanBuilder.approve_plan(artifacts_dir, uuid)
                 self.session.active_plan_id = uuid
-                try:
-                    ws_mgr.save_thread_events(
-                        self.session.agent_id, self.session.id, thread.id, thread.events
-                    )
-                    ws_mgr.commit_checkpoint_changes(
-                        self.session.agent_id, self.session.id, thread.id
-                    )
-                except Exception:
-                    logger.exception("Failed to save thread events on plan approval")
+                plan_sha = await asyncio.to_thread(
+                    ws_mgr.commit_local_data_changes,
+                    self.session.agent_id,
+                    self.session.id,
+                    thread.id,
+                )
+                if plan_sha:
+                    self._current_workspace_sha = plan_sha
 
                 await self.transition_to_phase(
                     ModeName.PLAN.value,
@@ -2515,22 +2577,26 @@ class SessionAgentRunner:
                 fut.set_result(click_res.model_dump_json())
                 return click_res
 
-            # Check on-disk pending_wait.json for restart-safe resumption
-            session_dir = ws_mgr.get_session_workspace_path(self.session.agent_id, self.session.id)
-            pending_wait_file = (
-                session_dir / "agent" / "state" / "threads" / str(thread.id) / "pending_wait.json"
-            )
-            if pending_wait_file.is_file():
+            # Check SQL-backed pending_wait for restart-safe resumption
+            wait_record = thread.pending_wait
+            if isinstance(wait_record, dict):
                 try:
-                    wait_record = json.loads(pending_wait_file.read_text(encoding="utf-8"))
                     if wait_record.get("artifact_id") == uuid and (
                         wait_record.get("button_id") is None
                         or wait_record.get("button_id") == button_id
                     ):
+                        thread.pending_wait = None
                         try:
-                            pending_wait_file.unlink()
-                        except OSError:
-                            pass
+                            from seamus.persistence.db.repository import SqlPersistenceRepository
+
+                            _pw_repo = SqlPersistenceRepository()
+                            async with _pw_repo.db.transaction() as _conn:
+                                await _pw_repo.set_thread_pending_wait(
+                                    _conn, thread_id=thread.id, pending_wait_json=None
+                                )
+                        except Exception:
+                            logger.debug("Failed clearing pending_wait in SQL on click")
+
                         call_id = wait_record.get("tool_call_id") or f"call_{uuid4().hex[:12]}"
                         tc_result = {
                             "type": "TOOL_CALL_RESULT",
@@ -2561,22 +2627,14 @@ class SessionAgentRunner:
                         thread.status = AgentStatus.AWAITING_LLM
                         thread.touch()
                         self.session.touch()
-                        try:
-                            ws_mgr.save_thread_events(
-                                self.session.agent_id, self.session.id, thread.id, thread.events
-                            )
-                            ws_mgr.commit_checkpoint_changes(
-                                self.session.agent_id, self.session.id, thread.id
-                            )
-                        except Exception:
-                            logger.exception("Failed to save thread events or commit checkpoint")
+                        await self._flush_unpersisted_events_to_sql(thread)
 
                         self._active_task = asyncio.create_task(
                             self._run_loop(thread=thread, user_message=None)
                         )
                         return click_res
                 except Exception:
-                    logger.exception("Failed to process pending_wait.json on click")
+                    logger.exception("Failed to process pending_wait on click")
 
             # If agent is idle / turn completed, notify agent with synthetic message
             if self.is_awaiting_user():
@@ -2686,17 +2744,6 @@ class SessionAgentRunner:
             await self.broadcaster.broadcast(user_content)
             await self.broadcaster.broadcast(user_end)
 
-            try:
-                ws_mgr = get_workspace_manager()
-                ws_mgr.save_thread_events(
-                    self.session.agent_id, self.session.id, thread.id, thread.events
-                )
-                ws_mgr.write_session_config_file(
-                    self.session, secret_versions=self._loaded_secret_versions
-                )
-            except Exception:
-                logger.exception("Failed to save thread events on user input dispatch")
-
             logfire.info(
                 "Dispatched user input to thread {thread_id} in session {session_id}",
                 thread_id=str(thread.id),
@@ -2759,39 +2806,42 @@ class SessionAgentRunner:
         *,
         conn: Any | None = None,
         git_sha_by_seq: dict[int, str] | None = None,
+        checkpoint_id_by_seq: dict[int, str] | None = None,
     ) -> None:
-        """Persist any newly appended thread events from ``_sql_flushed_seq`` to SQL."""
+        """Persist coalesced or newly appended thread events from ``_sql_flushed_seq`` to SQL."""
         start_seq = self._sql_flushed_seq.get(thread.id, 0)
+        dirty_tail = self._sql_dirty_tail.pop(thread.id, False)
+        first_seq = start_seq - 1 if (dirty_tail and start_seq > 0) else start_seq
         end_seq = len(thread.events)
-        if start_seq >= end_seq:
+        if first_seq >= end_seq:
             return
 
         try:
             from seamus.persistence.db.repository import SqlPersistenceRepository
 
             repo = SqlPersistenceRepository()
+            raw_cp_id = (
+                self.checkpointer.get_last_checkpoint_id(thread.id)
+                if self.checkpointer is not None
+                and hasattr(self.checkpointer, "get_last_checkpoint_id")
+                else None
+            )
+            last_cp_id = raw_cp_id if isinstance(raw_cp_id, str) else None
+            rows: list[tuple[int, str, dict[str, Any], str | None, str | None]] = []
+            for seq in range(first_seq, end_seq):
+                ev = thread.events[seq]
+                ev_type_name, ev_payload = serialize_event_for_storage(ev)
+                row_git_sha = (git_sha_by_seq or {}).get(seq, self._current_workspace_sha)
+                row_cp_id = (checkpoint_id_by_seq or {}).get(seq, last_cp_id)
+                rows.append((seq, ev_type_name, ev_payload, row_git_sha, row_cp_id))
 
             async def _write(tx_conn: Any) -> None:
-                for seq in range(start_seq, end_seq):
-                    ev = thread.events[seq]
-                    ev_type_val = getattr(ev, "type", None) or (
-                        ev.get("type") if isinstance(ev, Mapping) else "UNKNOWN"
-                    )
-                    ev_payload = (
-                        ev.model_dump(mode="json")
-                        if hasattr(ev, "model_dump")
-                        else dict(ev)
-                        if isinstance(ev, Mapping)
-                        else {"raw": str(ev)}
-                    )
-                    await repo.append_thread_event(
-                        tx_conn,
-                        thread_id=thread.id,
-                        seq=seq,
-                        event_type=str(ev_type_val),
-                        payload_json=ev_payload,
-                        git_commit_sha=(git_sha_by_seq or {}).get(seq),
-                    )
+                await repo.append_thread_events_batch(
+                    tx_conn,
+                    thread_id=thread.id,
+                    rows=rows,
+                    total_event_count=end_seq,
+                )
                 await repo.update_thread_status(
                     tx_conn,
                     thread_id=thread.id,
@@ -2804,23 +2854,18 @@ class SessionAgentRunner:
                 async with repo.db.transaction() as tx_conn:
                     await _write(tx_conn)
             self._sql_flushed_seq[thread.id] = end_seq
+            thread.persisted_event_count = end_seq
+            self._buffered_delta_bytes[thread.id] = 0
+            self._last_sql_flush_monotonic[thread.id] = time.monotonic()
         except Exception:
+            if dirty_tail:
+                self._sql_dirty_tail[thread.id] = True
             logger.debug("Async SQL event flush failed for thread %s", thread.id, exc_info=True)
 
     def _flush_turn_progress(self, thread: Thread) -> None:
-        """Atomically flush thread events and session status to disk during an active turn."""
-        try:
-            ws_mgr = get_workspace_manager()
-            ws_mgr.save_thread_events(
-                self.session.agent_id, self.session.id, thread.id, list(thread.events)
-            )
-            ws_mgr.write_session_config_file(
-                self.session, secret_versions=self._loaded_secret_versions
-            )
-        except Exception:
-            logger.debug(
-                "Incremental turn progress flush failed for %s", self.session.id, exc_info=True
-            )
+        """Deprecated no-op: turn events are batched directly into SQL."""
+        _ = thread
+        return
 
     def _record_naming_message(self, thread: Thread) -> None:
         """Increment thread message counter and trigger naming daemons on stepback counts."""
@@ -2846,26 +2891,7 @@ class SessionAgentRunner:
     @staticmethod
     def _is_structural_flush_event(event: Any) -> bool:
         """Return True when an AG-UI event marks a step boundary worth flushing immediately."""
-        ev_type = getattr(event, "type", None)
-        if ev_type is None and isinstance(event, Mapping):
-            ev_type = event.get("type")
-        if ev_type is not None and hasattr(ev_type, "value"):
-            ev_type = ev_type.value
-        name = str(ev_type or "").upper()
-        if name.startswith("EVENTTYPE."):
-            name = name[len("EVENTTYPE.") :]
-        return name in {
-            "RUN_STARTED",
-            "TOOL_CALL_END",
-            "TOOL_CALL_RESULT",
-            "TEXT_MESSAGE_END",
-            "REASONING_END",
-            "REASONING_MESSAGE_END",
-            "RUN_ERROR",
-            "ARTIFACT_CREATED",
-            "ARTIFACT_UPDATED",
-            "ARTIFACT_CLOSED",
-        }
+        return normalize_event_type_name(event) in STRUCTURAL_FLUSH_TYPES
 
     async def _run_loop(self, thread: Thread, user_message: UserMessage | None = None) -> None:
         """Internal execution loop with hierarchical agent, session, and thread spans."""
@@ -2916,6 +2942,15 @@ class SessionAgentRunner:
             await self.refresh_secrets()
         except Exception:
             logger.debug("Error refreshing secrets at start of _run_loop", exc_info=True)
+
+        try:
+            from seamus.persistence.outbox import get_local_head_sha
+
+            self._current_workspace_sha = await asyncio.to_thread(get_local_head_sha, session_dir)
+        except Exception:
+            logger.debug("Error reading initial workspace HEAD sha", exc_info=True)
+        self._last_sql_flush_monotonic[thread.id] = time.monotonic()
+        self._buffered_delta_bytes[thread.id] = 0
 
         head_attempt = self.session.head_attempt
         attempt_id_str = str(head_attempt.id)
@@ -2974,53 +3009,91 @@ class SessionAgentRunner:
                             ):
                                 self._turn_finishing = True
                             self._update_status_from_event(thread, event)
-                            ev_seq = len(thread.events)
-                            thread.append_event(event)
+                            if not is_persisted_event(event):
+                                await self.broadcaster.broadcast(event)
+                                continue
+
+                            ev_seq, merged = thread.append_event(event, coalesce=True)
+                            if merged and ev_seq < self._sql_flushed_seq.get(thread.id, 0):
+                                self._sql_dirty_tail[thread.id] = True
                             if getattr(event, "type", None) == EventType.TEXT_MESSAGE_END:
                                 self._record_naming_message(thread)
-                            ev_type_val = getattr(event, "type", None) or (
-                                event.get("type") if isinstance(event, Mapping) else "UNKNOWN"
+
+                            norm_type = normalize_event_type_name(event)
+                            raw_chunk = (
+                                getattr(event, "delta", None)
+                                or getattr(event, "content", None)
+                                or (event.get("delta") if isinstance(event, Mapping) else None)
+                                or ""
                             )
+                            self._buffered_delta_bytes[thread.id] = self._buffered_delta_bytes.get(
+                                thread.id, 0
+                            ) + (len(str(raw_chunk)) if raw_chunk else 64)
+
                             git_sha: str | None = None
-                            if str(ev_type_val).endswith("TOOL_CALL_RESULT"):
+                            if norm_type == "TOOL_CALL_RESULT":
                                 git_sha = await asyncio.to_thread(
                                     ws_mgr.commit_local_data_changes,
                                     self.session.agent_id,
                                     self.session.id,
                                     thread.id,
                                 )
-                            try:
-                                from seamus.persistence.db.repository import (
-                                    SqlPersistenceRepository,
-                                )
-                                from seamus.persistence.outbox import (
-                                    enqueue_session_branch_push,
-                                    get_outbox_worker,
-                                )
-
-                                _ev_repo = SqlPersistenceRepository()
-                                git_sha_map = {ev_seq: git_sha} if git_sha is not None else None
-                                async with _ev_repo.db.transaction() as _conn:
-                                    await self._flush_unpersisted_events_to_sql(
-                                        thread,
-                                        conn=_conn,
-                                        git_sha_by_seq=git_sha_map,
-                                    )
-                                    if git_sha is not None:
-                                        await enqueue_session_branch_push(
-                                            _ev_repo,
-                                            agent_id=self.session.agent_id,
-                                            session_id=self.session.id,
-                                            session_dir=ws_mgr.get_session_workspace_path(
-                                                self.session.agent_id, self.session.id
-                                            ),
-                                            commit_sha=git_sha,
-                                            conn=_conn,
-                                        )
                                 if git_sha is not None:
-                                    get_outbox_worker().notify()
-                            except Exception:
-                                logger.debug("Async SQL event append failed", exc_info=True)
+                                    self._current_workspace_sha = git_sha
+                                    if self.checkpointer is not None and hasattr(
+                                        self.checkpointer, "record_tool_commit_sha"
+                                    ):
+                                        self.checkpointer.record_tool_commit_sha(thread.id, git_sha)
+                                elif self.checkpointer is not None and hasattr(
+                                    self.checkpointer, "get_last_commit_sha"
+                                ):
+                                    cp_sha = self.checkpointer.get_last_commit_sha(thread.id)
+                                    if (
+                                        isinstance(cp_sha, str)
+                                        and cp_sha != self._current_workspace_sha
+                                    ):
+                                        self._current_workspace_sha = cp_sha
+                                        git_sha = cp_sha
+
+                            now_mono = time.monotonic()
+                            should_flush_sql = (
+                                norm_type in STRUCTURAL_FLUSH_TYPES
+                                or git_sha is not None
+                                or self._buffered_delta_bytes.get(thread.id, 0) >= 8192
+                                or (now_mono - self._last_sql_flush_monotonic.get(thread.id, 0.0))
+                                >= 0.5
+                            )
+                            if should_flush_sql:
+                                try:
+                                    from seamus.persistence.db.repository import (
+                                        SqlPersistenceRepository,
+                                    )
+                                    from seamus.persistence.outbox import (
+                                        enqueue_session_branch_push,
+                                        get_outbox_worker,
+                                    )
+
+                                    _ev_repo = SqlPersistenceRepository()
+                                    git_sha_map = {ev_seq: git_sha} if git_sha is not None else None
+                                    async with _ev_repo.db.transaction() as _conn:
+                                        await self._flush_unpersisted_events_to_sql(
+                                            thread,
+                                            conn=_conn,
+                                            git_sha_by_seq=git_sha_map,
+                                        )
+                                        if git_sha is not None:
+                                            await enqueue_session_branch_push(
+                                                _ev_repo,
+                                                agent_id=self.session.agent_id,
+                                                session_id=self.session.id,
+                                                session_dir=session_dir,
+                                                commit_sha=git_sha,
+                                                conn=_conn,
+                                            )
+                                    if git_sha is not None:
+                                        get_outbox_worker().notify()
+                                except Exception:
+                                    logger.debug("Async SQL event append failed", exc_info=True)
                             await self.broadcaster.broadcast(event)
                     except Exception as exc:
                         caught_exc = exc
@@ -3040,7 +3113,6 @@ class SessionAgentRunner:
                         thread.status = AgentStatus.ERROR
                         thread.append_event(err_event)
                         await self._flush_unpersisted_events_to_sql(thread)
-                        await asyncio.to_thread(self._flush_turn_progress, thread)
                         await self.broadcaster.broadcast(err_event)
                     finally:
                         pending_transition = self._pending_phase_transition
@@ -3158,37 +3230,37 @@ class SessionAgentRunner:
                             await self.resume_turn(next_thread, user_message=next_user_msg)
 
     async def _flush_run_final_state(self, thread: Thread, suffix: str) -> None:
-        """Persist thread events, attempt/session metadata, and enqueue Git snapshot + push."""
+        """Flush final events and SQL metadata, pushing deliverables only if dirty."""
         try:
+            await self._flush_unpersisted_events_to_sql(thread)
             ws_mgr = get_workspace_manager()
-            await asyncio.to_thread(
-                ws_mgr.save_thread_events,
-                self.session.agent_id,
-                self.session.id,
-                thread.id,
-                thread.events,
-            )
-            await asyncio.to_thread(
-                ws_mgr.write_session_config_file,
-                self.session,
-                secret_versions=self._loaded_secret_versions,
-            )
+            from seamus.credentials.resolver import build_credential_snapshot
             from seamus.persistence.db.repository import SqlPersistenceRepository
             from seamus.persistence.outbox import (
                 OutboxOpType,
                 create_delta_bundle,
+                get_local_head_sha,
                 get_outbox_worker,
             )
 
             _fin_repo = SqlPersistenceRepository()
             _repo_key = f"session:{self.session.id}"
             _session_dir = ws_mgr.get_session_workspace_path(self.session.agent_id, self.session.id)
+            _local_head = await asyncio.to_thread(get_local_head_sha, _session_dir)
             _sync_st = await _fin_repo.get_sync_state(_repo_key)
             _remote_sha = _sync_st.get("remote_head_sha") if _sync_st else None
-            _bundle = await asyncio.to_thread(create_delta_bundle, _session_dir, _remote_sha)
+            _needs_push = bool(_local_head and _local_head != _remote_sha)
+            _bundle = (
+                await asyncio.to_thread(create_delta_bundle, _session_dir, _remote_sha)
+                if _needs_push
+                else None
+            )
             owner_att = next(
                 (a for a in self.session.attempts.values() if thread.id in a.threads),
                 self.session.head_attempt,
+            )
+            att_cred_snap = build_credential_snapshot(owner_att.config).model_dump(
+                mode="json", by_alias=True
             )
             async with _fin_repo.db.transaction() as _conn:
                 await _fin_repo.update_thread_status(
@@ -3213,6 +3285,7 @@ class SessionAgentRunner:
                     config_json=owner_att.config.model_dump(mode="json"),
                     active_plan_id=owner_att.active_plan_id,
                     secret_versions_json=dict(owner_att.secret_versions),
+                    credentials_snapshot_json=att_cred_snap,
                     provenance_json=(
                         owner_att.provenance.model_dump(mode="json")
                         if owner_att.provenance
@@ -3243,33 +3316,22 @@ class SessionAgentRunner:
                     created_at=self.session.created_at,
                     touched_at=self.session.last_touched_at,
                 )
-                await _fin_repo.enqueue_outbox_job(
-                    _conn,
-                    repo_key=_repo_key,
-                    session_id=self.session.id,
-                    op_type=OutboxOpType.COMMIT_STATE_SNAPSHOT,
-                    idempotency_key=f"turn-snap:{self.session.id}:{suffix}",
-                    payload_json={
-                        "agent_id": str(self.session.agent_id),
-                        "session_id": str(self.session.id),
-                        "thread_id": str(thread.id),
-                        "repo_path": str(_session_dir),
-                    },
-                )
-                await _fin_repo.enqueue_outbox_job(
-                    _conn,
-                    repo_key=_repo_key,
-                    session_id=self.session.id,
-                    op_type=OutboxOpType.PUSH_BRANCH,
-                    idempotency_key=f"turn-push:{self.session.id}:{suffix}",
-                    payload_json={
-                        "agent_id": str(self.session.agent_id),
-                        "session_id": str(self.session.id),
-                        "repo_path": str(_session_dir),
-                    },
-                    unpushed_bundle=_bundle,
-                )
-            get_outbox_worker().notify()
+                if _needs_push:
+                    await _fin_repo.enqueue_outbox_job(
+                        _conn,
+                        repo_key=_repo_key,
+                        session_id=self.session.id,
+                        op_type=OutboxOpType.PUSH_BRANCH,
+                        idempotency_key=f"turn-push:{self.session.id}:{suffix}",
+                        payload_json={
+                            "agent_id": str(self.session.agent_id),
+                            "session_id": str(self.session.id),
+                            "repo_path": str(_session_dir),
+                        },
+                        unpushed_bundle=_bundle,
+                    )
+            if _needs_push:
+                get_outbox_worker().notify()
         except Exception:
             logger.exception(
                 "Failed to flush final state on turn completion for session %s thread %s",
@@ -3329,7 +3391,7 @@ class SessionAgentRunner:
 
         # 1. Replay past events if requested
         if replay:
-            for event in thread.events:
+            for event in self.session.resolve_thread_events(thread.id):
                 yield self._format_sse_event(encoder, event)
 
         # If thread is closed or client requested replay only, finish stream immediately
@@ -3383,7 +3445,7 @@ class SessionAgentRunner:
                 }
                 yield self._format_sse_event(encoder, transition_ev)
 
-                for event in thread.events:
+                for event in self.session.resolve_thread_events(thread.id):
                     yield self._format_sse_event(encoder, event)
 
         # Historical attempts are read-only; do not follow live events

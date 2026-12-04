@@ -17,7 +17,6 @@ provider) and the container (the in-process stub sandbox).
 from __future__ import annotations
 
 import asyncio
-import json
 from typing import Any
 
 import httpx
@@ -138,8 +137,22 @@ async def test_create_todo_item_persists_the_todos_to_disk(
     thread = session.get_open_thread()
     assert thread is not None
     todos_file = session_dir_path(session, thread.id) / "todos.json"
-    assert todos_file.is_file()
-    persisted = json.loads(todos_file.read_text(encoding="utf-8"))
+    assert not todos_file.exists()
+
+    from sqlalchemy import select
+
+    from seamus.persistence.db.repository import SqlPersistenceRepository
+    from seamus.persistence.db.tables import threads_table
+
+    repo = SqlPersistenceRepository()
+    async with repo.db.connection() as conn:
+        row = (
+            await conn.execute(
+                select(threads_table.c.todos_json).where(threads_table.c.id == thread.id)
+            )
+        ).first()
+    assert row is not None
+    persisted = row._mapping["todos_json"]
     assert [t["content"] for t in persisted] == ["Persisted task"]
 
 

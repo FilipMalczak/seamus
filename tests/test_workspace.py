@@ -1,6 +1,5 @@
 """Integration tests for GitWorkspaceManager with local Git repositories."""
 
-import json
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -80,24 +79,18 @@ def git_environment(tmp_path: Path) -> tuple[GitWorkspaceManager, Path, Path]:
 def test_initialize_agent_repo(
     git_environment: tuple[GitWorkspaceManager, Path, Path], test_config: AgentConfig
 ) -> None:
-    manager, bare_remote, workspace_dir = git_environment
+    manager, _bare_remote, _workspace_dir = git_environment
     agent = Agent(name="test-agent", config=test_config)
 
     agent_dir = manager.initialize_agent_repo(agent)
     assert (agent_dir / ".git").exists()
     assert (agent_dir / ".gitignore").exists()
-    assert (agent_dir / "agent" / "config" / "config.json").exists()
-    assert (agent_dir / "agent" / "state" / ".gitkeep").exists()
     assert (agent_dir / "data" / ".gitkeep").exists()
+    assert not (agent_dir / "agent").exists()
 
     gitignore_content = (agent_dir / ".gitignore").read_text()
     assert "__pycache__/" in gitignore_content
     assert "node_modules/" in gitignore_content
-
-    config_data = json.loads((agent_dir / "agent" / "config" / "config.json").read_text())
-    assert config_data["id"] == str(agent.id)
-    assert config_data["name"] == "test-agent"
-    assert config_data["config"]["model_name"] == "openai/gpt-oss-120b"
 
     # Verify commit log
     log = subprocess.run(
@@ -107,13 +100,13 @@ def test_initialize_agent_repo(
         text=True,
         capture_output=True,
     ).stdout.strip()
-    assert f"config: initialize agent [agent={agent.id}]" == log
+    assert f"workspace: initialize agent [agent={agent.id}]" == log
 
 
 def test_session_workspace_and_checkpoint_commits(
     git_environment: tuple[GitWorkspaceManager, Path, Path], test_config: AgentConfig
 ) -> None:
-    manager, bare_remote, workspace_dir = git_environment
+    manager, _bare_remote, _workspace_dir = git_environment
     agent = Agent(name="test-agent", config=test_config)
     manager.initialize_agent_repo(agent)
 
@@ -125,7 +118,7 @@ def test_session_workspace_and_checkpoint_commits(
     assert (session_dir / "data").exists()
     assert (session_dir / "data" / "skills").exists()
     assert (session_dir / "data" / ".skills").exists()
-    assert (session_dir / "agent" / "config" / "config.json").exists()
+    assert not (session_dir / "agent").exists()
 
     # Verify session branch
     current_branch = subprocess.run(
@@ -138,16 +131,15 @@ def test_session_workspace_and_checkpoint_commits(
     assert current_branch == "main"
 
     # Verify initial clean status
-    committed = manager.commit_checkpoint_changes(agent.id, session.id, thread.id, "cp-0")
-    assert committed is False
+    assert manager.commit_local_data_changes(agent.id, session.id, thread.id) is None
 
     # Create workspace files in data/
     test_file = session_dir / "data" / "output.txt"
     test_file.write_text("Hello agent world!", encoding="utf-8")
 
-    # Commit checkpoint changes
-    committed = manager.commit_checkpoint_changes(agent.id, session.id, thread.id, "cp-1")
-    assert committed is True
+    # Commit deliverable changes locally
+    commit_sha = manager.commit_local_data_changes(agent.id, session.id, thread.id)
+    assert commit_sha is not None
 
     # Verify commit message
     log = subprocess.run(
@@ -157,50 +149,46 @@ def test_session_workspace_and_checkpoint_commits(
         text=True,
         capture_output=True,
     ).stdout.strip()
-    expected_msg = f"checkpoint: [session={session.id} thread={thread.id} checkpoint=cp-1]"
-    assert log == expected_msg
+    assert log == f"checkpoint: [session={session.id} thread={thread.id}]"
 
-    # Second commit with no new changes should return False
-    assert manager.commit_checkpoint_changes(agent.id, session.id, thread.id, "cp-2") is False
+    # Second commit with no new changes should return None
+    assert manager.commit_local_data_changes(agent.id, session.id, thread.id) is None
 
 
 def test_commit_agent_and_session_config(
     git_environment: tuple[GitWorkspaceManager, Path, Path], test_config: AgentConfig
 ) -> None:
-    manager, bare_remote, workspace_dir = git_environment
+    """Deprecated commit_*_config helpers are no-ops once configs live exclusively in SQL."""
+    manager, _bare_remote, _workspace_dir = git_environment
     agent = Agent(name="test-agent", config=test_config)
-    manager.initialize_agent_repo(agent)
+    agent_dir = manager.initialize_agent_repo(agent)
+    head_before_agent = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=agent_dir, check=True, text=True, capture_output=True
+    ).stdout.strip()
 
-    # Update agent name and commit config
     agent.name = "renamed-agent"
     manager.commit_agent_config(agent)
 
-    agent_dir = manager.get_agent_workspace_path(agent.id)
-    log = subprocess.run(
-        ["git", "log", "-1", "--pretty=%s"],
-        cwd=agent_dir,
-        check=True,
-        text=True,
-        capture_output=True,
+    head_after_agent = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=agent_dir, check=True, text=True, capture_output=True
     ).stdout.strip()
-    assert f"config: update agent config [agent={agent.id}]" == log
+    assert head_after_agent == head_before_agent
+    assert not (agent_dir / "agent" / "config").exists()
 
-    # Update session config
     session = Session(agent_id=agent.id, name="test-session", config=test_config)
-    manager.create_session_workspace(session, agent)
+    session_dir = manager.create_session_workspace(session, agent)
+    head_before_sess = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=session_dir, check=True, text=True, capture_output=True
+    ).stdout.strip()
 
     session.name = "renamed-session"
     manager.commit_session_config(session)
 
-    session_dir = manager.get_session_workspace_path(agent.id, session.id)
-    session_log = subprocess.run(
-        ["git", "log", "-1", "--pretty=%s"],
-        cwd=session_dir,
-        check=True,
-        text=True,
-        capture_output=True,
+    head_after_sess = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=session_dir, check=True, text=True, capture_output=True
     ).stdout.strip()
-    assert f"config: update session config [session={session.id}]" == session_log
+    assert head_after_sess == head_before_sess
+    assert not (session_dir / "agent" / "config").exists()
 
 
 def test_save_and_load_thread_state_and_events(
@@ -340,7 +328,6 @@ def test_sync_pr_data_scoped_merge_lifecycle(
 
     # 1. Initialize agent workspace and repo on main
     agent_dir = manager.initialize_agent_repo(agent)
-    initial_agent_config = (agent_dir / "agent" / "config" / "config.json").read_text()
 
     # 2. Initialize session workspace on session branch
     session_dir = manager.create_session_workspace(session, agent)
@@ -348,11 +335,10 @@ def test_sync_pr_data_scoped_merge_lifecycle(
         return_value=["main", f"session/{session.id}"]
     )
 
-    # 3. Commit agent deliverables in data/ and thread state in agent/state/
+    # 3. Commit agent deliverables in data/ (no agent/state/ files written)
     (session_dir / "data" / "result.txt").write_text("agent deliverable content")
-    manager.commit_checkpoint_changes(agent.id, session.id, thread.id, checkpoint_id="cp-1")
-    manager.save_thread_events(agent.id, session.id, thread.id, [{"type": "MESSAGES_SNAPSHOT"}])
-    manager.commit_state_changes(agent.id, session.id, thread.id)
+    assert manager.commit_local_data_changes(agent.id, session.id, thread.id) is not None
+    manager._push_branch_best_effort(session_dir, "main")
 
     # 4. Open and merge Sync PR
     mock_pr = {
@@ -380,10 +366,7 @@ def test_sync_pr_data_scoped_merge_lifecycle(
     # 6. Verify repository state on main branch in agent_dir
     assert (agent_dir / "data" / "result.txt").exists()
     assert (agent_dir / "data" / "result.txt").read_text() == "agent deliverable content"
-    # Agent config on main must NOT be overwritten by session config
-    assert (agent_dir / "agent" / "config" / "config.json").read_text() == initial_agent_config
-    # Thread state must NOT be merged to main
-    assert not (agent_dir / "agent" / "state" / "threads").exists()
+    assert not (agent_dir / "agent").exists()
 
 
 def test_sync_pr_multi_session_merge_no_conflict(
@@ -393,7 +376,6 @@ def test_sync_pr_multi_session_merge_no_conflict(
     manager, bare_remote, _ = git_environment
     agent = Agent(name="test-agent", config=test_config)
     agent_dir = manager.initialize_agent_repo(agent)
-    initial_agent_config = (agent_dir / "agent" / "config" / "config.json").read_text()
 
     # Session 1
     session1 = Session(agent_id=agent.id, name="session-1", config=test_config)
@@ -415,11 +397,13 @@ def test_sync_pr_multi_session_merge_no_conflict(
 
     # Session 1 produces deliverable 1
     (s1_dir / "data" / "deliverable_1.txt").write_text("s1 output")
-    manager.commit_checkpoint_changes(agent.id, session1.id, thread1.id, checkpoint_id="cp-1")
+    assert manager.commit_local_data_changes(agent.id, session1.id, thread1.id) is not None
+    manager._push_branch_best_effort(s1_dir, "main")
 
     # Session 2 produces deliverable 2
     (s2_dir / "data" / "deliverable_2.txt").write_text("s2 output")
-    manager.commit_checkpoint_changes(agent.id, session2.id, thread2.id, checkpoint_id="cp-2")
+    assert manager.commit_local_data_changes(agent.id, session2.id, thread2.id) is not None
+    manager._push_branch_best_effort(s2_dir, "main")
 
     # Mock PRs
     pr1 = {
@@ -448,15 +432,12 @@ def test_sync_pr_multi_session_merge_no_conflict(
     manager.client.get_pull_request = MagicMock(return_value=pr2)  # type: ignore[method-assign]
     assert manager.merge_sync_pr(session2, agent) is True
 
-    # Main branch contains BOTH deliverables
+    # Main branch contains BOTH deliverables and no agent/ directory
     assert (agent_dir / "data" / "deliverable_1.txt").exists()
     assert (agent_dir / "data" / "deliverable_1.txt").read_text() == "s1 output"
     assert (agent_dir / "data" / "deliverable_2.txt").exists()
     assert (agent_dir / "data" / "deliverable_2.txt").read_text() == "s2 output"
-
-    # Main branch configuration remains intact
-    assert (agent_dir / "agent" / "config" / "config.json").read_text() == initial_agent_config
-    assert not (agent_dir / "agent" / "state" / "threads").exists()
+    assert not (agent_dir / "agent").exists()
 
 
 def test_system_repo_persistence(
@@ -694,22 +675,14 @@ def test_g1_monotonic_rewind_tip_pinning_and_find_commit_reachability(
 
     # Commit 1: valid deliverable
     (session_dir / "data" / "good.txt").write_text("clean state\n", encoding="utf-8")
-    manager.save_thread_events(agent.id, session.id, t1.id, [{"id": "evt-good-1", "type": "RUN"}])
-    manager.commit_checkpoint_changes(agent.id, session.id, t1.id, "cp-1")
-    sha_c1 = manager._run_git(session_dir, ["rev-parse", "HEAD"]).stdout.strip()
+    sha_c1 = manager.commit_local_data_changes(agent.id, session.id, t1.id)
+    assert sha_c1 is not None
 
     # Commit 2: broken deliverable before failure
     (session_dir / "data" / "good.txt").write_text("corrupted state\n", encoding="utf-8")
     (session_dir / "data" / "bad.txt").write_text("broken file\n", encoding="utf-8")
-    manager.save_thread_events(
-        agent.id,
-        session.id,
-        t1.id,
-        [{"id": "evt-good-1", "type": "RUN"}, {"id": "evt-bad-2", "type": "RUN"}],
-    )
-    manager.commit_checkpoint_changes(agent.id, session.id, t1.id, "cp-2")
-    sha_c2 = manager._run_git(session_dir, ["rev-parse", "HEAD"]).stdout.strip()
-    assert sha_c2 != sha_c1
+    sha_c2 = manager.commit_local_data_changes(agent.id, session.id, t1.id)
+    assert sha_c2 is not None and sha_c2 != sha_c1
 
     # Pin Attempt 1 tip and fork Attempt 2 with G1 monotonic rewind back to C1
     a1 = session.head_attempt
@@ -742,10 +715,10 @@ def test_g1_monotonic_rewind_tip_pinning_and_find_commit_reachability(
         session=session,
     )
     assert head_after_rewind is not None
-    # Workspace data/ matches C1 byte-for-byte, bad.txt is gone, old thread state preserved
+    # Workspace data/ matches C1 byte-for-byte, bad.txt is gone, no agent/ dir created
     assert (session_dir / "data" / "good.txt").read_text(encoding="utf-8") == "clean state\n"
     assert not (session_dir / "data" / "bad.txt").exists()
-    assert (session_dir / "agent" / "state" / "threads" / str(t1.id) / "events.json").exists()
+    assert not (session_dir / "agent").exists()
 
     # Sync diff shows only good.txt (not bad.txt)
     _base, _head, diff_text = manager.get_local_sync_diff(session, agent)
@@ -754,12 +727,5 @@ def test_g1_monotonic_rewind_tip_pinning_and_find_commit_reachability(
 
     # find_commit_for_event finds C2 via pinned attempt tip ref (skipping rewind commit)
     tip_ref = f"refs/seamus/attempts/{a1.id}/tip"
-    found_bad = manager.find_commit_for_event(agent.id, session.id, "evt-bad-2", ref=tip_ref)
+    found_bad = manager.find_commit_for_event(agent.id, session.id, "broken file", ref=tip_ref)
     assert found_bad == sha_c2
-
-    # Config payload persisted on disk contains nested attempts[]
-    import json
-
-    disk_cfg = json.loads((session_dir / "agent" / "config" / "config.json").read_text())
-    assert disk_cfg["head_attempt_id"] == str(a2_id)
-    assert len(disk_cfg["attempts"]) == 2

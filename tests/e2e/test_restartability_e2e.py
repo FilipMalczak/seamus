@@ -114,16 +114,18 @@ async def test_e2e_gitea_restart_hydration_and_branching_after_out_of_cash(
     await _drain(get_runner_registry().get_runner(session_obj))
     assert session_obj.status == SessionStatus.FAILED
 
-    # Also truncate events.json to the first 3 events to prove checkpoint self-healing on restart!
-    ws_mgr = get_workspace_manager()
+    # Also truncate SQL thread_events to the first 3 events to prove checkpoint self-healing!
+    from seamus.persistence.db.repository import SqlPersistenceRepository
+
     thread_obj = session_obj.get_open_thread()
-    ws_mgr.save_thread_events(
-        session_obj.agent_id,
-        session_obj.id,
-        thread_obj.id,
-        thread_obj.events[:3],
-    )
-    ws_mgr.commit_state_changes(session_obj.agent_id, session_obj.id, thread_obj.id)
+    sql_repo = SqlPersistenceRepository()
+    existing_rows = await sql_repo.get_thread_events(thread_obj.id)
+    truncated_rows = [
+        (r["seq"], r["event_type"], r["payload_json"], r["git_commit_sha"], r["checkpoint_id"])
+        for r in existing_rows[:3]
+    ]
+    async with sql_repo.db.transaction() as conn:
+        await sql_repo.replace_thread_events(conn, thread_id=thread_obj.id, events=truncated_rows)
 
     # Simulate abrupt backend container restart: wipe all in-memory registries
     reset_runner_registry()
@@ -269,7 +271,10 @@ async def test_e2e_interrupted_mid_turn_session_auto_resumes_on_startup(
     session_obj = resolve_session(session_id)
     thread_obj = session_obj.get_open_thread()
 
-    # Simulate crash right after dispatch_user_input persisted events.json & AWAITING_LLM config
+    # Simulate crash right after dispatch_user_input persisted events & AWAITING_LLM status to SQL
+    from seamus.persistence.db.repository import SqlPersistenceRepository
+    from seamus.persistence.events import serialize_event_for_storage
+
     thread_obj.status = AgentStatus.AWAITING_LLM
     thread_obj.events = [
         {"type": "TEXT_MESSAGE_START", "message_id": "u-crash-1", "role": "user"},
@@ -280,12 +285,14 @@ async def test_e2e_interrupted_mid_turn_session_auto_resumes_on_startup(
         },
         {"type": "TEXT_MESSAGE_END", "message_id": "u-crash-1"},
     ]
-    ws_mgr = get_workspace_manager()
-    ws_mgr.save_thread_events(
-        session_obj.agent_id, session_obj.id, thread_obj.id, thread_obj.events
-    )
-    ws_mgr.commit_checkpoint_changes(session_obj.agent_id, session_obj.id, thread_obj.id)
-    ws_mgr.commit_session_config(session_obj)
+    sql_repo = SqlPersistenceRepository()
+    sql_rows = []
+    for idx, ev in enumerate(thread_obj.events):
+        ev_type, payload = serialize_event_for_storage(ev)
+        sql_rows.append((idx, ev_type, payload, None, None))
+    async with sql_repo.db.transaction() as conn:
+        await sql_repo.update_thread_status(conn, thread_id=thread_obj.id, status="AWAITING_LLM")
+        await sql_repo.replace_thread_events(conn, thread_id=thread_obj.id, events=sql_rows)
 
     # Wipe all in-memory state to simulate container restart
     reset_runner_registry()

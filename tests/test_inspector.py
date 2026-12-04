@@ -226,30 +226,35 @@ def test_inspect_extracts_todos_from_workspace() -> None:
     session = list(agent.sessions.values())[0]
     thread = session.get_open_thread()
 
-    raw_todos = [
-        {"content": "Step 1: Write tests", "status": "completed"},
-        {"content": "Step 2: Implement feature", "status": "in_progress"},
-        {"content": "Step 3: Document changes", "status": "pending"},
+    from seamus.domain.entities import TodoItem, TodoStatus
+
+    _ = ws_mgr
+    thread.todos = [
+        TodoItem(id="0001", content="Step 1: Write tests", status=TodoStatus.DONE, position=1),
+        TodoItem(
+            id="0002", content="Step 2: Implement feature", status=TodoStatus.WIP, position=2
+        ),
+        TodoItem(
+            id="0003", content="Step 3: Document changes", status=TodoStatus.PENDING, position=3
+        ),
     ]
-    ws_mgr.save_thread_todos(agent.id, session.id, thread.id, raw_todos)
 
     report = build_agent_inspect_report(str(agent.id), str(session.id), str(thread.id))
     assert len(report.todos) == 3
     assert report.todos[0].content == "Step 1: Write tests"
-    assert report.todos[0].status == "completed"
+    assert report.todos[0].status == "done"
     assert report.todos[1].content == "Step 2: Implement feature"
-    assert report.todos[1].status == "in_progress"
+    assert report.todos[1].status == "wip"
     assert report.todos[2].content == "Step 3: Document changes"
     assert report.todos[2].status == "pending"
 
 
 def test_extract_thread_todos_from_jsonplus_checkpoints() -> None:
-    """Verify that checkpoint blobs encoded with JsonPlusSerializer (msgpack) decode cleanly."""
-    import base64
-
-    from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
+    """Verify that checkpoint blobs encoded with JsonPlusSerializer (msgpack) decode from SQL."""
+    from langgraph.checkpoint.base import empty_checkpoint
 
     from seamus.harness.inspector import extract_thread_messages, extract_thread_todos
+    from seamus.persistence.checkpointer import GitCheckpointSaver
 
     store = HarnessStore()
     reset_harness_store(store)
@@ -268,36 +273,31 @@ def test_extract_thread_todos_from_jsonplus_checkpoints() -> None:
     session = list(agent.sessions.values())[0]
     thread = session.get_open_thread()
 
-    serializer = JsonPlusSerializer()
-    checkpoint_state = {
-        "channel_values": {
-            "todos": [
-                {"content": "Fix bug", "status": "completed"},
-                {"content": "Write docs", "status": "in_progress"},
-            ],
-            "messages": [
-                {"role": "user", "content": "Start work"},
-                {"role": "assistant", "content": "Working on it"},
-            ],
-        }
+    saver = GitCheckpointSaver(
+        agent_id=agent.id,
+        session_id=session.id,
+        workspace_manager=ws_mgr,
+        session=session,
+    )
+    cp = empty_checkpoint()
+    cp["id"] = "cp-1"
+    cp["channel_values"] = {
+        "todos": [
+            {"content": "Fix bug", "status": "completed"},
+            {"content": "Write docs", "status": "in_progress"},
+        ],
+        "messages": [
+            {"role": "user", "content": "Start work"},
+            {"role": "assistant", "content": "Working on it"},
+        ],
     }
-    val_type, raw_bytes = serializer.dumps_typed(checkpoint_state)
-    b64_blob = base64.b64encode(raw_bytes).decode("ascii")
-
-    cp_dump = {
-        "storage": {
-            str(thread.id): {
-                "root": {
-                    "cp-1": [
-                        [val_type, b64_blob],
-                        ["json", ""],
-                        None,
-                    ]
-                }
-            }
-        }
-    }
-    ws_mgr.save_thread_checkpoints(agent.id, session.id, thread.id, cp_dump)
+    cp["channel_versions"] = {"todos": "1", "messages": "1"}
+    saver.put(
+        {"configurable": {"thread_id": str(thread.id), "checkpoint_ns": ""}},
+        cp,
+        {"source": "loop", "step": 1, "parents": {}},
+        {"todos": "1", "messages": "1"},
+    )
 
     # 1. extract_thread_todos must succeed and not raise unpickling error
     todos = extract_thread_todos(agent.id, session.id, thread)

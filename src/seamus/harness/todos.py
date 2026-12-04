@@ -350,9 +350,32 @@ class SeamusTodoMiddleware(AgentMiddleware[Any, Any, Any]):
 
     def _persist_and_notify(self, thread: Thread) -> None:
         raw_todos = [t.model_dump(mode="json") for t in thread.todos]
-        self.workspace_manager.save_thread_todos(
-            self.agent_id, self.session_id, thread.id, raw_todos
-        )
+        try:
+            import asyncio
+
+            from seamus.persistence.db.repository import SqlPersistenceRepository
+            from seamus.persistence.sql_checkpointer import _run_coro_sync
+
+            async def _persist() -> None:
+                repo = SqlPersistenceRepository()
+                async with repo.db.transaction() as conn:
+                    await repo.update_thread_todos(conn, thread_id=thread.id, todos_json=raw_todos)
+
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                loop = None
+
+            if loop is not None:
+                task = loop.create_task(_persist())
+                bg_tasks: set[Any] = getattr(self, "_bg_todo_tasks", set())
+                self._bg_todo_tasks = bg_tasks
+                bg_tasks.add(task)
+                task.add_done_callback(bg_tasks.discard)
+            else:
+                _run_coro_sync(_persist())
+        except Exception:
+            logger.debug("SQL todo persistence failed for thread %s", thread.id, exc_info=True)
         if self.on_todos_changed:
             self.on_todos_changed()
 

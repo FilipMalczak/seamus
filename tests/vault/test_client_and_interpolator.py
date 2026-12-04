@@ -389,13 +389,29 @@ def test_checkpoint_saver_explodes_secret_expressions_on_disk_and_git(tmp_path: 
 
     saver.put(config, cp, {"source": "loop", "step": 1, "parents": {}}, {})
 
-    # Verify config.json keeps credential ID and credentials.json has version=5
+    # Verify no config.json/credentials.json written to Git workspace; snapshot persisted in SQL
     session_dir = ws_mgr.get_session_workspace_path(agent.id, session.id)
-    config_file = session_dir / "agent" / "config" / "config.json"
-    creds_file = session_dir / "agent" / "config" / "credentials.json"
-    disk_data = json.loads(config_file.read_text(encoding="utf-8"))
-    creds_data = json.loads(creds_file.read_text(encoding="utf-8"))
-    assert disk_data["config"]["inference"]["credential"] == "openrouter"
+    assert not (session_dir / "agent" / "config").exists()
+
+    from sqlalchemy import select
+
+    from seamus.persistence.db.repository import SqlPersistenceRepository
+    from seamus.persistence.db.tables import attempts_table
+    from seamus.persistence.sql_checkpointer import _run_coro_sync
+
+    async def _fetch_cred_snapshot() -> dict[str, Any]:
+        repo = SqlPersistenceRepository()
+        async with repo.db.connection() as conn:
+            res = await conn.execute(
+                select(attempts_table.c.credentials_snapshot_json).where(
+                    attempts_table.c.id == session.head_attempt.id
+                )
+            )
+            val = res.scalar_one()
+            assert isinstance(val, dict)
+            return val
+
+    creds_data = _run_coro_sync(_fetch_cred_snapshot())
     assert creds_data["credentials"]["openrouter"]["token"] == {
         "$secret": {"path": "/api-key/inference/openrouter", "field": "value", "version": 5}
     }
