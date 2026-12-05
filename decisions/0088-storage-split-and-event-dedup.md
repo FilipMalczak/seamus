@@ -1,4 +1,4 @@
-> Extends and refines [0074-SUPERSEDED-persistence-performance-and-wal.md](./0074-SUPERSEDED-persistence-performance-and-wal.md) and [0087-session-attempt-layer.md](./0087-session-attempt-layer.md).
+> Extends and refines [0074-SUPERSEDED-persistence-performance-and-wal.md](./0074-SUPERSEDED-persistence-performance-and-wal.md) and [0087-SUPERSEDED-session-attempt-layer.md](./0087-SUPERSEDED-session-attempt-layer.md).
 
 # 0088: Storage Architecture Split (Git vs. SQL) and State/Event Bloat Deduplication
 
@@ -13,7 +13,7 @@ In the prior two-tiered design ([0074-SUPERSEDED-persistence-performance-and-wal
 
 ## Decision
 
-Establish a clean, non-overlapping split between **Git/Gitea** (deliverables) and **SQL** (all harness state), while preserving exact arbitrary-point branching and Attempt time-travel (`INV-030`, [0087-session-attempt-layer.md](./0087-session-attempt-layer.md)):
+Establish a clean, non-overlapping split between **Git/Gitea** (deliverables) and **SQL** (all harness state), while preserving exact arbitrary-point branching and Attempt time-travel (`INV-030`, [0087-SUPERSEDED-session-attempt-layer.md](./0087-SUPERSEDED-session-attempt-layer.md)):
 
 1. **Authoritative Boundary: Git for Deliverables Only, SQL for All Harness State**:
    - **Git / Gitea** stores *only* user-facing deliverables and code: `data/` (mounted into OpenSandbox at `/workspace`), `artifacts/`, `notes/`, mounted external project repositories (`/projects/<name>/`), historical Attempt tip refs (`refs/seamus/attempts/{attempt_id}/tip`), monotonic `rewind:` commits on `main`, and the `system` config repository (`settings.json`, `config-template.json`, `credentials.json`).
@@ -47,5 +47,5 @@ Establish a clean, non-overlapping split between **Git/Gitea** (deliverables) an
 
 - **Positive**: Eliminates multi-hundred-megabyte Git/JSON state bloat, stops spurious Git commits/pushes on chat turns, shrinks SQL event & blob storage by orders of magnitude, eliminates eager cold-thread RAM bloat, speeds up Attempt forks, and guarantees zero SQL orphans across soft-archive and hard-delete.
 - **Negative**: Legacy Gitea repositories that lack SQL backfill rows are no longer continuously written back with `agent/config/` or `agent/state/`; read-only fallback helpers remain solely for migrating pre-v3 repositories.
-- **Cross-References**: [persistence.md](../knowledge/persistence.md), [architecture.md](../knowledge/architecture.md), [abstractions.md](../knowledge/abstractions.md), [invariants.md](../knowledge/invariants.md), [0074-SUPERSEDED-persistence-performance-and-wal.md](./0074-SUPERSEDED-persistence-performance-and-wal.md), [0087-session-attempt-layer.md](./0087-session-attempt-layer.md).
+- **Cross-References**: [persistence.md](../knowledge/persistence.md), [architecture.md](../knowledge/architecture.md), [abstractions.md](../knowledge/abstractions.md), [invariants.md](../knowledge/invariants.md), [0074-SUPERSEDED-persistence-performance-and-wal.md](./0074-SUPERSEDED-persistence-performance-and-wal.md), [0087-SUPERSEDED-session-attempt-layer.md](./0087-SUPERSEDED-session-attempt-layer.md).
 

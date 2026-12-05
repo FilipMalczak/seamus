@@ -1,4 +1,4 @@
-> Superseded in part by [0087-session-attempt-layer.md](./0087-session-attempt-layer.md).
+> Superseded in part by [0087-SUPERSEDED-session-attempt-layer.md](./0087-SUPERSEDED-session-attempt-layer.md).
 
 # 0070. Autocontinue Daemon & Branching Recovery
 

@@ -1,6 +1,6 @@
 # Persistence in Seamus
 
-A comprehensive reference for Seamus's Git vs. SQL storage architecture, deduplicated event & checkpoint storage, arbitrary-point time travel, sandbox isolation, and SQL/Gitea lifecycle management ([0068-organization-and-session-gitea-layers.md](../decisions/0068-organization-and-session-gitea-layers.md), [0074-SUPERSEDED-persistence-performance-and-wal.md](../decisions/0074-SUPERSEDED-persistence-performance-and-wal.md), [0087-session-attempt-layer.md](../decisions/0087-session-attempt-layer.md), [0088-storage-split-and-event-dedup.md](../decisions/0088-storage-split-and-event-dedup.md)).
+A comprehensive reference for Seamus's Git vs. SQL storage architecture, deduplicated event & checkpoint storage, arbitrary-point time travel, sandbox isolation, and SQL/Gitea lifecycle management ([0068-organization-and-session-gitea-layers.md](../decisions/0068-organization-and-session-gitea-layers.md), [0074-SUPERSEDED-persistence-performance-and-wal.md](../decisions/0074-SUPERSEDED-persistence-performance-and-wal.md), [0087-SUPERSEDED-session-attempt-layer.md](../decisions/0087-SUPERSEDED-session-attempt-layer.md), [0088-storage-split-and-event-dedup.md](../decisions/0088-storage-split-and-event-dedup.md)).
 
 ---
 
@@ -226,5 +226,5 @@ External repositories follow the two-tier `mirrors/project-{name}-{hash8}` $\to$
 - [abstractions.md](./abstractions.md) — Persistence contracts (`DatabaseManager`, `SqlPersistenceRepository`, `AsyncSqlCheckpointSaver`, `GitWorkspaceManager`, `GitCheckpointSaver`).
 - [invariants.md](./invariants.md) — Enforced invariants (`INV-005`, `INV-017`, `INV-018`, `INV-022`, `INV-025`, `INV-030`, `INV-032`).
 - [0088-storage-split-and-event-dedup.md](../decisions/0088-storage-split-and-event-dedup.md) — Canonical decision record for the Git vs. SQL storage split and deduplication.
-- [0087-session-attempt-layer.md](../decisions/0087-session-attempt-layer.md) — Attempt epoch model and G1 monotonic workspace rewind.
+- [0087-SUPERSEDED-session-attempt-layer.md](../decisions/0087-SUPERSEDED-session-attempt-layer.md) — Attempt epoch model and G1 monotonic workspace rewind.
 - [0074-SUPERSEDED-persistence-performance-and-wal.md](../decisions/0074-SUPERSEDED-persistence-performance-and-wal.md) — Transactional outbox WAL and async SQL foundations.

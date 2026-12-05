@@ -1,3 +1,5 @@
+> Superseded in part by [0092-dynamic-attempt-thread-resolution.md](./0092-dynamic-attempt-thread-resolution.md) (resolved-timeline thread visibility and counting replace the head-attempt-only feed; the `Attempt` execution-epoch layer between session and thread remains valid).
+
 # 0087. Intermediate `Attempt` Execution-Epoch Layer Between Session and Thread
 
 Date: 2026-12-03

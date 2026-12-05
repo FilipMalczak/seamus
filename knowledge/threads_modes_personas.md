@@ -11,7 +11,7 @@ This rule governs every split in the runtime:
 - **New `Attempt`**: the runtime enters a new execution epoch *within* the same user intent—for example:
   - autonomous **Autocontinue recovery** after a transient execution failure (`trigger = "recovery"`),
   - manual **"Retry from here"** / `POST .../attempts/retry` (`trigger = "retry"`),
-  - **execution-relevant config reconfiguration** on a non-empty `Attempt` (`trigger = "reconfigure"` via `AgentConfig.execution_fingerprint()`), including reviving a `FAILED` session ([D3-A](../decisions/0087-session-attempt-layer.md#4-auto-reconfigure-d3-a--failed-session-revival)),
+  - **execution-relevant config reconfiguration** on a non-empty `Attempt` (`trigger = "reconfigure"` via `AgentConfig.execution_fingerprint()`), including reviving a `FAILED` session ([D3-A](../decisions/0087-SUPERSEDED-session-attempt-layer.md#4-auto-reconfigure-d3-a--failed-session-revival)),
   - **crash or state recovery**.
 - **New `Thread`**: an operational mode switch (`chat ↔ plan`), structured phase advancement (`discuss → make → execute`), or Sync PR acceptance splits the conversation inside the **head `Attempt`** (`INV-028`, `INV-022`).
 
@@ -63,7 +63,7 @@ A **Persona** (`PersonaDefinition` in `src/seamus/domain/personas.py`, resolved 
 
 ## Cross-References
 
-- [decisions/0087-session-attempt-layer.md](../decisions/0087-session-attempt-layer.md) — First-iteration `Attempt` execution-epoch architecture (note: subject to post-dogfooding iteration).
+- [decisions/0087-SUPERSEDED-session-attempt-layer.md](../decisions/0087-SUPERSEDED-session-attempt-layer.md) — First-iteration `Attempt` execution-epoch architecture (note: subject to post-dogfooding iteration).
 - [decisions/0019-SUPERSEDED-threads-modes-personas-architecture.md](../decisions/0019-SUPERSEDED-threads-modes-personas-architecture.md) — Original Threads, Modes & Personas design (superseded in part by `0087`).
 - [decisions/0030-operational-modes-and-plan-mode.md](../decisions/0030-operational-modes-and-plan-mode.md) — `plan` mode workflow (`discuss` → `make` → `execute`).
 - [decisions/0040-SUPERSEDED-session-level-ui-view-and-unified-thread-feed.md](../decisions/0040-SUPERSEDED-session-level-ui-view-and-unified-thread-feed.md) — Unified thread feed (superseded in part by `0087` F3).

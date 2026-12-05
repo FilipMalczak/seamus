@@ -235,7 +235,7 @@ Interfaces, protocols, abstract base classes, implementations, package boundarie
 - [0076-ui-config-modularization.md](../decisions/0076-ui-config-modularization.md)
 - [0078-credentials-layer.md](../decisions/0078-credentials-layer.md)
 - [0082-composer-auto-grow-textarea.md](../decisions/0082-composer-auto-grow-textarea.md)
-- [0087-session-attempt-layer.md](../decisions/0087-session-attempt-layer.md)
+- [0087-SUPERSEDED-session-attempt-layer.md](../decisions/0087-SUPERSEDED-session-attempt-layer.md)
 - [0089-SUPERSEDED-session-pause-toggle.md](../decisions/0089-SUPERSEDED-session-pause-toggle.md)
 - [0090-paused-tool-ui-and-user-interruption.md](../decisions/0090-paused-tool-ui-and-user-interruption.md)
 - [0091-sandbox-toolchain-images.md](../decisions/0091-sandbox-toolchain-images.md)
