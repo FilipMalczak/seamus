@@ -2,8 +2,8 @@
  * Component tests for the compact-mode `CompactStreamSeparator` rendered by
  * `MessageItem`.
  *
- * Contracts verified here (see `decisions/0091-compact-stream-mode.md` and
- * REQ-062 / INV-076):
+ * Contracts verified here (see `decisions/0095-compact-stream-mode.md` and
+ * REQ-063 / INV-078):
  *
  *   - Fetched messages (hidden counts set by the backend, parts already
  *     pruned) get a separator with the backend counts;
@@ -14,7 +14,7 @@
  *     in-memory messages, e.g. a live-streaming turn);
  *   - Separators disappear when compact is off or the counts are zero;
  *   - Separators never carry a `data-bubble-id`, so they never participate in
- *     anchoring, bubble-sequence, or virtualization logic (INV-076);
+ *     anchoring, bubble-sequence, or virtualization logic (INV-078);
  *   - The pixel trace is capped at 12 slots with gray middle pixels.
  */
 

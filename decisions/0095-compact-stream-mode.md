@@ -1,4 +1,4 @@
-# 0091. Compact Stream Mode (Ellipsis Toggle, Hidden Counts, Compact Separators)
+# 0095. Compact Stream Mode (Ellipsis Toggle, Hidden Counts, Compact Separators)
 
 Date: 2026-12-05
 
