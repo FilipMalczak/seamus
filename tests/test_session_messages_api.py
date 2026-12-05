@@ -236,3 +236,91 @@ def test_thread_status_and_messages_expose_persisted_run_error(client: TestClien
     assert len(err_msgs) == 1
     assert err_msgs[0]["runError"]["errorType"] == "PermissionDeniedError"
     assert "Traceback" in err_msgs[0]["runError"]["traceback"]
+
+
+def test_resolved_attempt_view_exposes_ancestor_phase_threads(client: TestClient) -> None:
+    """Retrying inside a later thread keeps earlier phase threads visible in tree/feed/replay."""
+    import json as _json
+
+    store = get_harness_store()
+    cfg = AgentConfig(
+        inference=InferenceConfig(
+            format=InferenceFormat.OPENAI,
+            base_url="https://openrouter.ai/api/v1",
+            credential="test-api-key",
+        ),
+        model_name="openai/gpt-oss-120b",
+    )
+    agent = store.create_agent(config=cfg, name="resolved-view-agent")
+    session = store.create_session(str(agent.id), name="resolved-view-session")
+
+    # Phase thread 1 (plan/discuss): two user bubbles
+    t1 = session.get_open_thread()
+    t1.append_event({"type": "USER_MESSAGE", "id": "d-u1", "content": "Discuss phase content"})
+    t1.append_event({"type": "USER_MESSAGE", "id": "d-u2", "content": "Discuss phase more"})
+
+    # Phase thread 2 (plan/make): superseded by the retry below
+    t2 = store.create_thread(str(agent.id), str(session.id), name="make-thread")
+    t2.append_event({"type": "USER_MESSAGE", "id": "m-u1", "content": "Make phase content"})
+    t2.append_event({"type": "USER_MESSAGE", "id": "m-u2", "content": "Make phase tail"})
+
+    # Fork a retry after the first make-thread bubble, keeping the new attempt idle
+    attempt = store.fork_attempt(
+        str(agent.id),
+        str(session.id),
+        trigger="retry",
+        trigger_reason="Retry from make phase",
+        target_id="m-u1",
+        position="after",
+        auto_resume=False,
+    )
+    t3 = attempt.get_open_thread(allow_create=False)
+    assert t3 is not None
+    t3.append_event({"type": "USER_MESSAGE", "id": "r-u1", "content": "Retry phase content"})
+
+    # 1. Tree exposes ancestor thread + forked thread with per-thread attempt counts
+    tree_res = client.get("/api/v-alpha/tree")
+    assert tree_res.status_code == 200
+    tree_session = next(
+        ts for a in tree_res.json() for ts in a["sessions"] if ts["id"] == str(session.id)
+    )
+    tree_threads = tree_session["threads"]
+    assert [t["id"] for t in tree_threads] == [str(t1.id), str(t3.id)]
+    counts = {t["id"]: t["attempt_count"] for t in tree_threads}
+    assert counts[str(t1.id)] == 1
+    assert counts[str(t3.id)] == 2
+
+    # 2. Session detail matches the tree view
+    detail_res = client.get(f"/api/v-alpha/agent/{agent.id}/session/{session.id}")
+    assert detail_res.status_code == 200
+    detail_threads = detail_res.json()["threads"]
+    assert [t["id"] for t in detail_threads] == [str(t1.id), str(t3.id)]
+
+    # 3. Messages feed contains discuss + make head + retry content, not the superseded tail
+    msgs_res = client.get(
+        f"/api/v-alpha/agent/{agent.id}/session/{session.id}/messages"
+        "?include_reasoning=false&include_tool_calls=false"
+    )
+    assert msgs_res.status_code == 200
+    msgs = msgs_res.json()["messages"]
+    msg_text = _json.dumps(msgs)
+    assert "Discuss phase content" in msg_text
+    assert "Make phase content" in msg_text
+    assert "Retry phase content" in msg_text
+    assert "Make phase tail" not in msg_text
+
+    # 4. SSE replay emits transitions for t1 then t3 with no duplicated events
+    stream_res = client.get(
+        f"/api/v-alpha/agent/{agent.id}/session/{session.id}/stream?follow=false",
+        headers={"Accept": "text/event-stream"},
+    )
+    assert stream_res.status_code == 200
+    events = [
+        _json.loads(line[6:])
+        for line in stream_res.text.split("\n")
+        if line.strip().startswith("data: ")
+    ]
+    transitions = [e for e in events if e.get("type") == "THREAD_TRANSITION"]
+    assert [tr["thread_id"] for tr in transitions] == [str(t1.id), str(t3.id)]
+    stream_text = _json.dumps(events)
+    assert "Make phase tail" not in stream_text

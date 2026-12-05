@@ -202,3 +202,313 @@ def test_attempt_model_compat_seam_and_status_derivation() -> None:
     assert session2.status == SessionStatus.KILLED
     assert session2.head_attempt.status == AttemptStatus.ABANDONED
     assert all(not t.is_open for t in session2.all_threads().values())
+
+
+def _resolution_config(model: str = "model-a") -> AgentConfig:
+    return AgentConfig(
+        inference=InferenceConfig(credential="test-key"),
+        model_name=model,
+        mode="chat",
+    )
+
+
+def _make_attempt_chain(session: Session, attempts: list[tuple[Attempt, Attempt | None]]) -> None:
+    for att, _parent in attempts:
+        session.attempts[att.id] = att
+    session.head_attempt_id = attempts[-1][0].id
+
+
+def test_resolve_attempt_threads_multi_phase_and_rewind() -> None:
+    cfg = _resolution_config()
+    session = Session(agent_id=uuid4(), config=cfg)
+
+    t1 = Thread(name="discuss", mode="chat", phase=None, exchange_count=2)
+    t2 = Thread(name="make", mode="plan", phase="make", exchange_count=3)
+    t3 = Thread(name="execute", mode="plan", phase="execute", exchange_count=4)
+    a1 = Attempt(
+        session_id=session.id,
+        index=1,
+        config=cfg,
+        threads={t1.id: t1, t2.id: t2, t3.id: t3},
+    )
+
+    # Attempt #2 forks inside the plan/execute thread t3 (cutoff K)
+    t4 = Thread(
+        name="execute-retry",
+        mode="plan",
+        phase="execute",
+        exchange_count=1,
+        parent_thread_id=t3.id,
+        parent_event_cutoff=2,
+    )
+    a2 = Attempt(
+        session_id=session.id,
+        index=2,
+        parent_attempt_id=a1.id,
+        trigger=AttemptTrigger.RETRY,
+        config=cfg,
+        provenance=AttemptProvenance(
+            parent_attempt_id=a1.id,
+            parent_thread_id=t3.id,
+            parent_target_id="u-1",
+            parent_slice_index=2,
+            position="after",
+        ),
+        threads={t4.id: t4},
+    )
+
+    # Attempt #3 forks attempt #2's thread at M <= K (depth-1 path compression:
+    # t5's parent points at grandparent t3, not t4)
+    t5 = Thread(
+        name="execute-retry-2",
+        mode="plan",
+        phase="execute",
+        parent_thread_id=t3.id,
+        parent_event_cutoff=1,
+    )
+    a3 = Attempt(
+        session_id=session.id,
+        index=3,
+        parent_attempt_id=a2.id,
+        trigger=AttemptTrigger.RETRY,
+        config=cfg,
+        provenance=AttemptProvenance(
+            parent_attempt_id=a2.id,
+            parent_thread_id=t4.id,
+            parent_target_id="u-2",
+            parent_slice_index=1,
+            position="after",
+        ),
+        threads={t5.id: t5},
+    )
+
+    # Attempt #4 rewinds all the way back into the plan/make thread t2
+    t6 = Thread(
+        name="make-retry",
+        mode="plan",
+        phase="make",
+        parent_thread_id=t2.id,
+        parent_event_cutoff=1,
+    )
+    a4 = Attempt(
+        session_id=session.id,
+        index=4,
+        parent_attempt_id=a3.id,
+        trigger=AttemptTrigger.RETRY,
+        config=cfg,
+        provenance=AttemptProvenance(
+            parent_attempt_id=a3.id,
+            parent_thread_id=t2.id,
+            parent_target_id="u-3",
+            parent_slice_index=1,
+            position="after",
+        ),
+        threads={t6.id: t6},
+    )
+
+    _make_attempt_chain(session, [(a1, None), (a2, a1), (a3, a2), (a4, a3)])
+
+    assert [t.id for t in session.resolve_attempt_threads(a1)] == [t1.id, t2.id, t3.id]
+    assert [t.id for t in session.resolve_attempt_threads(a2)] == [t1.id, t2.id, t4.id]
+    assert [t.id for t in session.resolve_attempt_threads(a3)] == [t1.id, t2.id, t5.id]
+    assert [t.id for t in session.resolve_attempt_threads(a4)] == [t1.id, t6.id]
+    assert [t.id for t in session.resolve_attempt_threads()] == [t1.id, t6.id]
+
+    # Resolved-view timeline sum, no inherited-prefix double counting:
+    # view(a4) = [t1(2), t6(0)] -> 2; view(a3) = [t1(2), t2(3), t5(0)] -> 5
+    session.head_attempt_id = a4.id
+    assert session.total_exchange_count == 2
+    session.head_attempt_id = a3.id
+    assert session.total_exchange_count == 5
+    session.head_attempt_id = a2.id
+    assert session.total_exchange_count == 6
+
+
+def test_resolve_attempt_threads_pre_0088_provenance_fallback() -> None:
+    cfg = _resolution_config()
+    session = Session(agent_id=uuid4(), config=cfg)
+
+    t1 = Thread(name="first", mode="chat", phase=None, exchange_count=2)
+    a1 = Attempt(session_id=session.id, index=1, config=cfg, threads={t1.id: t1})
+
+    # Pre-0088 fork: copied events materialized, no parent_thread_id lineage on the thread
+    t2 = Thread(name="retry", mode="chat", phase=None, exchange_count=1)
+    a2 = Attempt(
+        session_id=session.id,
+        index=2,
+        parent_attempt_id=a1.id,
+        trigger=AttemptTrigger.RETRY,
+        config=cfg,
+        provenance=AttemptProvenance(
+            parent_attempt_id=a1.id,
+            parent_thread_id=t1.id,
+            parent_target_id="u-1",
+            parent_slice_index=1,
+            position="after",
+        ),
+        threads={t2.id: t2},
+    )
+    _make_attempt_chain(session, [(a1, None), (a2, a1)])
+
+    view = session.resolve_attempt_threads(a2)
+    assert [t.id for t in view] == [t2.id]
+    # Provenance-aware root remaps the fork head to its ancestor phase
+    assert session.resolve_thread_root_id(t2.id) == t1.id
+    assert session.thread_attempt_counts() == {t1.id: 2}
+    assert session.total_exchange_count == 1
+
+
+def test_resolve_attempt_threads_unresolvable_falls_back_to_parent_timeline() -> None:
+    cfg = _resolution_config()
+    session = Session(agent_id=uuid4(), config=cfg)
+
+    t1 = Thread(name="first", mode="chat", phase=None, exchange_count=2)
+    a1 = Attempt(session_id=session.id, index=1, config=cfg, threads={t1.id: t1})
+
+    # Post-0088-style fork without provenance and without a resolvable parent link:
+    # the ancestor timeline is kept intact and the fork thread is appended at the end.
+    t2 = Thread(name="retry", mode="chat", phase=None)
+    a2 = Attempt(
+        session_id=session.id,
+        index=2,
+        parent_attempt_id=a1.id,
+        trigger=AttemptTrigger.RETRY,
+        config=cfg,
+        threads={t2.id: t2},
+    )
+    _make_attempt_chain(session, [(a1, None), (a2, a1)])
+
+    assert [t.id for t in session.resolve_attempt_threads(a2)] == [t1.id, t2.id]
+    assert session.total_exchange_count == 2
+
+
+def test_thread_attempt_counts_multi_phase_and_retries() -> None:
+    cfg = _resolution_config()
+    session = Session(agent_id=uuid4(), config=cfg)
+
+    t1 = Thread(name="discuss", mode="chat", phase=None)
+    t2 = Thread(name="make", mode="plan", phase="make")
+    t3 = Thread(name="execute", mode="plan", phase="execute")
+    a1 = Attempt(
+        session_id=session.id,
+        index=1,
+        config=cfg,
+        threads={t1.id: t1, t2.id: t2, t3.id: t3},
+    )
+
+    t4 = Thread(
+        name="execute-retry",
+        mode="plan",
+        phase="execute",
+        parent_thread_id=t3.id,
+        parent_event_cutoff=2,
+    )
+    a2 = Attempt(
+        session_id=session.id,
+        index=2,
+        parent_attempt_id=a1.id,
+        trigger=AttemptTrigger.RETRY,
+        config=cfg,
+        provenance=AttemptProvenance(
+            parent_attempt_id=a1.id,
+            parent_thread_id=t3.id,
+            parent_target_id="u-1",
+            parent_slice_index=2,
+            position="after",
+        ),
+        threads={t4.id: t4},
+    )
+
+    # Second retry inside plan/execute: another attempt mapping to root t3
+    t5 = Thread(
+        name="execute-retry-2",
+        mode="plan",
+        phase="execute",
+        parent_thread_id=t3.id,
+        parent_event_cutoff=1,
+    )
+    a3 = Attempt(
+        session_id=session.id,
+        index=3,
+        parent_attempt_id=a2.id,
+        trigger=AttemptTrigger.RETRY,
+        config=cfg,
+        provenance=AttemptProvenance(
+            parent_attempt_id=a2.id,
+            parent_thread_id=t4.id,
+            parent_target_id="u-2",
+            parent_slice_index=1,
+            position="after",
+        ),
+        threads={t5.id: t5},
+    )
+    _make_attempt_chain(session, [(a1, None), (a2, a1), (a3, a2)])
+
+    counts = session.thread_attempt_counts()
+    assert counts == {t1.id: 1, t2.id: 1, t3.id: 3}
+
+    # Rewinding to plan/make hides plan/execute but keeps its count stable
+    t6 = Thread(
+        name="make-retry",
+        mode="plan",
+        phase="make",
+        parent_thread_id=t2.id,
+        parent_event_cutoff=1,
+    )
+    a4 = Attempt(
+        session_id=session.id,
+        index=4,
+        parent_attempt_id=a3.id,
+        trigger=AttemptTrigger.RETRY,
+        config=cfg,
+        provenance=AttemptProvenance(
+            parent_attempt_id=a3.id,
+            parent_thread_id=t2.id,
+            parent_target_id="u-3",
+            parent_slice_index=1,
+            position="after",
+        ),
+        threads={t6.id: t6},
+    )
+    session.attempts[a4.id] = a4
+    session.head_attempt_id = a4.id
+
+    counts = session.thread_attempt_counts()
+    assert counts == {t1.id: 1, t2.id: 2, t3.id: 3}
+
+
+def test_resolve_thread_root_id_plain_and_fallback() -> None:
+    cfg = _resolution_config()
+    session = Session(agent_id=uuid4(), config=cfg)
+
+    t1 = Thread(name="root", mode="chat", phase=None)
+    t2 = Thread(
+        name="child", mode="chat", phase=None, parent_thread_id=t1.id, parent_event_cutoff=1
+    )
+    a1 = Attempt(session_id=session.id, index=1, config=cfg, threads={t1.id: t1, t2.id: t2})
+
+    t3 = Thread(name="retry", mode="chat", phase=None)
+    a2 = Attempt(
+        session_id=session.id,
+        index=2,
+        parent_attempt_id=a1.id,
+        trigger=AttemptTrigger.RETRY,
+        config=cfg,
+        provenance=AttemptProvenance(
+            parent_attempt_id=a1.id,
+            parent_thread_id=t2.id,
+            parent_target_id="u-1",
+            parent_slice_index=1,
+            position="after",
+        ),
+        threads={t3.id: t3},
+    )
+    _make_attempt_chain(session, [(a1, None), (a2, a1)])
+
+    # Plain walk resolves through parent links
+    assert session.resolve_thread_root_id(t2.id) == t1.id
+    # Chained remap: pre-0088 fork head t3 remaps via provenance to t2, which walks up to t1
+    assert session.resolve_thread_root_id(t3.id) == t1.id
+    # Unknown IDs resolve to themselves
+    unknown = uuid4()
+    assert session.resolve_thread_root_id(unknown) == unknown

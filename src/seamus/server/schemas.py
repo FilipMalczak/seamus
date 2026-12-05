@@ -200,6 +200,7 @@ class ThreadResponse(BaseModel):
     mode: str = "chat"
     phase: str | None = None
     mode_label: str = "chat"
+    attempt_count: int = 1
 
 
 class RunErrorInfoSchema(BaseModel):

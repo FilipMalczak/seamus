@@ -65,7 +65,7 @@ async def execute_thread_naming(runner: SessionAgentRunner, thread: Thread) -> s
     model = naming_cfg.model
 
     occupied: set[str] = {
-        t.name for t in runner.session.threads.values() if t.id != thread.id and t.name
+        t.name for t in runner.session.resolve_attempt_threads() if t.id != thread.id and t.name
     }
     history_text = format_thread_history(runner.session.resolve_thread_events(thread.id))
 
@@ -88,8 +88,8 @@ async def execute_thread_naming(runner: SessionAgentRunner, thread: Thread) -> s
     thread.touch()
     runner.session.touch()
 
-    # If session has only 1 thread, session slug mirrors thread slug (sans conflicts)
-    if len(runner.session.threads) == 1:
+    # If the resolved view has only 1 thread, session slug mirrors thread slug (sans conflicts)
+    if len(runner.session.resolve_attempt_threads()) == 1:
         agent_entity = runner._resolve_agent_entity()
         occupied_sessions: set[str] = (
             {s.name for s in agent_entity.sessions.values() if s.id != runner.session.id and s.name}
@@ -172,7 +172,7 @@ async def execute_session_naming(runner: SessionAgentRunner) -> str | None:
         else set()
     )
 
-    thread_slugs = [t.name or str(t.id) for t in runner.session.threads.values()]
+    thread_slugs = [t.name or str(t.id) for t in runner.session.resolve_attempt_threads()]
     occupied_str = "\n".join(f"- {s}" for s in sorted(occupied)) if occupied else "(none)"
     threads_str = "\n".join(f"- {s}" for s in thread_slugs) if thread_slugs else "(none)"
     input_payload = f"Occupied Session Slugs:\n{occupied_str}\n\nThreads in Session:\n{threads_str}"

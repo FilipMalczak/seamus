@@ -766,6 +766,14 @@ export function Sidebar({
                                               <Pencil className="size-2.5" />
                                             )}
                                           </button>
+                                          {(thread.attempt_count ?? 1) > 1 && (
+                                            <span
+                                              className="thread-attempts-badge"
+                                              title={`${thread.attempt_count} attempts`}
+                                            >
+                                              {thread.attempt_count} attempts
+                                            </span>
+                                          )}
                                           <span
                                             className={`badge-status ${
                                               thread.is_open

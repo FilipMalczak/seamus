@@ -316,6 +316,99 @@ class Attempt(BaseModel):
         return None
 
 
+def resolve_thread_root_id_from_map(
+    threads_by_id: dict[UUID, Thread],
+    thread_id: UUID,
+    attempts_by_id: dict[UUID, Attempt] | None = None,
+) -> UUID:
+    """Resolve the phase root of ``thread_id`` by walking ``Thread.parent_thread_id`` links.
+
+    When ``attempts_by_id`` is provided, a pre-0088 materialized fork head (copied threads with
+    no ``parent_thread_id``) remaps to its provenance parent thread, following chains recursively.
+    """
+    current = thread_id
+    visited: set[UUID] = set()
+    while True:
+        if current in visited:
+            return current
+        visited.add(current)
+        thread = threads_by_id.get(current)
+        if thread is None:
+            return current
+        if thread.parent_thread_id is not None:
+            current = thread.parent_thread_id
+            continue
+        if attempts_by_id is None:
+            return current
+        owner = next((a for a in attempts_by_id.values() if current in a.threads), None)
+        if owner is None or owner.provenance is None:
+            return current
+        own_first = next(iter(owner.threads), None)
+        if own_first != current:
+            return current
+        parent_tid = owner.provenance.parent_thread_id
+        if parent_tid is None or parent_tid not in threads_by_id or parent_tid in visited:
+            return current
+        current = parent_tid
+
+
+def resolve_attempt_threads_from_map(
+    attempts_by_id: dict[UUID, Attempt],
+    attempt: Attempt,
+) -> list[Thread]:
+    """Resolve the visible thread timeline for ``attempt`` across its ancestor chain.
+
+    Each forked attempt contributes its own threads after cutting the accumulated ancestor
+    timeline at the fork point, so ancestor phase threads strictly preceding a rewind stay
+    visible while the superseded tail is hidden. Fork points are located by plain parent-walk
+    root (provenance remap excluded) so depth-1 path compression in zero-copy forks still
+    matches. Unresolvable forks fall back to keeping the parent timeline intact.
+    """
+    if attempt.id not in attempts_by_id:
+        return sorted(attempt.threads.values(), key=lambda t: t.created_at)
+
+    chain: list[Attempt] = []
+    visited: set[UUID] = set()
+    curr: Attempt | None = attempt
+    while curr is not None and curr.id not in visited:
+        visited.add(curr.id)
+        chain.append(curr)
+        parent_id = curr.parent_attempt_id
+        curr = attempts_by_id.get(parent_id) if parent_id is not None else None
+    chain.reverse()
+
+    threads_by_id: dict[UUID, Thread] = {}
+    for att in chain:
+        for tid, thread in att.threads.items():
+            threads_by_id[tid] = thread
+
+    timeline: list[Thread] = []
+    for att in chain:
+        own = sorted(att.threads.values(), key=lambda t: t.created_at)
+        if att.provenance is None and att.parent_attempt_id is None:
+            timeline = own
+            continue
+        fork_tid = att.provenance.parent_thread_id if att.provenance is not None else None
+        if fork_tid is None and own:
+            fork_tid = own[0].parent_thread_id
+        matched = False
+        if fork_tid is not None:
+            fork_root = resolve_thread_root_id_from_map(
+                threads_by_id, fork_tid, attempts_by_id=None
+            )
+            for idx, thread in enumerate(timeline):
+                thread_root = resolve_thread_root_id_from_map(
+                    threads_by_id, thread.id, attempts_by_id=None
+                )
+                if thread_root == fork_root:
+                    timeline = [*timeline[:idx], *own]
+                    matched = True
+                    break
+        if not matched:
+            timeline = [*timeline, *own]
+    return timeline
+
+
 class Session(BaseModel):
     """A user-intent conversation context with an agent, comprising an ordered chain of Attempts."""
 
@@ -476,6 +569,26 @@ class Session(BaseModel):
             return own
         return int(target.parent_event_cutoff) + own
 
+    def resolve_attempt_threads(self, attempt: Attempt | None = None) -> list[Thread]:
+        """Resolve the visible thread timeline for an attempt (head attempt by default)."""
+        return resolve_attempt_threads_from_map(self.attempts, attempt or self.head_attempt)
+
+    def resolve_thread_root_id(self, thread_id: UUID) -> UUID:
+        """Resolve the phase root of ``thread_id``, remapping pre-0088 fork heads via provenance."""
+        return resolve_thread_root_id_from_map(self.all_threads(), thread_id, self.attempts)
+
+    def thread_attempt_counts(self) -> dict[UUID, int]:
+        """Count, per phase root thread, how many attempts own a thread mapping to it."""
+        counts: dict[UUID, int] = {}
+        all_t = self.all_threads()
+        for att in self.ordered_attempts():
+            roots: set[UUID] = set()
+            for tid in att.threads:
+                roots.add(resolve_thread_root_id_from_map(all_t, tid, self.attempts))
+            for root in roots:
+                counts[root] = counts.get(root, 0) + 1
+        return counts
+
     @property
     def config(self) -> AgentConfig:
         """Compat delegator: return the head attempt's AgentConfig."""
@@ -524,8 +637,8 @@ class Session(BaseModel):
 
     @property
     def total_exchange_count(self) -> int:
-        """Return counted exchanges across the head attempt (avoiding retry double-counts)."""
-        return self.head_attempt.total_exchange_count
+        """Return counted exchanges across the resolved timeline (no retry double-counts)."""
+        return sum(t.exchange_count for t in self.resolve_attempt_threads())
 
     @property
     def is_active(self) -> bool:

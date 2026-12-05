@@ -696,13 +696,24 @@ export function App() {
                   }
                 ) => {
                   if (!selectedAgentId || !selectedSessionId) return;
-                  await retrySessionAttempt(selectedAgentId, selectedSessionId, {
-                    target_id: targetId,
-                    position: options?.position ?? "after",
-                    item_type: options?.itemType,
-                    parent_attempt_id: selectedAttemptId ?? undefined,
-                  });
+                  const attempt = await retrySessionAttempt(
+                    selectedAgentId,
+                    selectedSessionId,
+                    {
+                      target_id: targetId,
+                      position: options?.position ?? "after",
+                      item_type: options?.itemType,
+                      parent_attempt_id: selectedAttemptId ?? undefined,
+                    }
+                  );
                   setSelectedAttemptId(null);
+                  if (selectedThreadId !== null) {
+                    const openThread =
+                      attempt.threads.find((t) => t.is_open) || attempt.threads[0];
+                    if (openThread) {
+                      selectThread(selectedAgentId, selectedSessionId, openThread.id);
+                    }
+                  }
                   await refreshTree();
                 }}
                 thread={activeThread || null}

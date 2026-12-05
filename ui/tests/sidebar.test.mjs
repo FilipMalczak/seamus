@@ -516,6 +516,33 @@ test("Sidebar displays compact attempt count badge when session has multiple att
   await unmount();
 });
 
+test("Sidebar displays per-thread attempt badge only when attempt_count > 1", async () => {
+  const { container, unmount } = await renderSidebar({
+    agents: [
+      agent({
+        sessionsMap: {
+          [SESSION_ID]: session({
+            threads: [
+              thread({ id: THREAD_ID, attempt_count: 2 }),
+              thread({
+                id: "44444444-4444-4444-8444-444444444444",
+                attempt_count: 1,
+                is_open: false,
+              }),
+            ],
+          }),
+        },
+      }),
+    ],
+  });
+
+  const badges = container.querySelectorAll(".tree-thread-node .thread-attempts-badge");
+  assert.equal(badges.length, 1, "expected exactly one per-thread attempt badge");
+  assert.match(badges[0].textContent, /2 attempts/);
+
+  await unmount();
+});
+
 test("Sidebar displays blue paused status badge for active paused sessions", async () => {
   const { container, unmount } = await renderSidebar({
     agents: [

@@ -132,7 +132,13 @@ def test_session_stream_terminal_session_closes_immediately(client: TestClient) 
 @pytest.mark.asyncio
 async def test_session_stream_f3_replays_only_head_attempt_and_supports_attempt_id() -> None:
     """Default F3 stream replays only head_attempt; explicit attempt_id replays historical one."""
-    from seamus.domain.entities import Attempt, AttemptStatus, AttemptTrigger, Thread
+    from seamus.domain.entities import (
+        Attempt,
+        AttemptProvenance,
+        AttemptStatus,
+        AttemptTrigger,
+        Thread,
+    )
 
     store = get_harness_store()
     cfg = AgentConfig(
@@ -176,6 +182,14 @@ async def test_session_stream_f3_replays_only_head_attempt_and_supports_attempt_
         parent_attempt_id=att1.id,
         trigger=AttemptTrigger.RETRY,
         config=cfg.model_copy(deep=True),
+        provenance=AttemptProvenance(
+            parent_attempt_id=att1.id,
+            parent_thread_id=t1.id,
+            parent_target_id="u1",
+            parent_slice_index=1,
+            position="after",
+            item_type="user_message",
+        ),
         threads={t2.id: t2},
     )
     t2.events[1]["to_attempt_id"] = str(att2.id)

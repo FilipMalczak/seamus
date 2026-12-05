@@ -1905,7 +1905,7 @@ class SessionAgentRunner:
             th = all_threads.get(tid) or self.session.get_open_thread()
             if th is not None:
                 asyncio.create_task(execute_thread_naming(self, th))
-        if run_session_naming and len(self.session.threads) > 1:
+        if run_session_naming and len(self.session.resolve_attempt_threads()) > 1:
             asyncio.create_task(execute_session_naming(self))
 
     async def _run_deferred_autocontinue(
@@ -3155,7 +3155,7 @@ class SessionAgentRunner:
             if cur_messages:
                 return
 
-            thread_list = list(self.session.threads.values())
+            thread_list = list(self.session.resolve_attempt_threads())
             if thread not in thread_list:
                 return
             idx = thread_list.index(thread)
@@ -3267,7 +3267,7 @@ class SessionAgentRunner:
             if is_stepback_trigger(thread.exchange_count):
                 if thread.id not in self._pending_pause_naming_threads:
                     self._pending_pause_naming_threads.append(thread.id)
-            if len(self.session.threads) > 1 and is_stepback_trigger(
+            if len(self.session.resolve_attempt_threads()) > 1 and is_stepback_trigger(
                 self.session.total_exchange_count
             ):
                 self._pending_pause_session_naming = True
@@ -3278,7 +3278,7 @@ class SessionAgentRunner:
             if is_stepback_trigger(thread.exchange_count):
                 asyncio.create_task(execute_thread_naming(self, thread))
 
-            if len(self.session.threads) > 1 and is_stepback_trigger(
+            if len(self.session.resolve_attempt_threads()) > 1 and is_stepback_trigger(
                 self.session.total_exchange_count
             ):
                 asyncio.create_task(execute_session_naming(self))
@@ -3905,7 +3905,7 @@ class SessionAgentRunner:
         target_attempt = (
             resolve_attempt(session, attempt_id) if attempt_id is not None else session.head_attempt
         )
-        sorted_threads = sorted(target_attempt.threads.values(), key=lambda t: t.created_at)
+        sorted_threads = session.resolve_attempt_threads(target_attempt)
 
         # 1. Replay past events across the target attempt's threads in chronological order
         if replay:

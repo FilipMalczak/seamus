@@ -81,8 +81,8 @@ async def get_agents_tree() -> list[AgentTreeResponse]:
                     attempt_count=len(attempts),
                     attempts=attempts,
                     threads=[
-                        thread_to_response(t)
-                        for t in sorted(s.threads.values(), key=lambda t: t.created_at)
+                        thread_to_response(t, session=s)
+                        for t in sorted(s.resolve_attempt_threads(), key=lambda t: t.created_at)
                     ],
                 )
             )
