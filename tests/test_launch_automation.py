@@ -362,7 +362,7 @@ def test_test_sh_parallel_flag_mapping(tmp_path: Path) -> None:
         env=env,
     )
     assert false_res.returncode == 0
-    assert "pytest-args: run pytest\n" in false_res.stdout
+    assert "pytest-args: run pytest --junitxml=" in false_res.stdout
 
     # --parallel N should pass -n N
     n_res = subprocess.run(
@@ -448,7 +448,7 @@ def test_test_sh_static_composes_with_dynamic_suites(tmp_path: Path) -> None:
 
     assert result.returncode == 0
     assert "uv: run mypy" in result.stdout
-    assert "uv: run pytest\n" in result.stdout
+    assert "uv: run pytest --junitxml=" in result.stdout
 
 
 def test_ci_workflow_runs_the_python_and_frontend_suites() -> None:
@@ -507,7 +507,8 @@ def test_test_sh_static_fails_when_a_linter_fails(tmp_path: Path) -> None:
 
     fake_uv = tmp_path / "uv"
     fake_uv.write_text(
-        '#!/bin/sh\nif [ "$2" = "ruff" ] && [ "$3" = "check" ]; then exit 1; fi\nexit 0\n',
+        '#!/bin/sh\nif [ "$1" = "run" ] && [ "$2" = "ruff" ] && [ "$3" = "check" ]; then\n'
+        "  exit 1\nfi\nexit 0\n",
         encoding="utf-8",
     )
     fake_uv.chmod(0o755)

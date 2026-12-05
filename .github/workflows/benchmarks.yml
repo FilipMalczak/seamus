@@ -1,0 +1,118 @@
+name: Benchmarks
+
+on:
+  push:
+    branches: [master]
+
+jobs:
+  benchmark-in-memory:
+    name: Benchmark Suite (In-Memory)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python 3.12
+        run: uv python install 3.12
+
+      - name: Install dependencies
+        run: uv sync --frozen
+
+      - name: Run benchmark suite (in-memory, 25x)
+        run: ./test.sh --benchmark --in-memory --repeat 25
+
+      - name: Generate CSV report
+        if: always()
+        run: |
+          shopt -s nullglob
+          reports=(.benchmarks/bench-*-in-memory-*.json)
+          baseline_files=(benchmarks/baseline/*.json)
+          baseline_args=()
+          if [ "${#baseline_files[@]}" -gt 0 ]; then
+            baseline_args=(--baseline "${baseline_files[@]}")
+          fi
+          if [ "${#reports[@]}" -gt 0 ]; then
+            uv run python scripts/benchmark_report.py "${reports[@]}" "${baseline_args[@]}" -o .benchmarks/benchmark-in-memory.csv
+          fi
+
+      - name: Upload in-memory benchmark reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-in-memory
+          path: .benchmarks/
+          include-hidden-files: true
+          if-no-files-found: ignore
+
+  benchmark-docker:
+    name: Benchmark Suite (Docker)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python 3.12
+        run: uv python install 3.12
+
+      - name: Install dependencies
+        run: uv sync --frozen
+
+      - name: Run benchmark suite (docker, 3x)
+        run: ./test.sh --benchmark --docker --repeat 3
+
+      - name: Generate CSV report
+        if: always()
+        run: |
+          shopt -s nullglob
+          reports=(.benchmarks/bench-*-docker-*.json)
+          baseline_files=(benchmarks/baseline/*.json)
+          baseline_args=()
+          if [ "${#baseline_files[@]}" -gt 0 ]; then
+            baseline_args=(--baseline "${baseline_files[@]}")
+          fi
+          if [ "${#reports[@]}" -gt 0 ]; then
+            uv run python scripts/benchmark_report.py "${reports[@]}" "${baseline_args[@]}" -o .benchmarks/benchmark-docker.csv
+          fi
+
+      - name: Upload Docker benchmark reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-docker
+          path: .benchmarks/
+          include-hidden-files: true
+          if-no-files-found: ignore
+
+  benchmark-summary:
+    name: Print Benchmark CSV Reports
+    needs: [benchmark-in-memory, benchmark-docker]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download available benchmark reports
+        uses: actions/download-artifact@v4
+        with:
+          pattern: benchmark-*
+          path: benchmark-reports
+          merge-multiple: true
+
+      - name: Print CSV reports to stdout
+        run: |
+          for csv_file in benchmark-reports/*.csv; do
+            [ -f "$csv_file" ] || continue
+            echo "=== $csv_file ==="
+            cat "$csv_file"
+            echo ""
+          done
