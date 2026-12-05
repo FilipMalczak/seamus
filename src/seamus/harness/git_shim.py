@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
+from seamus.harness.toolchains import SandboxToolInfo
 from seamus.persistence.external_repo import (
     canonicalize_git_url,
     get_external_repo_manager,
@@ -154,6 +155,26 @@ _LOCAL_ALLOWED_VERBS = frozenset(
 
 # Maps opaque session token -> (agent_id, session_id)
 _SESSION_GIT_TOKENS: dict[str, tuple[UUID, UUID]] = {}
+
+
+def describe_git_shim() -> SandboxToolInfo:
+    """Describe the in-sandbox Git shim for the system-prompt capability catalog.
+
+    Generated from `_LOCAL_ALLOWED_VERBS`, so the prompt can neither advertise a verb the
+    shim rejects nor omit one it accepts.
+    """
+    verbs = " ".join(sorted(_LOCAL_ALLOWED_VERBS))
+    return SandboxToolInfo(
+        name="git",
+        manager="seamus-shim",
+        version="seamus-git (harness-mediated)",
+        usage=f"git <verb>  (permitted verbs: {verbs})",
+        description=(
+            "Harness-mediated Git RPC shim, not native git. Remotes, credentials, and "
+            "network operations are harness-managed; "
+            "`git remote add|set-url|remove|rm|rename|get-url` is rejected."
+        ),
+    )
 
 
 def issue_git_rpc_token(agent_id: UUID, session_id: UUID) -> str:

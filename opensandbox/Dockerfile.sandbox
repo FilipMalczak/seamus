@@ -4,15 +4,22 @@ COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
 
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1
+    PYTHONUNBUFFERED=1 \
+    SDKMAN_DIR=/opt/sdkman \
+    PYENV_ROOT=/opt/pyenv \
+    NVM_DIR=/opt/nvm \
+    NVM_SYMLINK_CURRENT=true
 
+# Toolchain versions are managed by SDKMAN (Java), pyenv (Python), and nvm (Node), so the
+# distribution Python and Node packages are deliberately absent: exactly one managed
+# runtime per language keeps the per-session manifest authoritative.
+#
+# The pyenv build dependencies stay installed even though CPython is fetched prebuilt, so an
+# in-session `pyenv install <version>` still compiles from source.
+#
+# No distribution Git package: the harness mounts an RPC-backed shim at /opt/seamus/bin, and
+# each manager is installed from an archive or release script rather than a checkout.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    python3 \
-    python3-minimal \
-    python3-pip \
-    python3-venv \
-    nodejs \
-    npm \
     ca-certificates \
     curl \
     wget \
@@ -21,7 +28,121 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
     less \
     procps \
-    && rm -rf /var/lib/apt/lists/* \
-    && echo '{"image":"seamus-sandbox:latest","base":"ubuntu:24.04","tools":["python3","uv","nodejs","npm","curl","wget","jq","tree","build-essential"]}' > /etc/seamus-sandbox.json
+    zip \
+    unzip \
+    xz-utils \
+    libssl-dev \
+    zlib1g-dev \
+    libbz2-dev \
+    libreadline-dev \
+    libsqlite3-dev \
+    libffi-dev \
+    liblzma-dev \
+    libncursesw5-dev \
+    tk-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+# pyenv 2.6.30 from the release tarball, which ships plugins/python-build; no checkout needed.
+RUN mkdir -p /tmp/pyenv \
+    && curl -fsSL https://github.com/pyenv/pyenv/archive/refs/tags/v2.6.30.tar.gz \
+        | tar xz -C /tmp/pyenv --strip-components=1 \
+    && mkdir -p "$PYENV_ROOT" \
+    && cp -a /tmp/pyenv/. "$PYENV_ROOT" \
+    && rm -rf /tmp/pyenv
+
+# nvm 0.41.0 with METHOD=script: fetches the raw shell files instead of cloning a repository.
+# The installer refuses to create a non-default NVM_DIR, so create it first; PROFILE=/dev/null
+# stops it from appending source lines to a shell profile that execd never reads anyway.
+RUN mkdir -p "$NVM_DIR" \
+    && curl -fsSL https://raw.githubusercontent.com/nvm-sh/nvm/v0.41.0/install.sh -o /tmp/nvm.sh \
+    && METHOD=script NVM_DIR="$NVM_DIR" PROFILE=/dev/null bash /tmp/nvm.sh \
+    && rm -f /tmp/nvm.sh
+
+# SDKMAN 5.24.0 from the broker zip, plus the state files `get.sdkman.io` would otherwise
+# write. `sdk` refuses to operate without them.
+RUN curl -fsSL -o /tmp/sdkman.zip \
+        https://api.sdkman.io/2/broker/download/sdkman/install/5.24.0/linuxx64 \
+    && unzip -qo /tmp/sdkman.zip -d /tmp/sdktmp \
+    && mkdir -p "$SDKMAN_DIR" \
+    && cp -rf /tmp/sdktmp/sdkman-*/. "$SDKMAN_DIR" \
+    && rm -rf /tmp/sdkman.zip /tmp/sdktmp \
+    && mkdir -p "$SDKMAN_DIR/var" "$SDKMAN_DIR/tmp" "$SDKMAN_DIR/ext" "$SDKMAN_DIR/candidates" \
+        "$SDKMAN_DIR/etc" \
+    && curl -fsSL https://api.sdkman.io/2/candidates/all > "$SDKMAN_DIR/var/candidates" \
+    && printf 'linuxx64\n' > "$SDKMAN_DIR/var/platform" \
+    && printf '5.24.0\n' > "$SDKMAN_DIR/var/version" \
+    && printf '0.8.0\n' > "$SDKMAN_DIR/var/version_native" \
+    && printf '%s\n' \
+        'sdkman_auto_answer=true' \
+        'sdkman_selfupdate_feature=false' \
+        'sdkman_checksum_enable=true' \
+        'sdkman_native_enable=false' \
+        'sdkman_colour_enable=false' \
+        > "$SDKMAN_DIR/etc/config"
+
+COPY toolchains.json /etc/seamus-toolchains.json
+COPY tool-catalog.json /etc/seamus-tool-catalog.json
+COPY seamus-toolchains.sh /usr/local/bin/seamus-toolchains
+
+# Exec sessions are non-interactive and never read a profile, so the managers are reachable
+# through PATH plus thin wrappers. `sdk` needs `set +u` because its init script reads unbound
+# positional parameters, and nvm needs NVM_SYMLINK_CURRENT so `$NVM_DIR/current` tracks
+# `nvm use`.
+RUN chmod +x /usr/local/bin/seamus-toolchains \
+    && printf '%s\n' \
+        '#!/bin/sh' \
+        'exec /opt/pyenv/bin/pyenv "$@"' \
+        > /usr/local/bin/pyenv \
+    && printf '%s\n' \
+        '#!/usr/bin/env bash' \
+        'set +u' \
+        'source /opt/sdkman/bin/sdkman-init.sh' \
+        'sdk "$@"' \
+        > /usr/local/bin/sdk \
+    && printf '%s\n' \
+        '#!/usr/bin/env bash' \
+        'set +u' \
+        'export NVM_SYMLINK_CURRENT=true' \
+        'source /opt/nvm/nvm.sh --no-use' \
+        'nvm "$@"' \
+        > /usr/local/bin/nvm \
+    && chmod +x /usr/local/bin/pyenv /usr/local/bin/sdk /usr/local/bin/nvm
+
+# Mirrors `SANDBOX_PATH` in `src/seamus/harness/sandbox.py` verbatim: the harness supplies
+# PATH at container creation, so the image value only serves interactive debugging and the
+# build-time gate below.
+#
+# PYENV_VERSION pins the managed interpreter explicitly because pyenv shims otherwise honour
+# a repo-local `.python-version`, which would make `python3` fail silently in a checkout that
+# pins an uninstalled version.
+ENV PATH=/opt/seamus/bin:/opt/pyenv/shims:/opt/pyenv/bin:/opt/nvm/current/bin:/opt/sdkman/candidates/java/current/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    PYENV_VERSION=3.13.13
+
+# Build-time gate: install the pinned versions and select them as defaults. Because the pins
+# are read from the manifest, any drift between `toolchains.json` and the manager state above
+# fails the image build instead of surfacing at the first agent turn.
+RUN seamus-toolchains ensure \
+        --java "$(jq -r .java /etc/seamus-toolchains.json)" \
+        --python "$(jq -r .python /etc/seamus-toolchains.json)" \
+        --node "$(jq -r .node /etc/seamus-toolchains.json)" \
+    && seamus-toolchains verify \
+        --java "$(jq -r .java /etc/seamus-toolchains.json)" \
+        --python "$(jq -r .python /etc/seamus-toolchains.json)" \
+        --node "$(jq -r .node /etc/seamus-toolchains.json)" \
+    && rm -rf "$NVM_DIR/.cache"
+
+# Single source of truth: the capability manifest is derived from `toolchains.json` rather
+# than restating the pins.
+RUN jq -n \
+        --arg image "seamus-sandbox:latest" \
+        --arg base "ubuntu:24.04" \
+        --slurpfile toolchains /etc/seamus-toolchains.json \
+        '{image: $image, \
+          base: $base, \
+          toolchains: $toolchains[0], \
+          managers: {java: "sdkman", python: "pyenv", node: "nvm"}, \
+          catalog: "/etc/seamus-tool-catalog.json", \
+          reconcile: "/usr/local/bin/seamus-toolchains"}' \
+        > /etc/seamus-sandbox.json
 
 COPY Dockerfile.sandbox /etc/seamus-sandbox.dockerfile

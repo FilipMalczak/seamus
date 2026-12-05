@@ -9,12 +9,19 @@ from uuid import uuid4
 import pytest
 from langchain_opensandbox import OpenSandboxBackend
 
-from seamus.config.models import AgentConfig, InferenceConfig, SkillsImplementation
+from seamus.config.models import (
+    AgentConfig,
+    InferenceConfig,
+    SkillsImplementation,
+    ToolchainManifest,
+)
 from seamus.domain.entities import Agent
 from seamus.harness.runner import SessionAgentRunner
 from seamus.harness.sandbox import (
+    SANDBOX_PATH,
     SandboxSettings,
     SeamusOpenSandboxBackend,
+    ToolchainReconcileError,
     build_sandbox_system_prompt,
     get_or_create_sandbox_api_key,
 )
@@ -569,3 +576,321 @@ def test_seamus_opensandbox_backend_concurrent_recovery_creates_single_sandbox(
     assert all(r.exit_code == 0 for r in results)
     assert create_calls == 1
     assert backend._active_sandbox is fresh_sandbox
+
+
+def _ok_execution(stdout: str = "") -> MagicMock:
+    execution = MagicMock()
+    execution.logs.stdout = [MagicMock(text=stdout)] if stdout else []
+    execution.logs.stderr = []
+    execution.exit_code = 0
+    return execution
+
+
+def _recording_sandbox(sandbox_id: str = "sbx") -> MagicMock:
+    """Return a sandbox whose every command is recorded alongside a canned success."""
+    sandbox = MagicMock()
+    sandbox.id = sandbox_id
+    sandbox.commands.run.side_effect = lambda *args, **kwargs: _ok_execution()
+    return sandbox
+
+
+def _commands(sandbox: MagicMock) -> list[str]:
+    return [call.args[0] for call in sandbox.commands.run.call_args_list]
+
+
+def _reconcile_commands(sandbox: MagicMock) -> list[str]:
+    """Return only actual reconcile invocations, excluding the presence and describe probes."""
+    return [
+        c for c in _commands(sandbox) if c.startswith("/usr/local/bin/seamus-toolchains ensure ")
+    ]
+
+
+def test_sandbox_path_orders_manager_directories_after_git_shim() -> None:
+    entries = SANDBOX_PATH.split(":")
+    assert entries[0] == "/opt/seamus/bin"
+    assert entries.index("/opt/pyenv/shims") == 1
+    assert entries.index("/opt/pyenv/bin") == 2
+    assert entries.index("/opt/nvm/current/bin") == 3
+    assert entries.index("/opt/sdkman/candidates/java/current/bin") == 4
+
+
+def test_reconcile_runs_once_per_sandbox_with_declared_manifest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sandbox = _recording_sandbox()
+    monkeypatch.setattr(
+        "seamus.harness.sandbox.SandboxSync.create", MagicMock(return_value=sandbox)
+    )
+    manifest = ToolchainManifest(java="25.0.5.1+2-tem")
+
+    backend = SeamusOpenSandboxBackend(
+        agent_id=uuid4(),
+        session_id=uuid4(),
+        data_dir=tmp_path / "data",
+        toolchains=manifest,
+    )
+    backend.execute("echo first")
+    backend.execute("echo second")
+
+    reconcile = _reconcile_commands(sandbox)
+    assert reconcile == [
+        "/usr/local/bin/seamus-toolchains ensure "
+        "--java 25.0.5.1+2-tem --python 3.13.13 --node 22.23.5"
+    ]
+
+
+def test_toolchains_none_skips_reconciliation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sandbox = _recording_sandbox()
+    monkeypatch.setattr(
+        "seamus.harness.sandbox.SandboxSync.create", MagicMock(return_value=sandbox)
+    )
+
+    backend = SeamusOpenSandboxBackend(
+        agent_id=uuid4(),
+        session_id=uuid4(),
+        data_dir=tmp_path / "data",
+    )
+    backend.execute("echo ok")
+
+    assert not _reconcile_commands(sandbox)
+    assert backend.toolchain_catalog is not None
+    assert backend.toolchain_catalog.source == "declarative"
+
+
+def test_create_env_carries_path_and_python_pin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    create_mock = MagicMock(return_value=_recording_sandbox())
+    monkeypatch.setattr("seamus.harness.sandbox.SandboxSync.create", create_mock)
+    manifest = ToolchainManifest(python="3.14.4")
+
+    backend = SeamusOpenSandboxBackend(
+        agent_id=uuid4(),
+        session_id=uuid4(),
+        data_dir=tmp_path / "data",
+        toolchains=manifest,
+    )
+    backend.execute("echo ok")
+
+    env = create_mock.call_args.kwargs["env"]
+    assert env["PATH"] == SANDBOX_PATH
+    assert env["PYENV_VERSION"] == "3.14.4"
+
+
+def test_reconcile_failure_raises_and_leaves_session_unreconciled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sandbox = MagicMock()
+    sandbox.id = "sbx"
+    presence = _ok_execution()
+    failure = MagicMock()
+    failure.logs.stdout = [MagicMock(text="seamus-toolchains: boom")]
+    failure.logs.stderr = []
+    failure.exit_code = 1
+
+    def run(command: str, **kwargs: Any) -> MagicMock:
+        return failure if command.startswith("/usr/local/bin/seamus-toolchains ") else presence
+
+    sandbox.commands.run.side_effect = run
+    monkeypatch.setattr(
+        "seamus.harness.sandbox.SandboxSync.create", MagicMock(return_value=sandbox)
+    )
+
+    backend = SeamusOpenSandboxBackend(
+        agent_id=uuid4(),
+        session_id=uuid4(),
+        data_dir=tmp_path / "data",
+        toolchains=ToolchainManifest(),
+    )
+    with pytest.raises(ToolchainReconcileError) as excinfo:
+        backend.execute("echo ok")
+
+    assert excinfo.value.exit_code == 1
+    assert "boom" in excinfo.value.output
+    assert backend._toolchains_reconciled is False
+
+
+def test_reconcile_skipped_when_image_lacks_reconciler(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sandbox = MagicMock()
+    sandbox.id = "sbx"
+    missing = MagicMock()
+    missing.logs.stdout = []
+    missing.logs.stderr = []
+    missing.exit_code = 1
+    ok = _ok_execution("ok")
+    sandbox.commands.run.side_effect = lambda command, **kwargs: (
+        missing if "seamus-toolchains" in command else ok
+    )
+    monkeypatch.setattr(
+        "seamus.harness.sandbox.SandboxSync.create", MagicMock(return_value=sandbox)
+    )
+
+    backend = SeamusOpenSandboxBackend(
+        agent_id=uuid4(),
+        session_id=uuid4(),
+        data_dir=tmp_path / "data",
+        toolchains=ToolchainManifest(),
+    )
+    result = backend.execute("echo ok")
+
+    assert result.output == "ok"
+    assert backend._toolchains_reconciled is True
+    assert not [c for c in _commands(sandbox) if "ensure" in c and "seamus-toolchains" in c]
+
+
+def test_recreated_sandbox_is_reconciled_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stale_sandbox = MagicMock()
+    stale_sandbox.id = "stale-sbx"
+    stale_sandbox.commands.run.side_effect = _make_not_found_exc("stale-sbx")
+
+    fresh_sandbox = _recording_sandbox("fresh-sbx")
+    monkeypatch.setattr(
+        "seamus.harness.sandbox.SandboxSync.create",
+        MagicMock(return_value=fresh_sandbox),
+    )
+
+    backend = SeamusOpenSandboxBackend(
+        agent_id=uuid4(),
+        session_id=uuid4(),
+        data_dir=tmp_path / "data",
+        sandbox=stale_sandbox,
+        toolchains=ToolchainManifest(),
+    )
+    backend._toolchains_reconciled = True
+    backend.execute("echo ok")
+
+    reconcile = [c for c in _commands(fresh_sandbox) if "ensure" in c and "seamus-toolchains" in c]
+    assert len(reconcile) == 1
+
+
+def test_destroy_forces_reconciliation_on_the_next_container(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = _recording_sandbox("first-sbx")
+    second = _recording_sandbox("second-sbx")
+    create_mock = MagicMock(side_effect=[first, second])
+    monkeypatch.setattr("seamus.harness.sandbox.SandboxSync.create", create_mock)
+
+    backend = SeamusOpenSandboxBackend(
+        agent_id=uuid4(),
+        session_id=uuid4(),
+        data_dir=tmp_path / "data",
+        toolchains=ToolchainManifest(),
+    )
+    backend.execute("echo first")
+    assert backend._toolchains_reconciled is True
+
+    backend.destroy()
+    assert backend._toolchains_reconciled is False
+    assert backend.toolchain_catalog is not None
+    assert backend.toolchain_catalog.source == "declarative"
+
+    backend.execute("echo second")
+    assert len(_reconcile_commands(second)) == 1
+
+
+def test_probed_catalog_replaces_declarative_after_describe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    payload = (
+        '{"managers": {"pyenv": "2.6.30"}, "tools": '
+        '[{"name": "python3", "manager": "pyenv", "version": "Python 3.13.13", '
+        '"usage": "usage: python3", "missing": false}]}'
+    )
+    sandbox = MagicMock()
+    sandbox.id = "sbx"
+
+    def run(command: str, **kwargs: Any) -> MagicMock:
+        return _ok_execution(payload if "describe" in command else "")
+
+    sandbox.commands.run.side_effect = run
+    monkeypatch.setattr(
+        "seamus.harness.sandbox.SandboxSync.create", MagicMock(return_value=sandbox)
+    )
+
+    backend = SeamusOpenSandboxBackend(
+        agent_id=uuid4(),
+        session_id=uuid4(),
+        data_dir=tmp_path / "data",
+        toolchains=ToolchainManifest(),
+    )
+    backend.execute("echo ok")
+
+    catalog = backend.toolchain_catalog
+    assert catalog is not None
+    assert catalog.source == "probed"
+    assert catalog.managers == {"pyenv": "2.6.30"}
+    assert catalog.tools[0].version == "Python 3.13.13"
+
+
+def test_malformed_describe_keeps_declarative_catalog(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sandbox = MagicMock()
+    sandbox.id = "sbx"
+
+    def run(command: str, **kwargs: Any) -> MagicMock:
+        return _ok_execution("not json at all" if "describe" in command else "")
+
+    sandbox.commands.run.side_effect = run
+    monkeypatch.setattr(
+        "seamus.harness.sandbox.SandboxSync.create", MagicMock(return_value=sandbox)
+    )
+
+    backend = SeamusOpenSandboxBackend(
+        agent_id=uuid4(),
+        session_id=uuid4(),
+        data_dir=tmp_path / "data",
+        toolchains=ToolchainManifest(),
+    )
+    backend.execute("echo ok")
+
+    catalog = backend.toolchain_catalog
+    assert catalog is not None
+    assert catalog.source == "declarative"
+
+
+def test_custom_image_exposes_no_declarative_catalog(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OPENSANDBOX_IMAGE", "seamus-sandbox:latest")
+    backend = SeamusOpenSandboxBackend(
+        agent_id=uuid4(),
+        session_id=uuid4(),
+        data_dir=tmp_path / "data",
+        settings=SandboxSettings(image="python:3.12-slim", api_key_file=tmp_path / "key"),
+        toolchains=ToolchainManifest(),
+    )
+    assert backend.toolchain_catalog is None
+
+
+def test_custom_global_image_exposes_no_declarative_catalog(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OPENSANDBOX_IMAGE", "acme/custom-sandbox:1")
+    backend = SeamusOpenSandboxBackend(
+        agent_id=uuid4(),
+        session_id=uuid4(),
+        data_dir=tmp_path / "data",
+        toolchains=ToolchainManifest(),
+    )
+    assert backend.toolchain_catalog is None
+
+
+def test_globally_overridden_image_exposes_no_declarative_catalog(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OPENSANDBOX_IMAGE", "corp/agent-base:9")
+    backend = SeamusOpenSandboxBackend(
+        agent_id=uuid4(),
+        session_id=uuid4(),
+        data_dir=tmp_path / "data",
+        toolchains=ToolchainManifest(),
+    )
+    assert backend.toolchain_catalog is None

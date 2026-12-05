@@ -21,6 +21,11 @@ from seamus.domain.modes import (
     resolve_available_harness_tools,
     resolve_mount_policy,
 )
+from seamus.harness.toolchains import (
+    SandboxToolInfo,
+    ToolchainCatalog,
+    apply_catalog_caps,
+)
 from seamus.persistence.external_repo import calculate_mount_paths
 
 logger = logging.getLogger(__name__)
@@ -145,6 +150,31 @@ class SkillsPromptDocument(BaseModel):
     guidelines: list[str] = Field(default_factory=build_default_skills_guidelines)
 
 
+def build_toolchain_catalog_section(
+    catalog: ToolchainCatalog | None,
+    git_entry: SandboxToolInfo | None = None,
+) -> ToolchainCatalog | None:
+    """Compose the `<toolchain_catalog>` section, always including the Git shim entry.
+
+    The section is capped so that adding sandbox tooling can never grow the system prompt
+    without bound.
+    """
+    if catalog is None:
+        return None
+    if git_entry is None:
+        from seamus.harness.git_shim import describe_git_shim
+
+        git_entry = describe_git_shim()
+    capped = apply_catalog_caps(
+        ToolchainCatalog(
+            source=catalog.source,
+            managers=dict(catalog.managers) if catalog.managers else None,
+            tools=[git_entry, *catalog.tools],
+        )
+    )
+    return capped if capped.tools else None
+
+
 class SystemPromptDocument(BaseModel):
     """Complete structured system prompt for Seamus agents."""
 
@@ -158,6 +188,7 @@ class SystemPromptDocument(BaseModel):
     dynamic_context: DynamicContext | None = None
     discovered_context: list[DiscoveredContextItem] | None = None
     skills: SkillsPromptDocument | None = None
+    toolchain_catalog: ToolchainCatalog | None = None
     plan: str | None = None
     custom_instructions: str | None = None
 
@@ -282,7 +313,14 @@ def build_operating_environment(
     sandbox_desc = (
         "Shell commands and tools execute inside the isolated sandbox environment. "
         "You have full access to developer tooling, package managers, and compilers "
-        "installed in the container."
+        "installed in the container. The `toolchain_catalog` section lists the available "
+        "commands with their resolved versions. Java, Python, and Node versions are managed "
+        "by SDKMAN, pyenv, and nvm respectively; the `java`, `python3`, and `node` resolved "
+        "from `PATH` are the session-selected defaults, and `PYENV_VERSION` overrides any "
+        "repository-local `.python-version`. Versions installed at runtime (`sdk install`, "
+        "`pyenv install`, `nvm install`) last only for the lifetime of the current container; "
+        "declare versions that must survive container recreation in the session toolchain "
+        "manifest."
     )
     return OperatingEnvironment(
         workspace_directory=workdir,
@@ -961,6 +999,7 @@ def build_scaffold_prompt(
     active_plan_title: str | None = None,
     artifacts_implementation: ArtifactsImplementation = ArtifactsImplementation.SEAMUS,
     persona: str = "coder",
+    toolchain_catalog: ToolchainCatalog | None = None,
 ) -> str:
     """Construct the base XML prompt scaffold without dynamic context or custom additions."""
     doc = SystemPromptDocument(
@@ -986,6 +1025,7 @@ def build_scaffold_prompt(
             artifacts_implementation=artifacts_implementation,
         ),
         communication_style=build_communication_style(),
+        toolchain_catalog=build_toolchain_catalog_section(toolchain_catalog),
     )
     dumped = doc.model_dump(mode="json", exclude_none=True)
     return lmxml.dumps(dumped)
@@ -1128,6 +1168,7 @@ def build_effective_system_prompt(
     plan: str | None = None,
     artifacts_implementation: ArtifactsImplementation = ArtifactsImplementation.SEAMUS,
     persona: str = "coder",
+    toolchain_catalog: ToolchainCatalog | None = None,
 ) -> str:
     """Assemble and serialize the complete effective LMXML system prompt."""
     dynamic_ctx = (
@@ -1173,6 +1214,7 @@ def build_effective_system_prompt(
         dynamic_context=dynamic_ctx,
         discovered_context=list(discovered_context) if discovered_context else None,
         skills=skills,
+        toolchain_catalog=build_toolchain_catalog_section(toolchain_catalog),
         plan=plan_text,
         custom_instructions=custom_text,
     )

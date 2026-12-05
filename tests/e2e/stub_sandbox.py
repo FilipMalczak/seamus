@@ -154,9 +154,15 @@ class StubSandboxBackend:
     skill_directories: list[str] = field(default_factory=list)
     repositories: list[Any] = field(default_factory=list)
     sandbox: Any = None
+    toolchains: Any = None
     transient_dir: Path | None = None
     executed_commands: list[str] = field(default_factory=list)
     destroyed: bool = False
+
+    @property
+    def toolchain_catalog(self) -> Any:
+        """Return no catalog: the stub does not emulate sandbox toolchains."""
+        return None
 
     def __post_init__(self) -> None:
         self.data_dir = Path(self.data_dir)

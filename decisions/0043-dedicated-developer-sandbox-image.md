@@ -1,3 +1,6 @@
+> Amended by [0091-sandbox-toolchain-images](./0091-sandbox-toolchain-images.md): the image's installed runtimes are now SDKMAN-, pyenv-, and nvm-managed (native apt `python3`/`nodejs`/`npm` removed), and the capability manifest is regenerated from the tracked toolchain manifest. Per-agent `sandbox_image` configuration is unchanged.
+
+
 # 0043. Dedicated First-Party Developer Sandbox Container Image & Per-Agent Image Configuration
 
 Date: 2026-11-08

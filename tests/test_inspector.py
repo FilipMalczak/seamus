@@ -231,9 +231,7 @@ def test_inspect_extracts_todos_from_workspace() -> None:
     _ = ws_mgr
     thread.todos = [
         TodoItem(id="0001", content="Step 1: Write tests", status=TodoStatus.DONE, position=1),
-        TodoItem(
-            id="0002", content="Step 2: Implement feature", status=TodoStatus.WIP, position=2
-        ),
+        TodoItem(id="0002", content="Step 2: Implement feature", status=TodoStatus.WIP, position=2),
         TodoItem(
             id="0003", content="Step 3: Document changes", status=TodoStatus.PENDING, position=3
         ),

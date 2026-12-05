@@ -119,6 +119,7 @@ export type AgentConfig = {
   thread_message_overlap?: number;
   repositories?: ExternalRepositoryConfig[];
   sandbox_image?: string | null;
+  toolchains?: { java: string; python: string; node: string } | null;
   daemons?: DaemonsConfig;
   rules_patterns?: string[];
   disabled_tools?: string[];

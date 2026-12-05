@@ -341,8 +341,7 @@ async def test_pause_mid_tool_finishes_tool_and_checkpoints_before_next_inferenc
         assert not any("RUN_ERROR" in e["type"] for e in seen_events)
         assert not any("RUN_FINISHED" in e["type"] for e in seen_events)
         assert any(
-            e["type"] == "SESSION_PAUSED" and e["raw"].get("draining") is False
-            for e in seen_events
+            e["type"] == "SESSION_PAUSED" and e["raw"].get("draining") is False for e in seen_events
         )
 
         # Unpause -> resumes from checkpoint and sends second inference
@@ -566,9 +565,7 @@ async def test_restart_hydration_skips_paused_session_and_resumes_on_unpause(
     assert hydrated_session.paused is True
 
     # Queue response for the steerable runner that gets built on unpause
-    agent_inst = get_steerable_registry().get_or_create(
-        agent_instance_id(session.id), role="agent"
-    )
+    agent_inst = get_steerable_registry().get_or_create(agent_instance_id(session.id), role="agent")
     agent_inst.push(SteerableResponse(text="Resumed after restart!"))
     # Prevent _seed_thread_overlap / real sandbox creation by using StubSandboxBackend
     import seamus.harness.runner as runner_module
@@ -577,9 +574,7 @@ async def test_restart_hydration_skips_paused_session_and_resumes_on_unpause(
     monkeypatch.setattr(
         runner_module,
         "SeamusOpenSandboxBackend",
-        lambda **kwargs: StubSandboxBackend(
-            **{**kwargs, "settings": StubSandboxSettings()}
-        ),
+        lambda **kwargs: StubSandboxBackend(**{**kwargs, "settings": StubSandboxSettings()}),
     )
 
     await fresh_store.set_session_paused_async(str(agent.id), str(session.id), paused=False)
@@ -589,9 +584,7 @@ async def test_restart_hydration_skips_paused_session_and_resumes_on_unpause(
 
     open_th = hydrated_session.get_open_thread()
     assert open_th.status == AgentStatus.AWAITING_USER
-    assert any(
-        "Resumed after restart!" in str(getattr(ev, "delta", "")) for ev in open_th.events
-    )
+    assert any("Resumed after restart!" in str(getattr(ev, "delta", "")) for ev in open_th.events)
 
 
 @pytest.mark.asyncio
@@ -769,9 +762,7 @@ async def test_pause_reconfigure_then_user_message_cancels_pending_tools_on_fork
         getattr(m, "type", None) == "system" and "RECONFIG_BEFORE_CANCEL" in str(m.content)
         for m in last_msgs
     )
-    assert any(
-        isinstance(m, ToolMessage) and expected_cancel in str(m.content) for m in last_msgs
-    )
+    assert any(isinstance(m, ToolMessage) and expected_cancel in str(m.content) for m in last_msgs)
     assert any(
         isinstance(m, HumanMessage) and "skip that tool and answer" in str(m.content)
         for m in last_msgs
