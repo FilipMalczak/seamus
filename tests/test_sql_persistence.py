@@ -476,7 +476,7 @@ async def test_flush_unpersisted_events_and_leading_gap_recovery(
     sql_repo: SqlPersistenceRepository,
     tmp_path: Path,
 ) -> None:
-    from unittest.mock import MagicMock, patch
+    from unittest.mock import MagicMock
 
     from seamus.config.models import AgentConfig, InferenceConfig, InferenceFormat
     from seamus.harness.runner import SessionAgentRunner

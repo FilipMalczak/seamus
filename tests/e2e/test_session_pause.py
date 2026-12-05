@@ -225,8 +225,7 @@ async def test_e2e_pause_before_tool_user_message_cancels_tool_and_auto_unpauses
     expected_cancel = f"{SYNTHETIC_MESSAGE_INDICATOR} Cancelled due to user interruption"
     last_msgs = agent_inst.last_invocation or []
     assert any(
-        getattr(m, "type", None) == "tool" and expected_cancel in str(m.content)
-        for m in last_msgs
+        getattr(m, "type", None) == "tool" and expected_cancel in str(m.content) for m in last_msgs
     )
     assert any(
         getattr(m, "type", None) == "human" and "actually do something else" in str(m.content)
@@ -237,9 +236,7 @@ async def test_e2e_pause_before_tool_user_message_cancels_tool_and_auto_unpauses
     assert msgs_resp.status_code == 200
     messages = msgs_resp.json()["messages"]
     tool_results = [
-        str(tc.get("result") or "")
-        for m in messages
-        for tc in (m.get("toolCalls") or [])
+        str(tc.get("result") or "") for m in messages for tc in (m.get("toolCalls") or [])
     ]
     assert any(expected_cancel in res for res in tool_results)
     assert any(
