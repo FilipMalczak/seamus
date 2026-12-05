@@ -10,6 +10,10 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+  checks: write
+
 jobs:
   static:
     name: Static Analysis (Backend & Frontend)
@@ -43,12 +47,26 @@ jobs:
       - name: Run backend and frontend static analysis
         run: ./test.sh --static
 
+      - name: Publish static test results
+        if: always()
+        uses: dorny/test-reporter@v2
+        with:
+          name: Static Analysis
+          path: test-results/static.xml
+          reporter: java-junit
+          fail-on-error: false
+
+      - name: Upload static JUnit report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit-static
+          path: test-results/static.xml
+          if-no-files-found: ignore
+
   frontend:
     name: Frontend Tests
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: ui
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -61,11 +79,29 @@ jobs:
           cache-dependency-path: ui/package-lock.json
 
       - name: Install dependencies
+        working-directory: ui
         run: npm ci
 
       - name: Run frontend tests
         working-directory: .
         run: ./test.sh --ui
+
+      - name: Publish frontend test results
+        if: always()
+        uses: dorny/test-reporter@v2
+        with:
+          name: Frontend Tests
+          path: test-results/ui.xml
+          reporter: java-junit
+          fail-on-error: false
+
+      - name: Upload frontend JUnit report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit-frontend
+          path: test-results/ui.xml
+          if-no-files-found: ignore
 
   test-docker:
     name: Pytest (Ubuntu, Docker)
@@ -88,6 +124,23 @@ jobs:
       - name: Run unit and integration tests (docker persistence enabled)
         run: ./test.sh --backend --docker --parallel true
 
+      - name: Publish Docker test results
+        if: always()
+        uses: dorny/test-reporter@v2
+        with:
+          name: Pytest (Docker)
+          path: test-results/backend.xml
+          reporter: java-junit
+          fail-on-error: false
+
+      - name: Upload Docker JUnit report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit-docker
+          path: test-results/backend.xml
+          if-no-files-found: ignore
+
   test-in-memory:
     name: Pytest (Ubuntu, In-Memory)
     runs-on: ubuntu-latest
@@ -108,6 +161,23 @@ jobs:
 
       - name: Run unit and integration tests (in-memory mode)
         run: ./test.sh --backend --in-memory --parallel true
+
+      - name: Publish in-memory test results
+        if: always()
+        uses: dorny/test-reporter@v2
+        with:
+          name: Pytest (In-Memory)
+          path: test-results/backend.xml
+          reporter: java-junit
+          fail-on-error: false
+
+      - name: Upload in-memory JUnit report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit-in-memory
+          path: test-results/backend.xml
+          if-no-files-found: ignore
 
   test-e2e:
     name: Pytest (End-to-End, Steerable LLM)
@@ -133,6 +203,23 @@ jobs:
       - name: Run end-to-end tests
         run: ./test.sh --e2e --docker --parallel true
 
+      - name: Publish end-to-end test results
+        if: always()
+        uses: dorny/test-reporter@v2
+        with:
+          name: End-to-End Tests
+          path: test-results/e2e.xml
+          reporter: java-junit
+          fail-on-error: false
+
+      - name: Upload end-to-end JUnit report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit-e2e
+          path: test-results/e2e.xml
+          if-no-files-found: ignore
+
   test-restart:
     name: Container Restartability Suite (Docker Compose + Steerable LLM)
     runs-on: ubuntu-latest
@@ -155,77 +242,20 @@ jobs:
       - name: Run isolated container-lifecycle restartability suite
         run: ./test.sh --restart
 
-  benchmark:
-    name: Benchmark Suite (Docker & In-Memory)
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v5
+      - name: Publish restart test results
+        if: always()
+        uses: dorny/test-reporter@v2
         with:
-          enable-cache: true
+          name: Container Restartability
+          path: test-results/restart.xml
+          reporter: java-junit
+          fail-on-error: false
 
-      - name: Set up Python 3.12
-        run: uv python install 3.12
-
-      - name: Install dependencies
-        run: uv sync --frozen
-
-      - name: Ensure clean .benchmarks output directory
-        run: rm -rf .benchmarks
-
-      - name: Run benchmark suite (in-memory, 25x)
-        run: ./test.sh --benchmark --in-memory --repeat 25
-
-      - name: Run benchmark suite (docker, 3x)
-        run: ./test.sh --benchmark --docker --repeat 3
-
-      - name: Generate CSV reports (with optional baseline comparison)
-        run: |
-          shopt -s nullglob
-          baseline_files=(benchmarks/baseline/*.json)
-          baseline_args=()
-          if [ "${#baseline_files[@]}" -gt 0 ]; then
-            baseline_args=(--baseline "${baseline_files[@]}")
-          fi
-          inmem_reports=(.benchmarks/bench-*-in-memory-*.json)
-          if [ "${#inmem_reports[@]}" -gt 0 ]; then
-            uv run python scripts/benchmark_report.py "${inmem_reports[@]}" "${baseline_args[@]}" -o .benchmarks/benchmark-in-memory.csv
-          fi
-          docker_reports=(.benchmarks/bench-*-docker-*.json)
-          if [ "${#docker_reports[@]}" -gt 0 ]; then
-            uv run python scripts/benchmark_report.py "${docker_reports[@]}" "${baseline_args[@]}" -o .benchmarks/benchmark-docker.csv
-          fi
-
-      - name: Upload benchmark JSON and CSV artifacts
+      - name: Upload restart JUnit report
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: benchmark-reports
-          path: .benchmarks/
-          include-hidden-files: true
-
-  benchmark-summary:
-    name: Print Benchmark CSV Reports
-    needs: benchmark
-    if: always() && needs.benchmark.result == 'success'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Download benchmark reports artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: benchmark-reports
-          path: benchmark-reports
-
-      - name: Print CSV reports to stdout
-        run: |
-          for csv_file in benchmark-reports/*.csv; do
-            [ -f "$csv_file" ] || continue
-            echo "=== $csv_file ==="
-            cat "$csv_file"
-            echo ""
-          done
+          name: junit-restart
+          path: test-results/restart.xml
+          if-no-files-found: ignore
 

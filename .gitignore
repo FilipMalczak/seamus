@@ -59,3 +59,6 @@ ui/dist/
 
 # Benchmark timing reports
 .benchmarks/
+
+# JUnit test reports
+test-results/

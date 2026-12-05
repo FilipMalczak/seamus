@@ -52,6 +52,18 @@ def _log(msg: str) -> None:
     print(f"[restart-driver] {msg}", flush=True)
 
 
+def _report_plan(name: str) -> None:
+    print(f"## JUNIT-PLAN:{name}", flush=True)
+
+
+def _report_start(name: str) -> None:
+    print(f"## JUNIT-START:{name}", flush=True)
+
+
+def _report_pass(name: str) -> None:
+    print(f"## JUNIT-PASS:{name}", flush=True)
+
+
 def _compose(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [*COMPOSE_BASE, *args],
@@ -215,6 +227,17 @@ def _list_active_sandbox_containers() -> list[str]:
 
 
 def main() -> None:
+    scenarios = [
+        "backend-crash-branching-recovery",
+        "mid-turn-backend-crash-resumption",
+        "openbao-crash-auto-unseal",
+        "postgres-gitea-corruption-recovery",
+        "opensandbox-crash-sandbox-recreation",
+        "full-stack-staggered-recovery",
+    ]
+    for scenario in scenarios:
+        _report_plan(scenario)
+
     # Verify initial health of both backend and frontend (including Nginx IPv6/IPv4 healthcheck!)
     _wait_container_healthy("postgres")
     _wait_container_healthy("openbao")
@@ -228,6 +251,7 @@ def main() -> None:
     # Scenario 1: Multi-turn OpenSandbox + Vault + Mounted 'master' Repo +
     #             402/429 Out-of-Cash Error + Backend SIGKILL + Branching
     # =========================================================================
+    _report_start("backend-crash-branching-recovery")
     _log("Scenario 1: Creating OpenBao secret, 'master' repo, and steerable agent...")
     sec_res = httpx.post(
         f"{FRONTEND_URL}/api/v-alpha/vault/secrets",
@@ -435,10 +459,12 @@ def main() -> None:
     )
     assert diff_res.status_code == 200
     assert "data/notes/design.md" in diff_res.json()["diff"]
+    _report_pass("backend-crash-branching-recovery")
 
     # =========================================================================
     # Scenario 2: Mid-turn Backend SIGKILL -> Automatic Startup Resumption
     # =========================================================================
+    _report_start("mid-turn-backend-crash-resumption")
     _log("Scenario 2: Dispatching slow sandbox tool turn and SIGKILLing backend mid-turn...")
     _queue_steerable(
         FRONTEND_URL,
@@ -484,10 +510,12 @@ def main() -> None:
         "Default steerable recovery response." in (m.get("text") or "")
         for m in resumed_msgs["messages"]
     ), f"Expected automatic mid-turn resumption message in {resumed_msgs}"
+    _report_pass("mid-turn-backend-crash-resumption")
 
     # =========================================================================
     # Scenario 3: OpenBao SIGKILL & Restart (without openbao-init) -> Auto-Unseal
     # =========================================================================
+    _report_start("openbao-crash-auto-unseal")
     _log("Scenario 3: Killing and restarting openbao (testing self-unsealing guardian)...")
     _compose("kill", "-s", "SIGKILL", "openbao")
     _compose("start", "openbao")
@@ -501,10 +529,12 @@ def main() -> None:
     )
     assert rot_res.status_code == 201, rot_res.text
     assert rot_res.json()["current_version"] == 2
+    _report_pass("openbao-crash-auto-unseal")
 
     # =========================================================================
     # Scenario 4: Postgres + Gitea SIGKILL + repository.is_empty=true DB Corruption
     # =========================================================================
+    _report_start("postgres-gitea-corruption-recovery")
     _log(
         "Scenario 4: Injecting Gitea repository.is_empty=true in Postgres "
         "& restarting DB/Gitea/backend..."
@@ -559,10 +589,12 @@ def main() -> None:
         ).json()
     )
     assert repos_after == repos_before, f"Duplicate repos created: {repos_after} vs {repos_before}"
+    _report_pass("postgres-gitea-corruption-recovery")
 
     # =========================================================================
     # Scenario 5: OpenSandbox Restart + Forced Sandbox Container Deletion
     # =========================================================================
+    _report_start("opensandbox-crash-sandbox-recreation")
     _log("Scenario 5: Deleting active sandbox containers & restarting opensandbox...")
     sbx_cids = _list_active_sandbox_containers()
     if sbx_cids:
@@ -609,11 +641,13 @@ def main() -> None:
     )
     assert s5_in.status_code == 202
     _wait_session_quiescent(FRONTEND_URL, agent_id, branched_id)
+    _report_pass("opensandbox-crash-sandbox-recreation")
 
     # =========================================================================
     # Scenario 6: Full-Stack Stop + Staggered Out-of-Order Wakeup +
     #             Frontend Nginx Dynamic DNS When Backend Container Recreated
     # =========================================================================
+    _report_start("full-stack-staggered-recovery")
     _log("Scenario 6: Stopping entire stack, waking up out-of-order (backend before infra)...")
     _compose("stop", "frontend", "backend", "opensandbox", "gitea", "openbao", "postgres")
 
@@ -695,6 +729,7 @@ def main() -> None:
         "All 6 chaos scenarios survived with zero data loss!" in (m.get("text") or "")
         for m in final_msgs["messages"]
     )
+    _report_pass("full-stack-staggered-recovery")
     _log("Verified zero data loss across all 6 container restart scenarios!")
 
 

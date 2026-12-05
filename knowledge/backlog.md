@@ -242,12 +242,6 @@ Persistent record of work intentionally left outstanding across the project, mai
 - **Revisit Trigger**: Once sufficient baseline reports are collected in `benchmarks/baseline/` and acceptable regression thresholds per persistence mode (`docker` / `in-memory`) are established.
 - **Provenance**: [0075-benchmark-suite.md](../decisions/0075-benchmark-suite.md), `.github/workflows/ci.yml`, `scripts/benchmark_report.py`.
 
-### JUnit XML Test Reports in `test.sh` and CI/CD Check Publishing
-- **Description**: Add JUnit-compatible XML report generation to `./test.sh` (one report per category: `backend`, `ui`, `e2e`, `benchmark`, etc.) and publish all reports in GitHub Actions (`.github/workflows/ci.yml`) so individual test suites and results appear as native checks in GitHub.
-- **Why Deferred**: Deferred to a dedicated CI/CD & test-reporting pass outside the credentials layer implementation.
-- **Revisit Trigger**: When improving CI/CD observability and per-suite GitHub check reporting.
-- **Provenance**: `test.sh`, `.github/workflows/ci.yml`.
-
 ### Per-Attempt Dedicated Gitea Repositories (Approach B)
 - **Description**: Give each `Attempt` its own Gitea repository (`attempt-{attempt_id}` forked off `session-{session_id}` or parent attempt) instead of multiplexing attempts on `session-{session_id}:main` with monotonic `rewind:` commits and `refs/seamus/attempts/{id}/tip` ref pinning (Approach A / G1).
 - **Why Deferred**: Approach A keeps the single-session Gitea repository, Sync PR number, mounted external repo forks, and OpenSandbox `/workspace` mount topology intact for this first iteration while avoiding multi-fork Gitea cleanup and cross-attempt PR rewiring complexity.

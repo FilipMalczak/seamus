@@ -204,37 +204,75 @@ if ! [[ "$BENCHMARK_REPEAT" =~ ^[1-9][0-9]*$ ]]; then
 fi
 export SEAMUS_BENCHMARK_REPEAT="$BENCHMARK_REPEAT"
 
+REPORT_DIR="$SCRIPT_DIR/test-results"
+mkdir -p "$REPORT_DIR"
+RUN_FAILURE=0
+
+run_reported() {
+  local suite="$1"
+  local report="$2"
+  shift 2
+  if python "$SCRIPT_DIR/scripts/junit_report.py" --report "$REPORT_DIR/$report" --suite "$suite" -- "$@"; then
+    return 0
+  else
+    RUN_FAILURE=1
+    return 0
+  fi
+}
+
 if [ "$RUN_STATIC" = true ]; then
+  rm -f "$REPORT_DIR/static.xml"
   echo "==> Running backend static analysis..."
-  uv run ruff format --check
-  uv run ruff check
-  uv run mypy
+  run_reported static static.xml uv run ruff format --check
+  run_reported static static.xml uv run ruff check
+  run_reported static static.xml uv run mypy
   echo "==> Running frontend static analysis (TypeScript typecheck + production build)..."
-  (cd ui && npm run build)
+  run_reported static static.xml bash -c 'cd ui && npm run build'
 fi
 
 if [ "$RUN_BACKEND" = true ]; then
+  rm -f "$REPORT_DIR/backend.xml"
   echo "==> Running backend tests (persistence: $PERSISTENCE_MODE, parallel: $PARALLEL_DISPLAY)..."
-  uv run pytest ${PYTEST_PARALLEL_ARGS[@]+"${PYTEST_PARALLEL_ARGS[@]}"}
+  if ! uv run pytest ${PYTEST_PARALLEL_ARGS[@]+"${PYTEST_PARALLEL_ARGS[@]}"} --junitxml="$REPORT_DIR/backend.xml"; then
+    RUN_FAILURE=1
+  fi
 fi
 
 if [ "$RUN_E2E" = true ]; then
+  rm -f "$REPORT_DIR/e2e.xml"
   echo "==> Running end-to-end tests (persistence: $PERSISTENCE_MODE, parallel: $PARALLEL_DISPLAY)..."
   if [ "$PERSISTENCE_MODE" = "in-memory" ]; then
-    uv run pytest tests/e2e --e2e ${PYTEST_PARALLEL_ARGS[@]+"${PYTEST_PARALLEL_ARGS[@]}"} -m "not gitea"
+    E2E_ARGS=(tests/e2e --e2e ${PYTEST_PARALLEL_ARGS[@]+"${PYTEST_PARALLEL_ARGS[@]}"} -m "not gitea")
   else
-    uv run pytest tests/e2e --e2e ${PYTEST_PARALLEL_ARGS[@]+"${PYTEST_PARALLEL_ARGS[@]}"}
+    E2E_ARGS=(tests/e2e --e2e ${PYTEST_PARALLEL_ARGS[@]+"${PYTEST_PARALLEL_ARGS[@]}"})
+  fi
+  if ! uv run pytest "${E2E_ARGS[@]}" --junitxml="$REPORT_DIR/e2e.xml"; then
+    RUN_FAILURE=1
   fi
 fi
 
 if [ "$RUN_UI" = true ]; then
+  rm -f "$REPORT_DIR/ui.xml"
   echo "==> Running UI tests..."
-  (cd ui && npm test)
+  if ! (cd ui && npm run test:junit); then
+    RUN_FAILURE=1
+  fi
+  if [ -s "$REPORT_DIR/ui.xml" ]; then
+    python "$SCRIPT_DIR/scripts/junit_report.py" \
+      --report "$REPORT_DIR/ui.xml" --suite ui --normalize-node
+  fi
 fi
 
 if [ "$RUN_RESTART" = true ]; then
   echo "==> Running container-lifecycle restartability suite..."
-  ./tests/restart/run_restart_suite.sh
+  rm -f "$REPORT_DIR/restart.xml"
+  if python "$SCRIPT_DIR/scripts/junit_report.py" \
+    --report "$REPORT_DIR/restart.xml" --suite restart --restart-scenarios -- \
+    ./tests/restart/run_restart_suite.sh; then
+    :
+  else
+    RUN_FAILURE=1
+  fi
 fi
 
 if [ "$RUN_BENCHMARK" = true ]; then
@@ -246,6 +284,11 @@ if [ "$RUN_BENCHMARK" = true ]; then
   fi
   echo "==> Running benchmark suite (persistence: $PERSISTENCE_MODE, parallel: $BENCH_PARALLEL_DISPLAY, repeat: $BENCHMARK_REPEAT)..."
   uv run pytest tests/benchmark --benchmark ${BENCH_PARALLEL_ARGS[@]+"${BENCH_PARALLEL_ARGS[@]}"}
+fi
+
+if [ "$RUN_FAILURE" -ne 0 ]; then
+  echo "==> One or more selected test suites failed. JUnit reports are in $REPORT_DIR."
+  exit 1
 fi
 
 echo "==> All selected test suites passed successfully!"
