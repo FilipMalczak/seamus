@@ -84,6 +84,47 @@ def test_normalize_node_report_nests_cases_and_sets_suite_totals(tmp_path: Path)
     assert root.find("testcase/skipped") is not None
 
 
+def test_restart_scenarios_are_reported_individually(tmp_path: Path) -> None:
+    report = tmp_path / "restart.xml"
+    scenarios = ["backend-recovery", "vault-unseal", "sandbox-recreation"]
+    output = "\n".join(
+        [
+            *(f"## JUNIT-PLAN:{name}" for name in scenarios),
+            "## JUNIT-START:backend-recovery",
+            "## JUNIT-PASS:backend-recovery",
+            "## JUNIT-START:vault-unseal",
+        ]
+    )
+    command = [sys.executable, "-c", f"print({output!r}); raise SystemExit(1)"]
+    result = subprocess.run(
+        [
+            sys.executable,
+            "scripts/junit_report.py",
+            "--report",
+            str(report),
+            "--suite",
+            "restart",
+            "--restart-scenarios",
+            "--",
+            *command,
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 1
+    root = ET.parse(report).getroot()
+    cases = root.findall("testcase")
+    assert [case.get("name") for case in cases] == scenarios
+    assert root.get("tests") == "3"
+    assert root.get("failures") == "1"
+    assert root.get("skipped") == "1"
+    assert cases[0].find("failure") is None
+    assert cases[1].find("failure") is not None
+    assert cases[2].find("skipped") is not None
+
+
 def test_run_command_records_unlaunchable_command(tmp_path: Path) -> None:
     report = tmp_path / "restart.xml"
 

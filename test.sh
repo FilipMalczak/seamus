@@ -266,7 +266,13 @@ fi
 if [ "$RUN_RESTART" = true ]; then
   echo "==> Running container-lifecycle restartability suite..."
   rm -f "$REPORT_DIR/restart.xml"
-  run_reported restart restart.xml ./tests/restart/run_restart_suite.sh
+  if python "$SCRIPT_DIR/scripts/junit_report.py" \
+    --report "$REPORT_DIR/restart.xml" --suite restart --restart-scenarios -- \
+    ./tests/restart/run_restart_suite.sh; then
+    :
+  else
+    RUN_FAILURE=1
+  fi
 fi
 
 if [ "$RUN_BENCHMARK" = true ]; then
