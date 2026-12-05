@@ -44,6 +44,46 @@ def test_run_command_records_passing_and_failing_results(tmp_path: Path) -> None
     assert "status 3" in failure.get("message", "")
 
 
+def test_normalize_node_report_nests_cases_and_sets_suite_totals(tmp_path: Path) -> None:
+    report = tmp_path / "ui.xml"
+    report.write_text(
+        """<?xml version="1.0"?>
+<testsuites>
+  <testcase name="passed" time="0.2" />
+  <testcase name="failed" time="0.3"><failure message="assertion failed" /></testcase>
+  <testcase name="skipped" time="0"><skipped /></testcase>
+</testsuites>
+""",
+        encoding="utf-8",
+    )
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            "scripts/junit_report.py",
+            "--report",
+            str(report),
+            "--suite",
+            "ui",
+            "--normalize-node",
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 0
+    root = ET.parse(report).getroot()
+    assert root.tag == "testsuite"
+    assert root.get("name") == "ui"
+    assert root.get("tests") == "3"
+    assert root.get("failures") == "1"
+    assert root.get("skipped") == "1"
+    assert len(root.findall("testcase")) == 3
+    assert root.find("testcase/failure") is not None
+    assert root.find("testcase/skipped") is not None
+
+
 def test_run_command_records_unlaunchable_command(tmp_path: Path) -> None:
     report = tmp_path / "restart.xml"
 

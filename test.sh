@@ -257,6 +257,10 @@ if [ "$RUN_UI" = true ]; then
   if ! (cd ui && npm run test:junit); then
     RUN_FAILURE=1
   fi
+  if [ -s "$REPORT_DIR/ui.xml" ]; then
+    python "$SCRIPT_DIR/scripts/junit_report.py" \
+      --report "$REPORT_DIR/ui.xml" --suite ui --normalize-node
+  fi
 fi
 
 if [ "$RUN_RESTART" = true ]; then

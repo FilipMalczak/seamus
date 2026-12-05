@@ -11,6 +11,30 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 
+def normalize_node_report(report: Path, suite: str) -> None:
+    """Wrap Node's direct test cases in the JUnit suite expected by report consumers."""
+    root = ET.parse(report).getroot()
+    if root.tag != "testsuites":
+        raise ValueError(f"Report {report} is not in Node's JUnit format")
+
+    cases = list(root.iter("testcase"))
+    normalized = ET.Element("testsuite", {"name": suite})
+    for child in list(root):
+        normalized.append(child)
+
+    failures = sum(case.find("failure") is not None for case in cases)
+    errors = sum(case.find("error") is not None for case in cases)
+    skipped = sum(case.find("skipped") is not None for case in cases)
+    normalized.set("tests", str(len(cases)))
+    normalized.set("failures", str(failures))
+    normalized.set("errors", str(errors))
+    normalized.set("skipped", str(skipped))
+    normalized.set("time", f"{sum(float(case.get('time', '0')) for case in cases):.3f}")
+    ET.indent(normalized)
+    xml = ET.tostring(normalized, encoding="unicode", xml_declaration=True)
+    report.write_text(xml + "\n", encoding="utf-8")
+
+
 def run_command(report: Path, suite: str, command: list[str]) -> int:
     """Execute a command and append its outcome to a JUnit XML report."""
     report.parent.mkdir(parents=True, exist_ok=True)
@@ -62,8 +86,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--report", type=Path, required=True)
     parser.add_argument("--suite", required=True)
+    parser.add_argument("--normalize-node", action="store_true")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
+    if args.normalize_node:
+        normalize_node_report(args.report, args.suite)
+        return 0
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
     if not command:
         parser.error("a command is required after --")
