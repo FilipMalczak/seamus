@@ -1324,7 +1324,7 @@ body {
 }
 
 .user-row {
-  align-self: flex-end;
+  margin-left: auto;
   flex-direction: row-reverse;
 }
 
@@ -1333,7 +1333,7 @@ body {
 }
 
 .synthetic-row {
-  align-self: flex-end;
+  margin-left: auto;
   flex-direction: row-reverse;
 }
 
