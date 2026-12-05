@@ -2,7 +2,7 @@
  * Component tests for `ChatStreamToggles` — the `[...] | [R] [T]` cluster in
  * the main-panel tab bar.
  *
- * Contracts verified here (see `decisions/0095-compact-stream-mode.md` and
+ * Contracts verified here (see `decisions/0094-compact-stream-mode.md` and
  * REQ-063 / INV-078):
  *
  *   - The cluster renders the ellipsis (compact) toggle plus the remembered

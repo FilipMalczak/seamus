@@ -2,7 +2,7 @@
  * Component tests for the compact-mode `CompactStreamSeparator` rendered by
  * `MessageItem`.
  *
- * Contracts verified here (see `decisions/0095-compact-stream-mode.md` and
+ * Contracts verified here (see `decisions/0094-compact-stream-mode.md` and
  * REQ-063 / INV-078):
  *
  *   - Fetched messages (hidden counts set by the backend, parts already
