@@ -749,6 +749,39 @@ def _is_bubble_included(
     return True
 
 
+def _count_hidden_content(
+    msg: ChatMessageResponse,
+    *,
+    include_reasoning: bool,
+    include_tool_calls: bool,
+) -> tuple[int, int]:
+    """Count hidden reasoning sections and tool calls on the original message.
+
+    Mirrors the bubble extractor's inclusion rules so counts only cover what
+    the projection would actually have omitted. Empty non-streaming reasoning
+    parts are never counted.
+    """
+    reasoning_count = 0
+    tool_count = 0
+    if msg.parts:
+        for part in msg.parts:
+            if part.type == "reasoning":
+                if part.content and part.content.strip():
+                    reasoning_count += 1
+            elif part.type == "tool_call":
+                tool_count += 1
+    else:
+        if msg.reasoning and msg.reasoning.strip():
+            reasoning_count = 1
+        if msg.toolCalls:
+            tool_count = len(msg.toolCalls)
+    if include_reasoning:
+        reasoning_count = 0
+    if include_tool_calls:
+        tool_count = 0
+    return reasoning_count, tool_count
+
+
 def extract_bubbles_from_messages(
     messages: list[ChatMessageResponse],
     *,
@@ -911,6 +944,11 @@ def paginate_chat_messages(
                 visible_reasoning = (
                     "".join(visible_reasoning_parts) if visible_reasoning_parts else None
                 )
+                hidden_reasoning, hidden_tools = _count_hidden_content(
+                    msg,
+                    include_reasoning=include_reasoning,
+                    include_tool_calls=include_tool_calls,
+                )
                 msg_copy = msg.model_copy(
                     update={
                         "parts": visible_parts,
@@ -918,6 +956,8 @@ def paginate_chat_messages(
                         "text": visible_text,
                         "reasoning": visible_reasoning,
                         "isReasoning": bool(msg.isReasoning and include_reasoning),
+                        "hiddenReasoningCount": hidden_reasoning if not include_reasoning else None,
+                        "hiddenToolCallCount": hidden_tools if not include_tool_calls else None,
                     }
                 )
                 result_messages.append(msg_copy)
@@ -932,6 +972,11 @@ def paginate_chat_messages(
             if visible_calls == []:
                 visible_calls = None
             if has_reasoning or has_text or visible_calls or msg.id in sliced_bubble_keys:
+                hidden_reasoning, hidden_tools = _count_hidden_content(
+                    msg,
+                    include_reasoning=include_reasoning,
+                    include_tool_calls=include_tool_calls,
+                )
                 result_messages.append(
                     msg.model_copy(
                         update={
@@ -939,6 +984,12 @@ def paginate_chat_messages(
                             "isReasoning": bool(msg.isReasoning and has_reasoning),
                             "toolCalls": visible_calls,
                             "text": msg.text if has_text or msg.id in sliced_bubble_keys else "",
+                            "hiddenReasoningCount": (
+                                hidden_reasoning if not include_reasoning else None
+                            ),
+                            "hiddenToolCallCount": (
+                                hidden_tools if not include_tool_calls else None
+                            ),
                         }
                     )
                 )

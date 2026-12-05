@@ -237,6 +237,114 @@ export function BranchProvenanceSeparator({
   );
 }
 
+export type HiddenContentPixelKind = "reasoning" | "tool" | "omitted";
+
+export type HiddenContentInfo = {
+  reasoningCount: number;
+  toolCount: number;
+  pixels: HiddenContentPixelKind[];
+};
+
+const COMPACT_PIXEL_CAP = 12;
+
+export function computeHiddenContent(
+  message: ChatMessage,
+  hasParts: boolean
+): HiddenContentInfo {
+  let localReasoning = 0;
+  let localTools = 0;
+  if (hasParts && message.parts) {
+    for (const part of message.parts) {
+      if (part.type === "reasoning") {
+        if (part.content && part.content.trim()) localReasoning += 1;
+      } else if (part.type === "tool_call") {
+        localTools += 1;
+      }
+    }
+  } else {
+    localReasoning = message.reasoning && message.reasoning.trim() ? 1 : 0;
+    localTools = message.toolCalls?.length ?? 0;
+  }
+
+  // Backend counts (from /messages pagination) are authoritative for fetched
+  // messages: their payloads have hidden parts pruned, so local counts would
+  // wrongly be 0. A backend 0 must not fall through to the local count.
+  const reasoningCount = message.hiddenReasoningCount ?? localReasoning;
+  const toolCount = message.hiddenToolCallCount ?? localTools;
+
+  const hasBackendCounts =
+    message.hiddenReasoningCount != null || message.hiddenToolCallCount != null;
+  let pixels: HiddenContentPixelKind[];
+  if (hasParts && message.parts && !hasBackendCounts) {
+    // True stream order is only knowable from locally-held parts.
+    pixels = message.parts.flatMap((part): HiddenContentPixelKind[] => {
+      if (part.type === "reasoning") {
+        return part.content && part.content.trim() ? ["reasoning"] : [];
+      }
+      return part.type === "tool_call" ? ["tool"] : [];
+    });
+  } else {
+    // Counts alone cannot recover interleaving; render canonical order.
+    pixels = [
+      ...Array.from({ length: reasoningCount }, () => "reasoning" as const),
+      ...Array.from({ length: toolCount }, () => "tool" as const),
+    ];
+  }
+
+  return { reasoningCount, toolCount, pixels };
+}
+
+export function CompactStreamSeparator({
+  reasoningCount,
+  toolCount,
+  pixels,
+}: {
+  reasoningCount: number;
+  toolCount: number;
+  pixels: HiddenContentPixelKind[];
+}) {
+  if (reasoningCount <= 0 && toolCount <= 0) return null;
+
+  const segments: string[] = [];
+  if (reasoningCount > 0) {
+    segments.push(
+      `${reasoningCount} reasoning section${reasoningCount === 1 ? "" : "s"}`
+    );
+  }
+  if (toolCount > 0) {
+    segments.push(`${toolCount} tool call${toolCount === 1 ? "" : "s"}`);
+  }
+  const label = segments.join(", ");
+
+  let display: HiddenContentPixelKind[];
+  if (pixels.length <= COMPACT_PIXEL_CAP) {
+    display = [...pixels];
+  } else {
+    display = [
+      ...pixels.slice(0, 4),
+      ...Array.from({ length: 4 }, () => "omitted" as const),
+      ...pixels.slice(-4),
+    ];
+  }
+
+  const tooltip = `Hidden in compact mode: ${label}. Turn off compact stream mode to restore bubbles.`;
+
+  return (
+    <div className="compact-stream-separator" data-testid="compact-stream-separator" title={tooltip}>
+      <div className="separator-line" />
+      <div className="separator-content">
+        <span className="compact-pixels">
+          {display.map((kind, idx) => (
+            <span key={`${kind}-${idx}`} className={`compact-pixel ${kind}`} />
+          ))}
+        </span>
+        <span className="separator-text">{label}</span>
+      </div>
+      <div className="separator-line" />
+    </div>
+  );
+}
+
 export function ToolGroupProvenanceIndicator({
   provenance,
   onNavigateToSession,
@@ -716,6 +824,7 @@ export function MessageItem({
   onOpenArtifactTab,
   showReasoning = true,
   showToolCalls = true,
+  compactMode = false,
   isSessionPaused = false,
 }: {
   message: ChatMessage;
@@ -734,6 +843,7 @@ export function MessageItem({
   onOpenArtifactTab?: (kind: string, name: string) => void;
   showReasoning?: boolean;
   showToolCalls?: boolean;
+  compactMode?: boolean;
   isSessionPaused?: boolean;
 }) {
   const isSynthetic = Boolean(
@@ -746,6 +856,11 @@ export function MessageItem({
     ? groupMessageParts(message.parts!, showReasoning, showToolCalls)
     : [];
 
+  const hiddenContent =
+    !isUser && !isSynthetic ? computeHiddenContent(message, hasParts) : null;
+  const hasHiddenContent = Boolean(
+    hiddenContent && (hiddenContent.reasoningCount > 0 || hiddenContent.toolCount > 0)
+  );
   if (!isUser && !isSynthetic) {
     if (hasParts) {
       const hasVisiblePart = groupedParts.some((item) => {
@@ -755,13 +870,20 @@ export function MessageItem({
         if (p.type === "text") return Boolean(p.content?.trim());
         return true;
       });
-      if (!hasVisiblePart) return null;
+      if (!hasVisiblePart && !(compactMode && hasHiddenContent)) return null;
     } else {
       const hasVisibleReasoning =
         showReasoning && (Boolean(message.reasoning?.trim()) || Boolean(message.isReasoning));
       const hasVisibleText = Boolean(message.text?.trim());
       const hasVisibleTools = showToolCalls && Boolean(message.toolCalls?.length);
-      if (!hasVisibleReasoning && !hasVisibleText && !hasVisibleTools) return null;
+      if (
+        !hasVisibleReasoning &&
+        !hasVisibleText &&
+        !hasVisibleTools &&
+        !(compactMode && hasHiddenContent)
+      ) {
+        return null;
+      }
     }
   }
 
@@ -819,6 +941,15 @@ export function MessageItem({
       />
     ));
   };
+
+  const compactSeparator =
+    compactMode && hiddenContent ? (
+      <CompactStreamSeparator
+        reasoningCount={hiddenContent.reasoningCount}
+        toolCount={hiddenContent.toolCount}
+        pixels={hiddenContent.pixels}
+      />
+    ) : null;
 
   return (
     <div
@@ -887,6 +1018,7 @@ export function MessageItem({
           })()
         ) : hasParts ? (
           <div className="message-parts-container">
+            {compactSeparator}
             {groupedParts.map((item, itemIdx) => {
               if (item.type === "tool_group") {
                 const groupIds = item.parts.flatMap((p) => [
@@ -1161,6 +1293,7 @@ export function MessageItem({
           </div>
         ) : (
           <>
+            {compactSeparator}
             {!isUser &&
               showReasoning &&
               (Boolean(message.reasoning?.trim()) || Boolean(message.isReasoning)) && (

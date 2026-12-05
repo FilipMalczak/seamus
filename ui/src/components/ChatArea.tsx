@@ -106,6 +106,7 @@ interface ChatAreaProps {
   memoryBatchSize?: number;
   showReasoning?: boolean;
   showToolCalls?: boolean;
+  compactMode?: boolean;
 }
 
 export function ChatArea({
@@ -144,6 +145,7 @@ export function ChatArea({
   onOpenArtifactTab,
   showReasoning = true,
   showToolCalls = true,
+  compactMode = false,
 }: ChatAreaProps) {
   const [inputText, setInputText] = useState<string>("");
   const [composerExpanded, setComposerExpanded] = useState<boolean>(false);
@@ -1099,6 +1101,7 @@ export function ChatArea({
                     onOpenArtifactTab={onOpenArtifactTab}
                     showReasoning={showReasoning}
                     showToolCalls={showToolCalls}
+                    compactMode={compactMode}
                     isSessionPaused={isToolsPaused}
                   />
                 </div>

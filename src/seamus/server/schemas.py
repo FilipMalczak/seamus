@@ -708,6 +708,8 @@ class ChatMessageResponse(BaseModel):
     attemptTransition: AttemptTransitionInfoSchema | None = None
     runError: RunErrorInfoSchema | None = None
     inferenceStopped: InferenceStoppedInfoSchema | None = None
+    hiddenReasoningCount: int | None = None
+    hiddenToolCallCount: int | None = None
 
 
 class PaginatedMessagesResponse(BaseModel):

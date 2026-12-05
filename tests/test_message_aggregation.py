@@ -550,3 +550,120 @@ def test_inference_stopped_emitted_only_on_empty_terminal_run() -> None:
         m.inferenceStopped is not None
         for m in aggregate_events_to_chat_messages(with_thread_transition)
     )
+
+
+def test_paginate_hidden_counts_parts_message() -> None:
+    """Hidden counts mirror the original message's non-empty reasoning and tool parts."""
+    msg = ChatMessageResponse(
+        id="asst-1",
+        role="assistant",
+        text="",
+        parts=[
+            MessagePartSchema(type="reasoning", id="r1", content="Thought 1"),
+            MessagePartSchema(type="reasoning", id="r-empty", content="   "),
+            MessagePartSchema(
+                type="tool_call",
+                id="c1",
+                toolCall=ToolCallRecordSchema(id="c1", name="cmd"),
+            ),
+            MessagePartSchema(type="text", id="t1", content="Answer 1"),
+            MessagePartSchema(type="reasoning", id="r2", content="Thought 2"),
+        ],
+        timestamp="12:00:00",
+    )
+
+    res = paginate_chat_messages(
+        [msg], limit=10, tail=True, include_reasoning=False, include_tool_calls=False
+    )
+    assert len(res.messages) == 1
+    out = res.messages[0]
+    assert out.hiddenReasoningCount == 2  # empty non-streaming reasoning excluded
+    assert out.hiddenToolCallCount == 1
+    assert [p.id for p in (out.parts or [])] == ["t1"]
+
+    # Includes on: counts stay None.
+    res_included = paginate_chat_messages([msg], limit=10, tail=True)
+    out_inc = res_included.messages[0]
+    assert out_inc.hiddenReasoningCount is None
+    assert out_inc.hiddenToolCallCount is None
+
+    # Mixed: only the omitted category carries a count (may be 0).
+    res_reason_only = paginate_chat_messages(
+        [msg], limit=10, tail=True, include_reasoning=False, include_tool_calls=True
+    )
+    out_ro = res_reason_only.messages[0]
+    assert out_ro.hiddenReasoningCount == 2
+    assert out_ro.hiddenToolCallCount is None
+
+
+def test_paginate_hidden_counts_legacy_message() -> None:
+    """Legacy (no-parts) messages count via reasoning/toolCalls fields."""
+    msg = ChatMessageResponse(
+        id="asst-1",
+        role="assistant",
+        text="Answer",
+        reasoning="Legacy reasoning",
+        toolCalls=[
+            ToolCallRecordSchema(id="c1", name="cmd"),
+            ToolCallRecordSchema(id="c2", name="cmd"),
+        ],
+        timestamp="12:00:00",
+    )
+
+    res = paginate_chat_messages(
+        [msg], limit=10, tail=True, include_reasoning=False, include_tool_calls=False
+    )
+    out = res.messages[0]
+    assert out.hiddenReasoningCount == 1
+    assert out.hiddenToolCallCount == 2
+
+
+def test_paginate_hidden_counts_zero_when_nothing_hidden() -> None:
+    """A message with no hidden content reports 0, not None, when the category is omitted."""
+    msg = ChatMessageResponse(
+        id="asst-1",
+        role="assistant",
+        text="",
+        parts=[MessagePartSchema(type="text", id="t1", content="Answer")],
+        timestamp="12:00:00",
+    )
+    res = paginate_chat_messages(
+        [msg], limit=10, tail=True, include_reasoning=False, include_tool_calls=False
+    )
+    out = res.messages[0]
+    assert out.hiddenReasoningCount == 0
+    assert out.hiddenToolCallCount == 0
+
+
+def test_paginate_hidden_counts_computed_from_original_message_on_slice() -> None:
+    """A sliced page (cursor past some bubbles) still counts from the full original."""
+    parts = [MessagePartSchema(type="text", id=f"t{i}", content=f"Answer {i}") for i in range(5)]
+    parts.append(MessagePartSchema(type="reasoning", id="r-late", content="Late thought"))
+    parts.append(
+        MessagePartSchema(
+            type="tool_call",
+            id="c-late",
+            toolCall=ToolCallRecordSchema(id="c-late", name="cmd"),
+        )
+    )
+    msg = ChatMessageResponse(
+        id="asst-1",
+        role="assistant",
+        text="",
+        parts=parts,
+        timestamp="12:00:00",
+    )
+
+    # Page shows only the last two bubbles (r-late is included here, c-late hidden by limit).
+    res = paginate_chat_messages(
+        [msg],
+        limit=2,
+        before_id="c-late",
+        include_reasoning=False,
+        include_tool_calls=False,
+    )
+    out = res.messages[0]
+    # Counts always come from the original message, not the sliced parts.
+    assert out.hiddenReasoningCount == 1
+    assert out.hiddenToolCallCount == 1
+    assert [p.id for p in (out.parts or [])] == ["t3", "t4"]

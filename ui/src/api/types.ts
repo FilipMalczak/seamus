@@ -404,6 +404,8 @@ export type ChatMessage = {
   attemptTransition?: AttemptTransitionInfo | null;
   runError?: RunErrorInfo | null;
   inferenceStopped?: InferenceStoppedInfo | null;
+  hiddenReasoningCount?: number | null;
+  hiddenToolCallCount?: number | null;
 };
 
 export interface PaginatedMessagesResponse {
