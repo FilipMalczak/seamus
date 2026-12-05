@@ -1,6 +1,12 @@
 # Seamus
 
+[![CI](https://github.com/FilipMalczak/seamus/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/FilipMalczak/seamus/actions/workflows/ci.yml)
+[![License](https://img.shields.io/github/license/FilipMalczak/seamus)](LICENSE)
+[![Success stories](https://img.shields.io/github/issues-search/FilipMalczak/seamus?query=is%3Apr%20is%3Amerged%20label%3Adogfood&label=success%20stories)](https://github.com/FilipMalczak/seamus/pulls?q=is%3Apr+label%3Adogfood+is%3Amerged)
+
 A deep agent harness that I fully own and can customize.
+
+> Success story is a task that was integrated into Seamus while also being developed by an agent driven via Seamus.
 
 ## Prerequisites
 
