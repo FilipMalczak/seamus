@@ -27,9 +27,22 @@ from opensandbox.exceptions.sandbox import SandboxApiException
 from opensandbox.models.sandboxes import PVC, Host, Volume
 from pydantic import BaseModel, Field
 
-from seamus.config.models import ArtifactsImplementation, ExternalRepositoryConfig
+from seamus.config.models import (
+    ArtifactsImplementation,
+    ExternalRepositoryConfig,
+    ToolchainManifest,
+)
 from seamus.config.settings import resolve_skill_path
 from seamus.harness.prompt import build_scaffold_prompt
+from seamus.harness.toolchains import (
+    TOOLCHAIN_DESCRIBE_TIMEOUT,
+    TOOLCHAIN_RECONCILE_TIMEOUT,
+    ToolchainCatalog,
+    build_declarative_catalog,
+    build_describe_command,
+    build_reconcile_command,
+    parse_describe_output,
+)
 from seamus.persistence.atomic import atomic_write_text
 from seamus.persistence.external_repo import calculate_mount_paths
 
@@ -80,7 +93,31 @@ def is_recoverable_sandbox_error(exc: BaseException) -> bool:
 
 DEFAULT_OPERATIONAL_DIR = "/workspace"
 DEFAULT_API_KEY_FILE = Path(".seamus/opensandbox/api_key")
+DEFAULT_SANDBOX_IMAGE = "seamus-sandbox:latest"
 BUNDLED_SKILLS_DIR = Path(__file__).resolve().parent.parent / "skills" / "bundled"
+
+# Supplied at create time because the harness, not the image, decides the container PATH.
+# Must stay in sync with `ENV PATH` in `opensandbox/Dockerfile.sandbox`.
+SANDBOX_PATH = (
+    "/opt/seamus/bin"
+    ":/opt/pyenv/shims"
+    ":/opt/pyenv/bin"
+    ":/opt/nvm/current/bin"
+    ":/opt/sdkman/candidates/java/current/bin"
+    ":/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+)
+
+# Custom images legitimately lack the reconciler, so its absence is not an error.
+TOOLCHAIN_PRESENCE_CHECK = "[ -x /usr/local/bin/seamus-toolchains ]"
+
+
+class ToolchainReconcileError(RuntimeError):
+    """Raised when a sandbox cannot be reconciled to the session's declared toolchains."""
+
+    def __init__(self, message: str, *, exit_code: int | None = None, output: str = "") -> None:
+        super().__init__(message)
+        self.exit_code = exit_code
+        self.output = output
 
 
 def sync_bundled_skills(target_dir: Path) -> Path:
@@ -102,7 +139,7 @@ class SandboxSettings(BaseModel):
     domain: str = Field(default_factory=lambda: os.getenv("OPENSANDBOX_DOMAIN", "localhost:8080"))
     protocol: str = Field(default_factory=lambda: os.getenv("OPENSANDBOX_PROTOCOL", "http"))
     image: str = Field(
-        default_factory=lambda: os.getenv("OPENSANDBOX_IMAGE", "seamus-sandbox:latest")
+        default_factory=lambda: os.getenv("OPENSANDBOX_IMAGE", DEFAULT_SANDBOX_IMAGE)
     )
     timeout: int = Field(default_factory=lambda: int(os.getenv("OPENSANDBOX_TIMEOUT", "300")))
     sandbox_timeout: int = Field(
@@ -180,6 +217,7 @@ class SeamusOpenSandboxBackend(OpenSandboxBackend):  # type: ignore[misc]
         skill_directories: list[str] | None = None,
         repositories: list[ExternalRepositoryConfig] | None = None,
         sandbox: SandboxSync | None = None,
+        toolchains: ToolchainManifest | None = None,
     ) -> None:
         self.agent_id = agent_id
         self.session_id = session_id
@@ -192,9 +230,13 @@ class SeamusOpenSandboxBackend(OpenSandboxBackend):  # type: ignore[misc]
         self.settings = settings or get_sandbox_settings()
         self.skill_directories = skill_directories if skill_directories is not None else []
         self.repositories = list(repositories) if repositories else []
+        self.toolchains = toolchains
         self._active_sandbox: SandboxSync | None = sandbox
         self._lifecycle_lock = threading.RLock()
         self.native_git_shadow_warning: str | None = None
+        self._toolchains_reconciled = False
+        self._reconciling_toolchains = False
+        self._probed_catalog: ToolchainCatalog | None = None
         if workspace_root is not None:
             self.workspace_root = workspace_root
         else:
@@ -248,6 +290,21 @@ class SeamusOpenSandboxBackend(OpenSandboxBackend):  # type: ignore[misc]
     @_sandbox.setter
     def _sandbox(self, value: SandboxSync | None) -> None:
         self._active_sandbox = value
+
+    @property
+    def toolchain_catalog(self) -> ToolchainCatalog | None:
+        """Return the sandbox capability catalog, preferring the probed tier.
+
+        Tier 1 (declarative) needs no I/O, so it is available before any container exists and
+        is what the first prompt renders. Tier 2 replaces it once the sandbox has been
+        reconciled and `describe` has run. Custom images get no section at all rather than
+        claims that cannot be verified.
+        """
+        if self._probed_catalog is not None:
+            return self._probed_catalog
+        if self.settings.image != os.getenv("OPENSANDBOX_IMAGE", DEFAULT_SANDBOX_IMAGE):
+            return None
+        return build_declarative_catalog(self.toolchains or ToolchainManifest())
 
     def build_workspace_volume(self) -> Volume:
         """Build the OpenSandbox Volume mounting only the session's data/ directory."""
@@ -539,6 +596,7 @@ class SeamusOpenSandboxBackend(OpenSandboxBackend):  # type: ignore[misc]
                     self.session_id,
                 )
                 last_create_exc: Exception | None = None
+                manifest = self.toolchains or ToolchainManifest()
                 for attempt in range(4):
                     try:
                         self._active_sandbox = SandboxSync.create(
@@ -546,10 +604,8 @@ class SeamusOpenSandboxBackend(OpenSandboxBackend):  # type: ignore[misc]
                             connection_config=connection_config,
                             volumes=all_volumes,
                             env={
-                                "PATH": (
-                                    f"{GIT_SHIM_MOUNT_DIR}:/usr/local/sbin:/usr/local/bin:"
-                                    "/usr/sbin:/usr/bin:/sbin:/bin"
-                                ),
+                                "PATH": SANDBOX_PATH,
+                                "PYENV_VERSION": manifest.python,
                                 "SEAMUS_GIT_RPC_URL": rpc_url,
                                 "SEAMUS_GIT_RPC_TOKEN": rpc_token,
                             },
@@ -575,12 +631,92 @@ class SeamusOpenSandboxBackend(OpenSandboxBackend):  # type: ignore[misc]
                 if self._active_sandbox is None and last_create_exc is not None:
                     raise last_create_exc
                 self._probe_native_git_shadowing()
+            if not self._toolchains_reconciled and not self._reconciling_toolchains:
+                self._reconcile_toolchains()
             assert self._active_sandbox is not None
             return self._active_sandbox
 
+    def _reconcile_toolchains(self) -> None:
+        """Apply the session's declared toolchain manifest to the fresh container.
+
+        Runs before the agent gets control, and again after any sandbox recreation, so a
+        checkpointed session never observes a container whose managers disagree with its
+        manifest. Uses `super().execute` deliberately: going through `self.execute` would
+        recurse into `run_with_recovery` -> `_ensure_sandbox` while holding the lifecycle
+        lock.
+        """
+        with self._lifecycle_lock:
+            if self._active_sandbox is None or self._toolchains_reconciled:
+                return
+            if self.toolchains is None:
+                # `None` means "image defaults, do not reconcile", which keeps custom images
+                # and legacy sessions on their pre-manifest behaviour.
+                self._toolchains_reconciled = True
+                return
+
+            # `super().execute` resolves the sandbox through this class's `_sandbox`
+            # property, which re-enters `_ensure_sandbox`. The guard breaks that cycle.
+            self._reconciling_toolchains = True
+            try:
+                presence = super().execute(TOOLCHAIN_PRESENCE_CHECK, timeout=30)
+                if presence.exit_code != 0:
+                    logger.info(
+                        "Sandbox image %s has no seamus-toolchains reconciler; skipping "
+                        "toolchain reconciliation for session %s",
+                        self.settings.image,
+                        self.session_id,
+                    )
+                    self._toolchains_reconciled = True
+                    return
+
+                command = build_reconcile_command(self.toolchains)
+                logger.info(
+                    "Reconciling toolchains for session %s (java=%s python=%s node=%s)",
+                    self.session_id,
+                    self.toolchains.java,
+                    self.toolchains.python,
+                    self.toolchains.node,
+                )
+                result = super().execute(command, timeout=TOOLCHAIN_RECONCILE_TIMEOUT)
+            finally:
+                self._reconciling_toolchains = False
+
+            output = result.output or ""
+            if output.strip():
+                logger.info("Toolchain reconciliation output: %s", output.strip())
+            if result.exit_code != 0:
+                # Deliberately left unreconciled: the next turn retries rather than keeping a
+                # session permanently unable to run its declared toolchains.
+                raise ToolchainReconcileError(
+                    f"Failed to reconcile sandbox toolchains for session {self.session_id} "
+                    f"(exit code {result.exit_code}).",
+                    exit_code=result.exit_code,
+                    output=output,
+                )
+            self._toolchains_reconciled = True
+            self._probe_toolchain_catalog()
+
+    def _probe_toolchain_catalog(self) -> None:
+        """Cache the observed capability catalog; never fails the turn."""
+        try:
+            result = super().execute(build_describe_command(), timeout=TOOLCHAIN_DESCRIBE_TIMEOUT)
+            if result.exit_code != 0:
+                logger.debug(
+                    "Toolchain describe exited %s; keeping the declarative catalog",
+                    result.exit_code,
+                )
+                return
+            parsed = parse_describe_output(result.output or "")
+            if parsed is None:
+                logger.debug("Unparseable toolchain describe output; keeping declarative catalog")
+                return
+            self._probed_catalog = parsed
+        except Exception:
+            logger.debug("Toolchain catalog probe failed", exc_info=True)
+
     def _probe_native_git_shadowing(self) -> None:
         """Detect if a custom sandbox image includes native `git` and emit a shadowing warning."""
-        default_image = os.getenv("OPENSANDBOX_IMAGE", "seamus-sandbox:latest")
+        default_image = os.getenv("OPENSANDBOX_IMAGE", DEFAULT_SANDBOX_IMAGE)
         if self._active_sandbox is None or self.settings.image == default_image:
             self.native_git_shadow_warning = None
             return
@@ -634,6 +770,8 @@ class SeamusOpenSandboxBackend(OpenSandboxBackend):  # type: ignore[misc]
                     self._active_sandbox.destroy()
             self.close()
             self._active_sandbox = None
+            self._toolchains_reconciled = False
+            self._probed_catalog = None
 
     def run_with_recovery(self, fn: Callable[[], _T]) -> _T:
         """Execute fn, recreating the sandbox once if the remote container vanished or stopped."""
@@ -716,6 +854,8 @@ class SeamusOpenSandboxBackend(OpenSandboxBackend):  # type: ignore[misc]
                     )
                 finally:
                     self._active_sandbox = None
+                    self._toolchains_reconciled = False
+                    self._probed_catalog = None
 
     def close(self) -> None:
         """Close local HTTP resources without terminating the remote sandbox."""

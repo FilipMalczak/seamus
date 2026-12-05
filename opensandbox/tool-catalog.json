@@ -1,0 +1,20 @@
+{
+  "tools": [
+    {"name": "python3", "manager": "pyenv", "version_args": ["--version"], "help_args": ["--help"]},
+    {"name": "pip", "manager": "pyenv", "version_args": ["--version"], "help_args": ["--help"]},
+    {"name": "uv", "manager": "uv", "version_args": ["--version"], "help_args": ["--help"]},
+    {"name": "uvx", "manager": "uv", "version_args": ["--version"], "help_args": ["--version"]},
+    {"name": "node", "manager": "nvm", "version_args": ["--version"], "help_args": ["--help"]},
+    {"name": "npm", "manager": "nvm", "version_args": ["--version"], "help_args": ["--help"]},
+    {"name": "java", "manager": "sdkman", "version_args": ["--version"], "help_args": ["--help"]},
+    {"name": "javac", "manager": "sdkman", "version_args": ["--version"], "help_args": ["--help"]},
+    {"name": "sdk", "manager": "sdkman", "version_args": ["version"], "help_args": ["help"]},
+    {"name": "pyenv", "manager": "pyenv", "version_args": ["--version"], "help_args": ["--help"]},
+    {"name": "nvm", "manager": "nvm", "version_args": ["--version"], "help_args": ["--help"]},
+    {"name": "jq", "manager": "apt", "version_args": ["--version"], "help_args": ["--help"]},
+    {"name": "curl", "manager": "apt", "version_args": ["--version"], "help_args": ["--help"]},
+    {"name": "tree", "manager": "apt", "version_args": ["--version"], "help_args": ["--help"]},
+    {"name": "gcc", "manager": "apt", "version_args": ["--version"], "help_args": ["--help"]},
+    {"name": "make", "manager": "apt", "version_args": ["--version"], "help_args": ["--help"]}
+  ]
+}

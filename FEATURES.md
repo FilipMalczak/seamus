@@ -126,7 +126,8 @@ Seamus organizes work into a clean four-tiered entity hierarchy governed by the 
 
 Never trust an LLM to run arbitrary commands on your host workstation. Seamus delegates all execution to **OpenSandbox**:
 
-- **Strict Container Isolation**: Agents execute inside containerized Linux environments (default `seamus-sandbox:latest` based on Ubuntu 24.04 with Python 3, Astral `uv`, Node.js, npm, Git, and build essentials; fully customizable per agent/session via `sandbox_image` or globally via `OPENSANDBOX_IMAGE`). Commands outside the sandbox cannot touch host files or networks.
+- **Strict Container Isolation**: Agents execute inside containerized Linux environments (default `seamus-sandbox:latest` based on Ubuntu 24.04 with SDKMAN-managed Java, pyenv-managed Python, nvm-managed Node.js, Astral `uv`, build essentials, and the harness Git shim; fully customizable per agent/session via `sandbox_image` or globally via `OPENSANDBOX_IMAGE`). Commands outside the sandbox cannot touch host files or networks.
+- **Per-Session Toolchain Manifest**: Each session declares the Java, Python, and Node versions it needs via `toolchains`. After a container is created or recreated, the harness reconciles the sandbox to that manifest before the agent gets control, installing a version the image lacks and always selecting it as the manager default. Runtime `sdk install` / `pyenv install` / `nvm install` results last only for the container's lifetime.
 - **Sandboxed Operational Directory (`/workspace`)**: The agent's persistent workspace is mounted at `/workspace`, mapped directly to the session's Git-tracked `data/` directory. Files created or modified inside `/workspace` are tracked, committed, and version-controlled. Everything outside `/workspace` inside the container is transient.
 - **Mounted External Git Repositories (`/projects/{name}`)**: Arbitrary user-configured Git repositories are mounted under `/projects/{name}`. Each directory contains a fully functional Git working copy with `.git/`, allowing agents to run `git status`, `git diff`, `git add`, `git commit`, and `git branch` directly inside the container without modifying the host or commingling project code with agent harness internals.
 - **Dynamic Mount Policies**: Mount permissions adapt dynamically according to the active mode and plan phase:
@@ -448,7 +449,7 @@ Seamus reads environment variables from the host environment and your local `.en
 | :--- | :---: | :--- | :--- |
 | `OPENSANDBOX_DOMAIN` | `string` | `localhost:8080` | Hostname and port for the OpenSandbox lifecycle management server (in Docker: `opensandbox:8080`). |
 | `OPENSANDBOX_PROTOCOL` | `string` | `http` | HTTP protocol scheme for OpenSandbox (`http` or `https`). |
-| `OPENSANDBOX_IMAGE` | `string` | `seamus-sandbox:latest` | Default base container image instantiated for agent session execution sandboxes (Ubuntu 24.04 with Python 3, Astral `uv`, Node.js, npm, Git, and build essentials; overridable per agent/session via `sandbox_image`). |
+| `OPENSANDBOX_IMAGE` | `string` | `seamus-sandbox:latest` | Default base container image instantiated for agent session execution sandboxes (Ubuntu 24.04 with SDKMAN-managed Java, pyenv-managed Python, nvm-managed Node.js, Astral `uv`, build essentials, and the harness Git shim; overridable per agent/session via `sandbox_image`). |
 | `OPENSANDBOX_WORKDIR` | `string` | `/workspace` | Target mount point inside the sandbox container for Git-tracked session data deliverables. |
 | `OPENSANDBOX_TIMEOUT` | `integer` | `300` | Default execution timeout in seconds for individual shell commands and tool calls. |
 | `OPENSANDBOX_SANDBOX_TIMEOUT` | `integer` | `3600` | Inactivity TTL in seconds before an idle sandbox container is automatically destroyed. |
@@ -535,6 +536,7 @@ class AgentConfig(BaseModel):
     repositories: list[ExternalRepositoryConfig] = Field(default_factory=list)
     rules_patterns: list[str] = Field(default_factory=lambda: ["AGENTS.md", ".seamus/rules/**"])
     sandbox_image: str | None = None
+    toolchains: ToolchainManifest | None = None
     disabled_tools: list[str] = Field(default_factory=list)
     daemons: DaemonsConfig = Field(default_factory=DaemonsConfig)
 ```
@@ -550,6 +552,7 @@ class AgentConfig(BaseModel):
 - `inference.steerable.wait_timeout`: Seconds the `wait` strategy blocks for a response before the turn fails (default: `300`). Configuration-only — the Inspector exposes the strategy and the default response, not the timeout.
 - `rules_patterns`: Glob patterns evaluated per inference turn across `/workspace` and mounted `/projects/...`, injecting matching context files into `<discovered_context>`.
 - `repositories`: List of external Git repositories mounted into `/projects/{mount_name}`.
+- `toolchains`: Desired sandbox language versions (`java`, `python`, `node`), checkpointed with the session and reconciled into the container before the first turn and after each recreation. `null` means "image defaults, do not reconcile".
 - `daemons.naming.enabled`: Enables automated thread and session naming daemons (default: `true`).
 - `daemons.naming.provider`: Optional provider configuration for naming daemons; if unset, inherits the agent's main `inference` settings.
 - `daemons.naming.model`: Dedicated model identifier for naming daemons (default: `openai/gpt-oss-20b`), keeping naming costs and latency minimal.

@@ -12,6 +12,7 @@ from seamus.config.models import (
     OperationalMode,
     SkillsImplementation,
     TodoImplementation,
+    ToolchainManifest,
     WebSearchImplementation,
 )
 from seamus.config.settings import (
@@ -366,6 +367,38 @@ def test_agent_config_sandbox_image() -> None:
 
     derived = cfg.copy_with_overrides(custom)
     assert derived.sandbox_image == "custom-sandbox:v1"
+
+
+def test_agent_config_toolchain_manifest() -> None:
+    cfg = AgentConfig()
+    assert cfg.toolchains is None
+
+    custom = AgentConfig(toolchains=ToolchainManifest(java="25.0.5.1+2-tem"))
+    assert custom.toolchains is not None
+    assert custom.toolchains.java == "25.0.5.1+2-tem"
+
+    derived = cfg.copy_with_overrides(custom)
+    assert derived.toolchains is not None
+    assert derived.toolchains.java == "25.0.5.1+2-tem"
+    # Overrides are deep-copied, so later mutation cannot leak back into the source config.
+    assert derived.toolchains is not custom.toolchains
+
+    preserved = custom.copy_with_overrides(AgentConfig())
+    assert preserved.toolchains is not None
+    assert preserved.toolchains.java == "25.0.5.1+2-tem"
+
+
+def test_toolchain_manifest_rejects_blank_and_template_versions() -> None:
+    with pytest.raises(ValueError, match="non-empty"):
+        ToolchainManifest(python="")
+    with pytest.raises(ValueError, match="Secret/template expressions"):
+        ToolchainManifest(node="${NODE_VERSION}")
+
+
+def test_toolchain_manifest_is_execution_relevant() -> None:
+    base = AgentConfig(toolchains=ToolchainManifest())
+    changed = base.copy_with_overrides(AgentConfig(toolchains=ToolchainManifest(python="3.14.4")))
+    assert base.execution_fingerprint() != changed.execution_fingerprint()
 
 
 def test_ollama_inference_config_completeness() -> None:
