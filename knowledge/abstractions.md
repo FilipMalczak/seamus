@@ -44,9 +44,10 @@ Interfaces, protocols, abstract base classes, implementations, package boundarie
 - `TodoStatus`: Task planning status enumeration (`pending`, `wip`, `done`, `abandoned`).
 - `TodoItem`: Hierarchical task planning entity (`id: str` 4-hex string, `content: str`, `status: str`, `parent_id: str | None`, `position: int` 1-based sibling order, `created_at: datetime`).
 - `Thread`: Models conversation thread state (`attempt_id: UUID | None`), parallel slugs (`custom_name`, `daemon_name`), `exchange_count`, open/closed flag, creation and touched timestamps, active `mode`, optional `phase`, computed `mode_label`, empty check `is_empty`, loaded `active_skills: list[str]`, hierarchical task checklist `todos: list[TodoItem]`, and past AG-UI event records.
-- `Session`: Models an ongoing user-intent conversation with an agent, owning `attempts: dict[UUID, Attempt]` and `head_attempt_id` (plus delegating properties `config`, `active_plan_id`, `threads` to `head_attempt` and compatibility hydration from pre-0087 single-epoch payloads), parallel slugs (`custom_name`, `daemon_name`), `total_exchange_count`, lifecycle `status`, orthogonal `paused: bool = False`, `secret_versions: dict[str, int]`, optional `provenance` (immediate parent), cumulative `lineage` (multi-level branch provenance chain), and helpers `ordered_attempts()`, `all_threads()`, `create_thread(reuse_empty=True, retained_skills=...)`, `mark_retrying()`, `kill()`, `fail()`, and `sync_status()`. Active runners are stored externally in `RunnerRegistry`. Checks `is_active` as `status == SessionStatus.ACTIVE`.
+- `Session`: Models an ongoing user-intent conversation with an agent, owning `attempts: dict[UUID, Attempt]` and `head_attempt_id` (plus delegating properties `config`, `active_plan_id`, `threads` to `head_attempt` and compatibility hydration from pre-0087 single-epoch payloads), parallel slugs (`custom_name`, `daemon_name`), `total_exchange_count` (summed across the resolved timeline), lifecycle `status`, orthogonal `paused: bool = False`, `secret_versions: dict[str, int]`, optional `provenance` (immediate parent), cumulative `lineage` (multi-level branch provenance chain), and helpers `ordered_attempts()`, `all_threads()`, `resolve_attempt_threads(attempt=None)` (resolved visible timeline per [INV-077](./invariants.md#inv-077-resolved-attempt-timeline-visibility--counting)), `resolve_thread_root_id(thread_id)` (phase root with pre-0088 provenance remap), `thread_attempt_counts()` (per phase root attempt ownership counts), `create_thread(reuse_empty=True, retained_skills=...)`, `mark_retrying()`, `kill()`, `fail()`, and `sync_status()`. Active runners are stored externally in `RunnerRegistry`. Checks `is_active` as `status == SessionStatus.ACTIVE`.
+- Attempt thread resolution (`src/seamus/domain/entities.py`): module-level pure helpers `resolve_attempt_threads_from_map(attempts_by_id, attempt)` and `resolve_thread_root_id_from_map(threads_by_id, thread_id, attempts_by_id=None)` deriving the visible thread timeline and phase roots dynamically from `Attempt.parent_attempt_id`, `AttemptProvenance`, and `Thread.parent_thread_id` lineage — no SQL change, healing pre-0088 materialized fork sessions automatically.
 - `Agent`: Models an agent entity holding a complete `AgentConfig`, parallel slugs (`custom_name`, deterministic `generated_name` via `coolname`), and child sessions.
-- `Resolution`: Identifier resolution functions (`resolve_agent`, `resolve_session`, `resolve_attempt`, `resolve_thread`) mapping UUID, index, or slug strings to entities within their scope.
+- `Resolution`: Identifier resolution functions (`resolve_agent`, `resolve_session`, `resolve_attempt`, `resolve_thread`) mapping UUIDs and slugs to entities within their scope.
 - `Operational Modes` (`seamus.domain.modes`): Declarative descriptors (`ModeDescriptor`, `PhaseDescriptor`, `MountPolicy`) defining operational modes (`CHAT_MODE`, `PLAN_MODE` with `discuss`, `make`, `execute` phases), tool gating, and hardware container mount policies.
 
 ### `seamus.harness` (`src/seamus/harness`)
@@ -234,10 +235,11 @@ Interfaces, protocols, abstract base classes, implementations, package boundarie
 - [0076-ui-config-modularization.md](../decisions/0076-ui-config-modularization.md)
 - [0078-credentials-layer.md](../decisions/0078-credentials-layer.md)
 - [0082-composer-auto-grow-textarea.md](../decisions/0082-composer-auto-grow-textarea.md)
-- [0087-session-attempt-layer.md](../decisions/0087-session-attempt-layer.md)
+- [0087-SUPERSEDED-session-attempt-layer.md](../decisions/0087-SUPERSEDED-session-attempt-layer.md)
 - [0089-SUPERSEDED-session-pause-toggle.md](../decisions/0089-SUPERSEDED-session-pause-toggle.md)
 - [0090-paused-tool-ui-and-user-interruption.md](../decisions/0090-paused-tool-ui-and-user-interruption.md)
 - [0091-sandbox-toolchain-images.md](../decisions/0091-sandbox-toolchain-images.md)
+- [0092-dynamic-attempt-thread-resolution.md](../decisions/0092-dynamic-attempt-thread-resolution.md)
 - [artifacts.md](./artifacts.md)
 - [architecture.md](./architecture.md)
 - [persistence.md](./persistence.md)

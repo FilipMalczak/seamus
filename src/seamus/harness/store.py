@@ -542,7 +542,7 @@ class HarnessStore:
     ) -> None:
         if name is None:
             return
-        for thread in session.threads.values():
+        for thread in session.resolve_attempt_threads():
             if thread.id != current_thread_id and thread.name == name:
                 msg = f"Thread slug '{name}' is already in use in session '{session.id}'."
                 raise SlugConflictError(msg)
@@ -1881,7 +1881,7 @@ class HarnessStore:
     ) -> tuple[Attempt, Thread, _BranchSliceResult, str, str]:
         """Locate the Attempt, Thread, and slice boundary for a target item ID."""
         search_threads = (
-            list(attempt.threads.values())
+            list(session.resolve_attempt_threads(attempt))
             if attempt is not None
             else list(session.all_threads().values())
         )

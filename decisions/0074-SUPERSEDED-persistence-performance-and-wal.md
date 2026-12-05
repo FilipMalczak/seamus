@@ -1,4 +1,4 @@
-> Superseded in part by [0087-session-attempt-layer.md](./0087-session-attempt-layer.md) and [0088-storage-split-and-event-dedup.md](./0088-storage-split-and-event-dedup.md).
+> Superseded in part by [0087-SUPERSEDED-session-attempt-layer.md](./0087-SUPERSEDED-session-attempt-layer.md) and [0088-storage-split-and-event-dedup.md](./0088-storage-split-and-event-dedup.md).
 
 # 0074: Persistence Performance Optimization, Two-Tiered SQL/Git Storage, and WAL Recovery
 

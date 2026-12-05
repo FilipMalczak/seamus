@@ -226,6 +226,7 @@ export type ThreadInfo = {
   mode?: string;
   phase?: string | null;
   mode_label?: string;
+  attempt_count?: number;
 };
 
 export type SessionSummary = {

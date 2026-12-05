@@ -1000,7 +1000,10 @@ def build_attempt_chat_messages(
     session: Any | None = None,
 ) -> list[ChatMessageResponse]:
     """Assemble all chronological chat messages across an Attempt's threads."""
-    sorted_threads = sorted(attempt.threads.values(), key=lambda t: t.created_at)
+    if session is not None and hasattr(session, "resolve_attempt_threads"):
+        sorted_threads = session.resolve_attempt_threads(attempt)
+    else:
+        sorted_threads = sorted(attempt.threads.values(), key=lambda t: t.created_at)
     all_events: list[Any] = []
     for idx, thread in enumerate(sorted_threads):
         all_events.append(

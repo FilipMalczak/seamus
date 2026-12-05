@@ -63,8 +63,12 @@ router = APIRouter(prefix="/agent/{agent_identifier}/session", tags=["sessions"]
 logger = logging.getLogger(__name__)
 
 
-def thread_to_response(thread: Any) -> ThreadResponse:
+def thread_to_response(thread: Any, session: Any | None = None) -> ThreadResponse:
     """Serialize a Thread domain entity to ThreadResponse."""
+    attempt_count = 1
+    if session is not None:
+        counts = session.thread_attempt_counts()
+        attempt_count = counts.get(session.resolve_thread_root_id(thread.id), 1)
     return ThreadResponse(
         id=thread.id,
         name=thread.name,
@@ -75,6 +79,7 @@ def thread_to_response(thread: Any) -> ThreadResponse:
         mode=thread.mode,
         phase=thread.phase,
         mode_label=thread.mode_label,
+        attempt_count=attempt_count,
     )
 
 
@@ -114,7 +119,8 @@ def attempt_to_detail(attempt: Attempt) -> AttemptDetailResponse:
 
 def _to_session_detail(session: Any) -> SessionDetailResponse:
     threads = [
-        thread_to_response(t) for t in sorted(session.threads.values(), key=lambda t: t.created_at)
+        thread_to_response(t, session=session)
+        for t in sorted(session.resolve_attempt_threads(), key=lambda t: t.created_at)
     ]
     attempts = [attempt_to_summary(a) for a in session.ordered_attempts()]
     runnability = get_credential_resolver().evaluate_config_runnability_sync(session.config)
@@ -217,7 +223,7 @@ async def stream_session(
     target_attempt = (
         resolve_attempt(session, attempt_id) if attempt_id is not None else session.head_attempt
     )
-    for th in list(target_attempt.threads.values()):
+    for th in session.resolve_attempt_threads(target_attempt):
         await store.ensure_thread_events_loaded(session, th.id)
 
     return StreamingResponse(
@@ -344,7 +350,7 @@ async def get_session_messages(
         sys_settings = get_system_settings_store().get_settings()
         limit = sys_settings.api_batch_size
 
-    for th in list(target_attempt.threads.values()):
+    for th in session.resolve_attempt_threads(target_attempt):
         await store.ensure_thread_events_loaded(session, th.id)
 
     attempts_by_id = {str(a.id): a for a in session.attempts.values()}

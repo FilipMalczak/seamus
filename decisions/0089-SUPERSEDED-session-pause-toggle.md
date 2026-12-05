@@ -1,5 +1,5 @@
 > Superseded in part by [0090-paused-tool-ui-and-user-interruption.md](./0090-paused-tool-ui-and-user-interruption.md) (reverts disallowing user messages while paused; pause toggle, post-checkpointer drain, and reconfiguration mechanics remain valid).
-> Builds on [0087-session-attempt-layer.md](./0087-session-attempt-layer.md) and [0088-storage-split-and-event-dedup.md](./0088-storage-split-and-event-dedup.md).
+> Builds on [0087-SUPERSEDED-session-attempt-layer.md](./0087-SUPERSEDED-session-attempt-layer.md) and [0088-storage-split-and-event-dedup.md](./0088-storage-split-and-event-dedup.md).
 
 # 0089: Session Pause Toggle & Post-Checkpointer Cooperative Drain
 
@@ -40,5 +40,5 @@ Operators need a single-session **Pause** toggle to safely suspend autonomous ex
 
 - **Positive**: Operators can pause mid-turn cleanly at exact post-checkpointer boundaries, inspect or modify models, prompts, tools, sandboxes, or daemons mid-task, and resume without data loss, phantom errors, or orphaned tool states.
 - **Negative**: Execution-relevant reconfiguration while tools are still draining returns `409 Conflict` until draining finishes (surface shows `Pausing...` until `Paused`).
-- **Cross-References**: [requirements.md](../knowledge/requirements.md#req-061-single-session-pause-toggle--post-checkpointer-reconfiguration), [invariants.md](../knowledge/invariants.md#inv-075-post-checkpointer-pause-drain-input-gating--immediate-reconfiguration-resume), [architecture.md](../knowledge/architecture.md), [abstractions.md](../knowledge/abstractions.md), [0087-session-attempt-layer.md](./0087-session-attempt-layer.md), [0088-storage-split-and-event-dedup.md](./0088-storage-split-and-event-dedup.md).
+- **Cross-References**: [requirements.md](../knowledge/requirements.md#req-061-single-session-pause-toggle--post-checkpointer-reconfiguration), [invariants.md](../knowledge/invariants.md#inv-075-post-checkpointer-pause-drain-input-gating--immediate-reconfiguration-resume), [architecture.md](../knowledge/architecture.md), [abstractions.md](../knowledge/abstractions.md), [0087-SUPERSEDED-session-attempt-layer.md](./0087-SUPERSEDED-session-attempt-layer.md), [0088-storage-split-and-event-dedup.md](./0088-storage-split-and-event-dedup.md).
 
