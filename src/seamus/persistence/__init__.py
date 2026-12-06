@@ -10,9 +10,11 @@ from seamus.persistence.checkpointer import (
     extract_readable_messages,
     format_readable_messages,
     get_head_checkpoint_error,
+    get_thread_seed_messages,
     reconstruct_agui_events_from_messages,
     resolve_checkpoint_messages,
     sanitize_dangling_stream_events,
+    strip_seed_prefix,
 )
 from seamus.persistence.client import GiteaClient
 from seamus.persistence.config import PersistenceSettings, get_persistence_settings
@@ -73,6 +75,7 @@ __all__ = [
     "get_head_checkpoint_error",
     "get_persistence_settings",
     "get_repo_lock",
+    "get_thread_seed_messages",
     "get_workspace_manager",
     "is_persisted_event",
     "normalize_event_type_name",
@@ -83,6 +86,7 @@ __all__ = [
     "resolve_checkpoint_messages",
     "sanitize_dangling_stream_events",
     "serialize_event_for_storage",
+    "strip_seed_prefix",
     "sweep_temp_files",
     "sweep_workspace_stale_locks",
 ]

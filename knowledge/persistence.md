@@ -223,8 +223,9 @@ External repositories follow the two-tier `mirrors/project-{name}-{hash8}` $\to$
 ## Cross-References
 
 - [architecture.md](./architecture.md) — System components, dependencies, and execution lifecycles.
-- [abstractions.md](./abstractions.md) — Persistence contracts (`DatabaseManager`, `SqlPersistenceRepository`, `AsyncSqlCheckpointSaver`, `GitWorkspaceManager`, `GitCheckpointSaver`).
-- [invariants.md](./invariants.md) — Enforced invariants (`INV-005`, `INV-017`, `INV-018`, `INV-022`, `INV-025`, `INV-030`, `INV-032`).
+- [abstractions.md](./abstractions.md) — Persistence contracts (`DatabaseManager`, `SqlPersistenceRepository`, `AsyncSqlCheckpointSaver`, `GitWorkspaceManager`, `GitCheckpointSaver`, `get_thread_seed_messages`, `strip_seed_prefix`).
+- [inference_history.md](./inference_history.md) — Exact inference message history behavior across rewind, branching, retries, overlap seeding, and restart reconciliation (`REQ-063`, `INV-078`).
+- [invariants.md](./invariants.md) — Enforced invariants (`INV-005`, `INV-017`, `INV-018`, `INV-022`, `INV-025`, `INV-030`, `INV-032`, `INV-078`).
 - [0088-storage-split-and-event-dedup.md](../decisions/0088-storage-split-and-event-dedup.md) — Canonical decision record for the Git vs. SQL storage split and deduplication.
 - [0087-SUPERSEDED-session-attempt-layer.md](../decisions/0087-SUPERSEDED-session-attempt-layer.md) — Attempt epoch model and G1 monotonic workspace rewind.
 - [0074-SUPERSEDED-persistence-performance-and-wal.md](../decisions/0074-SUPERSEDED-persistence-performance-and-wal.md) — Transactional outbox WAL and async SQL foundations.

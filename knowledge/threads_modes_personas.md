@@ -70,5 +70,6 @@ A **Persona** (`PersonaDefinition` in `src/seamus/domain/personas.py`, resolved 
 - [decisions/0054-SUPERSEDED-granular-bidirectional-session-branching.md](../decisions/0054-SUPERSEDED-granular-bidirectional-session-branching.md) — Bidirectional branching (superseded in part by `0087` D4 retry vs branch).
 - [decisions/0070-SUPERSEDED-autocontinue-daemon.md](../decisions/0070-SUPERSEDED-autocontinue-daemon.md) — Autocontinue recovery (superseded in part by `0087` in-session Attempt recovery).
 - [vocabulary.md](./vocabulary.md) — Canonical definitions for `Agent`, `Session`, `Attempt`, `Thread`, `Turn`, and `Run`.
+- [inference_history.md](./inference_history.md) — Exact inference-level message history semantics across branching, retries, and thread switches (`REQ-063`, `INV-078`).
 - [persistence.md](./persistence.md) — SQL `attempts` schema, `BACKFILL_SCHEMA_VERSION = 2`, `PUSH_REF` tip pinning, and G1 rewind persistence.
-- [invariants.md](./invariants.md) — Thread/Attempt boundary invariants (`INV-005`, `INV-028`, `INV-029`, `INV-034`, `INV-065`, `INV-070`, `INV-071`–`INV-074`).
+- [invariants.md](./invariants.md) — Thread/Attempt boundary invariants (`INV-005`, `INV-028`, `INV-029`, `INV-034`, `INV-065`, `INV-070`, `INV-071`–`INV-074`, `INV-078`).
