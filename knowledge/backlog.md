@@ -495,7 +495,9 @@ Persistent record of work intentionally left outstanding across the project, mai
 ## Not formalized
 
 - [HIGH] I think that the exact context (the inference-level message stream) is incorrect after branching off; it happened a bunch of times that after the error, when branched to retry, the agent asked for clarifications on what its supposed to do now (well, more like a confirmation)
-- [MID/HIGH] The retry UI sucks; if session fails and we wanna restart/retry it, we need to branch off and we land with 2 sessions; we should make it easier - if we branch from last succesful bubble (common retry case), we wanna collapse the sessions to indicate that it was a restart
+
+- avatars: each agent gets an avatar that we use in org logo and in the UI; we set bot avatar for Seamus and user (static) and generate per-agent avatar (https://pypi.org/project/python-avatars/, https://github.com/multiavatar/multiavatar-python); one we introduce teams, GIT users, etc (its high in the backlog), each should have avatar too [MID; seems silly, but will make gitea/Seamus UI mapping WAY easier]
+- replace GIT subprocess with some fast rust impl
 
 - deep-seamus variant of skills and todos: An intentional hybrid architecture combining DeepAgents execution and middleware mechanics with Seamus LMXML structured prompt composition (rather than raw markdown appending or vanilla prompt injection), intentionally kept outstanding.
 - instructional documentation (as in "to achieve this do this")

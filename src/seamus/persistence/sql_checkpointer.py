@@ -7,7 +7,7 @@ import concurrent.futures
 import hashlib
 import logging
 from collections import OrderedDict
-from collections.abc import AsyncIterator, Iterator, Sequence
+from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
@@ -141,7 +141,8 @@ class AsyncSqlCheckpointSaver(BaseCheckpointSaver[str]):
             )
             for row in cp_rows:
                 r = row._mapping
-                self._cache.storage[r["thread_id"]][r["checkpoint_ns"]][r["checkpoint_id"]] = (
+                canon_tid = self._canonical_cache_key(r["thread_id"])
+                self._cache.storage[canon_tid][r["checkpoint_ns"]][r["checkpoint_id"]] = (
                     (r["checkpoint_type"], bytes(r["checkpoint_blob"])),
                     (r["metadata_type"], bytes(r["metadata_blob"])),
                     r["parent_checkpoint_id"],
@@ -155,7 +156,8 @@ class AsyncSqlCheckpointSaver(BaseCheckpointSaver[str]):
             )
             for row in w_rows:
                 r = row._mapping
-                w_key = (r["thread_id"], r["checkpoint_ns"], r["checkpoint_id"])
+                canon_tid = self._canonical_cache_key(r["thread_id"])
+                w_key = (canon_tid, r["checkpoint_ns"], r["checkpoint_id"])
                 self._cache.writes[w_key][(r["task_id"], int(r["idx"]))] = (
                     r["task_id"],
                     r["channel"],
@@ -190,12 +192,13 @@ class AsyncSqlCheckpointSaver(BaseCheckpointSaver[str]):
                 )
                 if raw_bytes is None:
                     continue
-                b_key = (r["thread_id"], r["checkpoint_ns"], r["channel"], r["version"])
+                canon_tid = self._canonical_cache_key(r["thread_id"])
+                b_key = (canon_tid, r["checkpoint_ns"], r["channel"], r["version"])
                 blob_entry = (r["blob_type"], bytes(raw_bytes))
                 self._cache.blobs[b_key] = blob_entry
                 if str(r["version"]).isdigit():
                     self._cache.blobs[
-                        (r["thread_id"], r["checkpoint_ns"], r["channel"], int(r["version"]))
+                        (canon_tid, r["checkpoint_ns"], r["channel"], int(r["version"]))
                     ] = blob_entry
 
         if loaded > 0:
@@ -220,8 +223,23 @@ class AsyncSqlCheckpointSaver(BaseCheckpointSaver[str]):
     def count_thread_checkpoints_sql_sync(self, thread_id: str | UUID) -> int:
         return int(_run_coro_sync(self.count_thread_checkpoints_sql(thread_id)))
 
+    def _resolve_cache_config(self, config: RunnableConfig) -> RunnableConfig:
+        configurable = config.get("configurable")
+        if not isinstance(configurable, Mapping) or not configurable.get("thread_id"):
+            return config
+        t_id = str(configurable["thread_id"])
+        if t_id in self._cache.storage:
+            return config
+        canon = self._canonical_cache_key(t_id)
+        if canon in self._cache.storage:
+            return {**config, "configurable": {**configurable, "thread_id": canon}}
+        parsed = parse_uuid(t_id)
+        if parsed is not None and str(parsed) in self._cache.storage:
+            return {**config, "configurable": {**configurable, "thread_id": str(parsed)}}
+        return config
+
     def get_tuple(self, config: RunnableConfig) -> CheckpointTuple | None:
-        res = self._cache.get_tuple(config)
+        res = self._cache.get_tuple(self._resolve_cache_config(config))
         if res is not None:
             t_id = str((config.get("configurable") or {}).get("thread_id") or "")
             if t_id:
@@ -230,11 +248,11 @@ class AsyncSqlCheckpointSaver(BaseCheckpointSaver[str]):
         t_id = str((config.get("configurable") or {}).get("thread_id") or "")
         if t_id:
             self.load_thread_from_sql_sync(t_id)
-            return self._cache.get_tuple(config)
+            return self._cache.get_tuple(self._resolve_cache_config(config))
         return None
 
     async def aget_tuple(self, config: RunnableConfig) -> CheckpointTuple | None:
-        res = self._cache.get_tuple(config)
+        res = self._cache.get_tuple(self._resolve_cache_config(config))
         if res is not None:
             t_id = str((config.get("configurable") or {}).get("thread_id") or "")
             if t_id:
@@ -243,7 +261,7 @@ class AsyncSqlCheckpointSaver(BaseCheckpointSaver[str]):
         t_id = str((config.get("configurable") or {}).get("thread_id") or "")
         if t_id:
             await self.load_thread_from_sql(t_id)
-            return self._cache.get_tuple(config)
+            return self._cache.get_tuple(self._resolve_cache_config(config))
         return None
 
     def list(
@@ -258,6 +276,7 @@ class AsyncSqlCheckpointSaver(BaseCheckpointSaver[str]):
             t_id = str((config.get("configurable") or {}).get("thread_id") or "")
             if t_id and not self.is_thread_cached(t_id):
                 self.load_thread_from_sql_sync(t_id)
+            config = self._resolve_cache_config(config)
         return self._cache.list(config, filter=filter, before=before, limit=limit)
 
     async def alist(
@@ -272,6 +291,7 @@ class AsyncSqlCheckpointSaver(BaseCheckpointSaver[str]):
             t_id = str((config.get("configurable") or {}).get("thread_id") or "")
             if t_id and not self.is_thread_cached(t_id):
                 await self.load_thread_from_sql(t_id)
+            config = self._resolve_cache_config(config)
         for item in self._cache.list(config, filter=filter, before=before, limit=limit):
             yield item
 

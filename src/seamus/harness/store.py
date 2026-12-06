@@ -47,10 +47,12 @@ from seamus.persistence import (
     format_readable_messages,
     get_external_repo_manager,
     get_head_checkpoint_error,
+    get_thread_seed_messages,
     get_workspace_manager,
     parse_stored_event,
     reconstruct_agui_events_from_messages,
     resolve_checkpoint_messages,
+    strip_seed_prefix,
 )
 
 logger = logging.getLogger(__name__)
@@ -167,11 +169,13 @@ class HarnessStore:
         if loaded_sql <= 0:
             return
         cp_msgs = resolve_checkpoint_messages(sql_saver._cache, str(thread.id))
+        _, seed_msgs = get_thread_seed_messages(sql_saver._cache, str(thread.id))
+        own_cp_msgs = strip_seed_prefix(cp_msgs, seed_msgs) if seed_msgs else cp_msgs
         cp_err = get_head_checkpoint_error(sql_saver._cache, str(thread.id))
-        if not (cp_msgs or cp_err):
+        if not (own_cp_msgs or cp_err):
             return
         reconciled, ev_changed = reconstruct_agui_events_from_messages(
-            cp_msgs,
+            own_cp_msgs,
             thread.events,
             thread_id=thread.id.hex,
             error_message=cp_err,
@@ -1925,6 +1929,61 @@ class HarnessStore:
         return owning_attempt, target_thread, branch_res, target_rep_id, provenance_id
 
     @staticmethod
+    def _seed_source_thread_in_memory_checkpointer(
+        source_runner: Any,
+        dest_runner: Any,
+        source_thread_id: UUID,
+    ) -> None:
+        """Copy source_thread checkpoint entries into dest_runner under the canonical hex key."""
+        if (
+            source_runner is None
+            or source_runner is dest_runner
+            or source_runner.checkpointer is None
+            or dest_runner.checkpointer is None
+        ):
+            return
+        from seamus.persistence.checkpointer import _resolve_thread_storage_key
+
+        canon_src = source_thread_id.hex
+        src_variants = {str(source_thread_id), canon_src}
+        found_src = _resolve_thread_storage_key(source_runner.checkpointer, canon_src)
+        if found_src not in source_runner.checkpointer.storage:
+            return
+
+        for k in src_variants:
+            if k != canon_src:
+                dest_runner.checkpointer.storage.pop(k, None)
+        for k_w in [
+            k
+            for k in dest_runner.checkpointer.writes
+            if k[0] in src_variants and k[0] != canon_src
+        ]:
+            del dest_runner.checkpointer.writes[k_w]
+        for k_b in [
+            k
+            for k in dest_runner.checkpointer.blobs
+            if k[0] in src_variants and k[0] != canon_src
+        ]:
+            del dest_runner.checkpointer.blobs[k_b]
+
+        if canon_src not in dest_runner.checkpointer.storage:
+            dest_runner.checkpointer.storage[canon_src] = {
+                ns: dict(cps) for ns, cps in source_runner.checkpointer.storage[found_src].items()
+            }
+        for k_w, v_w in list(source_runner.checkpointer.writes.items()):
+            if k_w[0] == found_src:
+                dest_key_w = (canon_src, k_w[1], k_w[2])
+                if dest_key_w not in dest_runner.checkpointer.writes:
+                    dest_runner.checkpointer.writes[dest_key_w] = dict(v_w)
+        for k_b, v_b in list(source_runner.checkpointer.blobs.items()):
+            if k_b[0] == found_src:
+                dest_key_b = (canon_src, k_b[1], k_b[2], k_b[3])
+                if dest_key_b not in dest_runner.checkpointer.blobs:
+                    dest_runner.checkpointer.blobs[dest_key_b] = v_b
+        if hasattr(dest_runner.checkpointer, "_sql_saver"):
+            dest_runner.checkpointer._sql_saver._touch_cached_thread(canon_src)
+
+    @staticmethod
     def _copy_and_rewind_checkpoints(
         ws_mgr: Any,
         *,
@@ -1946,23 +2005,11 @@ class HarnessStore:
         dest_runner = registry.get_runner(dest_session, agent=agent)
 
         if dest_runner.checkpointer is not None:
-            if (
-                source_runner is not None
-                and source_runner is not dest_runner
-                and source_runner.checkpointer is not None
-            ):
-                for k_s, v_s in source_runner.checkpointer.storage.items():
-                    if k_s not in dest_runner.checkpointer.storage:
-                        dest_runner.checkpointer.storage[k_s] = v_s
-                for k_w, v_w in source_runner.checkpointer.writes.items():
-                    if k_w not in dest_runner.checkpointer.writes:
-                        dest_runner.checkpointer.writes[k_w] = v_w
-                for k_b, v_b in source_runner.checkpointer.blobs.items():
-                    if k_b not in dest_runner.checkpointer.blobs:
-                        dest_runner.checkpointer.blobs[k_b] = v_b
-
-            dest_runner.checkpointer.copy_thread(str(source_thread.id), str(dest_thread.id))
-            dest_runner.checkpointer.rewind_thread_to_events(
+            HarnessStore._seed_source_thread_in_memory_checkpointer(
+                source_runner, dest_runner, source_thread.id
+            )
+            dest_runner.checkpointer.copy_and_rewind_thread(
+                str(source_thread.id),
                 str(dest_thread.id),
                 sliced_events,
                 exclude_user_message_id=exclude_uid,
@@ -1992,21 +2039,9 @@ class HarnessStore:
         dest_runner = registry.get_runner(dest_session, agent=agent)
 
         if dest_runner.checkpointer is not None:
-            if (
-                source_runner is not None
-                and source_runner is not dest_runner
-                and source_runner.checkpointer is not None
-            ):
-                for k_s, v_s in source_runner.checkpointer.storage.items():
-                    if k_s not in dest_runner.checkpointer.storage:
-                        dest_runner.checkpointer.storage[k_s] = v_s
-                for k_w, v_w in source_runner.checkpointer.writes.items():
-                    if k_w not in dest_runner.checkpointer.writes:
-                        dest_runner.checkpointer.writes[k_w] = v_w
-                for k_b, v_b in source_runner.checkpointer.blobs.items():
-                    if k_b not in dest_runner.checkpointer.blobs:
-                        dest_runner.checkpointer.blobs[k_b] = v_b
-
+            HarnessStore._seed_source_thread_in_memory_checkpointer(
+                source_runner, dest_runner, source_thread.id
+            )
             await dest_runner.checkpointer.acopy_and_rewind_thread(
                 str(source_thread.id),
                 str(dest_thread.id),

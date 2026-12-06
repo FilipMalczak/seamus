@@ -13,8 +13,15 @@ import httpx
 import pytest
 
 from seamus.config.models import OperationalMode
-from seamus.harness.runner import reset_runner_registry
-from seamus.harness.steerable import SteerableToolCall
+from seamus.domain.entities import AgentStatus
+from seamus.domain.modes import PlanPhase
+from seamus.harness.messages import extract_branchable_bubbles
+from seamus.harness.runner import get_runner_registry, reset_runner_registry
+from seamus.harness.steerable import (
+    SteerableToolCall,
+    agent_instance_id,
+    get_steerable_registry,
+)
 from seamus.harness.store import HarnessStore, reset_harness_store
 from seamus.persistence.workspace import get_workspace_manager, reset_workspace_manager
 from seamus.server.app import create_app
@@ -581,3 +588,279 @@ async def test_bench_15_manual_branch_from_multi_attempt_session(
         child = res.json()
         assert child["provenance"]["parent_attempt_id"] == str(att1.id)
         assert child["attempt_count"] == 1
+
+
+async def _drain_bench_runner(runner: Any, *, timeout: float = 30.0) -> None:
+    """Drain a runner's active task across chained phase transitions and async resume."""
+    import asyncio
+
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while loop.time() < deadline:
+        await asyncio.sleep(0)
+        task = runner._active_task
+        if task is None:
+            open_thread = runner.session.get_open_thread()
+            if (
+                runner.session.is_active
+                and open_thread is not None
+                and open_thread.status in (AgentStatus.AWAITING_LLM, AgentStatus.EXECUTING_TOOL)
+            ):
+                await asyncio.sleep(0.01)
+                continue
+            return
+        if not task.done():
+            await asyncio.wait_for(asyncio.shield(task), timeout=max(0.1, deadline - loop.time()))
+        else:
+            await asyncio.sleep(0.02)
+            if runner._active_task is not None and runner._active_task is not task:
+                continue
+            open_thread = runner.session.get_open_thread()
+            if (
+                runner.session.is_active
+                and open_thread is not None
+                and open_thread.status in (AgentStatus.AWAITING_LLM, AgentStatus.EXECUTING_TOOL)
+            ):
+                continue
+            return
+
+
+async def _setup_real_execute_session(
+    bench_client: httpx.AsyncClient,
+    make_bench_session: Any,
+    queue_turn: Any,
+    *,
+    name: str,
+) -> dict[str, Any]:
+    """Create a real plan/discuss -> plan/make -> plan/execute session with checkpoints."""
+    ctx = make_bench_session(name, mode=OperationalMode.PLAN)
+    session = ctx["session"]
+    thread = session.get_open_thread()
+    assert thread is not None
+    thread.phase = PlanPhase.DISCUSS.value
+    runner = get_runner_registry().get_runner(session, agent=ctx["agent"])
+
+    queue_turn(
+        ctx["session_id"],
+        text="Ready to plan.",
+        tool_calls=[SteerableToolCall(name="plan", args={})],
+    )
+    queue_turn(
+        ctx["session_id"],
+        tool_calls=[
+            SteerableToolCall(
+                name="make_plan", args={"title": "Bench Plan", "content": "# Step 1\nDo work."}
+            )
+        ],
+    )
+    queue_turn(ctx["session_id"], text="Plan drafted.")
+    r1 = await bench_client.post(
+        f"/api/v-alpha/agent/{ctx['agent_id']}/session/{ctx['session_id']}/input",
+        json={"message": "Explore requirements"},
+    )
+    assert r1.status_code == 202
+    await _drain_bench_runner(runner)
+
+    queue_turn(
+        ctx["session_id"],
+        reasoning="Bench step 1.",
+        text="Writing bench.txt.",
+        tool_calls=[
+            SteerableToolCall(
+                name="write_file",
+                args={"file_path": "/workspace/bench.txt", "content": "bench\n"},
+            )
+        ],
+    )
+    queue_turn(ctx["session_id"], text="Bench file written.")
+    plan_id = session.active_plan_id
+    assert plan_id is not None
+    r2 = await bench_client.post(
+        f"/api/v-alpha/agent/{ctx['agent_id']}/session/{ctx['session_id']}"
+        f"/artifact/plans/{plan_id}/click",
+        json={"button_id": "proceed_btn"},
+    )
+    assert r2.status_code == 200
+    await _drain_bench_runner(runner)
+    ctx["runner"] = runner
+    return ctx
+
+
+def _extract_bench_msg_texts(msgs: list[Any]) -> list[str]:
+    texts: list[str] = []
+    for m in msgs:
+        if getattr(m, "type", None) == "system":
+            continue
+        c = getattr(m, "content", "")
+        if isinstance(c, list):
+            texts.append("".join(str(p.get("text", "")) for p in c if isinstance(p, dict)))
+        else:
+            texts.append(str(c or ""))
+    return texts
+
+
+@pytest.mark.asyncio
+async def test_bench_16_real_checkpoint_branch_overlap_thread(
+    bench_client: httpx.AsyncClient,
+    make_bench_session: Any,
+    queue_turn: Any,
+    benchmark_collector: BenchmarkCollector,
+    bench_iteration: int,
+) -> None:
+    """Scenario 16: Real checkpoint branch + resumed inference on an overlap execute thread."""
+    from seamus.harness.store import get_harness_store
+
+    ctx = await _setup_real_execute_session(
+        bench_client, make_bench_session, queue_turn, name="bench-real-branch"
+    )
+    session = ctx["session"]
+    exec_thread = session.get_open_thread()
+    assert exec_thread is not None
+    bubbles = extract_branchable_bubbles(exec_thread.events)
+    tool_bubble = next(b for b in bubbles if b.item_type == "tool_call")
+
+    with benchmark_collector.measure("16_real_checkpoint_branch_overlap_thread"):
+        br_res = await bench_client.post(
+            f"/api/v-alpha/agent/{ctx['agent_id']}/session/{ctx['session_id']}/branch",
+            json={
+                "target_id": tool_bubble.rep_id,
+                "position": "after",
+                "item_type": "tool_call",
+            },
+        )
+        assert br_res.status_code == 201
+        child_id = br_res.json()["id"]
+        queue_turn(child_id, text="Branched inference ok.")
+        child_sess = (
+            get_harness_store()
+            .resolve_agent(ctx["agent_id"])
+            .sessions[
+                next(
+                    sid
+                    for sid in get_harness_store().resolve_agent(ctx["agent_id"]).sessions
+                    if str(sid) == child_id
+                )
+            ]
+        )
+        await _drain_bench_runner(get_runner_registry().get_runner(child_sess, agent=ctx["agent"]))
+
+    child_inst = get_steerable_registry().get(agent_instance_id(child_id))
+    assert child_inst is not None and child_inst.last_invocation is not None
+    texts = _extract_bench_msg_texts(child_inst.last_invocation)
+    assert not any(t.startswith("Begin execution for mode ") for t in texts)
+    assert any("Writing bench.txt." in t for t in texts)
+    assert any("Plan drafted." in t for t in texts)
+
+
+@pytest.mark.asyncio
+async def test_bench_17_real_checkpoint_retry_overlap_thread(
+    bench_client: httpx.AsyncClient,
+    make_bench_session: Any,
+    queue_turn: Any,
+    benchmark_collector: BenchmarkCollector,
+    bench_iteration: int,
+) -> None:
+    """Scenario 17: Real checkpoint retry + resumed inference on an overlap execute thread."""
+    ctx = await _setup_real_execute_session(
+        bench_client, make_bench_session, queue_turn, name="bench-real-retry"
+    )
+    session = ctx["session"]
+    exec_thread = session.get_open_thread()
+    assert exec_thread is not None
+    bubbles = extract_branchable_bubbles(exec_thread.events)
+    tool_bubble = next(b for b in bubbles if b.item_type == "tool_call")
+
+    queue_turn(ctx["session_id"], text="Retried inference ok.")
+    with benchmark_collector.measure("17_real_checkpoint_retry_overlap_thread"):
+        att_res = await bench_client.post(
+            f"/api/v-alpha/agent/{ctx['agent_id']}/session/{ctx['session_id']}/attempts/retry",
+            json={
+                "target_id": tool_bubble.rep_id,
+                "position": "after",
+                "item_type": "tool_call",
+            },
+        )
+        assert att_res.status_code == 201
+        await _drain_bench_runner(ctx["runner"])
+
+    inst = get_steerable_registry().get(agent_instance_id(ctx["session_id"]))
+    assert inst is not None and inst.last_invocation is not None
+    texts = _extract_bench_msg_texts(inst.last_invocation)
+    assert not any(t.startswith("Begin execution for mode ") for t in texts)
+    assert any("Writing bench.txt." in t for t in texts)
+    assert sum(1 for t in texts if "Plan drafted." in t) == 1
+
+
+@pytest.mark.asyncio
+async def test_bench_18_thread_switch_overlap_and_retry_chain(
+    bench_client: httpx.AsyncClient,
+    make_bench_session: Any,
+    queue_turn: Any,
+    run_turn: Any,
+    benchmark_collector: BenchmarkCollector,
+    bench_iteration: int,
+) -> None:
+    """Scenario 18: End-to-end discuss -> make -> retry -> execute -> chat mode switch."""
+    ctx = make_bench_session("bench-switch-chain", mode=OperationalMode.PLAN)
+    session = ctx["session"]
+    thread = session.get_open_thread()
+    assert thread is not None
+    thread.phase = PlanPhase.DISCUSS.value
+    runner = get_runner_registry().get_runner(session, agent=ctx["agent"])
+
+    with benchmark_collector.measure("18_thread_switch_overlap_and_retry_chain"):
+        queue_turn(
+            ctx["session_id"],
+            text="Ready to make.",
+            tool_calls=[SteerableToolCall(name="plan", args={})],
+        )
+        queue_turn(
+            ctx["session_id"],
+            tool_calls=[
+                SteerableToolCall(
+                    name="make_plan", args={"title": "Chain Plan", "content": "# Chain"}
+                )
+            ],
+        )
+        queue_turn(ctx["session_id"], text="Plan ready.")
+        r1 = await bench_client.post(
+            f"/api/v-alpha/agent/{ctx['agent_id']}/session/{ctx['session_id']}/input",
+            json={"message": "Start discuss"},
+        )
+        assert r1.status_code == 202
+        await _drain_bench_runner(runner)
+
+        make_bubbles = extract_branchable_bubbles(session.get_open_thread().events)
+        make_tool = next(b for b in make_bubbles if b.item_type == "tool_call")
+        queue_turn(ctx["session_id"], text="Plan ready after retry.")
+        retry_res = await bench_client.post(
+            f"/api/v-alpha/agent/{ctx['agent_id']}/session/{ctx['session_id']}/attempts/retry",
+            json={"target_id": make_tool.rep_id, "position": "after", "item_type": "tool_call"},
+        )
+        assert retry_res.status_code == 201
+        await _drain_bench_runner(runner)
+
+        queue_turn(ctx["session_id"], text="Executed chain step.")
+        plan_id = session.active_plan_id
+        assert plan_id is not None
+        r2 = await bench_client.post(
+            f"/api/v-alpha/agent/{ctx['agent_id']}/session/{ctx['session_id']}"
+            f"/artifact/plans/{plan_id}/click",
+            json={"button_id": "proceed_btn"},
+        )
+        assert r2.status_code == 200
+        await _drain_bench_runner(runner)
+
+        mode_res = await bench_client.post(
+            f"/api/v-alpha/agent/{ctx['agent_id']}/session/{ctx['session_id']}/mode",
+            json={"mode": "chat"},
+        )
+        assert mode_res.status_code == 200
+        queue_turn(ctx["session_id"], text="Chat mode follow-up ok.")
+        await run_turn(bench_client, ctx["agent_id"], ctx["session_id"], "Wrap up")
+
+    inst = get_steerable_registry().get(agent_instance_id(ctx["session_id"]))
+    assert inst is not None and inst.last_invocation is not None
+    texts = _extract_bench_msg_texts(inst.last_invocation)
+    assert any("Executed chain step." in t for t in texts)
+    assert texts[-1] == "Wrap up"

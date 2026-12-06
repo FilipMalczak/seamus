@@ -385,9 +385,16 @@ Requirements, rationale, provenance, and stable IDs.
 - **Provenance**: [0095-compact-stream-per-gap-separators.md](../decisions/0095-compact-stream-per-gap-separators.md), [0094-SUPERSEDED-compact-stream-mode.md](../decisions/0094-SUPERSEDED-compact-stream-mode.md), [0086-chat-stream-visibility-and-history-fixes.md](../decisions/0086-chat-stream-visibility-and-history-fixes.md), `src/seamus/harness/messages.py`, `src/seamus/server/schemas.py`, `ui/src/App.tsx`, `ui/src/components/ChatStreamToggles.tsx`, `ui/src/components/ChatArea.tsx`, `ui/src/components/MessageItem.tsx`, `ui/src/api/types.ts`, `ui/src/utils/sequence.ts`.
 - **Linked Invariants**: [INV-078](./invariants.md#inv-078-compact-stream-mode-fetch-omission-gap-summaries--non-bubble-separators).
 
+### REQ-063: Inference-Level Message History Fidelity Across Branching, Retries & Thread Switches
+- **Description**: The exact inference-level message history sent to the language model (`HumanMessage`, `AIMessage` text/reasoning/`tool_calls`, `ToolMessage`, paired with the freshly generated dynamic `SystemMessage`) must remain faithful, intact, and tool-call balanced across cross-session branching (`branch_session`), in-session `Attempt` retries (`fork_attempt` / `fork_attempt_async`), operational mode/phase thread switches (`_seed_thread_overlap`), and backend restart reconciliation. Rewinding checkpoints to a cut point must preserve every pre-cut message verbatim (including leading overlap carryover messages from a predecessor thread, short-circuit phase-transition `AIMessage`s, reasoning-only `AIMessage`s, and summarization `HumanMessage`s) without wiping valid history or falling back to synthetic `"Begin execution..."` prompts when non-empty history or overlap exists. Overlap seeding must occur once when initializing an empty successor thread and never duplicate or overwrite history on branched or retried threads.
+- **Rationale**: Inference history fidelity is foundational to agent correctness and resumability; dropping current-phase reasoning, tool calls, or turns on branch or retry leaves the model blind to work already executed in the workspace.
+- **Provenance**: [inference_history.md](./inference_history.md), `src/seamus/persistence/checkpointer.py`, `src/seamus/harness/store.py`, `src/seamus/harness/runner.py`, `tests/test_restartability.py`, `tests/e2e/test_inference_history.py`, `tests/benchmark/test_benchmarks.py`.
+- **Linked Invariants**: [INV-078](./invariants.md#inv-078-exact-inference-history-preservation-non-duplicated-overlap-seeding--rewind-non-truncation), [INV-030](./invariants.md#inv-030-granular-arbitrary-point-session-branching--git-snapshot-fidelity), [INV-067](./invariants.md#inv-067-crash-safe-atomic-state-persistence-and-checkpoint-event-self-healing).
+
 ## Cross-References
 - [backlog.md](./backlog.md)
 - [invariants.md](./invariants.md)
+- [inference_history.md](./inference_history.md)
 - [threads_modes_personas.md](./threads_modes_personas.md)
 - [artifacts.md](./artifacts.md)
 - [0001-project-initialization.md](../decisions/0001-project-initialization.md)
