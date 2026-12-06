@@ -881,9 +881,18 @@ class GitCheckpointSaver(MemorySaver):
         allowed_msg_ids: set[str] = set()
         allowed_tool_starts: set[str] = set()
         completed_tool_results: set[str] = set()
+        implicitly_completed_tools: set[str] = set()
+        open_tool_starts: dict[str, str] = {}
         reasoning_bufs: dict[str, list[str]] = {}
         allowed_user_count = 0
         in_user_msg = False
+
+        def close_open_tools(except_parent: str | None = None) -> None:
+            for tid in list(open_tool_starts.keys()):
+                if except_parent and open_tool_starts[tid] == except_parent:
+                    continue
+                implicitly_completed_tools.add(tid)
+                del open_tool_starts[tid]
 
         for ev in sliced_events:
             ev_type = str(_ev_field(ev, "type", "event") or "").upper()
@@ -908,6 +917,7 @@ class GitCheckpointSaver(MemorySaver):
             if ev_type in ("USER_MESSAGE", "USER_INPUT") or (
                 ev_type == "TEXT_MESSAGE_START" and role == "user"
             ):
+                close_open_tools()
                 mid = str(_ev_field(ev, "message_id", "messageId", "id") or "")
                 if not (exclude_user_message_id and mid == exclude_user_message_id) and (
                     mid not in seed_human_ids
@@ -918,18 +928,35 @@ class GitCheckpointSaver(MemorySaver):
                 in_user_msg = False
             elif ev_type == "TOOL_CALL_START":
                 tc_id = _ev_field(ev, "tool_call_id", "toolCallId")
+                pmid = str(_ev_field(ev, "parent_message_id", "parentMessageId") or "")
+                if pmid:
+                    close_open_tools(except_parent=pmid)
                 if tc_id:
-                    allowed_tool_starts.add(str(tc_id))
+                    s_tc_id = str(tc_id)
+                    allowed_tool_starts.add(s_tc_id)
+                    open_tool_starts[s_tc_id] = pmid
             elif ev_type == "TOOL_CALL_RESULT":
                 tc_id = _ev_field(ev, "tool_call_id", "toolCallId")
                 if tc_id:
-                    completed_tool_results.add(str(tc_id))
+                    s_tc_id = str(tc_id)
+                    completed_tool_results.add(s_tc_id)
+                    open_tool_starts.pop(s_tc_id, None)
+            elif ev_type == "STEP_FINISHED":
+                step_name = str(_ev_field(ev, "step_name", "stepName") or "").lower()
+                if step_name == "tools":
+                    close_open_tools()
+            elif ev_type == "RUN_FINISHED":
+                close_open_tools()
+            elif ev_type in ("TEXT_MESSAGE_START", "REASONING_START", "REASONING_MESSAGE_START"):
+                mid = str(_ev_field(ev, "message_id", "messageId", "id") or "")
+                close_open_tools(except_parent=mid or None)
             elif ev_type in ("REASONING_MESSAGE_CONTENT", "REASONING_MESSAGE_CHUNK"):
                 r_mid = str(_ev_field(ev, "message_id", "messageId") or "")
                 delta = str(_ev_field(ev, "delta", "content") or "")
                 if delta:
                     reasoning_bufs.setdefault(r_mid, []).append(delta)
 
+        effective_tool_results = completed_tool_results | implicitly_completed_tools
         allowed_reasoning_texts: set[str] = {
             "".join(parts).strip() for parts in reasoning_bufs.values() if "".join(parts).strip()
         }
@@ -948,7 +975,7 @@ class GitCheckpointSaver(MemorySaver):
             seed_cp_id is None
             and allowed_user_count == 0
             and not allowed_tool_starts
-            and not completed_tool_results
+            and not effective_tool_results
             and not allowed_msg_ids
         ):
             clear_all_for_thread()
@@ -986,7 +1013,10 @@ class GitCheckpointSaver(MemorySaver):
                 )
 
                 if m_role == "human":
-                    if isinstance(add_kwargs, Mapping) and add_kwargs.get("lc_source") == "summarization":
+                    if (
+                        isinstance(add_kwargs, Mapping)
+                        and add_kwargs.get("lc_source") == "summarization"
+                    ):
                         continue
                     human_seen += 1
                     if exclude_user_message_id and m_id == exclude_user_message_id:
@@ -1001,7 +1031,7 @@ class GitCheckpointSaver(MemorySaver):
                         if isinstance(msg, Mapping)
                         else getattr(msg, "tool_call_id", None)
                     )
-                    if str(tc_id_raw or "") not in completed_tool_results:
+                    if str(tc_id_raw or "") not in effective_tool_results:
                         compatible = False
                         break
                 elif m_role == "ai":

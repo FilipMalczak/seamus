@@ -923,3 +923,146 @@ async def test_reasoning_only_turn_and_restart_reconciliation_preserve_history(
         in str(getattr(m, "additional_kwargs", {}).get("reasoning_content", ""))
         for m in child_non_sys
     )
+
+
+@pytest.mark.asyncio
+async def test_branch_and_retry_after_unemitted_tool_validation_error_preserve_history(
+    client: httpx.AsyncClient,
+    make_session: Any,
+    queue_agent_turn: Any,
+    resolve_session: Any,
+) -> None:
+    """INV-078: branch & retry after ToolNode validation errors without TOOL_CALL_RESULT."""
+    ctx, session, runner = await _drive_to_execute_phase(
+        client, make_session, queue_agent_turn, resolve_session, name="tool-err-e2e"
+    )
+
+    # Turn 1: missing required `file_path` triggers ToolNode ValidationError (status='error',
+    # with no TOOL_CALL_RESULT event emitted by ag_ui_langgraph), then model writes recovered.txt
+    queue_agent_turn(
+        ctx["session_id"],
+        reasoning="Attempting malformed edit first.",
+        tool_calls=[
+            SteerableToolCall(
+                name="edit_file",
+                args={"old_string": "a", "new_string": "b"},
+            )
+        ],
+    )
+    queue_agent_turn(
+        ctx["session_id"],
+        text="Recovering after validation error.",
+        tool_calls=[
+            SteerableToolCall(
+                name="write_file",
+                args={"file_path": "/workspace/recovered.txt", "content": "ok\n"},
+            )
+        ],
+    )
+    queue_agent_turn(ctx["session_id"], text="Recovered cleanly.")
+    res1 = await client.post(
+        f"/api/v-alpha/agent/{ctx['agent_id']}/session/{ctx['session_id']}/input",
+        json={"message": "Try edit then recover"},
+    )
+    assert res1.status_code == 202
+    await _drain_all(runner)
+
+    # Turn 2: follow-up turn writing step2.txt
+    queue_agent_turn(
+        ctx["session_id"],
+        text="Writing step2.",
+        tool_calls=[
+            SteerableToolCall(
+                name="write_file",
+                args={"file_path": "/workspace/step2.txt", "content": "two\n"},
+            )
+        ],
+    )
+    queue_agent_turn(ctx["session_id"], text="Step 2 complete.")
+    res2 = await client.post(
+        f"/api/v-alpha/agent/{ctx['agent_id']}/session/{ctx['session_id']}/input",
+        json={"message": "Second step after error"},
+    )
+    assert res2.status_code == 202
+    await _drain_all(runner)
+
+    # Confirm the reproduced production gap: edit_file validation error has NO TOOL_CALL_RESULT
+    exec_thread = session.get_open_thread()
+    ev_tool_starts = [
+        (
+            getattr(e, "tool_call_id", None)
+            or (e.get("tool_call_id") if isinstance(e, dict) else None),
+            getattr(e, "tool_call_name", None)
+            or (e.get("tool_call_name") if isinstance(e, dict) else None),
+        )
+        for e in exec_thread.events
+        if str(getattr(e, "type", None) or (e.get("type") if isinstance(e, dict) else ""))
+        .upper()
+        .endswith("TOOL_CALL_START")
+    ]
+    ev_tool_results = {
+        str(
+            getattr(e, "tool_call_id", None)
+            or (e.get("tool_call_id") if isinstance(e, dict) else "")
+        )
+        for e in exec_thread.events
+        if str(getattr(e, "type", None) or (e.get("type") if isinstance(e, dict) else ""))
+        .upper()
+        .endswith("TOOL_CALL_RESULT")
+    }
+    err_tc_ids = [tc_id for tc_id, name in ev_tool_starts if name == "edit_file"]
+    assert err_tc_ids and all(str(tc_id) not in ev_tool_results for tc_id in err_tc_ids)
+
+    # 1. Branch after "Step 2 complete." and verify full inference history is intact
+    bubbles = extract_branchable_bubbles(exec_thread.events)
+    step2_bot = next(
+        b
+        for b in bubbles
+        if b.item_type == "bot_message"
+        and "Step 2 complete." in _bubble_text(exec_thread.events, b)
+    )
+    br_res = await client.post(
+        f"/api/v-alpha/agent/{ctx['agent_id']}/session/{ctx['session_id']}/branch",
+        json={"target_id": step2_bot.rep_id, "position": "after", "item_type": "bot_message"},
+    )
+    assert br_res.status_code == 201
+    child_id = br_res.json()["id"]
+    queue_agent_turn(child_id, text="Follow-up ok.")
+    await client.post(
+        f"/api/v-alpha/agent/{ctx['agent_id']}/session/{child_id}/input",
+        json={"message": "Continue after errors"},
+    )
+    await _drain_all(get_runner_registry().get_runner(resolve_session(child_id)))
+
+    child_msgs = get_steerable_registry().get(agent_instance_id(child_id)).invocations[0]
+    _assert_balanced_tool_calls(child_msgs)
+    _assert_no_synthetic_begin(child_msgs)
+    child_non_sys = _non_system(child_msgs)
+    assert any(
+        isinstance(m, ToolMessage)
+        and str(getattr(m, "tool_call_id", "")) == str(err_tc_ids[0])
+        and "file_path" in _extract_text(m.content)
+        for m in child_non_sys
+    )
+    assert any("Recovered cleanly." in _extract_text(m.content) for m in child_non_sys)
+    assert any("Step 2 complete." in _extract_text(m.content) for m in child_non_sys)
+    assert _extract_text(child_non_sys[-1].content) == "Continue after errors"
+
+    # 2. Retry BEFORE step2.txt write_file tool_call -> re-executes tool & keeps full history
+    step2_tool = next(b for b in reversed(bubbles) if b.item_type == "tool_call")
+    queue_agent_turn(ctx["session_id"], text="Retried step 2 cleanly.")
+    retry_res = await client.post(
+        f"/api/v-alpha/agent/{ctx['agent_id']}/session/{ctx['session_id']}/attempts/retry",
+        json={"target_id": step2_tool.rep_id, "position": "before", "item_type": "tool_call"},
+    )
+    assert retry_res.status_code == 201
+    await _drain_all(runner)
+
+    retry_msgs = get_steerable_registry().get(agent_instance_id(ctx["session_id"])).invocations[-1]
+    _assert_balanced_tool_calls(retry_msgs)
+    _assert_no_synthetic_begin(retry_msgs)
+    retry_non_sys = _non_system(retry_msgs)
+    assert isinstance(retry_non_sys[-1], ToolMessage)
+    assert "step2.txt" in _extract_text(retry_non_sys[-1].content)
+    assert "did not complete" not in _extract_text(retry_non_sys[-1].content)
+    assert any("Recovered cleanly." in _extract_text(m.content) for m in retry_non_sys)

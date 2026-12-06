@@ -1954,15 +1954,11 @@ class HarnessStore:
             if k != canon_src:
                 dest_runner.checkpointer.storage.pop(k, None)
         for k_w in [
-            k
-            for k in dest_runner.checkpointer.writes
-            if k[0] in src_variants and k[0] != canon_src
+            k for k in dest_runner.checkpointer.writes if k[0] in src_variants and k[0] != canon_src
         ]:
             del dest_runner.checkpointer.writes[k_w]
         for k_b in [
-            k
-            for k in dest_runner.checkpointer.blobs
-            if k[0] in src_variants and k[0] != canon_src
+            k for k in dest_runner.checkpointer.blobs if k[0] in src_variants and k[0] != canon_src
         ]:
             del dest_runner.checkpointer.blobs[k_b]
 
