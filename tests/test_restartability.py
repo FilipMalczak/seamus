@@ -35,8 +35,10 @@ from seamus.persistence import (
     PersistenceSettings,
     atomic_write_json,
     extract_readable_messages,
+    get_thread_seed_messages,
     reconstruct_agui_events_from_messages,
     resolve_checkpoint_messages,
+    strip_seed_prefix,
     sweep_temp_files,
     sweep_workspace_stale_locks,
 )
@@ -766,3 +768,461 @@ async def test_sandbox_dead_container_recovery_and_vault_unseal_retry(
         secret_val = await vc.get_secret_field("/api-key/openrouter", "value")
         assert secret_val == "sk-live"
         assert attempts == 3
+
+
+@pytest.mark.asyncio
+async def test_overlap_seeded_rewind_preserves_history_across_variants_and_delta_snapshot(
+    tmp_path: Path,
+) -> None:
+    """INV-078: overlap seed, empty AI, reasoning-only AI, & summarization preserve rewind."""
+    manager, _mock_client, _bare = _init_local_git_env(tmp_path)
+    cfg = _test_agent_config()
+    agent = Agent(name="overlap-rewind-agent", config=cfg)
+    manager.initialize_agent_repo(agent)
+    session = Session(agent_id=agent.id, name="overlap-rewind-session", config=cfg)
+    plain_thread = session.create_thread(name="t-plain")
+    seeded_thread = session.create_thread(
+        mode="plan", phase="execute", name="t-exec", reuse_empty=False
+    )
+    manager.create_session_workspace(session, agent)
+
+    saver = GitCheckpointSaver(
+        agent_id=agent.id,
+        session_id=session.id,
+        workspace_manager=manager,
+        session=session,
+    )
+
+    def model_node(state: MessagesState) -> dict[str, Any]:
+        msgs = state["messages"]
+        last = msgs[-1]
+        step = len(msgs)
+        if isinstance(last, HumanMessage) and last.content == "do-tool-with-text":
+            return {
+                "messages": [
+                    AIMessage(
+                        content="Running inspection tool.",
+                        id="ai-text-tool",
+                        additional_kwargs={"reasoning_content": "Must inspect workspace."},
+                        tool_calls=[
+                            {"name": "ls", "args": {"path": "/workspace"}, "id": "tc-exec-1"}
+                        ],
+                    )
+                ]
+            }
+        if isinstance(last, HumanMessage) and last.content == "do-reasoning-only":
+            return {
+                "messages": [
+                    AIMessage(
+                        content="",
+                        id="ai-reason-only",
+                        additional_kwargs={"reasoning_content": "Pure internal reasoning step."},
+                    )
+                ]
+            }
+        if isinstance(last, ToolMessage):
+            return {
+                "messages": [
+                    AIMessage(
+                        content="Inspection complete.",
+                        id="ai-after-tool",
+                        additional_kwargs={"reasoning_content": "Tool looks good."},
+                    )
+                ]
+            }
+        return {"messages": [AIMessage(content=f"ack-{step}", id=f"ai-{step}")]}
+
+    def tools_node(state: MessagesState) -> dict[str, Any]:
+        last_ai = state["messages"][-1]
+        assert isinstance(last_ai, AIMessage)
+        tc = last_ai.tool_calls[0]
+        return {
+            "messages": [
+                ToolMessage(content="src/\nREADME.md", tool_call_id=tc["id"], id="tm-exec-1")
+            ]
+        }
+
+    def route_after_model(state: MessagesState) -> str:
+        last = state["messages"][-1]
+        if isinstance(last, AIMessage) and last.tool_calls:
+            return "tools"
+        return "__end__"
+
+    builder = StateGraph(MessagesState)
+    builder.add_node("model", model_node)
+    builder.add_node("tools", tools_node)
+    builder.set_entry_point("model")
+    builder.add_conditional_edges("model", route_after_model)
+    builder.add_edge("tools", "model")
+    graph = builder.compile(checkpointer=saver)
+
+    # 1. Plain thread has no update-root overlap seed
+    plain_cfg: RunnableConfig = {"configurable": {"thread_id": plain_thread.id.hex}}
+    graph.invoke({"messages": [HumanMessage(content="hello plain", id="hu-plain")]}, plain_cfg)
+    plain_seed_id, plain_seed_msgs = get_thread_seed_messages(saver, plain_thread.id.hex)
+    assert plain_seed_id is None
+    assert plain_seed_msgs == []
+
+    # 2. Seed execute thread exactly like _seed_thread_overlap (including short-circuit empty AI)
+    seed_msgs = [
+        AIMessage(content="Verified plan notes.", id="seed-ai-1"),
+        HumanMessage(content="proceed", id="seed-hu-proceed"),
+        AIMessage(
+            content="",
+            id="seed-ai-start-exec",
+            tool_calls=[{"name": "start_executing", "args": {}, "id": "seed-tc-start"}],
+        ),
+        ToolMessage(
+            content="Transitioning session to Plan/Execute phase in a new thread.",
+            tool_call_id="seed-tc-start",
+            id="seed-tm-start",
+        ),
+        AIMessage(content="", id="seed-ai-empty-shortcircuit"),
+    ]
+    exec_cfg: RunnableConfig = {"configurable": {"thread_id": seeded_thread.id.hex}}
+    graph.update_state(exec_cfg, {"messages": seed_msgs})
+
+    detected_seed_id, detected_seed_msgs = get_thread_seed_messages(saver, seeded_thread.id.hex)
+    assert detected_seed_id is not None
+    assert [m.id for m in detected_seed_msgs] == [m.id for m in seed_msgs]
+    assert strip_seed_prefix(
+        seed_msgs + [HumanMessage(content="x", id="hu-x")], detected_seed_msgs
+    ) == [HumanMessage(content="x", id="hu-x")]
+
+    # Push past the 50-step _DeltaSnapshot boundary with empty AI, summarization, and tool turns
+    for idx in range(52):
+        graph.invoke(
+            {"messages": [HumanMessage(content=f"step-{idx}", id=f"hu-s-{idx}")]}, exec_cfg
+        )
+
+    graph.update_state(
+        exec_cfg,
+        {
+            "messages": [
+                AIMessage(content="", id="mid-empty-ai"),
+                HumanMessage(
+                    content="Summary of steps 0-51",
+                    id="sum-hu-1",
+                    additional_kwargs={"lc_source": "summarization"},
+                ),
+            ]
+        },
+        as_node="model",
+    )
+    graph.invoke(
+        {"messages": [HumanMessage(content="do-reasoning-only", id="hu-reason")]}, exec_cfg
+    )
+    graph.invoke({"messages": [HumanMessage(content="do-tool-with-text", id="hu-tool")]}, exec_cfg)
+    graph.invoke({"messages": [HumanMessage(content="final follow up", id="hu-final")]}, exec_cfg)
+
+    full_msgs = resolve_checkpoint_messages(saver, seeded_thread.id.hex)
+    assert len(full_msgs) == 5 + 52 * 2 + 2 + 2 + 4 + 2  # 119 messages
+
+    # Build AG-UI events for thread's own messages (excluding seed, empty AI, summarization)
+    # Use a random UUID for the reasoning-only turn's AG-UI event to mirror ag_ui_langgraph
+    own_msgs = strip_seed_prefix(full_msgs, detected_seed_msgs)
+    filtered_own = [
+        m for m in own_msgs if getattr(m, "id", None) not in {"mid-empty-ai", "sum-hu-1"}
+    ]
+    base_events, _ = reconstruct_agui_events_from_messages(
+        [m for m in filtered_own if getattr(m, "id", None) != "ai-reason-only"],
+        [],
+        thread_id=seeded_thread.id.hex,
+    )
+    # Insert random-UUID reasoning events for ai-reason-only right after hu-reason
+    reason_hu_end = next(
+        i
+        for i, ev in enumerate(base_events)
+        if getattr(ev, "type", None) == "TEXT_MESSAGE_END"
+        and getattr(ev, "message_id", None) == "hu-reason"
+    )
+    rand_rid = f"rand-reason-{uuid4().hex[:8]}"
+    reason_evs: list[Any] = [
+        {"type": "REASONING_START", "message_id": rand_rid},
+        {"type": "REASONING_MESSAGE_START", "message_id": rand_rid, "role": "reasoning"},
+        {
+            "type": "REASONING_MESSAGE_CONTENT",
+            "message_id": rand_rid,
+            "delta": "Pure internal reasoning step.",
+        },
+        {"type": "REASONING_MESSAGE_END", "message_id": rand_rid},
+        {"type": "REASONING_END", "message_id": rand_rid},
+    ]
+    events = base_events[: reason_hu_end + 1] + reason_evs + base_events[reason_hu_end + 1 :]
+
+    # A. Empty sliced_events preserves the 5-message overlap seed checkpoint
+    branch_empty = uuid4().hex
+    sel_empty = await saver.acopy_and_rewind_thread(seeded_thread.id.hex, branch_empty, [])
+    assert sel_empty is not None
+    assert [m.id for m in resolve_checkpoint_messages(saver, branch_empty)] == [
+        m.id for m in seed_msgs
+    ]
+
+    # B. Before reasoning-only turn (exclude rand_rid) -> stops right after hu-reason
+    branch_before_reason = uuid4().hex
+    idx_before_reason = reason_hu_end + 1
+    saver.copy_and_rewind_thread(
+        seeded_thread.id.hex, branch_before_reason, events[:idx_before_reason]
+    )
+    msgs_before_reason = resolve_checkpoint_messages(saver, branch_before_reason)
+    assert msgs_before_reason[-1].id == "hu-reason"
+    assert all(getattr(m, "id", None) != "ai-reason-only" for m in msgs_before_reason)
+
+    # C. After reasoning-only turn (random UUID) -> keeps ai-reason-only + summarization + empty AI
+    branch_after_reason = uuid4().hex
+    idx_after_reason = reason_hu_end + 1 + len(reason_evs)
+    saver.copy_and_rewind_thread(
+        seeded_thread.id.hex, branch_after_reason, events[:idx_after_reason]
+    )
+    msgs_after_reason = resolve_checkpoint_messages(saver, branch_after_reason)
+    assert msgs_after_reason[-1].id == "ai-reason-only"
+    assert [m.id for m in msgs_after_reason[:5]] == [m.id for m in seed_msgs]
+
+    # D. After bot_message with tool_calls ('ai-text-tool') -> cuts strictly before ai-text-tool
+    idx_after_ai_text_tool = (
+        next(
+            i
+            for i, ev in enumerate(events)
+            if getattr(ev, "type", None) == "TEXT_MESSAGE_END"
+            and getattr(ev, "message_id", None) == "ai-text-tool"
+        )
+        + 1
+    )
+    branch_after_text_tool = uuid4().hex
+    saver.copy_and_rewind_thread(
+        seeded_thread.id.hex, branch_after_text_tool, events[:idx_after_ai_text_tool]
+    )
+    msgs_after_text_tool = resolve_checkpoint_messages(saver, branch_after_text_tool)
+    assert msgs_after_text_tool[-1].id == "hu-tool"
+    assert (
+        len(msgs_after_text_tool) == len(full_msgs) - 5
+    )  # drops ai-text-tool, tm-exec-1, ai-after-tool, hu-final, ai-final
+
+    # E. Before tool_call ('tc-exec-1') -> lands on ('tools',) node with ai-text-tool present
+    idx_before_tool_res = next(
+        i
+        for i, ev in enumerate(events)
+        if getattr(ev, "type", None) == "TOOL_CALL_RESULT"
+        and getattr(ev, "tool_call_id", None) == "tc-exec-1"
+    )
+    branch_before_tool = uuid4().hex
+    saver.copy_and_rewind_thread(
+        seeded_thread.id.hex, branch_before_tool, events[:idx_before_tool_res]
+    )
+    state_before_tool = graph.get_state({"configurable": {"thread_id": branch_before_tool}})
+    assert tuple(state_before_tool.next) == ("tools",)
+    assert state_before_tool.values["messages"][-1].id == "ai-text-tool"
+
+    # F. After tool_call ('tc-exec-1') -> lands on pending ('model',) node with tm-exec-1 present
+    branch_after_tool = uuid4().hex
+    saver.copy_and_rewind_thread(
+        seeded_thread.id.hex, branch_after_tool, events[: idx_before_tool_res + 1]
+    )
+    state_after_tool = graph.get_state({"configurable": {"thread_id": branch_after_tool}})
+    assert tuple(state_after_tool.next) == ("model",)
+    assert state_after_tool.values["messages"][-1].id == "tm-exec-1"
+
+    # G. After final user_message ('hu-final') with exclude_user_message_id -> stops ai-after-tool
+    idx_after_final_user = (
+        next(
+            i
+            for i, ev in enumerate(events)
+            if getattr(ev, "type", None) == "TEXT_MESSAGE_END"
+            and getattr(ev, "message_id", None) == "hu-final"
+        )
+        + 1
+    )
+    branch_after_hu = uuid4().hex
+    saver.copy_and_rewind_thread(
+        seeded_thread.id.hex,
+        branch_after_hu,
+        events[:idx_after_final_user],
+        exclude_user_message_id="hu-final",
+    )
+    msgs_after_hu = resolve_checkpoint_messages(saver, branch_after_hu)
+    assert msgs_after_hu[-1].id == "ai-after-tool"
+
+    # H. Leaked overlap events in sliced_events still exclude seed_human_ids from allowed_user_count
+    leaked_events = [
+        {"type": "TEXT_MESSAGE_START", "message_id": "seed-hu-proceed", "role": "user"},
+        {"type": "TEXT_MESSAGE_CONTENT", "message_id": "seed-hu-proceed", "delta": "proceed"},
+        {"type": "TEXT_MESSAGE_END", "message_id": "seed-hu-proceed"},
+        *events[:idx_after_final_user],
+    ]
+    branch_leaked = uuid4().hex
+    saver.copy_and_rewind_thread(
+        seeded_thread.id.hex,
+        branch_leaked,
+        leaked_events,
+        exclude_user_message_id="hu-final",
+    )
+    msgs_leaked = resolve_checkpoint_messages(saver, branch_leaked)
+    assert msgs_leaked[-1].id == "ai-after-tool"
+
+
+@pytest.mark.asyncio
+async def test_restart_reconciliation_does_not_leak_overlap_seed_into_thread_events(
+    tmp_path: Path,
+) -> None:
+    """INV-078: _reconcile_thread_events_from_sql_checkpoints strips the overlap seed prefix."""
+    from seamus.persistence.db.engine import DatabaseManager, reset_db_manager
+    from seamus.persistence.db.repository import SqlPersistenceRepository
+
+    db_path = tmp_path / "reconcile_overlap.db"
+    db_mgr = DatabaseManager(
+        settings=type(
+            "_DBCfg",
+            (),
+            {"database_url": f"sqlite+aiosqlite:///{db_path}", "pool_size": 5, "max_overflow": 5},
+        )()
+    )
+    reset_db_manager(db_mgr)
+    try:
+        manager, _mock_client, _bare = _init_local_git_env(tmp_path)
+        cfg = _test_agent_config()
+        agent = Agent(name="recon-overlap-agent", config=cfg)
+        manager.initialize_agent_repo(agent)
+        session = Session(agent_id=agent.id, name="recon-overlap-session", config=cfg)
+        thread = session.create_thread(mode="plan", phase="execute", name="t-exec")
+        manager.create_session_workspace(session, agent)
+
+        store = HarnessStore()
+        store._agents[agent.id] = agent
+        agent.sessions[session.id] = session
+
+        saver = GitCheckpointSaver(
+            agent_id=agent.id,
+            session_id=session.id,
+            workspace_manager=manager,
+            session=session,
+        )
+
+        def model_node(state: MessagesState) -> dict[str, Any]:
+            return {"messages": [AIMessage(content="Executed step.", id="ai-exec-1")]}
+
+        builder = StateGraph(MessagesState)
+        builder.add_node("model", model_node)
+        builder.set_entry_point("model")
+        graph = builder.compile(checkpointer=saver)
+
+        seed_msgs = [
+            AIMessage(content="Predecessor note.", id="seed-ai-note"),
+            HumanMessage(content="proceed", id="seed-hu-proceed"),
+            AIMessage(content="", id="seed-ai-empty"),
+        ]
+        lg_cfg: RunnableConfig = {"configurable": {"thread_id": thread.id.hex}}
+        await graph.aupdate_state(lg_cfg, {"messages": seed_msgs})
+        await graph.ainvoke(
+            {"messages": [HumanMessage(content="run task", id="hu-exec-1")]}, lg_cfg
+        )
+
+        # Simulate truncated thread_events before crash (only user message was flushed)
+        thread.events = [
+            {"type": "TEXT_MESSAGE_START", "message_id": "hu-exec-1", "role": "user"},
+            {"type": "TEXT_MESSAGE_CONTENT", "message_id": "hu-exec-1", "delta": "run task"},
+            {"type": "TEXT_MESSAGE_END", "message_id": "hu-exec-1"},
+        ]
+        sql_repo = SqlPersistenceRepository()
+        from seamus.persistence.backfill import persist_entities_to_sql
+
+        await persist_entities_to_sql(agent, session, [thread])
+        await store._reconcile_thread_events_from_sql_checkpoints(sql_repo, thread)
+
+        serialized = str(
+            [
+                getattr(e, "message_id", None)
+                or (e.get("message_id") if isinstance(e, dict) else None)
+                for e in thread.events
+            ]
+        )
+        assert "seed-ai-note" not in serialized
+        assert "seed-hu-proceed" not in serialized
+        assert "ai-exec-1" in serialized
+        assert "hu-exec-1" in serialized
+    finally:
+        await db_mgr.close()
+        reset_db_manager(None)
+
+
+@pytest.mark.asyncio
+async def test_chained_copy_rewind_single_canonical_hex_key(tmp_path: Path) -> None:
+    """INV-078: chained copy_and_rewind uses canonical hex keys so later turns never shadow."""
+    manager, _mock_client, _bare = _init_local_git_env(tmp_path)
+    cfg = _test_agent_config()
+    agent = Agent(name="dual-key-agent", config=cfg)
+    manager.initialize_agent_repo(agent)
+    session = Session(agent_id=agent.id, name="dual-key-session", config=cfg)
+    t1_id = uuid4()
+    t2_id = uuid4()
+    t3_id = uuid4()
+    session.create_thread(name="t1")
+    manager.create_session_workspace(session, agent)
+
+    saver = GitCheckpointSaver(
+        agent_id=agent.id,
+        session_id=session.id,
+        workspace_manager=manager,
+        session=session,
+    )
+
+    def model_node(state: MessagesState) -> dict[str, Any]:
+        last = state["messages"][-1]
+        text = str(getattr(last, "content", ""))
+        return {"messages": [AIMessage(content=f"reply:{text}", id=f"ai-{len(state['messages'])}")]}
+
+    builder = StateGraph(MessagesState)
+    builder.add_node("model", model_node)
+    builder.set_entry_point("model")
+    graph = builder.compile(checkpointer=saver)
+
+    await graph.ainvoke(
+        {"messages": [HumanMessage(content="turn-1", id="hu-1")]},
+        {"configurable": {"thread_id": t1_id.hex}},
+    )
+    events_t1 = [
+        {"type": "TEXT_MESSAGE_START", "message_id": "hu-1", "role": "user"},
+        {"type": "TEXT_MESSAGE_CONTENT", "message_id": "hu-1", "delta": "turn-1"},
+        {"type": "TEXT_MESSAGE_END", "message_id": "hu-1"},
+        {"type": "TEXT_MESSAGE_START", "message_id": "ai-1", "role": "assistant"},
+        {"type": "TEXT_MESSAGE_CONTENT", "message_id": "ai-1", "delta": "reply:turn-1"},
+        {"type": "TEXT_MESSAGE_END", "message_id": "ai-1"},
+    ]
+
+    # 1. Copy/rewind passing hyphenated UUID strings
+    sel_t2 = await saver.acopy_and_rewind_thread(str(t1_id), str(t2_id), events_t1)
+    assert sel_t2 is not None
+    assert t2_id.hex in saver.storage
+    assert str(t2_id) not in saver.storage
+
+    # 2. Continue running LangGraph on t2 using t2_id.hex (as SessionAgentRunner does)
+    await graph.ainvoke(
+        {"messages": [HumanMessage(content="turn-2", id="hu-2")]},
+        {"configurable": {"thread_id": t2_id.hex}},
+    )
+    t2_msgs_after = resolve_checkpoint_messages(saver, t2_id.hex)
+    assert [m.id for m in t2_msgs_after] == ["hu-1", "ai-1", "hu-2", "ai-3"]
+
+    events_t2 = [
+        *events_t1,
+        {"type": "TEXT_MESSAGE_START", "message_id": "hu-2", "role": "user"},
+        {"type": "TEXT_MESSAGE_CONTENT", "message_id": "hu-2", "delta": "turn-2"},
+        {"type": "TEXT_MESSAGE_END", "message_id": "hu-2"},
+        {"type": "TEXT_MESSAGE_START", "message_id": "ai-3", "role": "assistant"},
+        {"type": "TEXT_MESSAGE_CONTENT", "message_id": "ai-3", "delta": "reply:turn-2"},
+        {"type": "TEXT_MESSAGE_END", "message_id": "ai-3"},
+    ]
+
+    # 3. Chain another copy/rewind passing hyphenated str(t2_id) -> str(t3_id)
+    sel_t3 = await saver.acopy_and_rewind_thread(str(t2_id), str(t3_id), events_t2)
+    assert sel_t3 is not None
+    assert t3_id.hex in saver.storage
+    assert str(t3_id) not in saver.storage
+
+    t3_msgs = resolve_checkpoint_messages(saver, str(t3_id))
+    assert [m.id for m in t3_msgs] == ["hu-1", "ai-1", "hu-2", "ai-3"]
+
+    # 4. Both hyphenated and .hex get_tuple lookups resolve identically
+    tp_hyph = saver.get_tuple({"configurable": {"thread_id": str(t3_id)}})
+    tp_hex = saver.get_tuple({"configurable": {"thread_id": t3_id.hex}})
+    assert tp_hyph is not None and tp_hex is not None
+    assert tp_hyph.checkpoint["id"] == tp_hex.checkpoint["id"] == sel_t3

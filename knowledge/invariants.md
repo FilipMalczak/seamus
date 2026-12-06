@@ -408,9 +408,20 @@ Properties and rules that must always hold across the repository.
 - **Justification**: [REQ-062](./requirements.md#req-062-managed-sandbox-toolchains-checkpointed-versions--harness-driven-reconciliation), [REQ-017](./requirements.md#req-017-containerized-opensandbox-execution--operational-directory-mount), [0091-sandbox-toolchain-images.md](../decisions/0091-sandbox-toolchain-images.md).
 - **Enforcement**: `SeamusOpenSandboxBackend._reconcile_toolchains()`, `SeamusOpenSandboxBackend._reset_stale_sandbox()`, `SeamusOpenSandboxBackend.destroy()`, `SANDBOX_PATH`, `apply_catalog_caps()`, `opensandbox/seamus-toolchains.sh`, and `tests/test_sandbox.py` plus `tests/test_sandbox_toolchains.py`.
 
+### INV-078: Exact Inference History Preservation, Non-Duplicated Overlap Seeding & Rewind Non-Truncation
+- **Statement**:
+  1. **Rewind Non-Truncation**: `GitCheckpointSaver._compute_rewind_plan()` must never drop valid pre-cut checkpoint history due to leading overlap-seed messages (`get_thread_seed_messages()` / `strip_seed_prefix()`), empty phase-transition short-circuit `AIMessage(content="")` messages, reasoning-only `AIMessage`s whose AG-UI `REASONING_MESSAGE_START` IDs differ from `AIMessage.id`, or summarization `HumanMessage`s (`lc_source == "summarization"`). Rewinding an overlap-seeded thread with an empty `sliced_events` list preserves the root overlap-seed checkpoint.
+  2. **Non-Duplicated Overlap Seeding**: `_seed_thread_overlap()` seeds trailing messages from the immediate predecessor in `session.resolve_attempt_threads()` strictly once when the successor thread's checkpoint message list is empty, and must be a no-op on already-populated branched or retried threads; subsequent thread switches seed from the active retried or branched predecessor thread.
+  3. **Tool-Call Balance**: Neither overlap window selection (`select_message_overlap()`) nor checkpoint rewind may leave an orphaned `ToolMessage` or an unanswered `AIMessage.tool_calls` before a subsequent `HumanMessage` or `AIMessage` in the inference trajectory sent to the model.
+  4. **Reconciliation Non-Leakage**: `HarnessStore._reconcile_thread_events_from_sql_checkpoints()` must strip any leading overlap-seed prefix before reconciling missing AG-UI events so backend restarts never duplicate predecessor-thread messages into the child thread's `thread_events`.
+- **Rationale**: Prevents silent history loss on cross-session branches and in-session retries, prevents duplicate overlap injection across chained transitions, and guarantees provider-valid tool-call trajectories on every inference call.
+- **Justification**: [REQ-063](./requirements.md#req-063-inference-level-message-history-fidelity-across-branching-retries--thread-switches), [inference_history.md](./inference_history.md).
+- **Enforcement**: `get_thread_seed_messages()`, `strip_seed_prefix()`, `GitCheckpointSaver._compute_rewind_plan()` in `src/seamus/persistence/checkpointer.py`, `HarnessStore._reconcile_thread_events_from_sql_checkpoints()` and `_copy_and_rewind_checkpoints()` in `src/seamus/harness/store.py`, `SessionAgentRunner._seed_thread_overlap()` and `select_message_overlap()` in `src/seamus/harness/runner.py`, `tests/test_restartability.py`, `tests/e2e/test_inference_history.py`, and `tests/benchmark/test_benchmarks.py`.
+
 ## Cross-References
 - [backlog.md](./backlog.md)
 - [requirements.md](./requirements.md)
+- [inference_history.md](./inference_history.md)
 - [threads_modes_personas.md](./threads_modes_personas.md)
 - [artifacts.md](./artifacts.md)
 - [0001-project-initialization.md](../decisions/0001-project-initialization.md)

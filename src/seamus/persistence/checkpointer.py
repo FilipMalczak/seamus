@@ -100,15 +100,98 @@ def _message_role(msg: Any) -> str:
 
 
 def _resolve_thread_storage_key(saver: MemorySaver, thread_id: str) -> str:
-    """Resolve the key under which thread_id is stored in saver.storage."""
-    candidates = [thread_id]
+    """Resolve the freshest key under which thread_id is stored in saver.storage."""
     parsed = parse_uuid(thread_id)
+    candidates: list[str] = []
     if parsed is not None:
-        candidates.extend([str(parsed), parsed.hex])
-    for candidate in candidates:
-        if candidate in saver.storage:
-            return candidate
-    return thread_id
+        candidates.extend([parsed.hex, str(parsed)])
+    if thread_id not in candidates:
+        candidates.append(thread_id)
+    present = [c for c in candidates if c in saver.storage]
+    if not present:
+        return thread_id
+    if len(present) == 1:
+        return present[0]
+    preferred_hex = parsed.hex if parsed is not None else thread_id
+    return max(
+        present,
+        key=lambda k: (
+            max(saver.storage[k].get("", {}).keys(), default=""),
+            len(saver.storage[k].get("", {})),
+            k == preferred_hex,
+        ),
+    )
+
+
+def _msg_id(msg: Any) -> str:
+    raw = msg.get("id") if isinstance(msg, Mapping) else getattr(msg, "id", None)
+    return str(raw) if raw else ""
+
+
+def _msg_content(msg: Any) -> Any:
+    return msg.get("content") if isinstance(msg, Mapping) else getattr(msg, "content", None)
+
+
+def _msg_tool_call_id(msg: Any) -> str:
+    raw = (
+        msg.get("tool_call_id") if isinstance(msg, Mapping) else getattr(msg, "tool_call_id", None)
+    )
+    return str(raw) if raw else ""
+
+
+def get_thread_seed_messages(saver: MemorySaver, thread_id: str) -> tuple[str | None, list[Any]]:
+    """Return ``(seed_checkpoint_id, non_system_messages)`` if ``thread_id`` has an overlap seed."""
+    resolved_key = _resolve_thread_storage_key(saver, thread_id)
+    if resolved_key not in saver.storage:
+        return None, []
+    cps = list(
+        MemorySaver.list(
+            saver,
+            {"configurable": {"thread_id": resolved_key, "checkpoint_ns": ""}},
+        )
+    )
+    if not cps:
+        return None, []
+    oldest = cps[-1]
+    if (
+        oldest.parent_config is None
+        and isinstance(oldest.metadata, Mapping)
+        and oldest.metadata.get("source") == "update"
+    ):
+        seed_cp_id = str((oldest.config.get("configurable") or {}).get("checkpoint_id") or "")
+        if seed_cp_id:
+            seed_msgs = [
+                m
+                for m in resolve_checkpoint_messages(saver, resolved_key, seed_cp_id)
+                if _message_role(m) != "system"
+            ]
+            return seed_cp_id, seed_msgs
+    return None, []
+
+
+def strip_seed_prefix(messages: Sequence[Any], seed_messages: Sequence[Any]) -> list[Any]:
+    """Strip a matching leading overlap-seed prefix from ``messages``."""
+    idx = 0
+    while idx < len(messages) and idx < len(seed_messages):
+        msg = messages[idx]
+        seed = seed_messages[idx]
+        mid = _msg_id(msg)
+        smid = _msg_id(seed)
+        if mid and smid:
+            if mid != smid:
+                break
+        else:
+            role_match = _message_role(msg) == _message_role(seed)
+            content_match = _msg_content(msg) == _msg_content(seed)
+            tc_match = (
+                _msg_tool_call_id(msg) == _msg_tool_call_id(seed)
+                if _message_role(msg) == "tool"
+                else True
+            )
+            if not (role_match and content_match and tc_match):
+                break
+        idx += 1
+    return list(messages[idx:])
 
 
 def resolve_checkpoint_messages(
@@ -686,28 +769,62 @@ class GitCheckpointSaver(MemorySaver):
 
     def _copy_thread_memory(self, source_thread_id: str, target_thread_id: str) -> None:
         src_keys = [source_thread_id]
-        tgt_keys = [target_thread_id]
         src_uuid = parse_uuid(source_thread_id)
         if src_uuid:
             src_keys.extend([src_uuid.hex, str(src_uuid)])
+
         tgt_uuid = parse_uuid(target_thread_id)
+        tgt_key_set: set[str] = {target_thread_id}
         if tgt_uuid:
-            tgt_keys.extend([tgt_uuid.hex, str(tgt_uuid)])
+            tgt_key_set.update([str(tgt_uuid), tgt_uuid.hex])
+        canonical_tgt = self._canonical_tid_key(target_thread_id)
 
-        found_src = next((k for k in src_keys if k in self.storage), None)
-        if found_src:
-            for tgt in dict.fromkeys(tgt_keys):
-                self.storage[tgt] = {ns: dict(cps) for ns, cps in self.storage[found_src].items()}
+        resolved_src = _resolve_thread_storage_key(self, source_thread_id)
+        found_src = resolved_src if resolved_src in self.storage else None
 
+        src_storage = (
+            {ns: dict(cps) for ns, cps in self.storage[found_src].items()}
+            if found_src is not None
+            else None
+        )
+        src_writes_exact: dict[tuple[str, str], dict[Any, Any]] = {}
+        src_writes_fallback: dict[tuple[str, str], dict[Any, Any]] = {}
         for (t_id, ns, cp_id), w_dict in list(self.writes.items()):
-            if t_id in src_keys:
-                for tgt in dict.fromkeys(tgt_keys):
-                    self.writes[(tgt, ns, cp_id)] = dict(w_dict)
+            if t_id == found_src:
+                src_writes_exact[(ns, cp_id)] = dict(w_dict)
+            elif t_id in src_keys and (ns, cp_id) not in src_writes_fallback:
+                src_writes_fallback[(ns, cp_id)] = dict(w_dict)
 
+        src_blobs_exact: dict[tuple[str, str, Any], Any] = {}
+        src_blobs_fallback: dict[tuple[str, str, Any], Any] = {}
         for (t_id, ns, ch, ver), blob in list(self.blobs.items()):
-            if t_id in src_keys:
-                for tgt in dict.fromkeys(tgt_keys):
-                    self.blobs[(tgt, ns, ch, ver)] = blob
+            if t_id == found_src:
+                src_blobs_exact[(ns, ch, ver)] = blob
+            elif t_id in src_keys and (ns, ch, ver) not in src_blobs_fallback:
+                src_blobs_fallback[(ns, ch, ver)] = blob
+
+        for tgt_k in tgt_key_set:
+            self.storage.pop(tgt_k, None)
+        for w_key in [k for k in self.writes if k[0] in tgt_key_set]:
+            del self.writes[w_key]
+        for b_key in [k for k in self.blobs if k[0] in tgt_key_set]:
+            del self.blobs[b_key]
+
+        if src_storage is not None:
+            self.storage[canonical_tgt] = src_storage
+
+        for (ns, cp_id), w_dict in src_writes_fallback.items():
+            self.writes[(canonical_tgt, ns, cp_id)] = w_dict
+        for (ns, cp_id), w_dict in src_writes_exact.items():
+            self.writes[(canonical_tgt, ns, cp_id)] = w_dict
+
+        for (ns, ch, ver), blob in src_blobs_fallback.items():
+            self.blobs[(canonical_tgt, ns, ch, ver)] = blob
+        for (ns, ch, ver), blob in src_blobs_exact.items():
+            self.blobs[(canonical_tgt, ns, ch, ver)] = blob
+
+        if found_src:
+            self._sql_saver._touch_cached_thread(target_thread_id)
 
     def copy_thread(self, source_thread_id: str, target_thread_id: str) -> None:
         """Copy all checkpoints, writes, and content-addressed blob refs in memory & SQL."""
@@ -756,9 +873,15 @@ class GitCheckpointSaver(MemorySaver):
         if resolved_tgt not in self.storage:
             return None, set(), set()
 
+        seed_cp_id, seed_msgs = get_thread_seed_messages(self, resolved_tgt)
+        seed_human_ids: set[str] = {
+            _msg_id(m) for m in seed_msgs if _message_role(m) == "human" and _msg_id(m)
+        }
+
         allowed_msg_ids: set[str] = set()
         allowed_tool_starts: set[str] = set()
         completed_tool_results: set[str] = set()
+        reasoning_bufs: dict[str, list[str]] = {}
         allowed_user_count = 0
         in_user_msg = False
 
@@ -786,7 +909,9 @@ class GitCheckpointSaver(MemorySaver):
                 ev_type == "TEXT_MESSAGE_START" and role == "user"
             ):
                 mid = str(_ev_field(ev, "message_id", "messageId", "id") or "")
-                if not (exclude_user_message_id and mid == exclude_user_message_id):
+                if not (exclude_user_message_id and mid == exclude_user_message_id) and (
+                    mid not in seed_human_ids
+                ):
                     allowed_user_count += 1
                 in_user_msg = True
             elif ev_type == "TEXT_MESSAGE_END" and in_user_msg:
@@ -799,6 +924,15 @@ class GitCheckpointSaver(MemorySaver):
                 tc_id = _ev_field(ev, "tool_call_id", "toolCallId")
                 if tc_id:
                     completed_tool_results.add(str(tc_id))
+            elif ev_type in ("REASONING_MESSAGE_CONTENT", "REASONING_MESSAGE_CHUNK"):
+                r_mid = str(_ev_field(ev, "message_id", "messageId") or "")
+                delta = str(_ev_field(ev, "delta", "content") or "")
+                if delta:
+                    reasoning_bufs.setdefault(r_mid, []).append(delta)
+
+        allowed_reasoning_texts: set[str] = {
+            "".join(parts).strip() for parts in reasoning_bufs.values() if "".join(parts).strip()
+        }
 
         def clear_all_for_thread() -> None:
             for k in tgt_key_set:
@@ -811,7 +945,8 @@ class GitCheckpointSaver(MemorySaver):
                     del self.blobs[b_key]
 
         if (
-            allowed_user_count == 0
+            seed_cp_id is None
+            and allowed_user_count == 0
             and not allowed_tool_starts
             and not completed_tool_results
             and not allowed_msg_ids
@@ -831,11 +966,12 @@ class GitCheckpointSaver(MemorySaver):
                 cp_ids_ordered.append(str(cp_id_raw))
 
         for cp_id in cp_ids_ordered:
-            msgs = [
+            non_sys_msgs = [
                 m
                 for m in resolve_checkpoint_messages(self, resolved_tgt, cp_id)
                 if _message_role(m) != "system"
             ]
+            msgs = strip_seed_prefix(non_sys_msgs, seed_msgs) if seed_msgs else non_sys_msgs
 
             compatible = True
             human_seen = 0
@@ -843,8 +979,15 @@ class GitCheckpointSaver(MemorySaver):
                 m_role = _message_role(msg)
                 m_id_raw = msg.get("id") if isinstance(msg, Mapping) else getattr(msg, "id", None)
                 m_id = str(m_id_raw) if m_id_raw else ""
+                add_kwargs = (
+                    msg.get("additional_kwargs")
+                    if isinstance(msg, Mapping)
+                    else getattr(msg, "additional_kwargs", None)
+                )
 
                 if m_role == "human":
+                    if isinstance(add_kwargs, Mapping) and add_kwargs.get("lc_source") == "summarization":
+                        continue
                     human_seen += 1
                     if exclude_user_message_id and m_id == exclude_user_message_id:
                         compatible = False
@@ -876,12 +1019,30 @@ class GitCheckpointSaver(MemorySaver):
                             compatible = False
                             break
                     else:
-                        if (
-                            m_id not in allowed_msg_ids
-                            and f"reasoning-{m_id}" not in allowed_msg_ids
-                        ):
-                            compatible = False
-                            break
+                        raw_content = (
+                            msg.get("content", "")
+                            if isinstance(msg, Mapping)
+                            else getattr(msg, "content", "")
+                        )
+                        text_str = _extract_text_content(raw_content).strip()
+                        reasoning_str = (
+                            str(add_kwargs.get("reasoning_content") or "").strip()
+                            if isinstance(add_kwargs, Mapping)
+                            else ""
+                        )
+                        if not text_str and not reasoning_str:
+                            continue
+                        id_matched = (
+                            m_id in allowed_msg_ids or f"reasoning-{m_id}" in allowed_msg_ids
+                        )
+                        if not id_matched:
+                            if not (
+                                not text_str
+                                and reasoning_str
+                                and reasoning_str in allowed_reasoning_texts
+                            ):
+                                compatible = False
+                                break
 
             if compatible:
                 selected_cp_id = cp_id
@@ -1462,6 +1623,16 @@ class GitCheckpointSaver(MemorySaver):
                 logger.debug("Async mid-turn outbox push enqueue failed", exc_info=True)
         return res
 
+    def _resolve_config_thread_id(self, config: RunnableConfig) -> RunnableConfig:
+        configurable = config.get("configurable")
+        if not isinstance(configurable, Mapping) or not configurable.get("thread_id"):
+            return config
+        raw_tid = str(configurable["thread_id"])
+        resolved = _resolve_thread_storage_key(self, raw_tid)
+        if resolved != raw_tid and resolved in self.storage:
+            return {**config, "configurable": {**configurable, "thread_id": resolved}}
+        return config
+
     def get_tuple(self, config: RunnableConfig) -> CheckpointTuple | None:
         if self.inner is not None:
             return self.inner.get_tuple(config)
@@ -1471,7 +1642,8 @@ class GitCheckpointSaver(MemorySaver):
                 self._ensure_thread_loaded_sync(t_id)
             except Exception:
                 logger.debug("Lazy sync SQL checkpoint load failed", exc_info=True)
-        res = super().get_tuple(config)
+        resolved_cfg = self._resolve_config_thread_id(config) if t_id else config
+        res = super().get_tuple(resolved_cfg)
         if res is not None and t_id:
             self._sql_saver._touch_cached_thread(t_id)
         return res
@@ -1485,7 +1657,8 @@ class GitCheckpointSaver(MemorySaver):
                 await self._ensure_thread_loaded(t_id)
             except Exception:
                 logger.debug("Lazy async SQL checkpoint load failed", exc_info=True)
-        res = super().get_tuple(config)
+        resolved_cfg = self._resolve_config_thread_id(config) if t_id else config
+        res = super().get_tuple(resolved_cfg)
         if res is not None and t_id:
             self._sql_saver._touch_cached_thread(t_id)
         return res
@@ -1507,6 +1680,7 @@ class GitCheckpointSaver(MemorySaver):
                     self._ensure_thread_loaded_sync(t_id)
                 except Exception:
                     logger.debug("Lazy sync SQL checkpoint list load failed", exc_info=True)
+            config = self._resolve_config_thread_id(config)
         return super().list(config, filter=filter, before=before, limit=limit)
 
     async def alist(
@@ -1528,6 +1702,7 @@ class GitCheckpointSaver(MemorySaver):
                     await self._ensure_thread_loaded(t_id)
                 except Exception:
                     logger.debug("Lazy async SQL checkpoint list load failed", exc_info=True)
+            config = self._resolve_config_thread_id(config)
         async for item in super().alist(config, filter=filter, before=before, limit=limit):
             yield item
 
