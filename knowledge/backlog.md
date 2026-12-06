@@ -345,11 +345,6 @@ Persistent record of work intentionally left outstanding across the project, mai
 
 ## TODO
 
-### Pre-Existing Ruff Format Violations on Unrelated Test Files
-- **Description**: `./test.sh --static` fails at `ruff format --check` on three test files unrelated to any current task: `tests/test_session_pause.py`, `tests/e2e/test_session_pause.py`, and `tests/test_inspector.py`. The failure exits before `mypy` and the frontend typecheck/build run, so those checks must be invoked individually until the formatting is repaired. The violating files are already unformatted on `master` (verified against the 0094 branch base).
-- **Rationale**: The all-in-one `--static` gate is effectively broken for every task until these are reformatted; reformatting them is a mechanical, no-behavior-change change that was out of scope for the compact stream mode task.
-- **Provenance**: Discovered while running verification for [0094-compact-stream-mode.md](../decisions/0094-compact-stream-mode.md), `tests/test_session_pause.py`, `tests/e2e/test_session_pause.py`, `tests/test_inspector.py`.
-
 ### Static Daemons / Auto-Continue on Empty Terminal Inference
 - **Description**: Extend the `autocontinue` daemon or introduce a deterministic **"static daemon"** class of components (zero-LLM-call rule-based hooks observing run completion) to detect when inference finishes (`RUN_FINISHED`) without an assistant text message (for example, an empty `AIMessage` with `finish_reason: "stop"` emitted right after tool calls or reasoning, excluding interactive/blocking artifacts and thread transitions) and automatically dispatch a `"continue"` turn, guarded by a max-consecutive-continue cap to prevent infinite loops.
 - **Rationale**: Some LLM providers occasionally return an empty final message with `finish_reason: "stop"` mid-task, leaving the session idle in `AWAITING_USER` after a tool call instead of delivering a summary or continuing work. While the UI now renders an inline stop indicator for operator visibility, deterministic static-daemon auto-continuation can recover cleanly without requiring manual intervention.
