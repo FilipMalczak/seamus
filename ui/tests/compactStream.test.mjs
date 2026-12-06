@@ -14,7 +14,8 @@
  *   - A hidden-only in-memory message renders its own contribution as a
  *     standalone separator row (not `null`, not the list-global trailing gap);
  *   - Separators never carry a `data-bubble-id` (INV-078);
- *   - The pixel trace is capped at 12 slots with a gray omitted middle.
+ *   - The pixel trace is capped at 25 slots with exactly 3 gray omitted
+ *     middle squares when truncated.
  */
 
 import assert from "node:assert/strict";
@@ -266,17 +267,20 @@ test("legacy (no-parts) message: gap anchored on the synthetic text key", () => 
   assert.match(markup, /2 tool calls/);
 });
 
-test("pixel trace caps at 12 slots with a gray omitted middle", () => {
+test("pixel trace caps at 25 slots with 3 gray omitted middle squares", () => {
   const message = baseMessage({
     parts: [textPart("p-text", "Hello")],
     hiddenBefore: {
       "p-text": {
-        reasoningCount: 8,
-        toolCallCount: 7,
+        reasoningCount: 14,
+        toolCallCount: 14,
         pixelKinds: [
           "reasoning", "reasoning", "reasoning", "reasoning", "reasoning",
-          "reasoning", "reasoning", "reasoning",
-          "tool", "tool", "tool", "tool", "tool", "tool", "tool",
+          "reasoning", "reasoning", "reasoning", "reasoning", "reasoning",
+          "reasoning", "reasoning", "reasoning", "reasoning",
+          "tool", "tool", "tool", "tool", "tool",
+          "tool", "tool", "tool", "tool", "tool",
+          "tool", "tool", "tool", "tool",
         ],
       },
     },
@@ -284,28 +288,40 @@ test("pixel trace caps at 12 slots with a gray omitted middle", () => {
   const markup = renderMessage(message, { compactMode: true });
 
   const pixels = pixelsIn(markup);
-  assert.equal(pixels.length, 12);
-  assert.deepEqual(pixels.slice(0, 4), [
-    "compact-pixel reasoning",
-    "compact-pixel reasoning",
-    "compact-pixel reasoning",
-    "compact-pixel reasoning",
-  ]);
-  assert.deepEqual(pixels.slice(4, 8), [
-    "compact-pixel omitted",
+  assert.equal(pixels.length, 25);
+  assert.deepEqual(pixels.slice(0, 11), Array.from({ length: 11 }, () => "compact-pixel reasoning"));
+  assert.deepEqual(pixels.slice(11, 14), [
     "compact-pixel omitted",
     "compact-pixel omitted",
     "compact-pixel omitted",
   ]);
-  assert.deepEqual(pixels.slice(8), [
-    "compact-pixel tool",
-    "compact-pixel tool",
-    "compact-pixel tool",
-    "compact-pixel tool",
-  ]);
-  assert.match(markup, /8 reasoning sections/);
-  assert.match(markup, /7 tool calls/);
+  assert.deepEqual(pixels.slice(14), Array.from({ length: 11 }, () => "compact-pixel tool"));
+  assert.match(markup, /14 reasoning sections/);
+  assert.match(markup, /14 tool calls/);
 });
+
+test("pixel trace renders all 25 squares at the cap boundary without omitted squares", () => {
+  const message = baseMessage({
+    parts: [textPart("p-text", "Hello")],
+    hiddenBefore: {
+      "p-text": {
+        reasoningCount: 15,
+        toolCallCount: 10,
+        pixelKinds: [
+          ...Array.from({ length: 15 }, () => "reasoning"),
+          ...Array.from({ length: 10 }, () => "tool"),
+        ],
+      },
+    },
+  });
+  const markup = renderMessage(message, { compactMode: true });
+
+  const pixels = pixelsIn(markup);
+  assert.equal(pixels.length, 25);
+  assert.equal(pixels.filter((p) => p.includes("omitted")).length, 0);
+});
+
+
 
 test("separator never carries a data-bubble-id", () => {
   const message = baseMessage({

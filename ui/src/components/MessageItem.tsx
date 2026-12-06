@@ -246,16 +246,19 @@ export type HiddenContentInfo = {
   pixels: HiddenContentPixelKind[];
 };
 
-const COMPACT_PIXEL_CAP = 12;
+const COMPACT_PIXEL_CAP = 25;
+const COMPACT_PIXEL_OMITTED_MIDDLE = 3;
 
 function buildDisplayPixels(pixels: HiddenContentPixelKind[]): HiddenContentPixelKind[] {
   if (pixels.length <= COMPACT_PIXEL_CAP) {
     return [...pixels];
   }
+  const real = COMPACT_PIXEL_CAP - COMPACT_PIXEL_OMITTED_MIDDLE;
+  const head = Math.ceil(real / 2);
   return [
-    ...pixels.slice(0, 4),
-    ...Array.from({ length: 4 }, () => "omitted" as const),
-    ...pixels.slice(-4),
+    ...pixels.slice(0, head),
+    ...Array.from({ length: COMPACT_PIXEL_OMITTED_MIDDLE }, () => "omitted" as const),
+    ...pixels.slice(-(real - head)),
   ];
 }
 

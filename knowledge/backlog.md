@@ -42,6 +42,12 @@ Persistent record of work intentionally left outstanding across the project, mai
 
 ## Deferred
 
+### Continuous Two-Color Merged Line for Oversized Compact Gap Pixel Traces
+- **Description**: When a compact stream gap contains more than 25 reasoning/tool-call sections (the current `CompactStreamSeparator` pixel-trace cap with 3 gray omitted middle squares), replace the discrete square sequence with a **continuous line** — actually two lines that visually merge with a tiny gradient at their junction. The two segments are rendered in the category colors (sky for reasoning, amber for tool calls) and their relative proportions match the reasoning-to-tool-call ratio of the hidden content in that gap.
+- **Why Deferred**: The 25-square cap with grayed middle squares is a sufficient low-priority aesthetic placeholder; oversized gaps are rare in practice, and the continuous two-color line needs small visual-design decisions (gradient width, blending behavior at the junction, minimum segment length before switching representations) that should be settled with the feature's next visual pass rather than rushed into the separator rework (decision 0095).
+- **Revisit Trigger**: When polishing compact stream mode visuals (e.g., alongside the next chat-stream presentation tweak) or when users report oversized gaps rendering poorly.
+- **Provenance**: [0095-compact-stream-per-gap-separators.md](../decisions/0095-compact-stream-per-gap-separators.md), `buildDisplayPixels()` (`ui/src/components/MessageItem.tsx`), `CompactStreamSeparator`, [Compact Stream Mode](./vocabulary.md#compact-stream-mode).
+
 ### Agent Slug Sync to Gitea Organization Full Name
 - **Description**: When a slug or custom name is assigned to an agent (by user edit or automated daemon), update the Gitea organization's full name (`full_name`) to match that slug, while retaining the immutable `agent-{agent_id.hex}` org username.
 - **Why Deferred**: Core persistence functions using the immutable `agent-{agent_id.hex}` identifier. Org display name synchronization is a cosmetic metadata enhancement on the Gitea UI.
