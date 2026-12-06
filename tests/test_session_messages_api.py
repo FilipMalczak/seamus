@@ -178,25 +178,37 @@ def test_messages_endpoints_visibility_filters_and_around_id(client: TestClient)
     assert data_f["oldest_bubble_id"] == "u-0"
     assert data_f["newest_bubble_id"] == "t-1"
 
-    # Compact mode: the omitted categories carry camelCase hidden counts.
+    # Compact mode: each text bubble anchors a per-gap hidden-content summary.
     assistant_msgs = [m for m in data_f["messages"] if m["role"] == "assistant"]
     assert len(assistant_msgs) == 1
-    assert assistant_msgs[0]["hiddenReasoningCount"] == 1
-    assert assistant_msgs[0]["hiddenToolCallCount"] == 1
-    # User messages are untouched.
+    gap = assistant_msgs[0]["hiddenBefore"]["t-1"]
+    assert gap["reasoningCount"] == 1
+    assert gap["toolCallCount"] == 1
+    assert gap["pixelKinds"] == ["reasoning", "tool"]
+    assert data_f["trailingHidden"] == {"reasoningCount": 0, "toolCallCount": 0, "pixelKinds": []}
+    # The user bubble anchors the (empty) gap from the thread start.
     user_msgs = [m for m in data_f["messages"] if m["role"] == "user"]
-    assert user_msgs[0]["hiddenReasoningCount"] is None
-    assert user_msgs[0]["hiddenToolCallCount"] is None
+    assert user_msgs[0]["hiddenBefore"] == {
+        "u-0": {"reasoningCount": 0, "toolCallCount": 0, "pixelKinds": []},
+        "t-1": {"reasoningCount": 1, "toolCallCount": 1, "pixelKinds": ["reasoning", "tool"]},
+    }
 
-    # Includes on: counts are null.
+    # Includes on: summaries are null.
     res_included = client.get(
         f"/api/v-alpha/agent/{agent.id}/session/{session.id}/thread/{t1.id}/messages"
         "?include_reasoning=true&include_tool_calls=true"
     )
     assert res_included.status_code == 200
     incl_asst = [m for m in res_included.json()["messages"] if m["role"] == "assistant"]
-    assert incl_asst[0]["hiddenReasoningCount"] is None
-    assert incl_asst[0]["hiddenToolCallCount"] is None
+    assert incl_asst[0]["hiddenBefore"] is None
+    assert (
+        user_msgs
+        and client.get(
+            f"/api/v-alpha/agent/{agent.id}/session/{session.id}/thread/{t1.id}/messages"
+            "?include_reasoning=true&include_tool_calls=true"
+        ).json()["trailingHidden"]
+        is None
+    )
 
     # Upfetch around t-1 with everything enabled and limit=2
     res_around = client.get(

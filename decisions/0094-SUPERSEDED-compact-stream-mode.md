@@ -2,9 +2,11 @@
 
 Date: 2026-12-05
 
+> **SUPERSEDED by [0095-compact-stream-per-gap-separators.md](./0095-compact-stream-per-gap-separators.md)** — the per-message separator placement and `hiddenReasoningCount` / `hiddenToolCallCount` fields described here were replaced by per-gap separators anchored between consecutive visible text bubbles, backed by `hiddenBefore` gap maps and `trailingHidden`.
+
 ## Status
 
-Accepted
+Superseded
 
 ## Context
 

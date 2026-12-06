@@ -15,6 +15,7 @@ import type {
   AgentStatus,
   ArtifactInfo,
   ChatMessage,
+  HiddenContentSummary,
   MessagePart,
   ToolCallRecord,
 } from "../api/types";
@@ -205,6 +206,11 @@ export function useThreadStream(
   hasMoreBeforeRef.current = hasMoreBefore;
   const hasMoreAfterRef = useRef<boolean>(false);
   hasMoreAfterRef.current = hasMoreAfter;
+  // Hidden content trailing the last fetched text bubble; used by the UI to
+  // seed the first locally-computed gap when hidden parts are omitted from
+  // the fetched region. Pruned payloads mark their messages with
+  // `hiddenBefore != null`, so a null ref means the fetched tail is complete.
+  const trailingHiddenRef = useRef<HiddenContentSummary | null>(null);
   const oldestBubbleIdRef = useRef<string | null>(null);
   oldestBubbleIdRef.current = oldestBubbleId;
   const newestBubbleIdRef = useRef<string | null>(null);
@@ -448,6 +454,7 @@ export function useThreadStream(
     setNewestBubbleId(null);
     newestBubbleIdRef.current = null;
     setTotalBubbles(0);
+    trailingHiddenRef.current = null;
     hasOmittedReasoningRef.current = false;
     hasOmittedToolCallsRef.current = false;
     runActiveRef.current = false;
@@ -491,6 +498,11 @@ export function useThreadStream(
         setNewestBubbleId(res.newest_bubble_id || null);
         newestBubbleIdRef.current = res.newest_bubble_id || null;
         setTotalBubbles(res.total_bubbles || 0);
+        trailingHiddenRef.current =
+          (!queryOpts.includeReasoning || !queryOpts.includeToolCalls) &&
+          res.has_more_after
+            ? null
+            : (res.trailingHidden ?? null);
       } catch (err: any) {
         if (!active) return;
         console.error("Failed to fetch initial messages:", err);
@@ -1790,6 +1802,13 @@ export function useThreadStream(
       hasMoreAfterRef.current = Boolean(res.has_more_after);
       setNewestBubbleId(res.newest_bubble_id || null);
       newestBubbleIdRef.current = res.newest_bubble_id || null;
+      if (!res.has_more_after) {
+        // Reached the true tail; the boundary seed becomes authoritative.
+        trailingHiddenRef.current =
+          !queryOpts.includeReasoning || !queryOpts.includeToolCalls
+            ? (res.trailingHidden ?? null)
+            : null;
+      }
       return res.messages ? res.messages.length : 0;
     } catch (err) {
       console.error("Failed to load newer messages:", err);
@@ -1825,6 +1844,11 @@ export function useThreadStream(
       oldestBubbleIdRef.current = res.oldest_bubble_id || null;
       setNewestBubbleId(res.newest_bubble_id || null);
       newestBubbleIdRef.current = res.newest_bubble_id || null;
+      trailingHiddenRef.current =
+        (!queryOpts.includeReasoning || !queryOpts.includeToolCalls) &&
+        res.has_more_after
+          ? null
+          : (res.trailingHidden ?? null);
     } catch (err) {
       console.error("Failed to jump to latest messages:", err);
     }
@@ -1897,6 +1921,10 @@ export function useThreadStream(
         setNewestBubbleId(res.newest_bubble_id || null);
         newestBubbleIdRef.current = res.newest_bubble_id || null;
         setTotalBubbles(res.total_bubbles || 0);
+        trailingHiddenRef.current =
+          (!showReasoning || !showToolCalls) && res.has_more_after
+            ? null
+            : (res.trailingHidden ?? null);
       } catch (err) {
         console.error("Failed to sync messages after visibility toggle:", err);
       } finally {
@@ -1974,6 +2002,9 @@ export function useThreadStream(
             setNewestBubbleId(newNewest);
             newestBubbleIdRef.current = newNewest;
           }
+          // The kept region no longer reaches the conversation tail; boundary
+          // gap computation must not use a stale trailing seed.
+          trailingHiddenRef.current = null;
         }
 
         return pruned;
@@ -2116,6 +2147,7 @@ export function useThreadStream(
     jumpToLatest,
     syncVisibilityWindow,
     pruneMemory,
+    trailingHiddenRef,
   };
 }
 

@@ -34,10 +34,11 @@ import {
 import { useThreadStream } from "../hooks/useThreadStream";
 import { useInteractionNotifications } from "../hooks/useInteractionNotifications";
 import { useAutoGrowTextarea } from "../hooks/useAutoGrowTextarea";
-import { computeBubbleSequenceIndices, extractBubblesFromMessages } from "../utils/sequence";
+import { computeBubbleSequenceIndices, TRAILING_GAP_KEY, computeCompactGaps, extractBubblesFromMessages } from "../utils/sequence";
 import {
   AttemptTransitionSeparator,
   BranchProvenanceSeparator,
+  CompactStreamSeparator,
   InferenceStoppedSeparator,
   MessageItem,
   RunErrorCard,
@@ -201,6 +202,7 @@ export function ChatArea({
     jumpToLatest,
     syncVisibilityWindow,
     pruneMemory,
+    trailingHiddenRef,
   } = useThreadStream(
     agentId,
     sessionId,
@@ -434,6 +436,22 @@ export function ChatArea({
       showToolCalls,
     });
   }, [messages, sequenceThreshold, showReasoning, showToolCalls]);
+
+  // Compact mode: per-gap hidden-content summaries for live (in-memory)
+  // messages. Fetched-pruned messages carry backend `hiddenBefore` maps and
+  // ignore this; live messages accumulate gaps locally, seeded once with the
+  // fetched tail's trailing summary (only when hidden content was omitted).
+  const compactModeActive = compactMode && (!showReasoning || !showToolCalls);
+  const compactGaps = useMemo(
+    () =>
+      compactModeActive
+        ? computeCompactGaps(messages, trailingHiddenRef.current)
+        : null,
+    [messages, compactModeActive]
+  );
+  const trailingCompact = compactModeActive
+    ? compactGaps?.get(TRAILING_GAP_KEY) ?? null
+    : null;
 
   // Notify parent of active thread status changes
   useEffect(() => {
@@ -1102,6 +1120,7 @@ export function ChatArea({
                     showReasoning={showReasoning}
                     showToolCalls={showToolCalls}
                     compactMode={compactMode}
+                    compactGaps={compactGaps ?? undefined}
                     isSessionPaused={isToolsPaused}
                   />
                 </div>
@@ -1133,6 +1152,13 @@ export function ChatArea({
               onNavigateToSession={onNavigateToSession}
             />
           ))}
+        {trailingCompact && (trailingCompact.reasoningCount > 0 || trailingCompact.toolCount > 0) && (
+          <CompactStreamSeparator
+            reasoningCount={trailingCompact.reasoningCount}
+            toolCount={trailingCompact.toolCount}
+            pixels={[...trailingCompact.pixels]}
+          />
+        )}
         <div ref={viewportEndRef} />
       </div>
 

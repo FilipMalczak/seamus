@@ -669,6 +669,19 @@ class MessagePartSchema(BaseModel):
     artifact: dict[str, Any] | None = None
 
 
+class HiddenContentSummarySchema(BaseModel):
+    """Hidden-content summary for one gap between visible text bubbles.
+
+    Counts only items the bubble extractor would have rendered (empty
+    non-streaming reasoning is never counted); ``pixelKinds`` preserves stream
+    order so the UI can draw the colored trace.
+    """
+
+    reasoningCount: int = 0
+    toolCallCount: int = 0
+    pixelKinds: list[Literal["reasoning", "tool"]] = Field(default_factory=list)
+
+
 class ThreadTransitionInfoSchema(BaseModel):
     """Metadata for thread transitions in unified session views."""
 
@@ -708,8 +721,7 @@ class ChatMessageResponse(BaseModel):
     attemptTransition: AttemptTransitionInfoSchema | None = None
     runError: RunErrorInfoSchema | None = None
     inferenceStopped: InferenceStoppedInfoSchema | None = None
-    hiddenReasoningCount: int | None = None
-    hiddenToolCallCount: int | None = None
+    hiddenBefore: dict[str, HiddenContentSummarySchema] | None = None
 
 
 class PaginatedMessagesResponse(BaseModel):
@@ -723,3 +735,4 @@ class PaginatedMessagesResponse(BaseModel):
     newest_bubble_id: str | None = None
     attempt_id: UUID | None = None
     attempt_index: int | None = None
+    trailingHidden: HiddenContentSummarySchema | None = None
