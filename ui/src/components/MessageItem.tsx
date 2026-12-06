@@ -25,6 +25,7 @@ import {
   type SessionBranchProvenance,
 } from "../api/types";
 import { formatBubbleTime, formatFullDate } from "../utils/sequence";
+import { isBackendGapRegionMessage, type CompactGap } from "../utils/sequence";
 import { ArtifactRenderer } from "./ArtifactRenderer";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import { ToolCallItem } from "./ToolCallItem";
@@ -231,6 +232,75 @@ export function BranchProvenanceSeparator({
             {targetDisplay}
           </span>
         )}
+      </div>
+      <div className="separator-line" />
+    </div>
+  );
+}
+
+export type HiddenContentPixelKind = "reasoning" | "tool" | "omitted";
+
+export type HiddenContentInfo = {
+  reasoningCount: number;
+  toolCount: number;
+  pixels: HiddenContentPixelKind[];
+};
+
+const COMPACT_PIXEL_CAP = 25;
+const COMPACT_PIXEL_OMITTED_MIDDLE = 3;
+
+function buildDisplayPixels(pixels: HiddenContentPixelKind[]): HiddenContentPixelKind[] {
+  if (pixels.length <= COMPACT_PIXEL_CAP) {
+    return [...pixels];
+  }
+  const real = COMPACT_PIXEL_CAP - COMPACT_PIXEL_OMITTED_MIDDLE;
+  const head = Math.ceil(real / 2);
+  return [
+    ...pixels.slice(0, head),
+    ...Array.from({ length: COMPACT_PIXEL_OMITTED_MIDDLE }, () => "omitted" as const),
+    ...pixels.slice(-(real - head)),
+  ];
+}
+
+function buildHiddenLabel(reasoningCount: number, toolCount: number): string | null {
+  const segments: string[] = [];
+  if (reasoningCount > 0) {
+    segments.push(
+      `${reasoningCount} reasoning section${reasoningCount === 1 ? "" : "s"}`
+    );
+  }
+  if (toolCount > 0) {
+    segments.push(`${toolCount} tool call${toolCount === 1 ? "" : "s"}`);
+  }
+  return segments.length > 0 ? segments.join(", ") : null;
+}
+
+export function CompactStreamSeparator({
+  reasoningCount,
+  toolCount,
+  pixels,
+}: {
+  reasoningCount: number;
+  toolCount: number;
+  pixels: HiddenContentPixelKind[];
+}) {
+  if (reasoningCount <= 0 && toolCount <= 0) return null;
+
+  const label = buildHiddenLabel(reasoningCount, toolCount) ?? "";
+  const display = buildDisplayPixels(pixels);
+
+  const tooltip = `Hidden in compact mode: ${label}. Turn off compact stream mode to restore bubbles.`;
+
+  return (
+    <div className="compact-stream-separator" data-testid="compact-stream-separator" title={tooltip}>
+      <div className="separator-line" />
+      <div className="separator-content">
+        <span className="compact-pixels">
+          {display.map((kind, idx) => (
+            <span key={`${kind}-${idx}`} className={`compact-pixel ${kind}`} />
+          ))}
+        </span>
+        <span className="separator-text">{label}</span>
       </div>
       <div className="separator-line" />
     </div>
@@ -716,6 +786,8 @@ export function MessageItem({
   onOpenArtifactTab,
   showReasoning = true,
   showToolCalls = true,
+  compactMode = false,
+  compactGaps,
   isSessionPaused = false,
 }: {
   message: ChatMessage;
@@ -734,6 +806,8 @@ export function MessageItem({
   onOpenArtifactTab?: (kind: string, name: string) => void;
   showReasoning?: boolean;
   showToolCalls?: boolean;
+  compactMode?: boolean;
+  compactGaps?: Map<string, CompactGap>;
   isSessionPaused?: boolean;
 }) {
   const isSynthetic = Boolean(
@@ -746,6 +820,66 @@ export function MessageItem({
     ? groupMessageParts(message.parts!, showReasoning, showToolCalls)
     : [];
 
+  // Gap summaries for this message's text bubbles: backend-provided
+  // (fetched-pruned region) take precedence; otherwise the ChatArea-computed
+  // map for live messages applies. User messages anchor gaps too — hidden
+  // content between two text bubbles is reported regardless of authorship.
+  const gapFor = (key: string): HiddenContentInfo | null => {
+    if (!compactMode) return null;
+    const summary = message.hiddenBefore?.[key] ?? compactGaps?.get(key);
+    if (!summary) return null;
+    const toolCount: number =
+      "toolCallCount" in summary ? summary.toolCallCount : summary.toolCount;
+    const pixels: HiddenContentPixelKind[] = "pixels" in summary
+      ? [...summary.pixels]
+      : [...summary.pixelKinds];
+    return { reasoningCount: summary.reasoningCount, toolCount, pixels };
+  };
+  const makeGapSeparator = (key: string) => {
+    const gap = gapFor(key);
+    if (!gap) return null;
+    return (
+      <CompactStreamSeparator
+        reasoningCount={gap.reasoningCount}
+        toolCount={gap.toolCount}
+        pixels={gap.pixels}
+      />
+    );
+  };
+  // A hidden-only message has no text bubble to anchor a gap; it renders its
+  // own hidden contribution as a standalone separator row (live turns only —
+  // fetched-pruned payloads never contain the hidden parts at all).
+  const gapForOwnContribution = (): HiddenContentInfo | null => {
+    if (!compactMode || isBackendGapRegionMessage(message)) return null;
+    let reasoningCount = 0;
+    let toolCount = 0;
+    const pixels: HiddenContentPixelKind[] = [];
+    if (hasParts && message.parts) {
+      for (const part of message.parts) {
+        if (part.type === "reasoning") {
+          if (part.content && part.content.trim()) {
+            reasoningCount += 1;
+            pixels.push("reasoning");
+          }
+        } else if (part.type === "tool_call") {
+          toolCount += 1;
+          pixels.push("tool");
+        }
+      }
+    } else {
+      if (message.reasoning && message.reasoning.trim()) {
+        reasoningCount += 1;
+        pixels.push("reasoning");
+      }
+      if (message.toolCalls?.length) {
+        toolCount += message.toolCalls.length;
+        pixels.push(...message.toolCalls.map(() => "tool" as const));
+      }
+    }
+    if (reasoningCount === 0 && toolCount === 0) return null;
+    return { reasoningCount, toolCount, pixels };
+  };
+
   if (!isUser && !isSynthetic) {
     if (hasParts) {
       const hasVisiblePart = groupedParts.some((item) => {
@@ -755,13 +889,62 @@ export function MessageItem({
         if (p.type === "text") return Boolean(p.content?.trim());
         return true;
       });
-      if (!hasVisiblePart) return null;
+      if (!hasVisiblePart) {
+        // Hidden-only in-memory message (live turn with no text yet): render
+        // this message's own hidden contribution as a standalone row so the
+        // list-global trailing gap is not duplicated across messages.
+        const own = gapForOwnContribution();
+        if (!own) return null;
+        return (
+          <div className={`message-row assistant-row`}>
+            <div className="message-avatar assistant-avatar">
+              <Bot className="size-4 text-sky-400" />
+            </div>
+            <div className="message-content-wrapper">
+              <div className="message-header">
+                <span className="message-sender">Seamus Agent</span>
+                <span className="message-time" title={formatFullDate(message.timestamp)}>
+                  {formatBubbleTime(message.timestamp)}
+                </span>
+              </div>
+              <CompactStreamSeparator
+                reasoningCount={own.reasoningCount}
+                toolCount={own.toolCount}
+                pixels={[...own.pixels]}
+              />
+            </div>
+          </div>
+        );
+      }
     } else {
       const hasVisibleReasoning =
         showReasoning && (Boolean(message.reasoning?.trim()) || Boolean(message.isReasoning));
       const hasVisibleText = Boolean(message.text?.trim());
       const hasVisibleTools = showToolCalls && Boolean(message.toolCalls?.length);
-      if (!hasVisibleReasoning && !hasVisibleText && !hasVisibleTools) return null;
+      if (!hasVisibleReasoning && !hasVisibleText && !hasVisibleTools) {
+        const own = gapForOwnContribution();
+        if (!own) return null;
+        return (
+          <div className={`message-row assistant-row`}>
+            <div className="message-avatar assistant-avatar">
+              <Bot className="size-4 text-sky-400" />
+            </div>
+            <div className="message-content-wrapper">
+              <div className="message-header">
+                <span className="message-sender">Seamus Agent</span>
+                <span className="message-time" title={formatFullDate(message.timestamp)}>
+                  {formatBubbleTime(message.timestamp)}
+                </span>
+              </div>
+              <CompactStreamSeparator
+                reasoningCount={own.reasoningCount}
+                toolCount={own.toolCount}
+                pixels={[...own.pixels]}
+              />
+            </div>
+          </div>
+        );
+      }
     }
   }
 
@@ -1113,6 +1296,7 @@ export function MessageItem({
                 );
                 return (
                   <React.Fragment key={part.id}>
+                    {makeGapSeparator(part.id)}
                     {renderSeparators(tBefore)}
                     <div className="bubble-row assistant-bubble-row" data-bubble-id={part.id}>
                       <div className="message-bubble assistant-bubble">
@@ -1211,6 +1395,7 @@ export function MessageItem({
                 );
                 return (
                   <>
+                    {makeGapSeparator(isUser ? message.id : `${message.id}-text`)}
                     {renderSeparators(textBefore)}
                     <div
                       className={`bubble-row ${

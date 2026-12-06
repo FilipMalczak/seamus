@@ -2,6 +2,8 @@ import {
   BUBBLE_SEQUENCE_THRESHOLD,
   SYNTHETIC_MESSAGE_INDICATOR,
   type ChatMessage,
+  type HiddenContentPixelKind,
+  type HiddenContentSummary,
 } from "../api/types";
 
 export interface BubbleDescriptor {
@@ -13,6 +15,150 @@ export interface BubbleDescriptor {
 export interface BubbleVisibilityOptions {
   showReasoning?: boolean;
   showToolCalls?: boolean;
+}
+
+export interface CompactGap {
+  reasoningCount: number;
+  toolCount: number;
+  pixels: HiddenContentPixelKind[];
+}
+
+/** Sentinel entry in the per-anchor gap map for the conversation tail. */
+export const TRAILING_GAP_KEY = "__trailing__";
+
+/**
+ * True when a message was fetched from an endpoint that omitted hidden
+ * categories: the backend marks every returned message with `hiddenBefore`
+ * (possibly empty) in that case.
+ */
+export function isBackendGapRegionMessage(message: ChatMessage): boolean {
+  return message.hiddenBefore != null;
+}
+
+/**
+ * Computes hidden-content summaries for the gap above each visible text
+ * bubble, so compact mode can place one separator between any two
+ * consecutive visible text bubbles (regardless of which message owns them).
+ *
+ * Mixed in-memory state (fetched-pruned region + live messages) is handled in
+ * one walk:
+ *   - Messages in the fetched region (backend gaps) use their `hiddenBefore`
+ *     map verbatim — their payloads have hidden parts pruned, so local
+ *     counting would undercount.
+ *   - Live messages (no `hiddenBefore`) accumulate hidden items from their
+ *     full local parts, seeded with the fetch's trailing summary so hidden
+ *     content preceding the first live text bubble is not lost.
+ *   - Only visible text bubbles anchor a gap; hidden items stay in the pending
+ *     gap until the next text bubble closes it. The final open gap is exposed
+ *     under `TRAILING_GAP_KEY`.
+ *
+ * Visibility flags are ignored here: in compact mode they are both off, and
+ * hidden items between *visible* text bubbles are exactly what the separator
+ * reports regardless of toggle state.
+ */
+export function computeCompactGaps(
+  messages: Array<ChatMessage>,
+  trailingSeed: HiddenContentSummary | null
+): Map<string, CompactGap> {
+  const gaps = new Map<string, CompactGap>();
+  let pending = { reasoning: 0, tool: 0, pixels: [] as HiddenContentPixelKind[] };
+  let seedApplied = false;
+
+  const applySeed = () => {
+    if (seedApplied || !trailingSeed) return;
+    seedApplied = true;
+    pending.reasoning += trailingSeed.reasoningCount;
+    pending.tool += trailingSeed.toolCallCount;
+    pending.pixels.push(...trailingSeed.pixelKinds);
+  };
+
+  const flush = (key: string) => {
+    gaps.set(key, {
+      reasoningCount: pending.reasoning,
+      toolCount: pending.tool,
+      pixels: [...pending.pixels],
+    });
+    pending = { reasoning: 0, tool: 0, pixels: [] };
+  };
+
+  const addHidden = (part: { type: string; content?: string | null }) => {
+    if (part.type === "reasoning") {
+      if (part.content && part.content.trim()) {
+        pending.reasoning += 1;
+        pending.pixels.push("reasoning");
+      }
+    } else if (part.type === "tool_call") {
+      pending.tool += 1;
+      pending.pixels.push("tool");
+    }
+  };
+
+  for (const msg of messages) {
+    if (
+      msg.threadTransition ||
+      msg.attemptTransition ||
+      msg.runError ||
+      msg.inferenceStopped
+    ) {
+      pending = { reasoning: 0, tool: 0, pixels: [] };
+      continue;
+    }
+    if (msg.text?.startsWith(SYNTHETIC_MESSAGE_INDICATOR)) {
+      pending = { reasoning: 0, tool: 0, pixels: [] };
+      continue;
+    }
+
+    if (isBackendGapRegionMessage(msg)) {
+      const map = msg.hiddenBefore ?? {};
+      for (const [key, summary] of Object.entries(map)) {
+        gaps.set(key, {
+          reasoningCount: summary.reasoningCount,
+          toolCount: summary.toolCallCount,
+          pixels: [...summary.pixelKinds],
+        });
+      }
+      pending = { reasoning: 0, tool: 0, pixels: [] };
+      continue;
+    }
+
+    // Entering the live region: the fetch's trailing summary represents
+    // hidden content that precedes everything accumulated locally, so seed
+    // before this message's own hidden items join the pending gap.
+    applySeed();
+
+    if (msg.role === "user") {
+      flush(msg.id);
+      continue;
+    }
+    if (msg.role !== "assistant") {
+      continue;
+    }
+
+    if (msg.parts && msg.parts.length > 0) {
+      for (const part of msg.parts) {
+        if (part.type === "text" && part.content && part.content.trim()) {
+          flush(part.id);
+          continue;
+        }
+        addHidden(part);
+      }
+    } else {
+      if (msg.reasoning && msg.reasoning.trim()) {
+        pending.reasoning += 1;
+        pending.pixels.push("reasoning");
+      }
+      if (msg.toolCalls && msg.toolCalls.length > 0) {
+        pending.tool += msg.toolCalls.length;
+        pending.pixels.push(...msg.toolCalls.map(() => "tool" as const));
+      }
+      if (msg.text && msg.text.trim()) {
+        flush(`${msg.id}-text`);
+      }
+    }
+  }
+
+  flush(TRAILING_GAP_KEY);
+  return gaps;
 }
 
 /**

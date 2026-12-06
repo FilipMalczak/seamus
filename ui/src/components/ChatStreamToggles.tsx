@@ -1,0 +1,89 @@
+import { Brain, MoreHorizontal, Wrench } from "lucide-react";
+
+interface ChatStreamTogglesProps {
+  showReasoning: boolean;
+  showToolCalls: boolean;
+  compact: boolean;
+  onToggleReasoning: (next: boolean) => void;
+  onToggleTools: (next: boolean) => void;
+  onToggleCompact: (next: boolean) => void;
+}
+
+export function ChatStreamToggles({
+  showReasoning,
+  showToolCalls,
+  compact,
+  onToggleReasoning,
+  onToggleTools,
+  onToggleCompact,
+}: ChatStreamTogglesProps) {
+  const handleToggleReasoning = () => {
+    onToggleReasoning(!showReasoning);
+    if (compact) {
+      onToggleCompact(false);
+    }
+  };
+
+  const handleToggleTools = () => {
+    onToggleTools(!showToolCalls);
+    if (compact) {
+      onToggleCompact(false);
+    }
+  };
+
+  const compactTitle = compact
+    ? "Compact stream mode on — click to restore reasoning & tool calls"
+    : "Compact stream mode off (click to hide reasoning & tool calls)";
+
+  return (
+    <>
+      <button
+        type="button"
+        className={`chat-stream-toggle toggle-compact ${compact ? "active" : "inactive"}`}
+        onClick={() => onToggleCompact(!compact)}
+        aria-pressed={compact}
+        aria-label="Toggle compact stream mode"
+        title={compactTitle}
+      >
+        <MoreHorizontal className="size-3.5" />
+      </button>
+      <div className="main-panel-tab-toggles-divider" aria-hidden="true" />
+      <button
+        type="button"
+        className={`chat-stream-toggle toggle-reasoning ${
+          compact ? "inactive" : showReasoning ? "active" : "inactive"
+        }`}
+        onClick={handleToggleReasoning}
+        aria-pressed={compact ? false : showReasoning}
+        aria-label={showReasoning ? "Hide reasoning bubbles" : "Show reasoning bubbles"}
+        title={
+          compact
+            ? "Compact mode is on — click to show reasoning bubbles (turns compact mode off)"
+            : showReasoning
+              ? "Reasoning bubbles visible (click to hide)"
+              : "Reasoning bubbles hidden (click to show)"
+        }
+      >
+        <Brain className="size-3.5" />
+      </button>
+      <button
+        type="button"
+        className={`chat-stream-toggle toggle-tools ${
+          compact ? "inactive" : showToolCalls ? "active" : "inactive"
+        }`}
+        onClick={handleToggleTools}
+        aria-pressed={compact ? false : showToolCalls}
+        aria-label={showToolCalls ? "Hide tool call bubbles" : "Show tool call bubbles"}
+        title={
+          compact
+            ? "Compact mode is on — click to show tool call bubbles (turns compact mode off)"
+            : showToolCalls
+              ? "Tool call bubbles visible (click to hide)"
+              : "Tool call bubbles hidden (click to show)"
+        }
+      >
+        <Wrench className="size-3.5" />
+      </button>
+    </>
+  );
+}

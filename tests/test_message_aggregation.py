@@ -550,3 +550,187 @@ def test_inference_stopped_emitted_only_on_empty_terminal_run() -> None:
         m.inferenceStopped is not None
         for m in aggregate_events_to_chat_messages(with_thread_transition)
     )
+
+
+def test_paginate_hidden_gap_summary_for_parts_message() -> None:
+    """Gap summaries mirror the original message's non-empty reasoning and tool parts."""
+    msg = ChatMessageResponse(
+        id="asst-1",
+        role="assistant",
+        text="",
+        parts=[
+            MessagePartSchema(type="reasoning", id="r1", content="Thought 1"),
+            MessagePartSchema(type="reasoning", id="r-empty", content="   "),
+            MessagePartSchema(
+                type="tool_call",
+                id="c1",
+                toolCall=ToolCallRecordSchema(id="c1", name="cmd"),
+            ),
+            MessagePartSchema(type="text", id="t1", content="Answer 1"),
+            MessagePartSchema(type="reasoning", id="r2", content="Thought 2"),
+        ],
+        timestamp="12:00:00",
+    )
+
+    res = paginate_chat_messages(
+        [msg], limit=10, tail=True, include_reasoning=False, include_tool_calls=False
+    )
+    assert len(res.messages) == 1
+    out = res.messages[0]
+    assert out.hiddenBefore is not None
+    # Only the text bubble anchors a gap; it hides r1 + c1 (empty reasoning excluded).
+    gap = out.hiddenBefore["t1"]
+    assert gap.reasoningCount == 1
+    assert gap.toolCallCount == 1
+    assert gap.pixelKinds == ["reasoning", "tool"]
+    # The trailing gap after the last text bubble holds r2.
+    assert res.trailingHidden is not None
+    assert res.trailingHidden.reasoningCount == 1
+    assert res.trailingHidden.toolCallCount == 0
+    assert res.trailingHidden.pixelKinds == ["reasoning"]
+
+    # Includes on: summaries are None (nothing hidden anywhere).
+    res_included = paginate_chat_messages([msg], limit=10, tail=True)
+    out_inc = res_included.messages[0]
+    assert out_inc.hiddenBefore is None
+    assert res_included.trailingHidden is None
+
+    # Mixed: only the omitted category appears in the summary.
+    res_reason_only = paginate_chat_messages(
+        [msg], limit=10, tail=True, include_reasoning=False, include_tool_calls=True
+    )
+    out_ro = res_reason_only.messages[0]
+    assert out_ro.hiddenBefore is not None
+    assert out_ro.hiddenBefore["t1"].reasoningCount == 1
+    assert out_ro.hiddenBefore["t1"].toolCallCount == 0
+    assert out_ro.hiddenBefore["t1"].pixelKinds == ["reasoning"]
+
+
+def test_paginate_hidden_gap_summary_for_legacy_message() -> None:
+    """Legacy (no-parts) messages count via reasoning/toolCalls fields."""
+    msg = ChatMessageResponse(
+        id="asst-1",
+        role="assistant",
+        text="Answer",
+        reasoning="Legacy reasoning",
+        toolCalls=[
+            ToolCallRecordSchema(id="c1", name="cmd"),
+            ToolCallRecordSchema(id="c2", name="cmd"),
+        ],
+        timestamp="12:00:00",
+    )
+
+    res = paginate_chat_messages(
+        [msg], limit=10, tail=True, include_reasoning=False, include_tool_calls=False
+    )
+    out = res.messages[0]
+    assert out.hiddenBefore is not None
+    gap = out.hiddenBefore[f"{msg.id}-text"]
+    assert gap.reasoningCount == 1
+    assert gap.toolCallCount == 2
+    assert gap.pixelKinds == ["reasoning", "tool", "tool"]
+    assert res.trailingHidden is not None
+    assert res.trailingHidden.reasoningCount == 0
+    assert res.trailingHidden.toolCallCount == 0
+
+
+def test_paginate_hidden_gap_zero_summary_when_nothing_hidden() -> None:
+    """A text bubble with nothing hidden before it still anchors a zeroed gap summary."""
+    msg = ChatMessageResponse(
+        id="asst-1",
+        role="assistant",
+        text="",
+        parts=[MessagePartSchema(type="text", id="t1", content="Answer")],
+        timestamp="12:00:00",
+    )
+    res = paginate_chat_messages(
+        [msg], limit=10, tail=True, include_reasoning=False, include_tool_calls=False
+    )
+    out = res.messages[0]
+    assert out.hiddenBefore is not None
+    gap = out.hiddenBefore["t1"]
+    assert gap.reasoningCount == 0
+    assert gap.toolCallCount == 0
+    assert gap.pixelKinds == []
+    assert res.trailingHidden is not None
+    assert res.trailingHidden.reasoningCount == 0
+    assert res.trailingHidden.toolCallCount == 0
+
+
+def test_paginate_hidden_gap_spans_messages_and_slice_boundaries() -> None:
+    """Hidden content folds across messages; a sliced page keeps full-gap counts."""
+    first = ChatMessageResponse(
+        id="asst-1",
+        role="assistant",
+        text="",
+        parts=[
+            MessagePartSchema(type="text", id="t1", content="Answer 1"),
+            MessagePartSchema(type="reasoning", id="r-mid", content="Mid thought"),
+        ],
+        timestamp="12:00:00",
+    )
+    user = ChatMessageResponse(
+        id="u-1",
+        role="user",
+        text="go on",
+        timestamp="12:00:01",
+    )
+    parts = [MessagePartSchema(type="text", id=f"t{i}", content=f"Answer {i}") for i in range(2, 5)]
+    parts.append(
+        MessagePartSchema(
+            type="tool_call",
+            id="c-late",
+            toolCall=ToolCallRecordSchema(id="c-late", name="cmd"),
+        )
+    )
+    last = ChatMessageResponse(
+        id="asst-2",
+        role="assistant",
+        text="",
+        parts=parts,
+        timestamp="12:00:02",
+    )
+
+    # Page shows only the last two bubbles (t3, t4): the gap between the user
+    # message and t3 still reports the hidden content before it.
+    res = paginate_chat_messages(
+        [first, user, last],
+        limit=2,
+        before_id="t4",
+        include_reasoning=False,
+        include_tool_calls=False,
+    )
+    out_by_id = {m.id: m for m in res.messages}
+    assert set(out_by_id) == {"asst-2"}
+    hidden = out_by_id["asst-2"].hiddenBefore
+    assert hidden is not None
+    # Gap closed by t3: nothing hidden between the user anchor and t3
+    # (r-mid was flushed into the user bubble's own gap).
+    assert hidden["t3"].reasoningCount == 0
+    assert hidden["t3"].toolCallCount == 0
+    assert hidden["t3"].pixelKinds == []
+    # Gap closed by t4: nothing (c-late trails the last text bubble).
+    assert hidden["t4"].reasoningCount == 0
+    assert hidden["t4"].toolCallCount == 0
+    assert hidden["t4"].pixelKinds == []
+    # Sliced page (has_more_after=True): the trailing gap is zeroed because
+    # the conversation continues past the page end; the tail page reports the
+    # true trailing summary.
+    assert res.has_more_after is True
+    assert res.trailingHidden is not None
+    assert res.trailingHidden.reasoningCount == 0
+    assert res.trailingHidden.toolCallCount == 0
+
+    # The true tail page carries c-late in its trailing gap.
+    res_tail = paginate_chat_messages(
+        [first, user, last],
+        limit=10,
+        tail=True,
+        include_reasoning=False,
+        include_tool_calls=False,
+    )
+    assert res_tail.has_more_after is False
+    assert res_tail.trailingHidden is not None
+    assert res_tail.trailingHidden.reasoningCount == 0
+    assert res_tail.trailingHidden.toolCallCount == 1
+    assert res_tail.trailingHidden.pixelKinds == ["tool"]

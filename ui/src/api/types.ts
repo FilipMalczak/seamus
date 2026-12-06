@@ -391,6 +391,14 @@ export interface InferenceStoppedInfo {
   runId?: string | null;
 }
 
+export type HiddenContentPixelKind = "reasoning" | "tool";
+
+export type HiddenContentSummary = {
+  reasoningCount: number;
+  toolCallCount: number;
+  pixelKinds: HiddenContentPixelKind[];
+};
+
 export type ChatMessage = {
   id: string;
   role: "user" | "assistant" | "system";
@@ -404,6 +412,8 @@ export type ChatMessage = {
   attemptTransition?: AttemptTransitionInfo | null;
   runError?: RunErrorInfo | null;
   inferenceStopped?: InferenceStoppedInfo | null;
+  /** Per-gap hidden-content summaries keyed by closing text-bubble id. */
+  hiddenBefore?: Record<string, HiddenContentSummary> | null;
 };
 
 export interface PaginatedMessagesResponse {
@@ -415,6 +425,7 @@ export interface PaginatedMessagesResponse {
   newest_bubble_id?: string | null;
   attempt_id?: string | null;
   attempt_index?: number | null;
+  trailingHidden?: HiddenContentSummary | null;
 }
 
 export interface SystemLogfireInfo {

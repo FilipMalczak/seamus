@@ -8,9 +8,11 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
+from seamus.domain.artifacts import SYNTHETIC_MESSAGE_INDICATOR
 from seamus.server.schemas import (
     AttemptTransitionInfoSchema,
     ChatMessageResponse,
+    HiddenContentSummarySchema,
     InferenceStoppedInfoSchema,
     MessagePartSchema,
     PaginatedMessagesResponse,
@@ -749,6 +751,84 @@ def _is_bubble_included(
     return True
 
 
+def _compute_hidden_before_map(
+    messages: list[ChatMessageResponse],
+    *,
+    include_reasoning: bool,
+    include_tool_calls: bool,
+) -> tuple[dict[str, HiddenContentSummarySchema], HiddenContentSummarySchema]:
+    """Compute per-gap hidden-content summaries keyed by closing text-bubble id.
+
+    A gap is the stretch of hidden items between two *visible text anchors* —
+    user messages, assistant text parts, legacy assistant text, or boundary
+    bubbles (transitions, run errors, inference-stopped, synthetic messages),
+    which reset the gap. Counts fold across message boundaries so a separator
+    between any two consecutive visible text bubbles reports exactly what is
+    hidden between them.
+    """
+    hidden_before: dict[str, HiddenContentSummarySchema] = {}
+    pending_reasoning = 0
+    pending_tools = 0
+    pending_pixels: list[Literal["reasoning", "tool"]] = []
+
+    def flush(target: str) -> None:
+        nonlocal pending_reasoning, pending_tools, pending_pixels
+        hidden_before[target] = HiddenContentSummarySchema(
+            reasoningCount=pending_reasoning,
+            toolCallCount=pending_tools,
+            pixelKinds=list(pending_pixels),
+        )
+        pending_reasoning = 0
+        pending_tools = 0
+        pending_pixels = []
+
+    for msg in messages:
+        if msg.threadTransition or msg.attemptTransition or msg.runError or msg.inferenceStopped:
+            pending_reasoning = 0
+            pending_tools = 0
+            pending_pixels = []
+            continue
+        if msg.text.startswith(SYNTHETIC_MESSAGE_INDICATOR):
+            pending_reasoning = 0
+            pending_tools = 0
+            pending_pixels = []
+            continue
+        if msg.role == "user":
+            flush(msg.id)
+            continue
+        if msg.role != "assistant":
+            continue
+
+        if msg.parts:
+            for part in msg.parts:
+                if part.type == "text" and part.content and part.content.strip():
+                    flush(part.id)
+                    continue
+                if not include_reasoning and part.type == "reasoning":
+                    if part.content and part.content.strip():
+                        pending_reasoning += 1
+                        pending_pixels.append("reasoning")
+                elif not include_tool_calls and part.type == "tool_call":
+                    pending_tools += 1
+                    pending_pixels.append("tool")
+        else:
+            if msg.reasoning and msg.reasoning.strip() and not include_reasoning:
+                pending_reasoning += 1
+                pending_pixels.append("reasoning")
+            if msg.toolCalls and not include_tool_calls:
+                pending_tools += len(msg.toolCalls)
+                pending_pixels.extend("tool" for _ in msg.toolCalls)
+            if msg.text and msg.text.strip():
+                flush(f"{msg.id}-text")
+
+    trailing = HiddenContentSummarySchema(
+        reasoningCount=pending_reasoning,
+        toolCallCount=pending_tools,
+        pixelKinds=list(pending_pixels),
+    )
+    return hidden_before, trailing
+
+
 def extract_bubbles_from_messages(
     messages: list[ChatMessageResponse],
     *,
@@ -808,6 +888,9 @@ def paginate_chat_messages(
             has_more_after=False,
             oldest_bubble_id=None,
             newest_bubble_id=None,
+            trailingHidden=HiddenContentSummarySchema(
+                reasoningCount=0, toolCallCount=0, pixelKinds=[]
+            ),
         )
 
     start_idx = 0
@@ -869,12 +952,27 @@ def paginate_chat_messages(
             has_more_after=end_idx < total_bubbles,
             oldest_bubble_id=None,
             newest_bubble_id=None,
+            trailingHidden=HiddenContentSummarySchema(
+                reasoningCount=0, toolCallCount=0, pixelKinds=[]
+            ),
         )
 
     # Determine unique message indices covering the sliced bubbles in order
     msg_indices = sorted({m_idx for _, m_idx in sliced_bubbles})
     sliced_bubble_keys = {b_id for b_id, _ in sliced_bubbles}
     result_messages: list[ChatMessageResponse] = []
+
+    hidden_before, trailing_hidden = _compute_hidden_before_map(
+        messages,
+        include_reasoning=include_reasoning,
+        include_tool_calls=include_tool_calls,
+    )
+    if include_reasoning and include_tool_calls:
+        # Nothing can be hidden: no gap summaries are meaningful.
+        hidden_before = {}
+        trailing: HiddenContentSummarySchema | None = None
+    else:
+        trailing = trailing_hidden
 
     for m_idx in msg_indices:
         msg = messages[m_idx]
@@ -885,7 +983,9 @@ def paginate_chat_messages(
 
         if msg.role == "user":
             if msg.id in sliced_bubble_keys:
-                result_messages.append(msg)
+                result_messages.append(
+                    msg.model_copy(update={"hiddenBefore": hidden_before or None})
+                )
             continue
 
         # Assistant or system message with parts
@@ -918,6 +1018,7 @@ def paginate_chat_messages(
                         "text": visible_text,
                         "reasoning": visible_reasoning,
                         "isReasoning": bool(msg.isReasoning and include_reasoning),
+                        "hiddenBefore": hidden_before or None,
                     }
                 )
                 result_messages.append(msg_copy)
@@ -939,9 +1040,13 @@ def paginate_chat_messages(
                             "isReasoning": bool(msg.isReasoning and has_reasoning),
                             "toolCalls": visible_calls,
                             "text": msg.text if has_text or msg.id in sliced_bubble_keys else "",
+                            "hiddenBefore": hidden_before or None,
                         }
                     )
                 )
+
+    if end_idx < total_bubbles:
+        trailing = HiddenContentSummarySchema(reasoningCount=0, toolCallCount=0, pixelKinds=[])
 
     return PaginatedMessagesResponse(
         messages=result_messages,
@@ -950,6 +1055,7 @@ def paginate_chat_messages(
         has_more_after=end_idx < total_bubbles,
         oldest_bubble_id=sliced_bubbles[0][0],
         newest_bubble_id=sliced_bubbles[-1][0],
+        trailingHidden=trailing,
     )
 
 

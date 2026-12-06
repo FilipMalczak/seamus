@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Brain, Eye, FileText, GitBranch, GitPullRequest, MessageSquare, Terminal as TerminalIcon, Wrench, X } from "lucide-react";
+import { Eye, FileText, GitBranch, GitPullRequest, MessageSquare, Terminal as TerminalIcon, X } from "lucide-react";
 import {
   getConfigTemplate,
   getSystemInfo,
@@ -19,6 +19,7 @@ import { ArtifactRenderer } from "./components/ArtifactRenderer";
 import { AgentInspector, type InspectorSubTab } from "./components/AgentInspector";
 import { ChangesViewer } from "./components/ChangesViewer";
 import { ChatArea } from "./components/ChatArea";
+import { ChatStreamToggles } from "./components/ChatStreamToggles";
 import { ConfigModal } from "./components/ConfigModal";
 import { GitDetailsView } from "./components/GitDetailsView";
 import { Header } from "./components/Header";
@@ -31,6 +32,7 @@ import "./App.css";
 const DEFAULT_SIDEBAR_RATIO = 1 / 3;
 const SHOW_REASONING_STORAGE_KEY = "seamus.chat.showReasoning";
 const SHOW_TOOL_CALLS_STORAGE_KEY = "seamus.chat.showToolCalls";
+const COMPACT_MODE_STORAGE_KEY = "seamus.chat.compactMode";
 
 function readBooleanStorage(key: string, fallback: boolean): boolean {
   try {
@@ -82,21 +84,23 @@ export function App() {
   const [showToolCalls, setShowToolCalls] = useState<boolean>(() =>
     readBooleanStorage(SHOW_TOOL_CALLS_STORAGE_KEY, true)
   );
+  const [compactMode, setCompactMode] = useState<boolean>(() =>
+    readBooleanStorage(COMPACT_MODE_STORAGE_KEY, false)
+  );
 
-  const toggleShowReasoning = useCallback(() => {
-    setShowReasoning((prev) => {
-      const next = !prev;
-      writeBooleanStorage(SHOW_REASONING_STORAGE_KEY, next);
-      return next;
-    });
+  const applyShowReasoning = useCallback((next: boolean) => {
+    writeBooleanStorage(SHOW_REASONING_STORAGE_KEY, next);
+    setShowReasoning(next);
   }, []);
 
-  const toggleShowToolCalls = useCallback(() => {
-    setShowToolCalls((prev) => {
-      const next = !prev;
-      writeBooleanStorage(SHOW_TOOL_CALLS_STORAGE_KEY, next);
-      return next;
-    });
+  const applyShowToolCalls = useCallback((next: boolean) => {
+    writeBooleanStorage(SHOW_TOOL_CALLS_STORAGE_KEY, next);
+    setShowToolCalls(next);
+  }, []);
+
+  const applyCompactMode = useCallback((next: boolean) => {
+    writeBooleanStorage(COMPACT_MODE_STORAGE_KEY, next);
+    setCompactMode(next);
   }, []);
   const [sessionArtifacts, setSessionArtifacts] = useState<ArtifactInfo[]>([]);
   const [submittingArtifactId, setSubmittingArtifactId] = useState<string | null>(null);
@@ -603,42 +607,14 @@ export function App() {
               );
             })}
             <div className="main-panel-tab-toggles">
-              <button
-                type="button"
-                className={`chat-stream-toggle toggle-reasoning ${
-                  showReasoning ? "active" : "inactive"
-                }`}
-                onClick={toggleShowReasoning}
-                aria-pressed={showReasoning}
-                aria-label={
-                  showReasoning ? "Hide reasoning bubbles" : "Show reasoning bubbles"
-                }
-                title={
-                  showReasoning
-                    ? "Reasoning bubbles visible (click to hide)"
-                    : "Reasoning bubbles hidden (click to show)"
-                }
-              >
-                <Brain className="size-3.5" />
-              </button>
-              <button
-                type="button"
-                className={`chat-stream-toggle toggle-tools ${
-                  showToolCalls ? "active" : "inactive"
-                }`}
-                onClick={toggleShowToolCalls}
-                aria-pressed={showToolCalls}
-                aria-label={
-                  showToolCalls ? "Hide tool call bubbles" : "Show tool call bubbles"
-                }
-                title={
-                  showToolCalls
-                    ? "Tool call bubbles visible (click to hide)"
-                    : "Tool call bubbles hidden (click to show)"
-                }
-              >
-                <Wrench className="size-3.5" />
-              </button>
+              <ChatStreamToggles
+                showReasoning={showReasoning}
+                showToolCalls={showToolCalls}
+                compact={compactMode}
+                onToggleReasoning={applyShowReasoning}
+                onToggleTools={applyShowToolCalls}
+                onToggleCompact={applyCompactMode}
+              />
             </div>
           </div>
 
@@ -721,8 +697,9 @@ export function App() {
                 apiBatchSize={systemSettings?.api_batch_size}
                 uiBatchSize={systemSettings?.ui_batch_size}
                 memoryBatchSize={systemSettings?.memory_batch_size}
-                showReasoning={showReasoning}
-                showToolCalls={showToolCalls}
+                showReasoning={showReasoning && !compactMode}
+                showToolCalls={showToolCalls && !compactMode}
+                compactMode={compactMode}
                 onSelectThread={selectThread}
                 onStatusChange={setActiveStatus}
                 onOpenArtifactTab={handleOpenArtifactTab}
