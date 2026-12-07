@@ -457,6 +457,46 @@ test("REQ-018: the steerable tab is absent when there are no steerable instances
   await unmount();
 });
 
+test("the usage card shows cached and noncached input tokens side by side", async () => {
+  const totals = {
+    input_tokens: 100,
+    output_tokens: 20,
+    cached_input_tokens: 30,
+    reasoning_tokens: 5,
+    total_tokens: 120,
+    cost_usd: 0.01,
+    call_count: 2,
+    cost_sources: ["provider"],
+    buckets: [],
+  };
+  const { container, unmount } = await renderInspector({
+    report: makeReport({
+      usage: {
+        currency: "USD",
+        thread: totals,
+        attempt: totals,
+        session: totals,
+        session_excluding_daemons: totals,
+        daemons: { ...totals, input_tokens: 0, cached_input_tokens: 0 },
+        agent: totals,
+        agent_including_archived: totals,
+        by_model: [],
+      },
+    }),
+  });
+  await settle();
+
+  await click(tab(container, "Inference & Runtime"));
+
+  const sub = container.querySelector(".usage-scope-tile .usage-scope-tokens-sub");
+  assert.ok(sub, "expected the usage card token sub-line");
+  assert.match(sub.textContent, /70 noncached/);
+  assert.match(sub.textContent, /30 cached/);
+  assert.match(sub.textContent, /5 reasoning/);
+
+  await unmount();
+});
+
 test("the inspector does not render a trajectory tab", async () => {
   const { container, unmount } = await renderInspector();
   await settle();
