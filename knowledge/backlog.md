@@ -524,7 +524,16 @@ Persistent record of work intentionally left outstanding across the project, mai
 
 ## Not formalized
 
-- [HIGH] I think that the exact context (the inference-level message stream) is incorrect after branching off; it happened a bunch of times that after the error, when branched to retry, the agent asked for clarifications on what its supposed to do now (well, more like a confirmation)
+- [HIGH] I think that the exact context (the inference-level message stream) is incorrect after branching off; it happened a bunch of times that after the error, when branched to retry, the agent asked for clarifications on what its supposed to do now (well, more like a confirmation) ; put lots of work here, unclear if still occurs, so keeping this entry for a while
+
+- move sessions across agents, unarchive agents and sessions (no explicit "unarchive agent" - as soon as any session unarchives or branches off, as soon as there is any non-archived session, agent is not archived)
+
+- session and agent metadata and search - not just label, but also notes on agent/session/thread + notes inlined in event stream
+
+- autocontinue/-retry daemon should be more granular - eg should be able to express "wait for <amount of time> and retry" or "present <instructions> to the user, let UI expose them to the user with 'I followed them' button", retry on click"
+
+
+- "fetch" button in git details tab, to refresh the upstream
 
 - avatars: each agent gets an avatar that we use in org logo and in the UI; we set bot avatar for Seamus and user (static) and generate per-agent avatar (https://pypi.org/project/python-avatars/, https://github.com/multiavatar/multiavatar-python); one we introduce teams, GIT users, etc (its high in the backlog), each should have avatar too [MID; seems silly, but will make gitea/Seamus UI mapping WAY easier]
 - replace GIT subprocess with some fast rust impl
