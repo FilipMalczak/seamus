@@ -2450,11 +2450,17 @@ class HarnessStore:
             )
 
             open_th = source_attempt.get_open_thread(allow_create=False)
-            bubble = find_last_successful_bubble(open_th) if open_th is not None else None
+            bubble = (
+                find_last_successful_bubble(open_th, session=session)
+                if open_th is not None
+                else None
+            )
             if bubble is not None:
                 resolved_target_id, resolved_item_type = bubble
             else:
-                cross = find_last_successful_bubble_across_attempts(session)
+                cross = find_last_successful_bubble_across_attempts(
+                    session, start_attempt=source_attempt
+                )
                 if cross is not None:
                     source_attempt = resolve_attempt(session, cross[0])
                     resolved_target_id, resolved_item_type = cross[1], cross[2]
