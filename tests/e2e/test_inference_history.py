@@ -143,7 +143,7 @@ def _assert_no_synthetic_begin(msgs: Sequence[BaseMessage]) -> None:
     for msg in msgs:
         if isinstance(msg, HumanMessage):
             txt = _extract_text(msg.content)
-            assert not txt.startswith("Begin execution for mode "), (
+            assert not txt.startswith("Begin mode "), (
                 f"Unexpected synthetic fallback prompt in inference history: {txt!r}"
             )
 
@@ -852,10 +852,7 @@ async def test_thread_switch_overlap_seeding_with_retries_branches_and_zero_over
     exec_zero_msgs = _non_system(inst_zero.invocations[-1])
     assert len(exec_zero_msgs) == 1
     assert isinstance(exec_zero_msgs[0], HumanMessage)
-    assert (
-        _extract_text(exec_zero_msgs[0].content)
-        == "Begin execution for mode 'plan' phase 'execute'."
-    )
+    assert _extract_text(exec_zero_msgs[0].content) == "Begin mode 'plan' phase 'execute'."
 
 
 @pytest.mark.asyncio

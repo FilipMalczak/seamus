@@ -50,23 +50,23 @@ BUILTIN_TOOL_MANAGERS: dict[str, str] = {
 }
 
 BUILTIN_TOOL_DESCRIPTIONS: dict[str, str] = {
-    "python3": "Version-managed CPython interpreter (pyenv)",
-    "pip": "Python package installer for the selected interpreter",
-    "uv": "Fast Python package and project manager",
-    "uvx": "Run a Python tool in a throwaway environment",
-    "node": "Version-managed Node.js runtime (nvm)",
-    "npm": "Node.js package manager bundled with the selected Node",
-    "java": "Version-managed JDK (SDKMAN)",
-    "javac": "Java compiler from the selected JDK",
-    "sdk": "SDKMAN version manager for JVM toolchains",
+    "python3": "Python 3 interpreter",
+    "pip": "Python package installer",
+    "uv": "Fast Python package manager",
+    "uvx": "Ephemeral Python tool runner",
+    "node": "Node.js JavaScript runtime",
+    "npm": "Node package manager",
+    "java": "Java runtime launcher",
+    "javac": "Java compiler",
+    "sdk": "SDKMAN version manager",
     "pyenv": "Python version manager",
-    "nvm": "Node.js version manager",
-    "jq": "Command-line JSON processor",
-    "curl": "HTTP client",
-    "tree": "Recursive directory listing",
-    "gcc": "C compiler from build-essential",
+    "nvm": "Node version manager",
+    "jq": "JSON stream processor",
+    "curl": "HTTP transfer CLI",
+    "tree": "Directory tree viewer",
+    "gcc": "GNU C compiler",
     "make": "Build automation tool",
-    "git": "Harness-mediated Git RPC shim (not native git)",
+    "git": "Harness-mediated Git RPC shim",
 }
 
 

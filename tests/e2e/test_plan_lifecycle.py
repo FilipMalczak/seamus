@@ -128,38 +128,42 @@ async def test_make_plan_creates_plan_artifact_on_disk(
 
 
 @pytest.mark.asyncio
-async def test_workspace_is_read_only_during_make_phase(
+async def test_workspace_is_writable_and_artifacts_readonly_during_make_phase(
     client: httpx.AsyncClient,
     make_session: Any,
     queue_agent_turn: Any,
     resolve_session: Any,
-    stub_sandbox: list[Any],
+    session_dir: Any,
 ) -> None:
-    """INV-041: the workspace mount is read-only while the plan is authored."""
-    ctx = make_session("make-readonly", mode="plan", phase=PlanPhase.MAKE.value)
+    """0096: /workspace is read-write in plan/make while /artifacts remains read-only."""
+    ctx = make_session("make-writable", mode="plan", phase=PlanPhase.MAKE.value)
     queue_agent_turn(
         ctx["session_id"],
         tool_calls=[
             SteerableToolCall(
                 name="write_file",
-                args={"file_path": "/workspace/should-not-exist.txt", "content": "nope"},
-            )
+                args={"file_path": "/workspace/plan.md", "content": "# Plan\n"},
+            ),
+            SteerableToolCall(
+                name="write_file",
+                args={"file_path": "/artifacts/should-not-exist.txt", "content": "nope"},
+            ),
         ],
     )
-    queue_agent_turn(ctx["session_id"], text="The write was refused.")
+    queue_agent_turn(ctx["session_id"], text="Saved plan.md; /artifacts refused.")
 
     await client.post(
         f"/api/v-alpha/agent/{ctx['agent_id']}/session/{ctx['session_id']}/input",
-        json={"message": "Try to write a file."},
+        json={"message": "Save plan and test artifacts mount."},
     )
 
     session = resolve_session(ctx["session_id"])
     runner = get_runner_registry().get_runner(session)
     await _drain(runner)
 
-    # The sandbox serving this session has the workspace mounted read-only.
-    assert stub_sandbox
-    assert stub_sandbox[-1].workspace_readonly is True
+    dirs = session_dir(session)
+    assert (dirs["data"] / "plan.md").read_text(encoding="utf-8") == "# Plan\n"
+    assert not (dirs["artifacts"] / "should-not-exist.txt").exists()
 
     thread = session.get_open_thread()
     assert thread is not None

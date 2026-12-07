@@ -1,3 +1,5 @@
+> Superseded in part by [0096-prompt-overhaul-and-rw-mounts.md](./0096-prompt-overhaul-and-rw-mounts.md) (always-read-write `/workspace` and `/projects/*` mounts, removal of `MountPolicy` and `/workspace/notes` overlay, and updated LMXML prompt composition).
+
 # 0030: Operational Modes, Multi-Phase Plan Mode, and Tabbed Non-Blocking Artifacts
 
 - **Date**: 2026-11-05

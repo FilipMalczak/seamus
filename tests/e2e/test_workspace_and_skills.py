@@ -39,10 +39,16 @@ from seamus.persistence.workspace import (
 
 
 async def _drain(runner: Any, *, timeout: float = 30.0) -> None:
-    """Wait for a runner's active turn to finish."""
-    task = runner._active_task
-    if task is not None and not task.done():
-        await asyncio.wait_for(asyncio.shield(task), timeout=timeout)
+    """Wait for a runner's active turn (and any auto-woken follow-up turn) to finish."""
+    deadline = asyncio.get_running_loop().time() + timeout
+    while asyncio.get_running_loop().time() < deadline:
+        task = runner._active_task
+        if task is not None and not task.done():
+            remaining = max(0.1, deadline - asyncio.get_running_loop().time())
+            await asyncio.wait_for(asyncio.shield(task), timeout=remaining)
+            await asyncio.sleep(0.05)
+            continue
+        break
 
 
 def _write_skill(directory: Any, name: str, description: str) -> None:
@@ -100,7 +106,6 @@ async def test_session_workspace_separates_deliverables_from_harness_state(
 
     assert (workspace / "data").is_dir(), "the deliverables directory must exist"
     assert (workspace / "artifacts").is_dir(), "the artifacts directory must exist"
-    assert (workspace / "data" / "notes").is_dir(), "the notes directory must exist"
     assert not (workspace / "agent").exists(), "harness config/state must not be written to Git"
 
 
@@ -237,27 +242,50 @@ async def test_the_sandbox_receives_the_session_skill_mounts(
 
 
 @pytest.mark.asyncio
-async def test_the_workspace_is_read_only_during_the_make_phase(
+async def test_the_workspace_is_writable_in_make_and_survives_phase_transition(
     client: httpx.AsyncClient,
     make_session: Any,
     stub_sandbox: list[Any],
     queue_agent_turn: Any,
     resolve_session: Any,
+    session_dir: Any,
 ) -> None:
-    """REQ-017 / INV-041: the make phase mounts the workspace read-only."""
-    ctx = make_session("workspace-readonly", mode="plan", phase="make")
-    queue_agent_turn(ctx["session_id"], text="ok")
+    """REQ-017 / 0096: workspace stays read-write across plan phases without sandbox recycle."""
+    ctx = make_session("workspace-rw-phases", mode="plan", phase="discuss")
+    queue_agent_turn(
+        ctx["session_id"],
+        tool_calls=[
+            SteerableToolCall(
+                name="write_file",
+                args={"file_path": "/workspace/notes.md", "content": "notes"},
+            ),
+            SteerableToolCall(name="plan", args={}),
+        ],
+    )
+    queue_agent_turn(
+        ctx["session_id"],
+        tool_calls=[
+            SteerableToolCall(
+                name="write_file",
+                args={"file_path": "/workspace/plan.md", "content": "# Plan"},
+            )
+        ],
+    )
+    queue_agent_turn(ctx["session_id"], text="Plan written.")
 
     await client.post(
         f"/api/v-alpha/agent/{ctx['agent_id']}/session/{ctx['session_id']}/input",
-        json={"message": "hello"},
+        json={"message": "discuss and plan"},
     )
     session = resolve_session(ctx["session_id"])
     runner = get_runner_registry().get_runner(session)
     await _drain(runner)
 
     assert stub_sandbox, "the session must provision a sandbox"
-    assert stub_sandbox[-1].workspace_readonly is True
+    assert stub_sandbox[-1].destroyed is False
+    dirs = session_dir(session)
+    assert (dirs["data"] / "notes.md").read_text(encoding="utf-8") == "notes"
+    assert (dirs["data"] / "plan.md").read_text(encoding="utf-8") == "# Plan"
 
 
 @pytest.mark.asyncio
@@ -267,9 +295,19 @@ async def test_the_workspace_is_writable_in_chat_mode(
     stub_sandbox: list[Any],
     queue_agent_turn: Any,
     resolve_session: Any,
+    session_dir: Any,
 ) -> None:
     """REQ-017: the chat mode mounts the workspace read-write."""
     ctx = make_session("workspace-writable", mode="chat")
+    queue_agent_turn(
+        ctx["session_id"],
+        tool_calls=[
+            SteerableToolCall(
+                name="write_file",
+                args={"file_path": "/workspace/hello.txt", "content": "hi"},
+            )
+        ],
+    )
     queue_agent_turn(ctx["session_id"], text="ok")
 
     await client.post(
@@ -281,7 +319,7 @@ async def test_the_workspace_is_writable_in_chat_mode(
     await _drain(runner)
 
     assert stub_sandbox, "the session must provision a sandbox"
-    assert stub_sandbox[-1].workspace_readonly is False
+    assert (session_dir(session)["data"] / "hello.txt").read_text(encoding="utf-8") == "hi"
 
 
 @pytest.mark.asyncio

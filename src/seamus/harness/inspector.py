@@ -961,17 +961,26 @@ def build_agent_inspect_report(
 
     # System Prompts
     sandbox_settings = get_sandbox_settings()
+    mounted_projects: list[str] = []
+    if session.config.repositories:
+        mount_paths = calculate_mount_paths(session.config.repositories)
+        mounted_projects = [
+            f"/projects/{mount_paths.get(repo.id, 'repo')}" for repo in session.config.repositories
+        ]
     base_scaffold_prompt = build_scaffold_prompt(
         sandbox_settings.workdir,
         mode=thread.mode,
         phase=thread.phase,
         active_plan_id=session.active_plan_id,
+        artifacts_implementation=session.config.artifacts_implementation,
         persona=session.config.persona,
+        mounted_projects=mounted_projects,
+        todo_implementation=session.config.todo_implementation,
+        thread_message_overlap=session.config.thread_message_overlap,
     )
     custom_prompt = (session.config.system_prompt or "").strip()
     data_dir = ws_mgr.get_session_data_dir(agent.id, session.id)
     artifacts_dir = ws_mgr.get_session_artifacts_dir(agent.id, session.id)
-    notes_dir = ws_mgr.get_session_notes_dir(agent.id, session.id)
 
     # Runner & Tools
     registry = get_runner_registry()
@@ -1044,6 +1053,9 @@ def build_agent_inspect_report(
             plan=plan_str,
             artifacts_implementation=session.config.artifacts_implementation,
             persona=session.config.persona,
+            mounted_projects=mounted_projects,
+            todo_implementation=session.config.todo_implementation,
+            thread_message_overlap=session.config.thread_message_overlap,
         )
 
     middleware_prompt_sections = build_middleware_prompt_sections(
@@ -1146,13 +1158,6 @@ def build_agent_inspect_report(
                     files.append(f"artifacts/{p.relative_to(artifacts_dir)}")
                 except ValueError:
                     files.append(f"artifacts/{p.name}")
-    if notes_dir.exists():
-        for p in notes_dir.rglob("*"):
-            if p.is_file() and p.name != ".gitkeep":
-                try:
-                    files.append(f"notes/{p.relative_to(notes_dir)}")
-                except ValueError:
-                    files.append(f"notes/{p.name}")
     files = sorted(set(files))
 
     workspace_info = WorkspaceInspectInfo(

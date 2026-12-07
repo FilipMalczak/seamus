@@ -46,9 +46,9 @@ Seamus is an open, self-hosted, deep agent execution harness and developer works
 | Core Problem in Modern AI Agents | The Seamus Solution |
 | :--- | :--- |
 | **Black-box hosted agent clouds** lock your data, prompt techniques, and agent workflows inside proprietary vendor platforms. | **100% self-hosted & developer-owned.** Run on your own Linux machine or private cluster. Full source access across the entire stack. |
-| **Unsafe local execution** lets agents run arbitrary bash commands and mutate files directly on your workstation. | **Heavyweight container sandboxing (OpenSandbox + Docker).** Agents execute strictly inside isolated disposable Linux containers with granular read-write/read-only mount policies. |
+| **Unsafe local execution** lets agents run arbitrary bash commands and mutate files directly on your workstation. | **Heavyweight container sandboxing (OpenSandbox + Docker).** Agents execute strictly inside isolated disposable Linux containers with read-write workspace/project mounts and read-only harness artifact/skill mounts. |
 | **Volatile, ephemeral memory** that vanishes on crash, with no audit trail or rollback capability. | **Git-native persistence (Gitea + GitCheckpointSaver).** Every turn, tool call, checkpoint, and file mutation is an immutable Git commit with branches, commit logs, and Sync Pull Requests. |
-| **Uncontrolled runaway coding loops** where agents start editing critical code before understanding the task or architecture. | **Rigorous three-phase Plan Mode (`discuss` &rarr; `make` &rarr; `execute`).** Enforces exploration, notes authoring, read-only plan synthesis, and explicit human-in-the-loop review before code mutation. |
+| **Uncontrolled runaway coding loops** where agents start editing critical code before understanding the task or architecture. | **Rigorous three-phase Plan Mode (`discuss` &rarr; `make` &rarr; `execute`).** Enforces exploration, self-sufficient notes authoring, disciplined plan synthesis, and explicit human-in-the-loop review before code mutation. |
 | **Flat, unformatted text chat** incapable of collecting structured answers or presenting interactive forms. | **Adaptive UI (A2UI v1.0).** Agents render interactive questionnaires that block until answered, tabbed configuration forms, and dedicated Plan tabs with inline section comments and Proceed gates. |
 | **Leaked API keys and plaintext secrets** committed to git repositories, logged in traces, or saved in disk files. | **Integrated OpenBao Secrets Vault (KV v2).** Symbolic `${secret('/path')}` references, strictly in-memory resolution, zero disk secrets, and version-pinned snapshotting in checkpoint commits. |
 | **Static, rigid agent configurations** that cannot be extended with modular capabilities. | **Anthropic Skills Standard (`SKILL.md`).** Drop in modular skills with a multi-tiered priority engine spanning bundled, session, background, and system directories. |
@@ -130,10 +130,7 @@ Never trust an LLM to run arbitrary commands on your host workstation. Seamus de
 - **Per-Session Toolchain Manifest**: Each session declares the Java, Python, and Node versions it needs via `toolchains`. After a container is created or recreated, the harness reconciles the sandbox to that manifest before the agent gets control, installing a version the image lacks and always selecting it as the manager default. Runtime `sdk install` / `pyenv install` / `nvm install` results last only for the container's lifetime.
 - **Sandboxed Operational Directory (`/workspace`)**: The agent's persistent workspace is mounted at `/workspace`, mapped directly to the session's Git-tracked `data/` directory. Files created or modified inside `/workspace` are tracked, committed, and version-controlled. Everything outside `/workspace` inside the container is transient.
 - **Mounted External Git Repositories (`/projects/{name}`)**: Arbitrary user-configured Git repositories are mounted under `/projects/{name}`. Each directory contains a fully functional Git working copy with `.git/`, allowing agents to run `git status`, `git diff`, `git add`, `git commit`, and `git branch` directly inside the container without modifying the host or commingling project code with agent harness internals.
-- **Dynamic Mount Policies**: Mount permissions adapt dynamically according to the active mode and plan phase:
-  - In `chat` and `plan/discuss`: `/workspace` is mounted read-write.
-  - In `plan/make`: `/workspace` is mounted strictly **read-only**, preventing unauthorized code mutations while authoring the plan.
-  - In `plan/execute`: `/workspace` is read-write, while `/workspace/notes` is mounted read-only to safeguard historical research.
+- **Consistent Operational Mounts**: `/workspace` and `/projects/{name}` stay mounted **read-write** across all operational modes and phases (`chat`, `plan/discuss`, `plan/make`, `plan/execute`), avoiding container recycles across phase transitions, while `/artifacts`, `/skills/bundled`, `/skills/system/*`, and the Git RPC shim remain strictly **read-only**. Non-mutation of codebases during `plan/discuss` and `plan/make` is enforced by phase prompt boundaries.
 - **Per-Command Timeouts & TTL**: Configurable per-command execution timeout (default: 300s) and container lifetime TTL (default: 3600s).
 
 ### 3. Git-Native Persistence, Operational SQL & Provenance
@@ -173,21 +170,20 @@ stateDiagram-v2
         note right of Plan_Discuss
             /workspace: Read-Write
             Explore code, ask questions,
-            author notes in /workspace/notes.
+            author self-sufficient notes in /workspace.
             NO code implementation.
         end note
         
         Plan_Make --> Plan_Execute: User clicks "Proceed"
         note right of Plan_Make
-            /workspace: READ-ONLY
+            /workspace: Read-Write (prompt boundary)
             Synthesize notes into
-            Markdown Plan artifact.
+            Markdown Plan artifact (or /workspace/plan.md).
             User reviews & adds inline comments.
         end note
         
         note right of Plan_Execute
             /workspace: Read-Write
-            /workspace/notes: Read-Only
             Implement & verify code.
         end note
     }
@@ -195,9 +191,9 @@ stateDiagram-v2
 
 - **Chat Mode (`chat`)**: Unconstrained conversational dialogue and immediate code editing. Useful for quick fixes, queries, and interactive debugging.
 - **Plan Mode (`plan`)**: A structured three-phase pipeline:
-  1. **Discuss (`plan/discuss`)**: The agent reads the codebase, gathers requirements, interviews the user via blocking questionnaires (`make_questionnaire`) or non-blocking forms (`make_form`), and records architectural findings in `/workspace/notes`. Code modification is strictly forbidden. When ready, the agent calls `plan()` to advance to Make.
-  2. **Make (`plan/make`)**: The workspace is locked to **read-only**. The agent authors and refines the session's Markdown Plan artifact via `make_plan`. The user reviews the rendered plan in a dedicated UI tab, adds section-level comments, and clicks **Proceed** to authorize execution.
-  3. **Execute (`plan/execute`)**: With the plan approved, the workspace is unlocked to read-write (with `/workspace/notes` preserved as read-only). The agent implements and verifies the deliverables.
+  1. **Discuss (`plan/discuss`)**: The agent reads the codebase, gathers requirements, interviews the user via blocking questionnaires (`make_questionnaire`) or non-blocking forms (`make_form`), and records self-sufficient notes in `/workspace`. Code modification is strictly forbidden. When ready, the agent calls `plan()` to advance to Make.
+  2. **Make (`plan/make`)**: The agent synthesizes Discuss notes into the session's Markdown Plan artifact via `make_plan` (or saves `/workspace/plan.md` and presents it in chat when `artifacts_implementation="none"`). The user reviews the rendered plan in a dedicated UI tab, adds section-level comments, and clicks **Proceed** (or approves in chat for `start_executing()`) to authorize execution.
+  3. **Execute (`plan/execute`)**: With the plan approved, the agent implements and verifies the deliverables surgically.
 - **Escape Hatch (`discard()`)**: The user or agent can abort the plan workflow at any time, cleaning up active plan artifacts.
 
 ### 5. Adaptive UI (A2UI v1.0) & Dynamic Artifacts
@@ -629,7 +625,7 @@ Inside every OpenSandbox execution container, the filesystem is structured as fo
 
 | Container Path | Host / Session Source | Permissions | Purpose |
 | :--- | :--- | :---: | :--- |
-| `/workspace` | `<session_workspace>/data/` | **Read-Write** (or **Read-Only** in `plan/make`) | Agent code deliverables and Git-tracked workspace files. |
+| `/workspace` | `<session_workspace>/data/` | **Read-Write** | Agent deliverables, notes, plans, and Git-tracked workspace files. |
 | `/projects/{name}` | `<session_workspace>/projects/{name}/` | **Read-Write** | Mounted external Git repositories with normal `.git/` working tree. |
 | `/artifacts` | `<session_workspace>/artifacts/` | **Read-Only** (`readOnly=True`) | Persisted A2UI artifacts, questionnaires, and implementation plans. |
 | `/skills/bundled` | Shared Volume (`seamus/skills/bundled/`) | **Read-Only** (`readOnly=True`) | Core platform skills provided by Seamus harness. |

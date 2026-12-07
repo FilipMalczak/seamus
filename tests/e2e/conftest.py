@@ -268,7 +268,6 @@ def session_dir(steerable_store: HarnessStore) -> Any:
             "workspace": ws_mgr.get_session_workspace_path(session.agent_id, session.id),
             "data": ws_mgr.get_session_data_dir(session.agent_id, session.id),
             "artifacts": ws_mgr.get_session_artifacts_dir(session.agent_id, session.id),
-            "notes": ws_mgr.get_session_notes_dir(session.agent_id, session.id),
         }
 
     return _dirs

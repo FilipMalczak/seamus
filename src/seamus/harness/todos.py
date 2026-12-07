@@ -327,9 +327,11 @@ class SeamusTodoMiddleware(AgentMiddleware[Any, Any, Any]):
             StructuredTool.from_function(
                 name="edit_todo_item",
                 description=(
-                    "Update or move an existing task item by its 4-hex id. You can modify "
-                    "new_content, new_status (pending, wip, done, abandoned), new_parent, "
-                    "or 1-based new_position. At least one parameter must be provided."
+                    "Update or move an existing task item by its 4-hex id (provide at least one "
+                    "of new_content, new_status, new_parent, new_position). Auto-state rules: "
+                    "closing a parent (done/abandoned) closes WIP children and abandons pending "
+                    "children; adding/reopening open children under a done parent reverts "
+                    "ancestors to wip; done items cannot become abandoned."
                 ),
                 func=self.handle_edit_todo_item,
                 args_schema=EditTodoItemInput,

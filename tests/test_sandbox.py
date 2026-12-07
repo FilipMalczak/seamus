@@ -78,7 +78,8 @@ def test_get_or_create_sandbox_api_key_prefers_env_var(
 def test_build_sandbox_system_prompt() -> None:
     prompt = build_sandbox_system_prompt("/workspace")
     assert "/workspace" in prompt
-    assert "Git-tracked operational directory" in prompt
+    assert "Git-tracked" in prompt
+    assert "READ-WRITE" in prompt
     assert "transient" in prompt.lower()
 
     custom_prompt = build_sandbox_system_prompt("/custom/op/dir")

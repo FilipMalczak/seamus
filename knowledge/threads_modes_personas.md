@@ -35,7 +35,7 @@ Agent   (persistent identity, baseline config & skills, Gitea org agent-{hex})
 ## Operational Modes & Phases (`Thread` Level)
 
 - **`chat` mode**: Direct conversational execution without gated planning phases (`phase = None`). Supports live steering, ad-hoc tools, and workspace edits.
-- **`plan` mode** ([0030-operational-modes-and-plan-mode.md](../decisions/0030-operational-modes-and-plan-mode.md)): Structured three-phase workflow:
+- **`plan` mode** ([0030-SUPERSEDED-operational-modes-and-plan-mode.md](../decisions/0030-SUPERSEDED-operational-modes-and-plan-mode.md), [0096-prompt-overhaul-and-rw-mounts.md](../decisions/0096-prompt-overhaul-and-rw-mounts.md)): Structured three-phase workflow:
   1. **`discuss`**: Research codebase/requirements, emit clarification questionnaires (`make_questionnaire`) when needed, and build alignment before drafting a plan.
   2. **`make`**: Author and iterate on the structured plan artifact (`make_plan_artifact` -> `plans/{plan_id}/`), respond to review comments, and transition via user **Proceed** or `start_executing` (`plan_phase=execute`).
   3. **`execute`**: Execute the approved plan's todos; emits deliverable artifacts and code edits, and participates in Sync PR acceptance.
@@ -65,7 +65,8 @@ A **Persona** (`PersonaDefinition` in `src/seamus/domain/personas.py`, resolved 
 
 - [decisions/0087-SUPERSEDED-session-attempt-layer.md](../decisions/0087-SUPERSEDED-session-attempt-layer.md) — First-iteration `Attempt` execution-epoch architecture (note: subject to post-dogfooding iteration).
 - [decisions/0019-SUPERSEDED-threads-modes-personas-architecture.md](../decisions/0019-SUPERSEDED-threads-modes-personas-architecture.md) — Original Threads, Modes & Personas design (superseded in part by `0087`).
-- [decisions/0030-operational-modes-and-plan-mode.md](../decisions/0030-operational-modes-and-plan-mode.md) — `plan` mode workflow (`discuss` → `make` → `execute`).
+- [decisions/0030-SUPERSEDED-operational-modes-and-plan-mode.md](../decisions/0030-SUPERSEDED-operational-modes-and-plan-mode.md) — `plan` mode workflow (`discuss` → `make` → `execute`).
+- [decisions/0096-prompt-overhaul-and-rw-mounts.md](../decisions/0096-prompt-overhaul-and-rw-mounts.md) — Always-RW operational mounts, prompt overhaul, and prefix-cache preservation.
 - [decisions/0040-SUPERSEDED-session-level-ui-view-and-unified-thread-feed.md](../decisions/0040-SUPERSEDED-session-level-ui-view-and-unified-thread-feed.md) — Unified thread feed (superseded in part by `0087` F3).
 - [decisions/0054-SUPERSEDED-granular-bidirectional-session-branching.md](../decisions/0054-SUPERSEDED-granular-bidirectional-session-branching.md) — Bidirectional branching (superseded in part by `0087` D4 retry vs branch).
 - [decisions/0070-SUPERSEDED-autocontinue-daemon.md](../decisions/0070-SUPERSEDED-autocontinue-daemon.md) — Autocontinue recovery (superseded in part by `0087` in-session Attempt recovery).

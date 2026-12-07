@@ -16,7 +16,6 @@ from seamus.domain.modes import (
     get_mode_descriptor,
     normalize_mode_and_phase,
     resolve_available_harness_tools,
-    resolve_mount_policy,
 )
 from seamus.harness.artifacts import PlanBuilder
 from seamus.harness.prompt import (
@@ -66,28 +65,15 @@ def test_modes_domain_registration_and_normalization() -> None:
     assert unknown_m == "plan" and unknown_p == "discuss"
 
 
-def test_mount_policy_resolution() -> None:
-    # Chat: RW workspace, no notes
-    chat_mp = resolve_mount_policy("chat", None)
-    assert chat_mp.workspace_readonly is False
-    assert chat_mp.notes_mounted is False
+def test_mode_descriptors_have_no_mount_policy() -> None:
+    chat_desc = get_mode_descriptor("chat")
+    assert not hasattr(chat_desc, "mount_policy")
 
-    # Plan/Discuss: RW workspace, no notes mount
-    disc_mp = resolve_mount_policy("plan", "discuss")
-    assert disc_mp.workspace_readonly is False
-    assert disc_mp.notes_mounted is False
-
-    # Plan/Make: RO workspace, RO notes
-    make_mp = resolve_mount_policy("plan", "make")
-    assert make_mp.workspace_readonly is True
-    assert make_mp.notes_mounted is True
-    assert make_mp.notes_readonly is True
-
-    # Plan/Execute: RW workspace, RO notes
-    exec_mp = resolve_mount_policy("plan", "execute")
-    assert exec_mp.workspace_readonly is False
-    assert exec_mp.notes_mounted is True
-    assert exec_mp.notes_readonly is True
+    plan_desc = get_mode_descriptor("plan")
+    assert not hasattr(plan_desc, "mount_policy")
+    assert [p.name for p in plan_desc.phases] == ["discuss", "make", "execute"]
+    for phase in plan_desc.phases:
+        assert not hasattr(phase, "mount_policy")
 
 
 def test_available_harness_tools_resolution() -> None:
@@ -336,21 +322,16 @@ async def test_session_mode_switch_and_phase_transitions() -> None:
     assert disc_thread.phase == "discuss"
 
 
-def test_notes_directory_and_sandbox_mount_policy(tmp_path: Path) -> None:
-    """Verify notes live under data/notes, appear in diff, and mount at /workspace/notes."""
+def test_workspace_and_repo_volumes_always_read_write(tmp_path: Path) -> None:
+    """Verify workspace and repo volumes are RW, artifacts are RO, and no notes overlay exists."""
+    from seamus.config.models import ExternalRepositoryConfig
     from seamus.harness.sandbox import SeamusOpenSandboxBackend
-    from seamus.persistence.workspace import filter_sync_pr_diff, get_workspace_manager
+    from seamus.persistence.workspace import filter_sync_pr_diff
 
-    ws_mgr = get_workspace_manager()
     agent_id = uuid4()
     session_id = uuid4()
-    notes_dir = ws_mgr.get_session_notes_dir(agent_id, session_id)
 
-    # 1. Path must be inside data/notes
-    assert notes_dir.name == "notes"
-    assert notes_dir.parent.name == "data"
-
-    # 2. Files in data/notes/ must be captured by filter_sync_pr_diff for the Changes tab
+    # Files in data/notes/ remain captured by filter_sync_pr_diff for legacy Changes diffs
     mock_diff = (
         "diff --git a/data/notes/architecture.md b/data/notes/architecture.md\n"
         "new file mode 100644\n"
@@ -367,32 +348,35 @@ def test_notes_directory_and_sandbox_mount_policy(tmp_path: Path) -> None:
     assert "data/notes/architecture.md" in kept_diff
     assert "agent/state/checkpoint.json" not in kept_diff
 
-    # 3. Sandbox volume mount configuration: /workspace/notes
     data_dir = tmp_path / "data"
     data_dir.mkdir(parents=True)
+    repo_cfg = ExternalRepositoryConfig(
+        id="repo1",
+        url="https://github.com/example/demo.git",
+        branch="main",
+    )
     backend = SeamusOpenSandboxBackend(
         agent_id=agent_id,
         session_id=session_id,
         data_dir=data_dir,
-        workspace_readonly=True,
-        notes_mounted=True,
-        notes_readonly=False,  # Plan/Discuss phase
+        workspace_root=tmp_path,
+        repositories=[repo_cfg],
     )
-    vol = backend.build_notes_volume()
-    assert vol is not None
-    assert vol.mount_path == "/workspace/notes"
-    assert vol.read_only is False
+    assert not hasattr(backend, "build_notes_volume")
+    assert not hasattr(backend, "reconfigure_mounts")
 
-    # In Plan/Make phase, notes become read-only
-    backend.reconfigure_mounts(
-        workspace_readonly=True,
-        notes_mounted=True,
-        notes_readonly=True,
-    )
-    vol_ro = backend.build_notes_volume()
-    assert vol_ro is not None
-    assert vol_ro.mount_path == "/workspace/notes"
-    assert vol_ro.read_only is True
+    ws_vol = backend.build_workspace_volume()
+    assert ws_vol.mount_path == "/workspace"
+    assert ws_vol.read_only is False
+
+    art_vol = backend.build_artifact_volume()
+    assert art_vol.mount_path == "/artifacts"
+    assert art_vol.read_only is True
+
+    repo_vols = backend.build_repository_volumes()
+    assert len(repo_vols) == 1
+    assert repo_vols[0].mount_path == "/projects/demo"
+    assert repo_vols[0].read_only is False
 
 
 def test_plan_tool_preconditions_duplicate_plan_and_edit_plan(
