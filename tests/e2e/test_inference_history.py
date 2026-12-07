@@ -82,6 +82,12 @@ def _queue_error(session_id: str, preset: str = "out_of_cash") -> None:
     instance.push(SteerableResponse.for_error(preset))
 
 
+def _invocations(session_id: str) -> list[list[BaseMessage]]:
+    inst = get_steerable_registry().get(agent_instance_id(session_id))
+    assert inst is not None, f"No steerable instance registered for session {session_id}"
+    return inst.invocations
+
+
 def _non_system(msgs: Sequence[BaseMessage]) -> list[BaseMessage]:
     return [m for m in msgs if not isinstance(m, SystemMessage)]
 
@@ -406,7 +412,7 @@ async def test_branch_cut_point_matrix_on_overlap_seeded_execute_thread(
     c1 = r1.json()["id"]
     queue_agent_turn(c1, text="After tool branch done.")
     await _drain_all(get_runner_registry().get_runner(resolve_session(c1)))
-    c1_msgs = get_steerable_registry().get(agent_instance_id(c1)).invocations[0]
+    c1_msgs = _invocations(c1)[0]
     _assert_balanced_tool_calls(c1_msgs)
     _assert_no_synthetic_begin(c1_msgs)
     c1_non_sys = _non_system(c1_msgs)
@@ -426,7 +432,7 @@ async def test_branch_cut_point_matrix_on_overlap_seeded_execute_thread(
     c2 = r2.json()["id"]
     queue_agent_turn(c2, text="Re-executed tool branch done.")
     await _drain_all(get_runner_registry().get_runner(resolve_session(c2)))
-    c2_msgs = get_steerable_registry().get(agent_instance_id(c2)).invocations[0]
+    c2_msgs = _invocations(c2)[0]
     _assert_balanced_tool_calls(c2_msgs)
     _assert_no_synthetic_begin(c2_msgs)
     c2_non_sys = _non_system(c2_msgs)
@@ -448,7 +454,7 @@ async def test_branch_cut_point_matrix_on_overlap_seeded_execute_thread(
     c3 = r3.json()["id"]
     queue_agent_turn(c3, text="Retried U.")
     await _drain_all(get_runner_registry().get_runner(resolve_session(c3)))
-    c3_msgs = get_steerable_registry().get(agent_instance_id(c3)).invocations[0]
+    c3_msgs = _invocations(c3)[0]
     _assert_balanced_tool_calls(c3_msgs)
     _assert_no_synthetic_begin(c3_msgs)
     c3_non_sys = _non_system(c3_msgs)
@@ -483,7 +489,7 @@ async def test_branch_cut_point_matrix_on_overlap_seeded_execute_thread(
         json={"message": "Follow-up U-prime"},
     )
     await _drain_all(get_runner_registry().get_runner(s4))
-    c4_msgs = get_steerable_registry().get(agent_instance_id(c4)).invocations[0]
+    c4_msgs = _invocations(c4)[0]
     _assert_balanced_tool_calls(c4_msgs)
     _assert_no_synthetic_begin(c4_msgs)
     c4_non_sys = _non_system(c4_msgs)
@@ -510,7 +516,7 @@ async def test_branch_cut_point_matrix_on_overlap_seeded_execute_thread(
         json={"message": "Next step after gamma"},
     )
     await _drain_all(get_runner_registry().get_runner(s5))
-    c5_msgs = get_steerable_registry().get(agent_instance_id(c5)).invocations[0]
+    c5_msgs = _invocations(c5)[0]
     _assert_balanced_tool_calls(c5_msgs)
     c5_non_sys = _non_system(c5_msgs)
     assert _extract_text(c5_non_sys[-2].content) == "Gamma complete."
@@ -529,7 +535,7 @@ async def test_branch_cut_point_matrix_on_overlap_seeded_execute_thread(
     c6 = r6.json()["id"]
     queue_agent_turn(c6, text="Before thinking ok.")
     await _drain_all(get_runner_registry().get_runner(resolve_session(c6)))
-    c6_msgs = get_steerable_registry().get(agent_instance_id(c6)).invocations[0]
+    c6_msgs = _invocations(c6)[0]
     _assert_balanced_tool_calls(c6_msgs)
     c6_non_sys = _non_system(c6_msgs)
     assert _extract_text(c6_non_sys[-1].content) == "Follow-up U"
@@ -550,7 +556,7 @@ async def test_branch_cut_point_matrix_on_overlap_seeded_execute_thread(
     c7 = r7.json()["id"]
     queue_agent_turn(c7, text="Fresh execute with overlap.")
     await _drain_all(get_runner_registry().get_runner(resolve_session(c7)))
-    c7_msgs = get_steerable_registry().get(agent_instance_id(c7)).invocations[0]
+    c7_msgs = _invocations(c7)[0]
     _assert_balanced_tool_calls(c7_msgs)
     _assert_no_synthetic_begin(c7_msgs)
     c7_non_sys = _non_system(c7_msgs)
@@ -758,7 +764,7 @@ async def test_retry_cut_points_and_chained_retries_preserve_history_without_dup
         json={"message": "Check state"},
     )
     await _drain_all(get_runner_registry().get_runner(resolve_session(child_id)))
-    child_call = get_steerable_registry().get(agent_instance_id(child_id)).invocations[0]
+    child_call = _invocations(child_id)[0]
     _assert_balanced_tool_calls(child_call)
     _assert_no_synthetic_begin(child_call)
     child_non_sys = _non_system(child_call)
@@ -816,7 +822,7 @@ async def test_thread_switch_overlap_seeding_with_retries_branches_and_zero_over
     )
     await _drain_all(get_runner_registry().get_runner(child_sess))
 
-    chat_call = get_steerable_registry().get(agent_instance_id(child_id)).invocations[0]
+    chat_call = _invocations(child_id)[0]
     _assert_balanced_tool_calls(chat_call)
     _assert_no_synthetic_begin(chat_call)
     chat_non_sys = _non_system(chat_call)
@@ -910,7 +916,7 @@ async def test_reasoning_only_turn_and_restart_reconciliation_preserve_history(
     queue_agent_turn(child_id, text="Continued after reasoning.")
     await _drain_all(get_runner_registry().get_runner(resolve_session(child_id)))
 
-    child_call = get_steerable_registry().get(agent_instance_id(child_id)).invocations[0]
+    child_call = _invocations(child_id)[0]
     _assert_balanced_tool_calls(child_call)
     _assert_no_synthetic_begin(child_call)
     child_non_sys = _non_system(child_call)
@@ -1031,7 +1037,7 @@ async def test_branch_and_retry_after_unemitted_tool_validation_error_preserve_h
     )
     await _drain_all(get_runner_registry().get_runner(resolve_session(child_id)))
 
-    child_msgs = get_steerable_registry().get(agent_instance_id(child_id)).invocations[0]
+    child_msgs = _invocations(child_id)[0]
     _assert_balanced_tool_calls(child_msgs)
     _assert_no_synthetic_begin(child_msgs)
     child_non_sys = _non_system(child_msgs)
@@ -1055,7 +1061,7 @@ async def test_branch_and_retry_after_unemitted_tool_validation_error_preserve_h
     assert retry_res.status_code == 201
     await _drain_all(runner)
 
-    retry_msgs = get_steerable_registry().get(agent_instance_id(ctx["session_id"])).invocations[-1]
+    retry_msgs = _invocations(ctx["session_id"])[-1]
     _assert_balanced_tool_calls(retry_msgs)
     _assert_no_synthetic_begin(retry_msgs)
     retry_non_sys = _non_system(retry_msgs)

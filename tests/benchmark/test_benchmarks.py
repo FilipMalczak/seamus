@@ -633,7 +633,7 @@ async def _setup_real_execute_session(
     name: str,
 ) -> dict[str, Any]:
     """Create a real plan/discuss -> plan/make -> plan/execute session with checkpoints."""
-    ctx = make_bench_session(name, mode=OperationalMode.PLAN)
+    ctx: dict[str, Any] = make_bench_session(name, mode=OperationalMode.PLAN)
     session = ctx["session"]
     thread = session.get_open_thread()
     assert thread is not None
