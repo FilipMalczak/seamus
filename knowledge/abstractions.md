@@ -179,6 +179,23 @@ Interfaces, protocols, abstract base classes, implementations, package boundarie
 - `plan`: Agent tool transitioning session from Discuss phase to Make phase in a fresh thread.
 - `discard`: Agent tool available across all Plan phases resetting session to Discuss and clearing active plans.
 
+### State Archive Subsystem (`seamus.ops`)
+- `StateManifest` (`seamus.ops.state_archive`): Frozen, slotted dataclass and the archive's contract. Carries `created_at`, `compose_project`, `seamus_repo`, `databases`, `volumes`, `repos`, `users`, `orgs`, `fingerprint`, `counts`, `system_state`, `entries` (per-member SHA-256), plus optional `versions`, `warnings`, `excluded`, and `format_version`. `to_dict`/`from_dict` and `manifest_to_json`/`from_json` define the on-disk `manifest.json`; `read_manifest`/`write_manifest` add file I/O.
+- `DatabaseDump` / `VolumeDump` / `EntryChecksum` / `TableFingerprint` / `SeamusRepoState`: Immutable records describing a `pg_dump` member, a volume member plus its included paths and container key, a checksummed archive member, one table's column signature, and the Seamus clone's `commit`/`branch`/`describe`/`changed` files.
+- `RepoRef` / `RepoMetadata` / `UserMetadata` / `OrgMetadata`: Gitea state records; `RepoMetadata` keeps a tuple of `RepoRef` (ref name plus sha) and repository `is_empty`.
+- `StateArchiveError` / `CommandError(argv, returncode, stderr)` / `GiteaApiError`: Error contract. `CommandError` carries the failing argv and captured stderr; all three derive from `StateArchiveError` so the CLIs map failures to exit codes in one place.
+- `CommandRunner` (`Protocol`) / `CommandResult` / `SubprocessRunner`: The single process boundary. A runner executes an argv with optional `stdin_path`/`stdout_path` and returns `returncode`/`stdout`/`stderr`; `SubprocessRunner` is the real implementation and forces `COMPOSE_ENV_FILES=/dev/null` on `docker compose` so ambient `.env` files cannot change the target installation. Tests substitute `FakeCommandRunner` (`tests/state_fixtures.py`).
+- `GiteaApi`: The single HTTP boundary (`list_users`, `list_orgs`, `list_repos`, `verify_repo`), authenticating with the installation's admin credentials and preferring `/api/v1/admin/orgs` with a `/api/v1/orgs` fallback.
+- `ComposeInvocation` / `Installation` / `compose_invocation` / `discover_installation`: Resolved-configuration seam. `docker compose ... config --format json` yields the project name, compose file set, Postgres user/database/service names, admin credentials, declared volumes with their real names, and sandbox volumes. Helpers `discover_image_versions`, `published_port`, `host_url`, `running_services`, `sandbox_container_ids`, `wait_container_healthy`, and `wait_http_ok` read live state through the runner.
+- `expected_members` / `entry_checksums` / `pack_archive` / `unpack_archive` / `verify_entries`: Archive I/O. Packing writes exactly the four expected members and records each checksum; unpacking rejects missing members, unexpected members, path traversal, and checksum mismatches, raising `StateArchiveError` for an unreadable archive.
+- `diff_fingerprint` / `compare_refs`: Pure predicates turning live schema or Gitea state into human-readable divergence strings.
+- `read_repo_state` / `has_commit` / `checkout_commit`: Git clone helpers routed through the runner (never subprocess directly), returning `SeamusRepoState` and refusing to detach over a dirty tree.
+- `quote_ident` / `quote_literal` / `_psql` / `dump_database` / `restore_database` / `read_database_owner` / `reassign_ownership` / `drop_public_objects` / `read_fingerprint` / `read_table_counts` / `read_system_state`: SQL helpers executed through `psql`/`pg_dump`/`pg_restore` inside the Postgres container. `DROP_PUBLIC_DDL` mirrors `run.sh` and preserves `vault_kv_store`/`vault_ha_locks`.
+- `volume_archive_argv` / `volume_restore_argv` / `archive_volume` / `restore_volume`: Gitea-volume tar helpers streaming through a helper container (`DEFAULT_HELPER_IMAGE`) rather than assuming host access to the Docker volume.
+- `DumpOptions` / `DumpResult` / `dump_state` (`seamus.ops.dump`): Dump orchestration with injectable `gitea` and `http_probe`. `SEAMUS_TABLES` lists the tables fingerprinted and counted; `default_output` derives the archive filename.
+- `RestoreOptions` / `RestoreReport(manifest, hard_failures, warnings)` / `RestoreRefused(message, plan)` / `destructive_plan` / `restore_state` (`seamus.ops.restore`): Restore orchestration. `destructive_plan` is derived from the manifest alone, so the refusal path needs no installation discovery; `RestoreReport.ok` is true only when `hard_failures` is empty.
+- `scripts/dump_state.py` / `scripts/restore_state.py`: Stdlib-only CLIs that prepend `src/` to `sys.path`, build the matching options object, run the pipeline against `SubprocessRunner`, print warnings on stderr, and exit `2` for refusals, `1` for failures or verification hard failures, `0` on success.
+
 ### Test Subsystem (`tests/e2e`, `ui/tests`)
 - `StubSandboxBackend` (`tests/e2e/stub_sandbox.py`): In-process stand-in for `SeamusOpenSandboxBackend` that maps the in-sandbox `/workspace` path onto the session's host `data/` directory and executes shell commands with `subprocess` on the host. Implements the filesystem and execution surface the runner depends on (`ls`, `read`, `write`, `edit`, `delete`, `glob`, `grep`, `execute`, `upload_files`, `download_files`, `destroy`, `close`, `get_skill_sources`), so the harness stack runs unmodified without a live OpenSandbox container. Keeps `/artifacts` strictly read-only while `/workspace` and `/projects/*` are read-write.
 - `e2e_client` fixture (`tests/e2e/conftest.py`): A `TestClient` bound to the real FastAPI application, with the stub sandbox installed and the steerable registry reset between tests.
@@ -244,6 +261,8 @@ Interfaces, protocols, abstract base classes, implementations, package boundarie
 - [0091-sandbox-toolchain-images.md](../decisions/0091-sandbox-toolchain-images.md)
 - [0092-dynamic-attempt-thread-resolution.md](../decisions/0092-dynamic-attempt-thread-resolution.md)
 - [0096-prompt-overhaul-and-rw-mounts.md](../decisions/0096-prompt-overhaul-and-rw-mounts.md)
+- [0097-llm-usage-and-cost-tracking.md](../decisions/0097-llm-usage-and-cost-tracking.md)
+- [0098-state-dump-and-restore.md](../decisions/0098-state-dump-and-restore.md)
 - [artifacts.md](./artifacts.md)
 - [architecture.md](./architecture.md)
 - [inference_history.md](./inference_history.md)

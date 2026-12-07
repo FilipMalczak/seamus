@@ -28,8 +28,10 @@ Seamus is an open, self-hosted, deep agent execution harness and developer works
    - [13. Non-Agentic Daemons, Automated Naming & Autocontinue Recovery](#13-non-agentic-daemons-automated-naming--autocontinue-recovery)
    - [14. Steerable Model Provider & Inspector Queue Editor](#14-steerable-model-provider--inspector-queue-editor)
    - [15. LLM Usage & Cost Tracking](#15-llm-usage--cost-tracking)
+   - [16. Installation State Dump & Restore](#16-installation-state-dump--restore)
 3. [Every Goddamn Flag (Exhaustive Configuration & Reference Manual)](#every-goddamn-flag-exhaustive-configuration--reference-manual)
    - [CLI Flags & Scripts (`run.sh`)](#cli-flags--scripts-runsh)
+   - [State Archive Scripts (`scripts/dump_state.py`, `scripts/restore_state.py`)](#state-archive-scripts-scriptsdump_statepy-scriptsrestore_statepy)
    - [Complete Environment Variables Reference](#complete-environment-variables-reference)
    - [Agent & Inference Configuration Schema (`AgentConfig` & `InferenceConfig`)](#agent--inference-configuration-schema-agentconfig--inferenceconfig)
    - [System Settings Schema (`SystemSettings`)](#system-settings-schema-systemsettings)
@@ -369,6 +371,25 @@ Full per-call token and USD spend observability across agents, sessions, attempt
   - **Chat Top Bar**: Best-effort `Thread / Session` cost chip immediately left of the `Chat | Plan` mode switcher, updated live via broadcast-only `USAGE_UPDATED` SSE deltas.
   - **Navigation Tree**: Agent nodes display `<agent-slug> <active-cost> (<all-sessions-cost>)`, session nodes display session cost (incl. daemons), and thread nodes display thread cost once usage exists — keeping archived session spend accounted in SQL and updating live via `USAGE_UPDATED`. Visibility across all tree node types (agent, session, thread) is governed by `SystemSettings.show_tree_costs` (default `true`).
 
+### 16. Installation State Dump & Restore
+
+Snapshot an entire installation into one portable archive, and put it back - including every agent repository and conversation:
+
+```bash
+python3 scripts/dump_state.py --output seamus-state.tar.gz
+python3 scripts/restore_state.py seamus-state.tar.gz --force
+```
+
+- **One-File Portability**: A single `.tar.gz` state archive carries both PostgreSQL dumps (`seamus` and `gitea`), the archived Gitea data volume, and a self-describing manifest.
+- **Self-Describing Manifest**: Records the archive format version and timestamp, compose project, Seamus clone state (commit, branch, tag, dirty files), discovered container image versions, Gitea users/orgs/repositories with ref SHAs, the Seamus schema fingerprint, per-table row counts, selected `system_state` keys, per-member SHA-256 checksums, and the explicit exclusion list.
+- **Minimal-Downtime Capture**: Only `backend` and running `sandbox-*` containers stop for the copy (`--stop-gitea` additionally quiesces Gitea); stopped services are restarted and health-checked unless `--no-restart` is given.
+- **Refuses Destructive Actions by Default**: A restore without `--force` unpacks and verifies the archive, prints exactly which databases and volumes would be replaced (and which survive), and exits `2` having changed nothing.
+- **Drop-and-Replace Semantics**: With `--force`, every object in the `public` schema of both databases is dropped (preserving `vault_kv_store`/`vault_ha_locks`) and replayed from the dumps, original object ownership is restored, and the Gitea volume contents are replaced.
+- **Post-Restore Verification**: Compares per-table row counts, `system_state` values, Gitea users/orgs/repositories and their ref SHAs, and backend `/health`, reporting each divergence as a hard failure with exit code `1`.
+- **Deliberate Exclusions**: Vault secrets (the `openbao` database and `openbao-auth` volume), `seamus-workspaces`, `ollama-data`, OpenSandbox volumes, and `.env` are never archived - the archive is state, not credentials or machine configuration.
+- **Stdlib-Only Operator Tooling**: Both scripts run under a plain `python3` (no FastAPI, Pydantic, or project dependencies), so they still work when the backend will not boot.
+- **Proven by the Container-Chaos Suite**: The `state-dump-restore-roundtrip` scenario dumps a live isolated stack, asserts the `--force` refusal, restores, and re-asserts sessions, message bubbles, conversation text, and Gitea refs.
+
 ---
 
 ## Every Goddamn Flag (Exhaustive Configuration & Reference Manual)
@@ -389,6 +410,26 @@ The `./run.sh` script is the primary entrypoint for managing the Seamus containe
 | *(None)* | - | - | **Default behavior.** Checks if services are running; if already healthy, immediately launches your browser; if not running or degraded, starts all containers via `docker compose up -d --build`, waits for health checks, provisions the default Gitea admin user, and opens the UI. |
 
 > **Test Suite Entrypoint (`./test.sh`)**: Run `./test.sh` with `--backend`, `--e2e`, `--ui`, `--static` (all backend and frontend static analysis: `ruff format --check`, `ruff check`, `mypy`, and the frontend TypeScript typecheck/production build), `--restart` (isolated full-stack Docker Compose container-chaos & restartability suite), `--benchmark` (sequential steerable-LLM system-overhead benchmarks emitting `.benchmarks/bench-*.json` with `hostname` and before/after load averages, with `--repeat N` for multi-sample runs), or `--all` across `--docker` / `--in-memory` and `--parallel true|false|N`. `--static` is the single entrypoint for static verification; CI invokes it rather than calling the analyzers directly. Aggregate benchmark reports into CSV (`min`, `max`, `avg`, `median`, `p90`, grouped by `(scenario, persistence_mode)`) via `uv run python scripts/benchmark_report.py .benchmarks/bench-*.json [--baseline benchmarks/baseline/*.json]`. The CI `benchmark` job runs 25x `--in-memory` and 3x `--docker` and uploads JSON + CSV reports as the `benchmark-reports` artifact.
+
+#### State Archive Scripts (`scripts/dump_state.py`, `scripts/restore_state.py`)
+
+
+Both scripts accept `--project-dir PATH` (Seamus checkout, default `.`) and repeatable `--compose-file PATH` (default `docker-compose.yml`; repeat to add overlays). They run with a plain interpreter and never read `.env` through Compose interpolation.
+
+
+| Flag | Script | Default | Description |
+| :--- | :--- | :---: | :--- |
+| `--project NAME` | both | Compose project | Docker Compose project name override. |
+| `--output PATH` | `dump_state.py` | `seamus-state-<project>-<timestamp>.tar.gz` | Destination archive path. |
+| `--stop-gitea` | `dump_state.py` | `false` | Also stop Gitea while copying, for a fully quiescent capture. |
+| `--no-restart` | both | `false` | Leave the services the run stopped stopped. |
+| `--helper-image IMAGE` | both | `postgres:16-alpine` | Container image used to tar/untar the Gitea volume. |
+| `--git-mismatch {warn,checkout}` | `restore_state.py` | `warn` | What to do when the Seamus clone is not at the archived commit: warn, or detach at that commit. |
+| `--force` | `restore_state.py` | `false` | Required to actually replace the databases and the Gitea volume. |
+
+
+Exit codes: `0` success, `2` refusal (`--force` missing, or an unreadable/tampered archive), `1` failure or post-restore verification hard failures.
+
 
 #### Script Environment Variable Overrides
 

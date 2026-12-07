@@ -284,6 +284,20 @@ Persistent record of work intentionally left outstanding across the project, mai
 - **Revisit Trigger**: When `llm_usage` table size noticeably slows `/tree` or `/inspect` aggregations or storage footprints require retention caps.
 - **Provenance**: [0097-llm-usage-and-cost-tracking.md](../decisions/0097-llm-usage-and-cost-tracking.md), `src/seamus/persistence/db/tables.py`, `src/seamus/persistence/db/repository.py`.
 
+### Vault, Workspace, and `.env` Inclusion in State Archives
+- **Description**: Extend the state dump/restore tooling (`src/seamus/ops/`, [0098-state-dump-and-restore.md](../decisions/0098-state-dump-and-restore.md)) to optionally include the OpenBao database and `openbao-auth` volume, the `seamus-workspaces` volume, `ollama-data`, OpenSandbox volumes, and `.env`, behind an explicit opt-in flag (e.g. `--include-vault`, `--include-workspaces`) plus an encrypted archive mode.
+- **Why Deferred**: Those surfaces are key material, machine-specific configuration, cache, or reconstructible runtime state. Moving them by default would turn every state archive into a credential-leak risk and would bind archives to a specific host layout. A safe inclusion feature needs encryption or a documented key-handling story first.
+- **Revisit Trigger**: When a real migration requires carrying agent workspace contents alongside the databases, or when an encrypted-archive design is settled.
+- **Provenance**: [0098-state-dump-and-restore.md](../decisions/0098-state-dump-and-restore.md), `src/seamus/ops/state_archive.py` (`EXCLUDED_SURFACES`), `scripts/dump_state.py`.
+
+
+### Incremental and Partial State Exports
+- **Description**: Support incremental state archives (a base archive plus delta dumps) and scoped exports/imports (a single agent organization with its sessions, attempts, and Gitea repositories) instead of only whole-installation snapshots.
+- **Why Deferred**: Whole-installation dumps are simple to verify and reason about, and the current cost (full `pg_dump` plus a full Gitea volume tar) is acceptable for the installation sizes in use. Partial exports require a cross-database dependency model (`sessions` → `attempts` → `threads` → `lg_checkpoint_*`, plus the matching Gitea org and repositories) that is not yet specified.
+- **Revisit Trigger**: When archive size or dump duration becomes a practical problem, or when users need to move a single agent between installations.
+- **Provenance**: [0098-state-dump-and-restore.md](../decisions/0098-state-dump-and-restore.md), `src/seamus/ops/dump.py`, `src/seamus/ops/restore.py`.
+
+
 ## Technical debt
 
 ### Simplify Synthetic 3-Level Telemetry Span Hierarchy

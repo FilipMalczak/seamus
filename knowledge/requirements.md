@@ -397,6 +397,14 @@ Requirements, rationale, provenance, and stable IDs.
 - **Provenance**: [0097-llm-usage-and-cost-tracking.md](../decisions/0097-llm-usage-and-cost-tracking.md), `src/seamus/config/models.py`, `src/seamus/harness/usage.py`, `src/seamus/harness/runner.py`, `src/seamus/harness/daemons/`, `src/seamus/persistence/db/tables.py`, `src/seamus/persistence/db/repository.py`, `src/seamus/harness/inspector.py`, `src/seamus/server/routes/`, `ui/src/`.
 - **Linked Invariants**: [INV-079](./invariants.md#inv-079-openrouter-provider-isolation-append-only-usage-ledger-and-non-persisted-live-usage-events).
 
+
+### REQ-065: Installation State Dump & Restore
+- **Description**: The repository must provide two stdlib-only CLIs, `scripts/dump_state.py` and `scripts/restore_state.py`, plus the `seamus.ops` package behind them, that capture a whole Seamus installation into one `.tar.gz` state archive and apply it back. Dumping must archive both PostgreSQL databases (`seamus`, `gitea`), the `${project}_gitea-data` volume (only `git/repositories`, `gitea/attachments`, `gitea/avatars`, `gitea/lfs`), and a manifest recording the format name/version, timestamp, compose project, Seamus clone state, discovered image versions, Gitea users/orgs/repositories with ref shas, the Seamus schema fingerprint, per-table row counts, targeted `system_state` keys, per-member SHA-256 checksums, warnings, and the explicit exclusion list. Capture must stop only `backend` and running `sandbox-*` containers (plus `gitea` on request), restart them by default, and discover the installation through `docker compose config --format json` with `COMPOSE_ENV_FILES=/dev/null`. Restoring must unpack and checksum-verify the archive first, refuse without `--force` after printing a plan derived from the manifest, drop and replace every object in the `public` schema of both databases while preserving `vault_kv_store`/`vault_ha_locks`, restore original object ownership, replace the Gitea volume contents, and then verify row counts, `system_state` values, Gitea users/orgs/repositories and their ref shas, and backend `/health`, reporting each divergence as a hard failure (exit 1) while schema drift, a missing `.env`, and a Seamus commit mismatch remain warnings (`--git-mismatch checkout` optionally detaches at the archived commit). Vault (`openbao`) state, `seamus-workspaces`, `ollama-data`, OpenSandbox volumes, and `.env` must never be archived.
+- **Rationale**: Installation state was spread across two databases, a Docker volume, and the code checkout with no supported way to snapshot, move, or roll it back; ad-hoc backups were untested and could silently omit Gitea repositories or leak vault key material.
+- **Provenance**: [0098-state-dump-and-restore.md](../decisions/0098-state-dump-and-restore.md), `src/seamus/ops/state_archive.py`, `src/seamus/ops/dump.py`, `src/seamus/ops/restore.py`, `scripts/dump_state.py`, `scripts/restore_state.py`, `tests/test_state_archive.py`, `tests/test_state_restore.py`, `tests/state_fixtures.py`, `tests/restart/driver.py`.
+- **Linked Invariants**: [INV-080](./invariants.md#inv-080-state-archive-scope-checksum-fidelity--force-gated-restore).
+
+
 ## Cross-References
 - [backlog.md](./backlog.md)
 - [invariants.md](./invariants.md)
@@ -462,4 +470,5 @@ Requirements, rationale, provenance, and stable IDs.
 - [0090-paused-tool-ui-and-user-interruption.md](../decisions/0090-paused-tool-ui-and-user-interruption.md)
 - [0096-prompt-overhaul-and-rw-mounts.md](../decisions/0096-prompt-overhaul-and-rw-mounts.md)
 - [0097-llm-usage-and-cost-tracking.md](../decisions/0097-llm-usage-and-cost-tracking.md)
+- [0098-state-dump-and-restore.md](../decisions/0098-state-dump-and-restore.md)
 - [persistence.md](./persistence.md)

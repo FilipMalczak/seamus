@@ -421,6 +421,16 @@ Properties and rules that must always hold across the repository.
 - **Rationale**: Prevents schema rejections or misattributed costs on non-OpenRouter endpoints, keeps spend accounting auditable across archived sessions, and prevents transient telemetry deltas from bloating `thread_events`.
 - **Justification**: [REQ-064](./requirements.md#req-064-per-call-llm-usage--cost-accounting-provider-separation-and-multi-surface-reporting), [0097-llm-usage-and-cost-tracking.md](../decisions/0097-llm-usage-and-cost-tracking.md).
 - **Enforcement**: `InferenceConfig._normalize_legacy_openrouter()`, `seamus.harness.usage`, `ReasoningChatOpenAI` and `SessionAgentRunner` in `src/seamus/harness/runner.py`, `seamus.persistence.events.NON_PERSISTED_EVENT_TYPES`, `llm_usage` table and repository aggregates, `tests/test_usage.py`, `tests/test_usage_persistence.py`, `tests/e2e/test_usage_tracking.py`.
+### INV-080: State Archive Scope, Checksum Fidelity & Force-Gated Restore
+- **Statement**:
+  1. **Scope**: A state archive contains exactly four members (`manifest.json`, `dumps/gitea.pgdump`, `dumps/seamus.pgdump`, `volumes/gitea-data.tar.gz`). It must never contain the OpenBao database or `openbao-auth` volume, `seamus-workspaces`, `ollama-data`, OpenSandbox volumes, or `.env`, and every manifest must state that exclusion list explicitly.
+  2. **Integrity**: Packing records a SHA-256 for every member; unpacking rejects a missing member, an unexpected member, a path-traversal escape, a checksum mismatch, or an unreadable/corrupt archive before any installation mutation occurs.
+  3. **Force gating**: `restore_state` must unpack and verify first, and without `--force` must refuse (`RestoreRefused`, exit 2) after printing a destructive plan derived from the manifest alone — performing zero `CommandRunner` calls, so nothing is discovered, stopped, or written.
+  4. **Vault preservation**: The drop step must never remove `vault_kv_store` or `vault_ha_locks`, so vault secrets survive a restore that replaces all other `public`-schema objects in both databases.
+  5. **Verification**: A completed restore compares per-table row counts, archived `system_state` values, Gitea users/orgs/repositories and their ref SHAs, and backend `/health`; each divergence is a hard failure (exit 1), while schema drift, a missing `.env`, and a Seamus commit mismatch are warnings only.
+- **Rationale**: The archive is state, not credentials or machine configuration, and the restore is destructive; gating before mutation and proving the result afterwards is what makes the operation safe to automate.
+- **Justification**: [REQ-065](./requirements.md#req-065-installation-state-dump--restore), [0098-state-dump-and-restore.md](../decisions/0098-state-dump-and-restore.md).
+- **Enforcement**: `EXCLUDED_SURFACES`, `DROP_PUBLIC_DDL`, `expected_members()`, `verify_entries()`, `unpack_archive()` (`src/seamus/ops/state_archive.py`), `destructive_plan()` and `restore_state()` (`src/seamus/ops/restore.py`), `tests/test_state_archive.py`, `tests/test_state_restore.py`, and the `state-dump-restore-roundtrip` scenario in `tests/restart/driver.py`.
 
 ## Cross-References
 - [backlog.md](./backlog.md)
@@ -490,4 +500,5 @@ Properties and rules that must always hold across the repository.
 - [0090-paused-tool-ui-and-user-interruption.md](../decisions/0090-paused-tool-ui-and-user-interruption.md)
 - [0096-prompt-overhaul-and-rw-mounts.md](../decisions/0096-prompt-overhaul-and-rw-mounts.md)
 - [0097-llm-usage-and-cost-tracking.md](../decisions/0097-llm-usage-and-cost-tracking.md)
+- [0098-state-dump-and-restore.md](../decisions/0098-state-dump-and-restore.md)
 - [persistence.md](./persistence.md)
