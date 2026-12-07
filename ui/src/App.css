@@ -8226,12 +8226,18 @@ a.changes-pr-badge:hover {
   cursor: pointer;
 }
 
-.tree-agent-cost {
+.tree-agent-cost,
+.tree-session-cost,
+.tree-thread-cost {
   margin-left: 0.35rem;
   font-family: var(--font-mono);
   font-size: 0.72rem;
   color: var(--text-muted);
   font-weight: 500;
+}
+
+.tree-thread-cost {
+  font-size: 0.68rem;
 }
 
 .chat-cost-chip {

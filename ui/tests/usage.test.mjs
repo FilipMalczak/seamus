@@ -423,11 +423,13 @@ test("AgentInspector renders Usage & Cost card and responds to ephemeral toggles
   }
 });
 
-test("Sidebar renders agent active (total) cost and omits suffix when both null", async () => {
+test("Sidebar renders agent, session, and thread costs and omits suffixes when null", async () => {
   const baseConfig = {
     inference: { format: "openrouter", base_url: "https://openrouter.ai/api/v1" },
     model_name: "openai/gpt-4o-mini",
   };
+  const SECOND_SESSION_ID = "55555555-5555-4555-8555-555555555555";
+  const SECOND_THREAD_ID = "66666666-6666-4666-8666-666666666666";
   const agents = [
     {
       id: AGENT_ID,
@@ -440,11 +442,46 @@ test("Sidebar renders agent active (total) cost and omits suffix when both null"
         [SESSION_ID]: {
           id: SESSION_ID,
           agent_id: AGENT_ID,
-          name: "s1",
+          name: "billed-session",
           created_at: "2026-01-01T00:00:00Z",
           last_touched_at: "2026-01-01T00:00:00Z",
           config: baseConfig,
           status: "ACTIVE",
+          cost_usd: 0.0123,
+          threads: [
+            {
+              id: THREAD_ID,
+              name: "billed-thread",
+              created_at: "2026-01-01T00:00:00Z",
+              last_touched_at: "2026-01-01T00:00:00Z",
+              is_open: true,
+              status: "AWAITING_USER",
+              mode: "plan",
+              phase: "discuss",
+              cost_usd: 0.0045,
+            },
+            {
+              id: SECOND_THREAD_ID,
+              name: "free-thread",
+              created_at: "2026-01-01T00:01:00Z",
+              last_touched_at: "2026-01-01T00:01:00Z",
+              is_open: false,
+              status: "CLOSED",
+              mode: "chat",
+              phase: null,
+              cost_usd: null,
+            },
+          ],
+        },
+        [SECOND_SESSION_ID]: {
+          id: SECOND_SESSION_ID,
+          agent_id: AGENT_ID,
+          name: "free-session",
+          created_at: "2026-01-01T00:02:00Z",
+          last_touched_at: "2026-01-01T00:02:00Z",
+          config: baseConfig,
+          status: "ACTIVE",
+          cost_usd: null,
           threads: [],
         },
       },
@@ -467,7 +504,7 @@ test("Sidebar renders agent active (total) cost and omits suffix when both null"
       agents,
       selectedAgentId: AGENT_ID,
       selectedSessionId: SESSION_ID,
-      selectedThreadId: null,
+      selectedThreadId: THREAD_ID,
       onSelectThread: () => {},
       onCreateAgent: async () => {},
       onCreateSession: async () => {},
@@ -488,6 +525,38 @@ test("Sidebar renders agent active (total) cost and omits suffix when both null"
     const emptyText = agentNodes[1].textContent;
     assert.ok(emptyText.includes("free-or-empty-agent"));
     assert.equal(agentNodes[1].querySelector(".tree-agent-cost"), null);
+
+    const sessionNodes = handle.container.querySelectorAll(".tree-session-node");
+    assert.equal(sessionNodes.length, 2);
+    const billedSession = Array.from(sessionNodes).find((n) =>
+      n.textContent.includes("billed-session")
+    );
+    const freeSession = Array.from(sessionNodes).find((n) =>
+      n.textContent.includes("free-session")
+    );
+    assert.ok(billedSession);
+    assert.ok(freeSession);
+    assert.equal(
+      billedSession.querySelector(".tree-session-cost")?.textContent.trim(),
+      "$0.0123"
+    );
+    assert.equal(freeSession.querySelector(".tree-session-cost"), null);
+
+    const threadNodes = handle.container.querySelectorAll(".tree-thread-node");
+    assert.equal(threadNodes.length, 2);
+    const billedThread = Array.from(threadNodes).find((n) =>
+      n.textContent.includes("billed-thread")
+    );
+    const freeThread = Array.from(threadNodes).find((n) =>
+      n.textContent.includes("free-thread")
+    );
+    assert.ok(billedThread);
+    assert.ok(freeThread);
+    assert.equal(
+      billedThread.querySelector(".tree-thread-cost")?.textContent.trim(),
+      "$0.0045"
+    );
+    assert.equal(freeThread.querySelector(".tree-thread-cost"), null);
   } finally {
     await handle.unmount();
   }

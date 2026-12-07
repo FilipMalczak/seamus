@@ -339,15 +339,65 @@ export function App() {
   const agentsWithLiveCosts = useMemo(
     () =>
       agents.map((a) => {
-        const delta = liveCostDeltas.agents[a.id];
-        if (delta === undefined) return a;
+        const agentDelta = liveCostDeltas.agents[a.id];
+        let nextSessionsMap = a.sessionsMap;
+
+        if (a.sessionsMap) {
+          const baseSessionsMap = a.sessionsMap;
+          let clonedSessionsMap: typeof baseSessionsMap | null = null;
+          for (const [sessionId, session] of Object.entries(baseSessionsMap)) {
+            const sessionDelta = liveCostDeltas.sessions[sessionId];
+            let nextThreads = session.threads;
+            if (session.threads) {
+              for (let i = 0; i < session.threads.length; i += 1) {
+                const thread = session.threads[i];
+                const threadDelta = liveCostDeltas.threads[thread.id];
+                if (threadDelta !== undefined) {
+                  if (nextThreads === session.threads) {
+                    nextThreads = [...session.threads];
+                  }
+                  nextThreads[i] = {
+                    ...thread,
+                    cost_usd: (thread.cost_usd ?? 0) + threadDelta,
+                  };
+                }
+              }
+            }
+
+            if (sessionDelta !== undefined || nextThreads !== session.threads) {
+              if (!clonedSessionsMap) {
+                clonedSessionsMap = { ...baseSessionsMap };
+              }
+              clonedSessionsMap[sessionId] = {
+                ...session,
+                ...(sessionDelta !== undefined
+                  ? { cost_usd: (session.cost_usd ?? 0) + sessionDelta }
+                  : {}),
+                threads: nextThreads,
+              };
+            }
+          }
+          if (clonedSessionsMap) {
+            nextSessionsMap = clonedSessionsMap;
+          }
+        }
+
+        if (agentDelta === undefined && nextSessionsMap === a.sessionsMap) {
+          return a;
+        }
+
         return {
           ...a,
-          cost_usd: (a.cost_usd ?? 0) + delta,
-          total_cost_usd: (a.total_cost_usd ?? a.cost_usd ?? 0) + delta,
+          ...(agentDelta !== undefined
+            ? {
+                cost_usd: (a.cost_usd ?? 0) + agentDelta,
+                total_cost_usd: (a.total_cost_usd ?? a.cost_usd ?? 0) + agentDelta,
+              }
+            : {}),
+          sessionsMap: nextSessionsMap,
         };
       }),
-    [agents, liveCostDeltas.agents]
+    [agents, liveCostDeltas]
   );
 
   const activeSessionCostUsd = useMemo(() => {

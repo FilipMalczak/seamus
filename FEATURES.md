@@ -367,7 +367,7 @@ Full per-call token and USD spend observability across agents, sessions, attempt
 - **Multi-Surface UI & Live Deltas**:
   - **Agent Inspector → Inference & Runtime**: `Usage & Cost` card with Thread, Attempt, Session, Daemons subtotal, Agent (active), Agent (incl. archived), and per-model breakdown, plus ephemeral `Include daemons` and `Include estimates` toggles.
   - **Chat Top Bar**: Best-effort `Thread / Session` cost chip immediately left of the `Chat | Plan` mode switcher, updated live via broadcast-only `USAGE_UPDATED` SSE deltas.
-  - **Navigation Tree**: Agent nodes display `<agent-slug> <active-cost> (<all-sessions-cost>)` once usage exists, keeping archived session spend accounted in SQL.
+  - **Navigation Tree**: Agent nodes display `<agent-slug> <active-cost> (<all-sessions-cost>)`, session nodes display session cost (incl. daemons), and thread nodes display thread cost once usage exists — keeping archived session spend accounted in SQL and updating live via `USAGE_UPDATED`.
 
 ---
 

@@ -554,6 +554,15 @@ export function Sidebar({
                                   title={`Session: ${sessionDisplay}`}
                                 >
                                   {sessionDisplay}
+                                  {session.cost_usd != null && (
+                                    <span
+                                      className="tree-session-cost"
+                                      title="Session cost (incl. daemons)"
+                                    >
+                                      {" "}
+                                      {formatCost(session.cost_usd)}
+                                    </span>
+                                  )}
                                 </span>
                               )}
 
@@ -746,6 +755,15 @@ export function Sidebar({
                                           ) : (
                                             <span className="thread-name">
                                               {threadDisplay}
+                                              {thread.cost_usd != null && (
+                                                <span
+                                                  className="tree-thread-cost"
+                                                  title="Thread cost"
+                                                >
+                                                  {" "}
+                                                  {formatCost(thread.cost_usd)}
+                                                </span>
+                                              )}
                                             </span>
                                           )}
                                         </button>
