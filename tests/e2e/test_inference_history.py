@@ -1066,3 +1066,175 @@ async def test_branch_and_retry_after_unemitted_tool_validation_error_preserve_h
     assert "step2.txt" in _extract_text(retry_non_sys[-1].content)
     assert "did not complete" not in _extract_text(retry_non_sys[-1].content)
     assert any("Recovered cleanly." in _extract_text(m.content) for m in retry_non_sys)
+
+
+@pytest.mark.asyncio
+async def test_branch_after_plain_bot_stays_awaiting_user_despite_later_tools(
+    client: httpx.AsyncClient,
+    make_session: Any,
+    queue_agent_turn: Any,
+    resolve_session: Any,
+) -> None:
+    """Branching after an earlier plain-text bot_message stays AWAITING_USER despite later tools."""
+    ctx = make_session("branch-plain-bot", mode="chat")
+    agent_id = ctx["agent_id"]
+    session_id = ctx["session_id"]
+    session = resolve_session(session_id)
+    runner = get_runner_registry().get_runner(session)
+
+    # Turn 1: plain-text response (no tool calls)
+    queue_agent_turn(session_id, text="Alpha explanation.")
+    res1 = await client.post(
+        f"/api/v-alpha/agent/{agent_id}/session/{session_id}/input",
+        json={"message": "Explain alpha."},
+    )
+    assert res1.status_code == 202
+    await _drain_all(runner)
+
+    # Turn 2: response with tool calls
+    queue_agent_turn(
+        session_id,
+        text="Writing beta.",
+        tool_calls=[
+            SteerableToolCall(
+                name="write_file",
+                args={"file_path": "/workspace/beta.txt", "content": "beta\n"},
+            )
+        ],
+    )
+    queue_agent_turn(session_id, text="Beta written.")
+    res2 = await client.post(
+        f"/api/v-alpha/agent/{agent_id}/session/{session_id}/input",
+        json={"message": "Write beta."},
+    )
+    assert res2.status_code == 202
+    await _drain_all(runner)
+
+    thread = session.get_open_thread()
+    bubbles = extract_branchable_bubbles(thread.events)
+    alpha_bot = next(
+        b
+        for b in bubbles
+        if b.item_type == "bot_message" and "Alpha explanation." in _bubble_text(thread.events, b)
+    )
+
+    branch_res = await client.post(
+        f"/api/v-alpha/agent/{agent_id}/session/{session_id}/branch",
+        json={"target_id": alpha_bot.rep_id, "position": "after", "item_type": "bot_message"},
+    )
+    assert branch_res.status_code == 201, branch_res.text
+    child_id = branch_res.json()["id"]
+    child_session = resolve_session(child_id)
+    child_runner = get_runner_registry().get_runner(child_session)
+    await asyncio.sleep(0.05)
+
+    assert child_session.get_open_thread().status == AgentStatus.AWAITING_USER
+    child_inst_pre = get_steerable_registry().get(agent_instance_id(child_id))
+    assert child_inst_pre is None or child_inst_pre.invocations == []
+
+    queue_agent_turn(child_id, text="Gamma explanation.")
+    res3 = await client.post(
+        f"/api/v-alpha/agent/{agent_id}/session/{child_id}/input",
+        json={"message": "Now explain gamma."},
+    )
+    assert res3.status_code == 202
+    await _drain_all(child_runner)
+
+    child_inst = get_steerable_registry().get(agent_instance_id(child_id))
+    assert child_inst is not None
+    first_call = child_inst.invocations[0]
+    _assert_balanced_tool_calls(first_call)
+    _assert_no_synthetic_begin(first_call)
+    non_sys = _non_system(first_call)
+    assert [_extract_text(m.content) for m in non_sys] == [
+        "Explain alpha.",
+        "Alpha explanation.",
+        "Now explain gamma.",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_resume_interrupted_session_rewinds_before_replayed_user_message(
+    client: httpx.AsyncClient,
+    make_session: Any,
+    queue_agent_turn: Any,
+    resolve_session: Any,
+    steerable_store: Any,
+) -> None:
+    """Interrupted-turn recovery rewinds strictly before last_u (no duplicate user or stale AI)."""
+    from ag_ui.core.events import (
+        TextMessageContentEvent,
+        TextMessageEndEvent,
+        TextMessageStartEvent,
+    )
+
+    async def _run_recovery_case(*, with_partial_assistant_events: bool, label: str) -> None:
+        ctx = make_session(label, mode="chat")
+        agent_id = ctx["agent_id"]
+        session_id = ctx["session_id"]
+        session = resolve_session(session_id)
+        runner = get_runner_registry().get_runner(session)
+
+        # Turn 1 completes cleanly
+        queue_agent_turn(session_id, text="First reply.")
+        res1 = await client.post(
+            f"/api/v-alpha/agent/{agent_id}/session/{session_id}/input",
+            json={"message": "First prompt"},
+        )
+        assert res1.status_code == 202
+        await _drain_all(runner)
+
+        thread = session.get_open_thread()
+        u2_id = f"u-replay-{label}"
+
+        # Inject a checkpoint where u2 + a stale partial AIMessage are already stored with next=().
+        runner._agent.graph.update_state(
+            {"configurable": {"thread_id": thread.id.hex}},
+            {
+                "messages": [
+                    HumanMessage(id=u2_id, content="Second prompt"),
+                    AIMessage(id=f"stale-ai-{label}", content="stale partial"),
+                ]
+            },
+        )
+        cp_state = runner._agent.graph.get_state({"configurable": {"thread_id": thread.id.hex}})
+        assert not getattr(cp_state, "next", None)
+        assert any(getattr(m, "id", None) == u2_id for m in cp_state.values.get("messages", []))
+
+        # Trim/set thread.events for Turn 2 crash shape (Case a: ends at u2; Case b: partial asst)
+        thread.events.append(TextMessageStartEvent(message_id=u2_id, role="user"))
+        thread.events.append(TextMessageContentEvent(message_id=u2_id, delta="Second prompt"))
+        thread.events.append(TextMessageEndEvent(message_id=u2_id))
+        if with_partial_assistant_events:
+            thread.events.append({"type": "RUN_STARTED"})
+            thread.events.append(
+                {
+                    "type": "TOOL_CALL_START",
+                    "tool_call_id": f"tc-partial-{label}",
+                    "tool_call_name": "read_file",
+                }
+            )
+        thread.status = AgentStatus.AWAITING_LLM
+        runner._active_task = None
+
+        steerable_store._interrupted_resumptions.append((session.agent_id, session.id, thread.id))
+        queue_agent_turn(session_id, text="Recovered second reply.")
+        resumed = await steerable_store.resume_interrupted_sessions()
+        assert resumed >= 1
+        await _drain_all(runner)
+
+        inst = get_steerable_registry().get(agent_instance_id(session_id))
+        assert inst is not None
+        resumed_call = inst.invocations[-1]
+        _assert_balanced_tool_calls(resumed_call)
+        _assert_no_synthetic_begin(resumed_call)
+        non_sys = _non_system(resumed_call)
+        assert [_extract_text(m.content) for m in non_sys] == [
+            "First prompt",
+            "First reply.",
+            "Second prompt",
+        ]
+        assert thread.status == AgentStatus.AWAITING_USER
+
+    await _run_recovery_case(with_partial_assistant_events=False, label="recover-exact-u2")
+    await _run_recovery_case(with_partial_assistant_events=True, label="recover-partial-asst")

@@ -1559,18 +1559,56 @@ class HarnessStore:
                         should_resume=True,
                         status=AgentStatus.AWAITING_LLM,
                     )
+
+                def _norm_ev_type(ev_obj: Any) -> str:
+                    raw_t = ev_attr(ev_obj, "type") or ev_attr(ev_obj, "event")
+                    if hasattr(raw_t, "value"):
+                        raw_t = raw_t.value
+                    name = str(raw_t or "").upper()
+                    if name.startswith("EVENTTYPE."):
+                        name = name[len("EVENTTYPE.") :]
+                    return name
+
                 slice_idx = b.end_idx + 1
-                subsequent_events = events[slice_idx:]
-                has_tools_following = any(
-                    "TOOL_CALL" in str(ev_attr(sev, "type") or "").upper()
-                    for sev in subsequent_events
-                )
-                if not has_tools_following:
-                    if (
-                        slice_idx < len(events)
-                        and str(ev_attr(events[slice_idx], "type") or "").upper() == "RUN_FINISHED"
+                has_tools_following = False
+                for sev in events[slice_idx:]:
+                    sev_type = _norm_ev_type(sev)
+                    if not sev_type:
+                        continue
+                    if sev_type.startswith("TOOL_CALL"):
+                        has_tools_following = True
+                        break
+                    if sev_type in (
+                        "RUN_FINISHED",
+                        "RUN_STARTED",
+                        "RUN_ERROR",
+                        "THREAD_TRANSITION",
+                        "ATTEMPT_TRANSITION",
+                        "USER_MESSAGE",
+                        "USER_INPUT",
+                        "TEXT_MESSAGE_START",
+                        "TEXT_MESSAGE_CHUNK",
+                        "REASONING_START",
+                        "REASONING_MESSAGE_START",
                     ):
-                        slice_idx += 1
+                        break
+                    if sev_type == "STEP_FINISHED":
+                        step_name = str(
+                            ev_attr(sev, "step_name") or ev_attr(sev, "stepName") or ""
+                        ).lower()
+                        if step_name == "model":
+                            break
+
+                if not has_tools_following:
+                    scan = slice_idx
+                    while scan < len(events):
+                        t_name = _norm_ev_type(events[scan])
+                        if t_name == "STEP_FINISHED":
+                            scan += 1
+                            continue
+                        if t_name == "RUN_FINISHED":
+                            slice_idx = scan + 1
+                        break
                     return _BranchSliceResult(
                         slice_index=slice_idx,
                         rep_id=b.rep_id,
@@ -4212,16 +4250,33 @@ class HarnessStore:
                     # Trim any uncheckpointed partial assistant events emitted after last_u
                     last_u_end_idx: int | None = None
                     for ev_i, ev in enumerate(thread.events):
-                        mid = getattr(ev, "message_id", None) or (
-                            ev.get("message_id") if isinstance(ev, dict) else None
+                        mid = (
+                            getattr(ev, "message_id", None)
+                            or getattr(ev, "messageId", None)
+                            or (
+                                ev.get("message_id") or ev.get("messageId")
+                                if isinstance(ev, dict)
+                                else None
+                            )
                         )
                         eid = getattr(ev, "id", None) or (
                             ev.get("id") if isinstance(ev, dict) else None
                         )
                         if str(mid or "") == last_u.id or str(eid or "") == last_u.id:
                             last_u_end_idx = ev_i
+                    trimmed_events = False
                     if last_u_end_idx is not None and last_u_end_idx + 1 < len(thread.events):
                         thread.events = list(thread.events[: last_u_end_idx + 1])
+                        trimmed_events = True
+                    elif (
+                        last_u_end_idx is None
+                        and thread.parent_thread_id is not None
+                        and len(thread.events) > 0
+                    ):
+                        thread.events = []
+                        trimmed_events = True
+
+                    if trimmed_events:
                         thread.persisted_event_count = len(thread.events)
                         runner._sql_flushed_seq[thread.id] = len(thread.events)
                         try:
@@ -4244,10 +4299,13 @@ class HarnessStore:
                                 )
                         except Exception:
                             logger.debug("SQL trim replace failed on resume", exc_info=True)
-                        if runner.checkpointer is not None:
-                            await runner.checkpointer.arewind_thread_to_events(
-                                thread.id.hex, session.resolve_thread_events(thread.id)
-                            )
+
+                    if runner.checkpointer is not None:
+                        await runner.checkpointer.arewind_thread_to_events(
+                            thread.id.hex,
+                            session.resolve_thread_events(thread.id),
+                            exclude_user_message_id=last_u.id,
+                        )
 
                     user_msg = UserMessage(
                         id=last_u.id,
