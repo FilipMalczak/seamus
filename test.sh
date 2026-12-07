@@ -212,7 +212,7 @@ run_reported() {
   local suite="$1"
   local report="$2"
   shift 2
-  if python "$SCRIPT_DIR/scripts/junit_report.py" --report "$REPORT_DIR/$report" --suite "$suite" -- "$@"; then
+  if python3 "$SCRIPT_DIR/scripts/junit_report.py" --report "$REPORT_DIR/$report" --suite "$suite" -- "$@"; then
     return 0
   else
     RUN_FAILURE=1
@@ -258,7 +258,7 @@ if [ "$RUN_UI" = true ]; then
     RUN_FAILURE=1
   fi
   if [ -s "$REPORT_DIR/ui.xml" ]; then
-    python "$SCRIPT_DIR/scripts/junit_report.py" \
+    python3 "$SCRIPT_DIR/scripts/junit_report.py" \
       --report "$REPORT_DIR/ui.xml" --suite ui --normalize-node
   fi
 fi
@@ -266,7 +266,7 @@ fi
 if [ "$RUN_RESTART" = true ]; then
   echo "==> Running container-lifecycle restartability suite..."
   rm -f "$REPORT_DIR/restart.xml"
-  if python "$SCRIPT_DIR/scripts/junit_report.py" \
+  if python3 "$SCRIPT_DIR/scripts/junit_report.py" \
     --report "$REPORT_DIR/restart.xml" --suite restart --restart-scenarios -- \
     ./tests/restart/run_restart_suite.sh; then
     :

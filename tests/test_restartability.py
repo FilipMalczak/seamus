@@ -1272,6 +1272,7 @@ def test_rewind_preserves_history_across_unemitted_tool_error_results(tmp_path: 
 
     def tools_node(state: MessagesState) -> dict[str, Any]:
         last = state["messages"][-1]
+        assert isinstance(last, AIMessage)
         tc = last.tool_calls[0]
         if tc["id"] == "tc-err":
             return {

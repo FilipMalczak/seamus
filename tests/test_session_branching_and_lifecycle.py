@@ -1274,6 +1274,7 @@ def test_branch_after_plain_text_bot_message_does_not_leak_later_turn_tools() ->
     res_a1 = HarnessStore._find_branch_slice_point(
         t, "a1", position="after", item_type="bot_message"
     )
+    assert res_a1 is not None
     assert res_a1.should_resume is False
     assert res_a1.status == AgentStatus.AWAITING_USER
     assert res_a1.slice_index == 9
@@ -1285,5 +1286,6 @@ def test_branch_after_plain_text_bot_message_does_not_leak_later_turn_tools() ->
     res_a2 = HarnessStore._find_branch_slice_point(
         t, "a2", position="after", item_type="bot_message"
     )
+    assert res_a2 is not None
     assert res_a2.should_resume is True
     assert res_a2.status == AgentStatus.AWAITING_LLM
