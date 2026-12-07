@@ -8,6 +8,7 @@ from seamus.config.settings import SystemSettings, SystemSettingsStore
 
 def test_system_settings_defaults() -> None:
     settings = SystemSettings()
+    assert settings.show_tree_costs is True
     assert settings.api_batch_size == 50
     assert settings.ui_batch_size == 200
     assert settings.memory_batch_size == 300
@@ -38,8 +39,15 @@ def test_system_settings_validation_constraints() -> None:
 def test_system_settings_store_update() -> None:
     store = SystemSettingsStore(initial_settings=SystemSettings())
     updated = store.set_settings(
-        SystemSettings(api_batch_size=40, ui_batch_size=150, memory_batch_size=250)
+        SystemSettings(
+            show_tree_costs=False,
+            api_batch_size=40,
+            ui_batch_size=150,
+            memory_batch_size=250,
+        )
     )
+    assert updated.show_tree_costs is False
+    assert store.get_settings().show_tree_costs is False
     assert updated.api_batch_size == 40
     assert store.get_settings().ui_batch_size == 150
 

@@ -367,7 +367,7 @@ Full per-call token and USD spend observability across agents, sessions, attempt
 - **Multi-Surface UI & Live Deltas**:
   - **Agent Inspector → Inference & Runtime**: `Usage & Cost` card with Thread, Attempt, Session, Daemons subtotal, Agent (active), Agent (incl. archived), and per-model breakdown, plus ephemeral `Include daemons` and `Include estimates` toggles.
   - **Chat Top Bar**: Best-effort `Thread / Session` cost chip immediately left of the `Chat | Plan` mode switcher, updated live via broadcast-only `USAGE_UPDATED` SSE deltas.
-  - **Navigation Tree**: Agent nodes display `<agent-slug> <active-cost> (<all-sessions-cost>)`, session nodes display session cost (incl. daemons), and thread nodes display thread cost once usage exists — keeping archived session spend accounted in SQL and updating live via `USAGE_UPDATED`.
+  - **Navigation Tree**: Agent nodes display `<agent-slug> <active-cost> (<all-sessions-cost>)`, session nodes display session cost (incl. daemons), and thread nodes display thread cost once usage exists — keeping archived session spend accounted in SQL and updating live via `USAGE_UPDATED`. Visibility across all tree node types (agent, session, thread) is governed by `SystemSettings.show_tree_costs` (default `true`).
 
 ---
 
@@ -593,6 +593,7 @@ class SystemSettings(BaseModel):
     skill_directories: list[str] = Field(default_factory=lambda: ["~/.seamus/skills", "~/.skills"])
     terminal_session_timeout_seconds: int = Field(default=300, ge=0)
     enable_delete: bool = Field(default=False)
+    show_tree_costs: bool = Field(default=True)
     api_batch_size: int = Field(default=50, ge=1)
     ui_batch_size: int = Field(default=200, ge=1)
     memory_batch_size: int = Field(default=300, ge=1)
@@ -601,6 +602,7 @@ class SystemSettings(BaseModel):
 - `skill_directories`: Host directories containing system-wide Anthropic skills, mounted read-only into OpenSandbox containers at `/skills/system/{idx}`. Supports `~` and environment expansion.
 - `terminal_session_timeout_seconds`: Idle timeout in seconds for the interactive web terminal session (`0` disables automatic expiration; default `300`).
 - `enable_delete`: Global safety toggle governing hard delete capabilities across agents and sessions. When `false` (default), only Archiving is exposed in the UI navigation tree. When `true`, permanent Delete buttons become available.
+- `show_tree_costs`: Global UI toggle governing whether accumulated LLM cost badges are shown next to agent, session, and thread nodes in the navigation tree (default `true`).
 - `api_batch_size`: Number of chat bubbles loaded per API pagination request (default `50`).
 - `ui_batch_size`: Maximum number of rendered chat bubbles kept in the browser DOM before and after the active viewport anchor (default `200`, yielding up to ~400 rendered bubbles). Must be `>= api_batch_size`.
 - `memory_batch_size`: Maximum number of chat bubbles retained in browser memory before and after the active viewport anchor (default `300`, yielding up to ~600 buffered bubbles). Must be `>= ui_batch_size`.

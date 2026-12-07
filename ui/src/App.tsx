@@ -607,6 +607,7 @@ export function App() {
           onUpdateSessionConfig={updateSessionConfig}
           onEditConfig={handleEditEntityConfig}
           enableDelete={Boolean(systemSettings?.enable_delete)}
+          showTreeCosts={systemSettings?.show_tree_costs ?? true}
           onArchiveAgent={archiveAgent}
           onDeleteAgent={deleteAgent}
           onArchiveSession={archiveSession}

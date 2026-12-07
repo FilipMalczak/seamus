@@ -45,6 +45,7 @@ export function SettingsModal({
   const [skillDirectories, setSkillDirectories] = useState<string[]>([]);
   const [terminalTimeoutSeconds, setTerminalTimeoutSeconds] = useState<number>(300);
   const [enableDelete, setEnableDelete] = useState<boolean>(false);
+  const [showTreeCosts, setShowTreeCosts] = useState<boolean>(true);
   const [apiBatchSize, setApiBatchSize] = useState<number>(50);
   const [uiBatchSize, setUiBatchSize] = useState<number>(200);
   const [memoryBatchSize, setMemoryBatchSize] = useState<number>(300);
@@ -97,6 +98,11 @@ export function SettingsModal({
           : 300
       );
       setEnableDelete(Boolean(initialSettings.enable_delete));
+      setShowTreeCosts(
+        typeof initialSettings.show_tree_costs === "boolean"
+          ? initialSettings.show_tree_costs
+          : true
+      );
       setApiBatchSize(
         typeof initialSettings.api_batch_size === "number"
           ? initialSettings.api_batch_size
@@ -165,6 +171,12 @@ export function SettingsModal({
         const parsed = JSON.parse(rawJson);
         if (parsed && Array.isArray(parsed.skill_directories)) {
           setSkillDirectories(parsed.skill_directories.map(String));
+          if (typeof parsed.enable_delete === "boolean") {
+            setEnableDelete(parsed.enable_delete);
+          }
+          if (typeof parsed.show_tree_costs === "boolean") {
+            setShowTreeCosts(parsed.show_tree_costs);
+          }
           setError(null);
         } else {
           setError("JSON must contain a 'skill_directories' array.");
@@ -182,6 +194,7 @@ export function SettingsModal({
             skill_directories: skillDirectories,
             terminal_session_timeout_seconds: terminalTimeoutSeconds,
             enable_delete: enableDelete,
+            show_tree_costs: showTreeCosts,
             api_batch_size: apiBatchSize,
             ui_batch_size: uiBatchSize,
             memory_batch_size: memoryBatchSize,
@@ -230,6 +243,7 @@ export function SettingsModal({
     try {
       let finalTimeout = terminalTimeoutSeconds;
       let finalEnableDelete = enableDelete;
+      let finalShowTreeCosts = showTreeCosts;
       let finalApiBatchSize = apiBatchSize;
       let finalUiBatchSize = uiBatchSize;
       let finalMemoryBatchSize = memoryBatchSize;
@@ -242,6 +256,9 @@ export function SettingsModal({
         }
         if (typeof parsed.enable_delete === "boolean") {
           finalEnableDelete = parsed.enable_delete;
+        }
+        if (typeof parsed.show_tree_costs === "boolean") {
+          finalShowTreeCosts = parsed.show_tree_costs;
         }
         if (typeof parsed.api_batch_size === "number") {
           finalApiBatchSize = Math.max(1, Math.floor(parsed.api_batch_size));
@@ -272,6 +289,7 @@ export function SettingsModal({
         skill_directories: finalDirs,
         terminal_session_timeout_seconds: finalTimeout,
         enable_delete: finalEnableDelete,
+        show_tree_costs: finalShowTreeCosts,
         api_batch_size: finalApiBatchSize,
         ui_batch_size: finalUiBatchSize,
         memory_batch_size: finalMemoryBatchSize,
@@ -709,6 +727,22 @@ export function SettingsModal({
                     setRecursionLimit(val);
                   }}
                 />
+              </div>
+
+              <div className="form-group" style={{ marginTop: "16px" }}>
+                <label className="form-label" style={{ display: "flex", alignItems: "center", gap: "8px", cursor: "pointer" }}>
+                  <input
+                    id="show-tree-costs-checkbox"
+                    type="checkbox"
+                    checked={showTreeCosts}
+                    onChange={(e) => setShowTreeCosts(e.target.checked)}
+                    style={{ cursor: "pointer" }}
+                  />
+                  <span>Show Costs in Navigation Tree</span>
+                </label>
+                <p style={{ fontSize: "12px", color: "var(--text-muted, #888)", marginTop: "4px", marginInline: 0 }}>
+                  When enabled, accumulated LLM costs are displayed next to agent, session, and thread nodes in the navigation tree.
+                </p>
               </div>
 
               <div className="form-group" style={{ marginTop: "16px" }}>

@@ -52,6 +52,7 @@ interface SidebarProps {
     uiScopeKey?: string
   ) => void;
   enableDelete?: boolean;
+  showTreeCosts?: boolean;
   onArchiveAgent?: (agentId: string) => Promise<void>;
   onDeleteAgent?: (agentId: string) => Promise<void>;
   onArchiveSession?: (agentId: string, sessionId: string) => Promise<void>;
@@ -78,6 +79,7 @@ export function Sidebar({
   onUpdateSessionConfig,
   onEditConfig,
   enableDelete,
+  showTreeCosts = true,
   onArchiveAgent,
   onDeleteAgent,
   onArchiveSession,
@@ -377,7 +379,8 @@ export function Sidebar({
                   ) : (
                     <span className="node-label" title={`Agent: ${agentDisplay}`}>
                       {agentDisplay}
-                      {(agent.cost_usd != null || agent.total_cost_usd != null) && (
+                      {showTreeCosts &&
+                        (agent.cost_usd != null || agent.total_cost_usd != null) && (
                         <span
                           className="tree-agent-cost"
                           title="Active sessions cost (All sessions incl. archived)"
@@ -554,7 +557,7 @@ export function Sidebar({
                                   title={`Session: ${sessionDisplay}`}
                                 >
                                   {sessionDisplay}
-                                  {session.cost_usd != null && (
+                                  {showTreeCosts && session.cost_usd != null && (
                                     <span
                                       className="tree-session-cost"
                                       title="Session cost (incl. daemons)"
@@ -755,7 +758,7 @@ export function Sidebar({
                                           ) : (
                                             <span className="thread-name">
                                               {threadDisplay}
-                                              {thread.cost_usd != null && (
+                                              {showTreeCosts && thread.cost_usd != null && (
                                                 <span
                                                   className="tree-thread-cost"
                                                   title="Thread cost"

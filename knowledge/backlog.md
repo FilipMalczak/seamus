@@ -102,6 +102,12 @@ Persistent record of work intentionally left outstanding across the project, mai
 - **Revisit Trigger**: When multi-user roles, operator guardrails, or more granular repository governance policies are needed.
 - **Provenance**: [0069-SUPERSEDED-archive-and-delete-lifecycle.md](../decisions/0069-SUPERSEDED-archive-and-delete-lifecycle.md), `src/seamus/config/settings.py`.
 
+### Granular Navigation Tree Cost Visibility Controls
+- **Description**: Allow independently showing or hiding navigation tree cost badges per node type (agent, session, and thread) in `SystemSettings`, rather than a single global toggle.
+- **Why Deferred**: The global `show_tree_costs` boolean in `SystemSettings` cleanly handles showing or hiding tree spend across all node types without adding per-level settings clutter for single-operator workflows.
+- **Revisit Trigger**: When operators want to keep high-level agent or session totals visible in the navigation tree while hiding lower-level thread costs (or vice versa).
+- **Provenance**: [0097-llm-usage-and-cost-tracking.md](../decisions/0097-llm-usage-and-cost-tracking.md), `src/seamus/config/settings.py`, `ui/src/components/SettingsModal.tsx`, `ui/src/components/Sidebar.tsx`.
+
 ### Backend Enforcement of `enable_delete` Setting on DELETE Endpoints
 - **Description**: If the system settings flag `enable_delete` is `false`, calling any HTTP `DELETE` endpoint (`DELETE /api/v-alpha/agent/{id}` or `DELETE /api/v-alpha/agent/{id}/session/{id}`) should be rejected with an HTTP 400 Bad Request error rather than executing the deletion. Currently, `enable_delete` gates UI button visibility in the navigation tree, but the backend endpoints remain reachable directly via API.
 - **Why Deferred**: In a single-operator environment, the client-side UI gate and confirmation dialogs prevent accidental deletion. Direct unauthorized curl/API requests represent a low probability outside malicious or rogue clients.

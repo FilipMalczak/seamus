@@ -562,6 +562,77 @@ test("Sidebar renders agent, session, and thread costs and omits suffixes when n
   }
 });
 
+test("Sidebar hides agent, session, and thread cost badges when showTreeCosts is false", async () => {
+  const baseConfig = {
+    inference: { format: "openrouter", base_url: "https://openrouter.ai/api/v1" },
+    model_name: "openai/gpt-4o-mini",
+  };
+  const agents = [
+    {
+      id: AGENT_ID,
+      name: "billed-agent",
+      created_at: "2026-01-01T00:00:00Z",
+      last_touched_at: "2026-01-01T00:00:00Z",
+      cost_usd: 0.0123,
+      total_cost_usd: 0.05,
+      sessionsMap: {
+        [SESSION_ID]: {
+          id: SESSION_ID,
+          agent_id: AGENT_ID,
+          name: "billed-session",
+          created_at: "2026-01-01T00:00:00Z",
+          last_touched_at: "2026-01-01T00:00:00Z",
+          config: baseConfig,
+          status: "ACTIVE",
+          cost_usd: 0.0123,
+          threads: [
+            {
+              id: THREAD_ID,
+              name: "billed-thread",
+              created_at: "2026-01-01T00:00:00Z",
+              last_touched_at: "2026-01-01T00:00:00Z",
+              is_open: true,
+              status: "AWAITING_USER",
+              mode: "plan",
+              phase: "discuss",
+              cost_usd: 0.0045,
+            },
+          ],
+        },
+      },
+      isExpanded: true,
+    },
+  ];
+
+  const handle = await renderComponent(
+    React.createElement(Sidebar, {
+      agents,
+      selectedAgentId: AGENT_ID,
+      selectedSessionId: SESSION_ID,
+      selectedThreadId: THREAD_ID,
+      showTreeCosts: false,
+      onSelectThread: () => {},
+      onCreateAgent: async () => {},
+      onCreateSession: async () => {},
+      onUpdateAgentName: async () => {},
+      onUpdateSessionName: async () => {},
+      onUpdateThreadName: async () => {},
+      onEditConfig: () => {},
+    })
+  );
+
+  try {
+    assert.ok(handle.container.textContent.includes("billed-agent"));
+    assert.ok(handle.container.textContent.includes("billed-session"));
+    assert.ok(handle.container.textContent.includes("billed-thread"));
+    assert.equal(handle.container.querySelectorAll(".tree-agent-cost").length, 0);
+    assert.equal(handle.container.querySelectorAll(".tree-session-cost").length, 0);
+    assert.equal(handle.container.querySelectorAll(".tree-thread-cost").length, 0);
+  } finally {
+    await handle.unmount();
+  }
+});
+
 test("ChatArea renders cost chip left of mode selector and forwards USAGE_UPDATED", async () => {
   const stream = new ScriptedStream();
   const usageEvents = [];

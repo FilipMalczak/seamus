@@ -49,6 +49,12 @@ class SystemSettings(BaseModel):
         default=False,
         description="Enable permanent deletion of agents and sessions in the UI",
     )
+    show_tree_costs: bool = Field(
+        default=True,
+        description=(
+            "Show LLM cost badges on agent, session, and thread nodes in the navigation tree"
+        ),
+    )
     api_batch_size: int = Field(
         default=50,
         ge=1,
