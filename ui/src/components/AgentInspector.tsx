@@ -1091,6 +1091,10 @@ export function AgentInspector({
                           </div>
                           {(s.totals.cached_input_tokens > 0 || s.totals.reasoning_tokens > 0) && (
                             <div className="usage-scope-tokens-sub">
+                              <span>
+                                {formatTokens(s.totals.input_tokens - s.totals.cached_input_tokens)}{" "}
+                                noncached
+                              </span>
                               {s.totals.cached_input_tokens > 0 && (
                                 <span>{formatTokens(s.totals.cached_input_tokens)} cached</span>
                               )}
