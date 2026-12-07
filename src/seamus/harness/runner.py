@@ -488,18 +488,72 @@ class SeamusLangGraphAgent(LangGraphAgent):  # type: ignore[misc]
 
 
 def select_message_overlap(messages: list[Any], max_count: int) -> list[Any]:
-    """Select up to max_count trailing messages, ensuring no orphaned tool messages."""
+    """Select up to max_count trailing messages, keeping tool-call pairs balanced at both ends."""
     if not messages or max_count <= 0:
         return []
-    window = list(messages[-max_count:])
-    while window and (
-        getattr(window[0], "type", None) == "tool"
-        or getattr(window[0], "role", None) == "tool"
-        or type(window[0]).__name__ == "ToolMessage"
-    ):
-        idx_in_orig = len(messages) - len(window)
+
+    def _is_tool_msg(msg: Any) -> bool:
+        if isinstance(msg, Mapping):
+            return str(msg.get("type") or msg.get("role") or "").lower() == "tool"
+        return (
+            getattr(msg, "type", None) == "tool"
+            or getattr(msg, "role", None) == "tool"
+            or type(msg).__name__ == "ToolMessage"
+        )
+
+    def _tool_msg_call_id(msg: Any) -> str:
+        val = (
+            msg.get("tool_call_id")
+            if isinstance(msg, Mapping)
+            else getattr(msg, "tool_call_id", None)
+        )
+        return str(val or "")
+
+    def _ai_tool_call_ids(msg: Any) -> list[str]:
+        tcs = (
+            msg.get("tool_calls") if isinstance(msg, Mapping) else getattr(msg, "tool_calls", None)
+        )
+        if not tcs:
+            return []
+        ids: list[str] = []
+        for tc in tcs:
+            if isinstance(tc, Mapping):
+                ids.append(str(tc.get("id") or ""))
+            else:
+                ids.append(str(getattr(tc, "id", "") or ""))
+        return ids
+
+    # Strip any trailing incomplete tool-call batch (unanswered or partially answered AIMessage)
+    end = len(messages)
+    while end > 0:
+        t_start = end
+        answered_ids: set[str] = set()
+        while t_start > 0 and _is_tool_msg(messages[t_start - 1]):
+            t_start -= 1
+            cid = _tool_msg_call_id(messages[t_start])
+            if cid:
+                answered_ids.add(cid)
+        if t_start > 0:
+            tc_ids = _ai_tool_call_ids(messages[t_start - 1])
+            if tc_ids:
+                tool_count = end - t_start
+                all_answered = tool_count >= len(tc_ids) and all(
+                    (not cid or cid in answered_ids) for cid in tc_ids
+                )
+                if not all_answered:
+                    end = t_start - 1
+                    continue
+        break
+
+    trimmed = messages[:end]
+    if not trimmed:
+        return []
+
+    window = list(trimmed[-max_count:])
+    while window and _is_tool_msg(window[0]):
+        idx_in_orig = len(trimmed) - len(window)
         if idx_in_orig > 0:
-            window.insert(0, messages[idx_in_orig - 1])
+            window.insert(0, trimmed[idx_in_orig - 1])
         else:
             window.pop(0)
     return window

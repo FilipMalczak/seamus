@@ -223,10 +223,18 @@ def find_last_successful_bubble(
     if curr_bot is not None:
         bot_text_records.append(curr_bot)
 
-    # Locate first unhandled RUN_ERROR index in events to know where the fatal failure hit
+    # Locate the latest unhandled RUN_ERROR index (ignore earlier errors superseded by RUN_FINISHED)
     fatal_error_idx = len(events)
-    for idx, ev in enumerate(events):
-        if str(ev_attr(ev, "type") or "").upper() == "RUN_ERROR":
+    for idx in range(len(events) - 1, -1, -1):
+        raw_t = ev_attr(events[idx], "type") or ev_attr(events[idx], "event")
+        if hasattr(raw_t, "value"):
+            raw_t = raw_t.value
+        t_name = str(raw_t or "").upper()
+        if t_name.startswith("EVENTTYPE."):
+            t_name = t_name[len("EVENTTYPE.") :]
+        if t_name == "RUN_FINISHED":
+            break
+        if t_name == "RUN_ERROR":
             fatal_error_idx = idx
             break
 
@@ -268,13 +276,17 @@ def find_last_successful_bubble(
     return target_id, item_type
 
 
-def find_last_successful_bubble_across_attempts(session: Session) -> tuple[str, str, str] | None:
+def find_last_successful_bubble_across_attempts(
+    session: Session,
+    *,
+    start_attempt: Attempt | None = None,
+) -> tuple[str, str, str] | None:
     """Walk the Attempt DAG ancestor chain backwards to find a valid retry checkpoint.
 
     Returns ``(attempt_id, target_id, item_type)`` or ``None``.
     """
     visited: set[Any] = set()
-    cur: Attempt | None = session.head_attempt
+    cur: Attempt | None = start_attempt if start_attempt is not None else session.head_attempt
     while cur is not None and cur.id not in visited:
         visited.add(cur.id)
         ordered_threads = sorted(cur.threads.values(), key=lambda t: t.created_at, reverse=True)
@@ -396,7 +408,7 @@ async def execute_autocontinue(
     if not should_retry:
         return None
 
-    bubble = find_last_successful_bubble(thread)
+    bubble = find_last_successful_bubble(thread, session=runner.session)
     parent_attempt_id: str | None = str(runner.session.head_attempt_id)
     if bubble is not None:
         target_id, item_type = bubble

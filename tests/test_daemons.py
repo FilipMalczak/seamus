@@ -832,3 +832,102 @@ async def test_execute_thread_naming_user_only_history() -> None:
     assert thread.daemon_name == "fix-docker-timeout"
     payload = mock_invoke.call_args.kwargs["input_payload"]
     assert "User: Fix the docker networking timeout" in payload
+
+
+def test_find_last_successful_bubble_handles_multiple_errors_and_forked_threads() -> None:
+    """Finds latest error/completed turn, forked parent prefix, and custom start_attempt."""
+    thread = Thread()
+    # 1. Earlier RUN_ERROR followed by later successful turn + failed tool step + second RUN_ERROR
+    thread.events = [
+        {"type": "USER_INPUT", "message_id": "u1", "content": "step 1"},
+        {"type": "RUN_ERROR", "message": "transient failure 1"},
+        {"type": "USER_INPUT", "message_id": "u2", "content": "step 2"},
+        {"type": "TEXT_MESSAGE_START", "message_id": "a2", "role": "assistant"},
+        {"type": "TEXT_MESSAGE_CONTENT", "message_id": "a2", "delta": "recovered"},
+        {"type": "TEXT_MESSAGE_END", "message_id": "a2"},
+        {"type": "TOOL_CALL_START", "tool_call_id": "tc-fail", "tool_call_name": "run"},
+        {"type": "RUN_ERROR", "message": "fatal failure 2"},
+    ]
+    assert find_last_successful_bubble(thread) == ("a2", "bot_message")
+
+    # 2. Earlier RUN_ERROR superseded by a later completed RUN_FINISHED
+    thread.events = [
+        {"type": "USER_INPUT", "message_id": "u1", "content": "step 1"},
+        {"type": "RUN_ERROR", "message": "transient failure 1"},
+        {"type": "USER_INPUT", "message_id": "u2", "content": "step 2"},
+        {"type": "TEXT_MESSAGE_START", "message_id": "a2", "role": "assistant"},
+        {"type": "TEXT_MESSAGE_CONTENT", "message_id": "a2", "delta": "completed"},
+        {"type": "TEXT_MESSAGE_END", "message_id": "a2"},
+        {"type": "RUN_FINISHED"},
+    ]
+    assert find_last_successful_bubble(thread) == ("a2", "bot_message")
+
+    # 3. Forked thread with only [RUN_STARTED, RUN_ERROR] resolves parent prefix via session
+    cfg = AgentConfig(inference=InferenceConfig(credential="test-key"))
+    session = Session(agent_id=uuid4(), config=cfg)
+    att1 = session.head_attempt
+    t1 = att1.get_open_thread()
+    assert t1 is not None
+    t1.events = [
+        {"type": "USER_INPUT", "message_id": "u-parent", "content": "parent msg"},
+        {"type": "TEXT_MESSAGE_START", "message_id": "a-parent", "role": "assistant"},
+        {"type": "TEXT_MESSAGE_CONTENT", "message_id": "a-parent", "delta": "parent ok"},
+        {"type": "TEXT_MESSAGE_END", "message_id": "a-parent"},
+        {"type": "RUN_FINISHED"},
+    ]
+    t1.is_open = False
+
+    child_thread = Thread(parent_thread_id=t1.id, parent_event_cutoff=len(t1.events))
+    child_thread.events = [
+        {"type": "RUN_STARTED"},
+        {"type": "RUN_ERROR", "message": "immediate error in forked attempt"},
+    ]
+    att2 = Attempt(
+        session_id=session.id,
+        index=2,
+        parent_attempt_id=att1.id,
+        config=cfg,
+    )
+    att2.threads[child_thread.id] = child_thread
+    session.attempts[att2.id] = att2
+
+    # Without session=, delta-only thread has no successful bubble; with session=, finds a-parent
+    assert find_last_successful_bubble(child_thread) is None
+    assert find_last_successful_bubble(child_thread, session=session) == (
+        "a-parent",
+        "bot_message",
+    )
+
+    # 4. find_last_successful_bubble_across_attempts respects start_attempt != head_attempt
+    att1.status = AttemptStatus.SUPERSEDED
+    att2_empty = Attempt(
+        session_id=session.id,
+        index=3,
+        parent_attempt_id=att1.id,
+        config=cfg,
+    )
+    t_empty = att2_empty.create_thread()
+    t_empty.events = [
+        {"type": "USER_INPUT", "message_id": "u-older", "content": "older attempt"},
+        {"type": "RUN_FINISHED"},
+    ]
+    session.attempts[att2_empty.id] = att2_empty
+
+    att_head = Attempt(
+        session_id=session.id,
+        index=4,
+        parent_attempt_id=att2_empty.id,
+        config=cfg,
+    )
+    t_head = att_head.create_thread()
+    t_head.events = [
+        {"type": "USER_INPUT", "message_id": "u-head", "content": "head msg"},
+        {"type": "RUN_FINISHED"},
+    ]
+    session.attempts[att_head.id] = att_head
+    session.head_attempt_id = att_head.id
+
+    found_from_older = find_last_successful_bubble_across_attempts(
+        session, start_attempt=att2_empty
+    )
+    assert found_from_older == (str(att2_empty.id), "u-older", "user_message")

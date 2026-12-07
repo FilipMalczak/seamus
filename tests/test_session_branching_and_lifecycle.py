@@ -1229,3 +1229,61 @@ async def test_fork_attempt_d3_reconfigure_revival_and_session_branching() -> No
     head = session.head_attempt
     assert head.trigger == AttemptTrigger.RECONFIGURE
     assert session.config.system_prompt == "Revived prompt"
+
+
+def test_branch_after_plain_text_bot_message_does_not_leak_later_turn_tools() -> None:
+    """Branching after an earlier plain-text bot_message stays AWAITING_USER despite later tools."""
+    store = HarnessStore()
+    config = make_complete_config()
+    store.create_agent(config=config, name="turn-boundary-agent")
+    s = store.create_session("turn-boundary-agent", name="multi-turn")
+    t = s.get_open_thread()
+
+    # Turn 1: plain-text response with no tool calls
+    t.append_event(TextMessageStartEvent(message_id="u1", role="user"))
+    t.append_event(TextMessageContentEvent(message_id="u1", delta="Explain alpha."))
+    t.append_event(TextMessageEndEvent(message_id="u1"))
+    t.append_event({"type": "RUN_STARTED"})
+    t.append_event(TextMessageStartEvent(message_id="a1", role="assistant"))
+    t.append_event(TextMessageContentEvent(message_id="a1", delta="Alpha explanation."))
+    t.append_event(TextMessageEndEvent(message_id="a1"))
+    t.append_event({"type": "STEP_FINISHED", "step_name": "model"})
+    t.append_event({"type": "RUN_FINISHED"})
+
+    # Turn 2: response with tool call
+    t.append_event(TextMessageStartEvent(message_id="u2", role="user"))
+    t.append_event(TextMessageContentEvent(message_id="u2", delta="Run a tool."))
+    t.append_event(TextMessageEndEvent(message_id="u2"))
+    t.append_event({"type": "RUN_STARTED"})
+    t.append_event(TextMessageStartEvent(message_id="a2", role="assistant"))
+    t.append_event(TextMessageContentEvent(message_id="a2", delta="Running tool."))
+    t.append_event(TextMessageEndEvent(message_id="a2"))
+    t.append_event(
+        {
+            "type": "TOOL_CALL_START",
+            "tool_call_id": "tc2",
+            "tool_call_name": "read_file",
+        }
+    )
+    t.append_event({"type": "TOOL_CALL_ARGS", "tool_call_id": "tc2", "args": "{}"})
+    t.append_event({"type": "TOOL_CALL_END", "tool_call_id": "tc2"})
+    t.append_event({"type": "STEP_FINISHED", "step_name": "model"})
+    t.append_event({"type": "TOOL_CALL_RESULT", "tool_call_id": "tc2", "content": "ok"})
+    t.append_event({"type": "RUN_FINISHED"})
+
+    res_a1 = HarnessStore._find_branch_slice_point(
+        t, "a1", position="after", item_type="bot_message"
+    )
+    assert res_a1.should_resume is False
+    assert res_a1.status == AgentStatus.AWAITING_USER
+    assert res_a1.slice_index == 9
+    assert [
+        e.get("type") if isinstance(e, dict) else getattr(e, "type", None)
+        for e in t.events[: res_a1.slice_index]
+    ][-2:] == ["STEP_FINISHED", "RUN_FINISHED"]
+
+    res_a2 = HarnessStore._find_branch_slice_point(
+        t, "a2", position="after", item_type="bot_message"
+    )
+    assert res_a2.should_resume is True
+    assert res_a2.status == AgentStatus.AWAITING_LLM

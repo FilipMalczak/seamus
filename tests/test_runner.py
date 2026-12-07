@@ -854,6 +854,40 @@ def test_select_message_overlap() -> None:
     assert res_no_pred == [m4]
 
 
+def test_select_message_overlap_trims_trailing_unanswered_tool_calls() -> None:
+    from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+
+    from seamus.harness.runner import select_message_overlap
+
+    h1 = HumanMessage(content="turn 1")
+    a1 = AIMessage(content="reply 1")
+    ai_unanswered = AIMessage(
+        content="calling ls",
+        tool_calls=[{"id": "tc1", "name": "ls", "args": {}}],
+    )
+    # 1. Trailing unanswered AIMessage is dropped and window backfills balanced messages
+    assert select_message_overlap([h1, a1, ai_unanswered], 2) == [h1, a1]
+
+    # 2. Trailing partially answered parallel batch drops both partial ToolMessage and AIMessage
+    ai_parallel = AIMessage(
+        content="parallel",
+        tool_calls=[
+            {"id": "tc1", "name": "read_file", "args": {"file_path": "a"}},
+            {"id": "tc2", "name": "read_file", "args": {"file_path": "b"}},
+        ],
+    )
+    tm1 = ToolMessage(content="a-res", tool_call_id="tc1")
+    tm2 = ToolMessage(content="b-res", tool_call_id="tc2")
+    assert select_message_overlap([h1, a1, ai_parallel, tm1], 2) == [h1, a1]
+
+    # 3. Trailing fully answered batch is preserved intact (and expands backward cleanly)
+    assert select_message_overlap([h1, a1, ai_parallel, tm1, tm2], 3) == [ai_parallel, tm1, tm2]
+    assert select_message_overlap([h1, a1, ai_parallel, tm1, tm2], 1) == [ai_parallel, tm1, tm2]
+
+    # 4. History with only an unanswered AIMessage returns []
+    assert select_message_overlap([ai_unanswered], 5) == []
+
+
 def test_seed_thread_overlap() -> None:
     from unittest.mock import MagicMock
 

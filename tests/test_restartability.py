@@ -1226,3 +1226,147 @@ async def test_chained_copy_rewind_single_canonical_hex_key(tmp_path: Path) -> N
     tp_hex = saver.get_tuple({"configurable": {"thread_id": t3_id.hex}})
     assert tp_hyph is not None and tp_hex is not None
     assert tp_hyph.checkpoint["id"] == tp_hex.checkpoint["id"] == sel_t3
+
+
+def test_rewind_preserves_history_across_unemitted_tool_error_results(tmp_path: Path) -> None:
+    """INV-078: completed-step ToolMessage without TOOL_CALL_RESULT never drops checkpoints."""
+    manager, _mock_client, _bare = _init_local_git_env(tmp_path)
+    cfg = _test_agent_config()
+    agent = Agent(name="tool-err-rewind", config=cfg)
+    manager.initialize_agent_repo(agent)
+    session = Session(agent_id=agent.id, name="tool-err-session", config=cfg)
+    t_src = uuid4().hex
+    session.create_thread(name="t-src")
+    manager.create_session_workspace(session, agent)
+
+    saver = GitCheckpointSaver(
+        agent_id=agent.id,
+        session_id=session.id,
+        workspace_manager=manager,
+        session=session,
+    )
+
+    def model_node(state: MessagesState) -> dict[str, Any]:
+        last = state["messages"][-1]
+        if isinstance(last, HumanMessage):
+            return {
+                "messages": [
+                    AIMessage(
+                        content="",
+                        id="ai-1",
+                        tool_calls=[{"name": "edit_file", "args": {}, "id": "tc-err"}],
+                    )
+                ]
+            }
+        if isinstance(last, ToolMessage) and last.tool_call_id == "tc-err":
+            return {
+                "messages": [
+                    AIMessage(
+                        content="",
+                        id="ai-2",
+                        tool_calls=[{"name": "write_file", "args": {"path": "x"}, "id": "tc-ok"}],
+                    )
+                ]
+            }
+        return {"messages": [AIMessage(content="All recovered.", id="ai-3")]}
+
+    def tools_node(state: MessagesState) -> dict[str, Any]:
+        last = state["messages"][-1]
+        tc = last.tool_calls[0]
+        if tc["id"] == "tc-err":
+            return {
+                "messages": [
+                    ToolMessage(
+                        content="Error invoking tool 'edit_file': missing file_path",
+                        tool_call_id="tc-err",
+                        name="edit_file",
+                        status="error",
+                        id="tm-err",
+                    )
+                ]
+            }
+        return {
+            "messages": [
+                ToolMessage(
+                    content="Written x",
+                    tool_call_id="tc-ok",
+                    name="write_file",
+                    id="tm-ok",
+                )
+            ]
+        }
+
+    def route_after_model(state: MessagesState) -> str:
+        last = state["messages"][-1]
+        return "tools" if getattr(last, "tool_calls", None) else "__end__"
+
+    builder = StateGraph(MessagesState)
+    builder.add_node("model", model_node)
+    builder.add_node("tools", tools_node)
+    builder.set_entry_point("model")
+    builder.add_conditional_edges(
+        "model", route_after_model, {"tools": "tools", "__end__": "__end__"}
+    )
+    builder.add_edge("tools", "model")
+    graph = builder.compile(checkpointer=saver)
+
+    graph.invoke(
+        {"messages": [HumanMessage(content="go", id="hu-1")]},
+        {"configurable": {"thread_id": t_src}},
+    )
+
+    events: list[dict[str, Any]] = [
+        {"type": "TEXT_MESSAGE_START", "message_id": "hu-1", "role": "user"},
+        {"type": "TEXT_MESSAGE_CONTENT", "message_id": "hu-1", "delta": "go"},
+        {"type": "TEXT_MESSAGE_END", "message_id": "hu-1"},
+        {"type": "TOOL_CALL_START", "tool_call_id": "tc-err", "parent_message_id": "ai-1"},
+        {"type": "TOOL_CALL_END", "tool_call_id": "tc-err"},
+        {"type": "STEP_FINISHED", "step_name": "model"},
+        {"type": "STEP_STARTED", "step_name": "tools"},
+        {"type": "STEP_FINISHED", "step_name": "tools"},
+        {"type": "TOOL_CALL_START", "tool_call_id": "tc-ok", "parent_message_id": "ai-2"},
+        {"type": "TOOL_CALL_END", "tool_call_id": "tc-ok"},
+        {"type": "TOOL_CALL_RESULT", "tool_call_id": "tc-ok", "content": "Written x"},
+        {"type": "STEP_FINISHED", "step_name": "tools"},
+        {"type": "TEXT_MESSAGE_START", "message_id": "ai-3", "role": "assistant"},
+        {"type": "TEXT_MESSAGE_CONTENT", "message_id": "ai-3", "delta": "All recovered."},
+        {"type": "TEXT_MESSAGE_END", "message_id": "ai-3"},
+        {"type": "RUN_FINISHED"},
+    ]
+
+    # 1. Full slice keeps tc-err ToolMessage + subsequent tc-ok & ai-3
+    b_full = uuid4().hex
+    saver.copy_and_rewind_thread(t_src, b_full, events)
+    assert [m.id for m in resolve_checkpoint_messages(saver, b_full)] == [
+        "hu-1",
+        "ai-1",
+        "tm-err",
+        "ai-2",
+        "tm-ok",
+        "ai-3",
+    ]
+
+    # 2. Cut strictly before tc-err (at TOOL_CALL_END, before STEP_FINISHED(tools))
+    b_before_err = uuid4().hex
+    saver.copy_and_rewind_thread(t_src, b_before_err, events[:5])
+    st_before_err = graph.get_state({"configurable": {"thread_id": b_before_err}})
+    assert tuple(st_before_err.next) == ("tools",)
+    assert [m.id for m in st_before_err.values["messages"]] == ["hu-1", "ai-1"]
+
+    # 3. Cut strictly before tc-ok (tc-err completed, tc-ok pending)
+    b_before_ok = uuid4().hex
+    saver.copy_and_rewind_thread(t_src, b_before_ok, events[:10])
+    st_before_ok = graph.get_state({"configurable": {"thread_id": b_before_ok}})
+    assert tuple(st_before_ok.next) == ("tools",)
+    assert [m.id for m in st_before_ok.values["messages"]] == [
+        "hu-1",
+        "ai-1",
+        "tm-err",
+        "ai-2",
+    ]
+
+    # 4. RUN_ERROR after TOOL_CALL_END(tc-err) without STEP_FINISHED(tools) does not mark done
+    b_crashed = uuid4().hex
+    crashed_events = [*events[:5], {"type": "RUN_ERROR", "message": "boom"}]
+    saver.copy_and_rewind_thread(t_src, b_crashed, crashed_events)
+    assert [m.id for m in resolve_checkpoint_messages(saver, b_crashed)] == ["hu-1", "ai-1"]
