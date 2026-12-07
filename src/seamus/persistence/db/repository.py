@@ -4,14 +4,16 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import and_, delete, func, select, update
+from sqlalchemy import and_, case, delete, func, insert, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from seamus.harness.usage import QUANT_8DP, UsageRecord
 from seamus.persistence.db.engine import DatabaseManager, get_db_manager
 from seamus.persistence.db.tables import (
     agents_table,
@@ -23,6 +25,7 @@ from seamus.persistence.db.tables import (
     lg_checkpoint_blobs_table,
     lg_checkpoint_writes_table,
     lg_checkpoints_table,
+    llm_usage_table,
     sessions_table,
     system_state_table,
     thread_events_table,
@@ -490,6 +493,9 @@ class SqlPersistenceRepository:
                 )
             )
         )
+        await conn.execute(
+            delete(llm_usage_table).where(llm_usage_table.c.session_id == session_id)
+        )
         await conn.execute(delete(threads_table).where(threads_table.c.session_id == session_id))
         await conn.execute(delete(attempts_table).where(attempts_table.c.session_id == session_id))
         await conn.execute(delete(sessions_table).where(sessions_table.c.id == session_id))
@@ -519,6 +525,7 @@ class SqlPersistenceRepository:
                 )
             )
         )
+        await conn.execute(delete(llm_usage_table).where(llm_usage_table.c.agent_id == agent_id))
         await conn.execute(delete(agents_table).where(agents_table.c.id == agent_id))
         await self._sweep_unreferenced_blobs(conn)
 
@@ -1389,3 +1396,222 @@ class SqlPersistenceRepository:
             },
         )
         await conn.execute(stmt)
+
+    # ------------------------------------------------------------------
+    # LLM Usage & Cost Accounting
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _to_decimal_8dp(value: Any) -> Decimal | None:
+        if value is None:
+            return None
+        return Decimal(str(value)).quantize(QUANT_8DP)
+
+    async def append_llm_usage_batch(
+        self,
+        conn: AsyncConnection,
+        *,
+        records: Sequence[UsageRecord],
+    ) -> None:
+        """Append normalized LLM usage records in chunked multi-row SQL inserts."""
+        if not records:
+            return
+        chunk_size = 200
+        for start in range(0, len(records), chunk_size):
+            chunk = records[start : start + chunk_size]
+            values = [
+                {
+                    "agent_id": r.agent_id,
+                    "session_id": r.session_id,
+                    "attempt_id": r.attempt_id,
+                    "thread_id": r.thread_id,
+                    "role": r.role,
+                    "daemon_kind": r.daemon_kind,
+                    "model": r.model,
+                    "provider_format": r.provider_format,
+                    "input_tokens": r.input_tokens,
+                    "output_tokens": r.output_tokens,
+                    "cached_input_tokens": r.cached_input_tokens,
+                    "reasoning_tokens": r.reasoning_tokens,
+                    "cost_usd": r.cost_usd,
+                    "cost_source": r.cost_source,
+                    "usage_source": r.usage_source,
+                    "provider_generation_id": r.provider_generation_id,
+                    "created_at": r.created_at,
+                }
+                for r in chunk
+            ]
+            await conn.execute(insert(llm_usage_table).values(values))
+
+    async def _query_usage_scope_buckets(
+        self,
+        conn: AsyncConnection,
+        where_clause: Any,
+        *,
+        join_sessions: bool = False,
+    ) -> list[dict[str, Any]]:
+        u = llm_usage_table
+        stmt = select(
+            u.c.role,
+            u.c.cost_source,
+            func.coalesce(func.sum(u.c.input_tokens), 0),
+            func.coalesce(func.sum(u.c.output_tokens), 0),
+            func.coalesce(func.sum(u.c.cached_input_tokens), 0),
+            func.coalesce(func.sum(u.c.reasoning_tokens), 0),
+            func.sum(u.c.cost_usd),
+            func.count(),
+        )
+        if join_sessions:
+            stmt = stmt.select_from(u.join(sessions_table, u.c.session_id == sessions_table.c.id))
+        stmt = stmt.where(where_clause).group_by(u.c.role, u.c.cost_source)
+        res = await conn.execute(stmt)
+        buckets: list[dict[str, Any]] = []
+        for row in res.all():
+            cost_dec = self._to_decimal_8dp(row[6])
+            buckets.append(
+                {
+                    "role": str(row[0]),
+                    "cost_source": str(row[1]),
+                    "input_tokens": int(row[2] or 0),
+                    "output_tokens": int(row[3] or 0),
+                    "cached_input_tokens": int(row[4] or 0),
+                    "reasoning_tokens": int(row[5] or 0),
+                    "cost_usd": float(cost_dec) if cost_dec is not None else None,
+                    "call_count": int(row[7] or 0),
+                }
+            )
+        return buckets
+
+    async def get_usage_report(
+        self,
+        *,
+        agent_id: UUID,
+        session_id: UUID,
+        attempt_id: UUID | None,
+        thread_id: UUID | None,
+    ) -> dict[str, Any]:
+        """Return multi-scope usage buckets and session by-model breakdowns."""
+        u = llm_usage_table
+        async with self.db.connection() as conn:
+            thread_buckets = (
+                await self._query_usage_scope_buckets(conn, u.c.thread_id == thread_id)
+                if thread_id is not None
+                else []
+            )
+            attempt_buckets = (
+                await self._query_usage_scope_buckets(conn, u.c.attempt_id == attempt_id)
+                if attempt_id is not None
+                else []
+            )
+            session_buckets = await self._query_usage_scope_buckets(
+                conn, u.c.session_id == session_id
+            )
+            agent_active_buckets = await self._query_usage_scope_buckets(
+                conn,
+                and_(u.c.agent_id == agent_id, ~sessions_table.c.archived),
+                join_sessions=True,
+            )
+            agent_all_buckets = await self._query_usage_scope_buckets(
+                conn, u.c.agent_id == agent_id
+            )
+
+            by_model_res = await conn.execute(
+                select(
+                    u.c.model,
+                    u.c.role,
+                    u.c.cost_source,
+                    func.coalesce(func.sum(u.c.input_tokens), 0),
+                    func.coalesce(func.sum(u.c.output_tokens), 0),
+                    func.coalesce(func.sum(u.c.cached_input_tokens), 0),
+                    func.coalesce(func.sum(u.c.reasoning_tokens), 0),
+                    func.sum(u.c.cost_usd),
+                    func.count(),
+                )
+                .where(u.c.session_id == session_id)
+                .group_by(u.c.model, u.c.role, u.c.cost_source)
+                .order_by(u.c.model.asc(), u.c.role.asc(), u.c.cost_source.asc())
+            )
+            by_model: list[dict[str, Any]] = []
+            for row in by_model_res.all():
+                cost_dec = self._to_decimal_8dp(row[7])
+                by_model.append(
+                    {
+                        "model": str(row[0]),
+                        "role": str(row[1]),
+                        "cost_source": str(row[2]),
+                        "input_tokens": int(row[3] or 0),
+                        "output_tokens": int(row[4] or 0),
+                        "cached_input_tokens": int(row[5] or 0),
+                        "reasoning_tokens": int(row[6] or 0),
+                        "cost_usd": float(cost_dec) if cost_dec is not None else None,
+                        "call_count": int(row[8] or 0),
+                    }
+                )
+
+        return {
+            "thread": thread_buckets,
+            "attempt": attempt_buckets,
+            "session": session_buckets,
+            "agent": agent_active_buckets,
+            "agent_including_archived": agent_all_buckets,
+            "by_model": by_model,
+        }
+
+    async def get_agent_cost_totals(
+        self,
+    ) -> dict[UUID, tuple[Decimal | None, Decimal | None]]:
+        """Return ``{agent_id: (active_sessions_cost, all_sessions_cost)}`` across all agents."""
+        u = llm_usage_table
+        active_cost_expr = func.sum(case((~sessions_table.c.archived, u.c.cost_usd), else_=None))
+        total_cost_expr = func.sum(u.c.cost_usd)
+        async with self.db.connection() as conn:
+            res = await conn.execute(
+                select(u.c.agent_id, active_cost_expr, total_cost_expr)
+                .select_from(u.join(sessions_table, u.c.session_id == sessions_table.c.id))
+                .group_by(u.c.agent_id)
+            )
+            totals: dict[UUID, tuple[Decimal | None, Decimal | None]] = {}
+            for row in res.all():
+                agent_id = row[0] if isinstance(row[0], UUID) else UUID(str(row[0]))
+                active_dec = self._to_decimal_8dp(row[1])
+                total_dec = self._to_decimal_8dp(row[2])
+                if total_dec is not None and active_dec is None:
+                    active_dec = Decimal("0").quantize(QUANT_8DP)
+                totals[agent_id] = (active_dec, total_dec)
+            return totals
+
+    async def get_session_costs(self, session_ids: Sequence[UUID]) -> dict[UUID, Decimal | None]:
+        """Return ``{session_id: cost_usd}`` for the requested sessions."""
+        if not session_ids:
+            return {}
+        u = llm_usage_table
+        async with self.db.connection() as conn:
+            res = await conn.execute(
+                select(u.c.session_id, func.sum(u.c.cost_usd))
+                .where(u.c.session_id.in_(list(session_ids)))
+                .group_by(u.c.session_id)
+            )
+            costs: dict[UUID, Decimal | None] = {}
+            for row in res.all():
+                sid = row[0] if isinstance(row[0], UUID) else UUID(str(row[0]))
+                costs[sid] = self._to_decimal_8dp(row[1])
+            return costs
+
+    async def get_thread_costs(self, thread_ids: Sequence[UUID]) -> dict[UUID, Decimal | None]:
+        """Return ``{thread_id: cost_usd}`` for the requested threads."""
+        if not thread_ids:
+            return {}
+        u = llm_usage_table
+        async with self.db.connection() as conn:
+            res = await conn.execute(
+                select(u.c.thread_id, func.sum(u.c.cost_usd))
+                .where(u.c.thread_id.in_(list(thread_ids)))
+                .group_by(u.c.thread_id)
+            )
+            costs: dict[UUID, Decimal | None] = {}
+            for row in res.all():
+                if row[0] is None:
+                    continue
+                tid = row[0] if isinstance(row[0], UUID) else UUID(str(row[0]))
+                costs[tid] = self._to_decimal_8dp(row[1])
+            return costs

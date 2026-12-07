@@ -1,7 +1,9 @@
 """Configuration models for inference and agent execution."""
 
+from collections.abc import Mapping
 from enum import StrEnum
 from typing import Any, Self
+from urllib.parse import urlparse
 from uuid import uuid4
 
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -10,6 +12,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 class InferenceFormat(StrEnum):
     """Supported inference API format shapes."""
 
+    OPENROUTER = "openrouter"
     OPENAI = "openai"
     OLLAMA = "ollama"
     STEERABLE = "steerable"
@@ -83,11 +86,36 @@ class SteerableConfig(BaseModel):
 class InferenceConfig(BaseModel):
     """Inference API connection and credentials configuration."""
 
-    format: InferenceFormat = InferenceFormat.OPENAI
+    format: InferenceFormat = InferenceFormat.OPENROUTER
     base_url: str = "https://openrouter.ai/api/v1"
     credential: str | None = None
     reasoning_effort: ReasoningEffort = ReasoningEffort.DEFAULT
+    openrouter_session_tracking: bool = True
     steerable: SteerableConfig = Field(default_factory=SteerableConfig)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _normalize_legacy_openrouter(cls, data: Any) -> Any:
+        """Auto-migrate legacy `openai` configs targeting OpenRouter hosts to `openrouter`."""
+        if not isinstance(data, Mapping):
+            return data
+        d = dict(data)
+        raw_fmt = d.get("format")
+        is_legacy_openai = raw_fmt == InferenceFormat.OPENAI or (
+            isinstance(raw_fmt, str) and raw_fmt.strip().lower() == "openai"
+        )
+        if is_legacy_openai:
+            raw_url = d.get("base_url")
+            effective_url = (
+                raw_url
+                if isinstance(raw_url, str) and raw_url.strip()
+                else "https://openrouter.ai/api/v1"
+            )
+            parsed = urlparse(effective_url.strip())
+            host = (parsed.hostname or "").lower()
+            if host == "openrouter.ai" or host.endswith(".openrouter.ai"):
+                d["format"] = InferenceFormat.OPENROUTER
+        return d
 
     @model_validator(mode="after")
     def _reject_secret_refs(self) -> Self:

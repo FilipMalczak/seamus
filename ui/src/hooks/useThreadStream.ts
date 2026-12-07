@@ -18,6 +18,7 @@ import type {
   HiddenContentSummary,
   MessagePart,
   ToolCallRecord,
+  UsageUpdatedEvent,
 } from "../api/types";
 import { extractBubblesFromMessages } from "../utils/sequence";
 
@@ -179,12 +180,14 @@ export function useThreadStream(
     isHistoricalAttempt?: boolean;
     onAttemptTransition?: (event: any) => void;
     onSessionPausedChange?: (event: any) => void;
+    onUsageUpdate?: (event: UsageUpdatedEvent) => void;
   }
 ) {
   const attemptId = visibility?.attemptId ?? null;
   const isHistoricalAttempt = Boolean(visibility?.isHistoricalAttempt);
   const onAttemptTransition = visibility?.onAttemptTransition;
   const onSessionPausedChange = visibility?.onSessionPausedChange;
+  const onUsageUpdate = visibility?.onUsageUpdate;
   const showReasoningRef = useRef<boolean>(visibility?.showReasoning ?? true);
   showReasoningRef.current = visibility?.showReasoning ?? true;
   const showToolCallsRef = useRef<boolean>(visibility?.showToolCalls ?? true);
@@ -232,6 +235,8 @@ export function useThreadStream(
   onAttemptTransitionRef.current = onAttemptTransition;
   const onSessionPausedChangeRef = useRef(onSessionPausedChange);
   onSessionPausedChangeRef.current = onSessionPausedChange;
+  const onUsageUpdateRef = useRef(onUsageUpdate);
+  onUsageUpdateRef.current = onUsageUpdate;
   const onNamedRef = useRef(onNamed);
   onNamedRef.current = onNamed;
 
@@ -691,6 +696,8 @@ export function useThreadStream(
           }
         } else if (type === "THREAD_NAMED" || type === "SESSION_NAMED") {
           onNamedRef.current?.(event);
+        } else if (type === "USAGE_UPDATED") {
+          onUsageUpdateRef.current?.(event as UsageUpdatedEvent);
         } else if (type === "SESSION_PAUSED") {
           if (event.paused && !event.draining) {
             runActiveRef.current = false;

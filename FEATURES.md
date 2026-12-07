@@ -27,6 +27,7 @@ Seamus is an open, self-hosted, deep agent execution harness and developer works
    - [12. Local Model Inference & Active Ollama Lifecycle Management](#12-local-model-inference--active-ollama-lifecycle-management)
    - [13. Non-Agentic Daemons, Automated Naming & Autocontinue Recovery](#13-non-agentic-daemons-automated-naming--autocontinue-recovery)
    - [14. Steerable Model Provider & Inspector Queue Editor](#14-steerable-model-provider--inspector-queue-editor)
+   - [15. LLM Usage & Cost Tracking](#15-llm-usage--cost-tracking)
 3. [Every Goddamn Flag (Exhaustive Configuration & Reference Manual)](#every-goddamn-flag-exhaustive-configuration--reference-manual)
    - [CLI Flags & Scripts (`run.sh`)](#cli-flags--scripts-runsh)
    - [Complete Environment Variables Reference](#complete-environment-variables-reference)
@@ -355,6 +356,19 @@ Drive agents deterministically, without inference cost, by scripting the model r
 - **Queue Import & Export**: Download the queue of any steerable instance as a JSON file, edit it offline, and upload it back. Uploaded files accept both the exported envelope and a bare list of responses, preserving error definitions. A per-instance toggle decides what an upload does: `Replace` swaps the whole queue, `Extend` keeps the current responses and appends the uploaded ones after them.
 - **Test-Ready by Design**: The provider is a plain LangChain chat model with canonical presets (`SteerableResponse.for_error("timeout")`, `SteerableResponse.for_error("out_of_cash")`), so tests can script full multi-turn failure and retry lifecycles deterministically without any live endpoint.
 
+### 15. LLM Usage & Cost Tracking
+
+Full per-call token and USD spend observability across agents, sessions, attempts, threads, models, and background daemons:
+
+- **First-Class OpenRouter Provider (`openrouter`)**: Separates OpenRouter (`InferenceFormat.OPENROUTER`, the default format) from generic `openai`-compatible endpoints, auto-migrating legacy `openai` + `openrouter.ai` configs seamlessly without breaking execution fingerprints.
+- **UUID-Only Request Correlation**: Attaches `user` (`agent_id.hex`), `extra_body.metadata`, `extra_body.trace`, and toggleable `extra_body.session_id` (`inference.openrouter_session_tracking`, default `true`) strictly to `openrouter` requests—never to generic `openai` or `ollama` requests.
+- **Explicit Cost Provenance (`provider` / `estimated` / `unavailable`)**: Prefers provider-reported USD cost (`cost` / `cost_details.upstream_inference_cost`), falls back to cached OpenRouter `/models` catalog pricing (`PricingCatalog` persisted in SQL `system_state`, TTL configurable via `SEAMUS_OPENROUTER_PRICING_TTL_S`), and marks unpriced or non-OpenRouter models as `unavailable`.
+- **Daemon Attribution**: Naming and autocontinue daemon LLM calls are recorded under `role="daemon"` (`daemon_kind` in `naming` | `autocontinue`), included in session totals by default and surfaced separately in the Inspector.
+- **Multi-Surface UI & Live Deltas**:
+  - **Agent Inspector → Inference & Runtime**: `Usage & Cost` card with Thread, Attempt, Session, Daemons subtotal, Agent (active), Agent (incl. archived), and per-model breakdown, plus ephemeral `Include daemons` and `Include estimates` toggles.
+  - **Chat Top Bar**: Best-effort `Thread / Session` cost chip immediately left of the `Chat | Plan` mode switcher, updated live via broadcast-only `USAGE_UPDATED` SSE deltas.
+  - **Navigation Tree**: Agent nodes display `<agent-slug> <active-cost> (<all-sessions-cost>)`, session nodes display session cost (incl. daemons), and thread nodes display thread cost once usage exists — keeping archived session spend accounted in SQL and updating live via `USAGE_UPDATED`. Visibility across all tree node types (agent, session, thread) is governed by `SystemSettings.show_tree_costs` (default `true`).
+
 ---
 
 ## Every Goddamn Flag (Exhaustive Configuration & Reference Manual)
@@ -475,6 +489,7 @@ Seamus reads environment variables from the host environment and your local `.en
 | :--- | :---: | :--- | :--- |
 | `SEAMUS_HOST_HOME` | `string` | `$HOME` | Host machine user home directory path passed to Docker containers for resolving `~` paths. |
 | `HOST_HOME` | `string` | `""` | Alternative fallback variable for `SEAMUS_HOST_HOME`. |
+| `SEAMUS_OPENROUTER_PRICING_TTL_S` | `float` | `86400` | TTL in seconds for the cached OpenRouter `/models` pricing catalog in memory and `system_state`. |
 
 ---
 
@@ -490,10 +505,11 @@ class SteerableConfig(BaseModel):
 
 
 class InferenceConfig(BaseModel):
-    format: InferenceFormat = InferenceFormat.OPENAI
+    format: InferenceFormat = InferenceFormat.OPENROUTER
     base_url: str = "https://openrouter.ai/api/v1"
     credential: str | None = None
     reasoning_effort: ReasoningEffort = ReasoningEffort.DEFAULT
+    openrouter_session_tracking: bool = True
     steerable: SteerableConfig = Field(default_factory=SteerableConfig)
 
 
@@ -540,7 +556,8 @@ class AgentConfig(BaseModel):
 
 #### Field Details
 
-- `inference.format`: Format of inference API (`openai`, `ollama`, or `steerable`).
+- `inference.format`: Format of inference API (`openrouter` [default], `openai`, `ollama`, or `steerable`).
+- `inference.openrouter_session_tracking`: Sends UUID `session_id` in OpenRouter `extra_body` for sticky provider routing and prompt-cache affinity (default: `true`; applies only to `openrouter`).
 - `inference.base_url`: Target endpoint URL for inference API requests (presets: OpenRouter, OpenAI, and local Ollama `http://localhost:11434/v1`).
 - `inference.api_key`: API key or symbolic vault reference (`${secret('/path')}`). Optional when using Ollama (`ollama` format or port `11434`) and when using the steerable provider.
 - `inference.reasoning_effort`: Reasoning token tier for reasoning models (`default`, `none`, `minimal`, `low`, `medium`, `high`, `xhigh`). `"default"` leaves provider parameters untouched.
@@ -576,6 +593,7 @@ class SystemSettings(BaseModel):
     skill_directories: list[str] = Field(default_factory=lambda: ["~/.seamus/skills", "~/.skills"])
     terminal_session_timeout_seconds: int = Field(default=300, ge=0)
     enable_delete: bool = Field(default=False)
+    show_tree_costs: bool = Field(default=True)
     api_batch_size: int = Field(default=50, ge=1)
     ui_batch_size: int = Field(default=200, ge=1)
     memory_batch_size: int = Field(default=300, ge=1)
@@ -584,6 +602,7 @@ class SystemSettings(BaseModel):
 - `skill_directories`: Host directories containing system-wide Anthropic skills, mounted read-only into OpenSandbox containers at `/skills/system/{idx}`. Supports `~` and environment expansion.
 - `terminal_session_timeout_seconds`: Idle timeout in seconds for the interactive web terminal session (`0` disables automatic expiration; default `300`).
 - `enable_delete`: Global safety toggle governing hard delete capabilities across agents and sessions. When `false` (default), only Archiving is exposed in the UI navigation tree. When `true`, permanent Delete buttons become available.
+- `show_tree_costs`: Global UI toggle governing whether accumulated LLM cost badges are shown next to agent, session, and thread nodes in the navigation tree (default `true`).
 - `api_batch_size`: Number of chat bubbles loaded per API pagination request (default `50`).
 - `ui_batch_size`: Maximum number of rendered chat bubbles kept in the browser DOM before and after the active viewport anchor (default `200`, yielding up to ~400 rendered bubbles). Must be `>= api_batch_size`.
 - `memory_batch_size`: Maximum number of chat bubbles retained in browser memory before and after the active viewport anchor (default `300`, yielding up to ~600 buffered bubbles). Must be `>= ui_batch_size`.

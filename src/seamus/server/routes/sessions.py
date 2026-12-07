@@ -3,6 +3,7 @@
 import asyncio
 import logging
 from typing import Annotated, Any
+from uuid import UUID
 
 from fastapi import APIRouter, Body, HTTPException, Query, Request, status
 from fastapi.responses import StreamingResponse
@@ -20,7 +21,9 @@ from seamus.domain.resolution import (
 from seamus.harness.inspector import (
     AgentInspectReport,
     SteerableInspectInfo,
+    UsageInspectInfo,
     build_agent_inspect_report,
+    build_usage_inspect_info,
 )
 from seamus.harness.messages import (
     build_attempt_chat_messages,
@@ -63,7 +66,11 @@ router = APIRouter(prefix="/agent/{agent_identifier}/session", tags=["sessions"]
 logger = logging.getLogger(__name__)
 
 
-def thread_to_response(thread: Any, session: Any | None = None) -> ThreadResponse:
+def thread_to_response(
+    thread: Any,
+    session: Any | None = None,
+    cost_usd: float | None = None,
+) -> ThreadResponse:
     """Serialize a Thread domain entity to ThreadResponse."""
     attempt_count = 1
     if session is not None:
@@ -80,6 +87,7 @@ def thread_to_response(thread: Any, session: Any | None = None) -> ThreadRespons
         phase=thread.phase,
         mode_label=thread.mode_label,
         attempt_count=attempt_count,
+        cost_usd=cost_usd,
     )
 
 
@@ -627,6 +635,29 @@ async def post_user_input(
     }
 
 
+async def _load_usage_inspect_info(
+    agent_id: UUID,
+    session_id: UUID,
+    attempt_id: UUID | None,
+    thread_id: UUID | None,
+) -> UsageInspectInfo | None:
+    """Query SQL usage totals for inspector, degrading to None if unavailable."""
+    try:
+        from seamus.persistence.db.repository import SqlPersistenceRepository
+
+        repo = SqlPersistenceRepository()
+        raw = await repo.get_usage_report(
+            agent_id=agent_id,
+            session_id=session_id,
+            attempt_id=attempt_id,
+            thread_id=thread_id,
+        )
+        return build_usage_inspect_info(raw)
+    except Exception:
+        logger.debug("Failed to load usage inspect info for session %s", session_id, exc_info=True)
+        return None
+
+
 @router.get(
     "/{session_identifier}/inspect",
     response_model=AgentInspectReport,
@@ -650,11 +681,18 @@ async def inspect_session_agent(
     except EntityNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
+    usage_info = await _load_usage_inspect_info(
+        agent_id=agent.id,
+        session_id=session.id,
+        attempt_id=session.head_attempt_id,
+        thread_id=target_th.id,
+    )
     try:
         return build_agent_inspect_report(
             agent_identifier=agent_identifier,
             session_identifier=session_identifier,
             thread_identifier=thread_id,
+            usage=usage_info,
         )
     except EntityNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
@@ -698,10 +736,20 @@ async def toggle_session_inspector_tool(
         config=updated_config,
         name=None,
     )
+    target_th = (
+        resolve_thread(session, thread_id) if thread_id is not None else session.get_open_thread()
+    )
+    usage_info = await _load_usage_inspect_info(
+        agent_id=agent.id,
+        session_id=session.id,
+        attempt_id=session.head_attempt_id,
+        thread_id=target_th.id,
+    )
     return build_agent_inspect_report(
         agent_identifier=agent_identifier,
         session_identifier=session_identifier,
         thread_identifier=thread_id,
+        usage=usage_info,
     )
 
 

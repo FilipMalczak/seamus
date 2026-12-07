@@ -413,6 +413,15 @@ Properties and rules that must always hold across the repository.
 - **Justification**: [REQ-063](./requirements.md#req-063-inference-level-message-history-fidelity-across-branching-retries--thread-switches), [inference_history.md](./inference_history.md).
 - **Enforcement**: `get_thread_seed_messages()`, `strip_seed_prefix()`, `GitCheckpointSaver._compute_rewind_plan()` in `src/seamus/persistence/checkpointer.py`, `HarnessStore._reconcile_thread_events_from_sql_checkpoints()` and `_copy_and_rewind_checkpoints()` in `src/seamus/harness/store.py`, `SessionAgentRunner._seed_thread_overlap()` and `select_message_overlap()` in `src/seamus/harness/runner.py`, `tests/test_restartability.py`, `tests/e2e/test_inference_history.py`, and `tests/benchmark/test_benchmarks.py`.
 
+### INV-079: OpenRouter Provider Isolation, Append-Only Usage Ledger, and Non-Persisted Live Usage Events
+- **Statement**:
+  1. **OpenRouter Provider Isolation**: OpenRouter-specific request fields (`user`, `extra_body.metadata`, `extra_body.trace`, and conditional `extra_body.session_id`), provider cost extraction (`cost`, `cost_details.upstream_inference_cost`), and catalog pricing estimation apply strictly when `InferenceFormat.OPENROUTER` is active. Generic `openai` and `ollama` requests must never carry OpenRouter payload fields or claim provider cost. Upstream correlation identifiers must use UUID `.hex` strings exclusively (never slugs or operator identities).
+  2. **Append-Only Usage Ledger & Unattributed Dummy Isolation**: Every recorded LLM call writes an immutable row to `llm_usage` (never mutated in place; cascaded on agent/session hard delete). Dummy models without a `_usage_sink` (such as `inspector.py` tool-schema extraction) and scripted `steerable` calls must never emit usage rows.
+  3. **Non-Persisted Live Usage Events**: `USAGE_UPDATED` is broadcast-only (`NON_PERSISTED_EVENT_TYPES`), never stored in `thread_events`, and stripped if encountered during compaction.
+- **Rationale**: Prevents schema rejections or misattributed costs on non-OpenRouter endpoints, keeps spend accounting auditable across archived sessions, and prevents transient telemetry deltas from bloating `thread_events`.
+- **Justification**: [REQ-064](./requirements.md#req-064-per-call-llm-usage--cost-accounting-provider-separation-and-multi-surface-reporting), [0097-llm-usage-and-cost-tracking.md](../decisions/0097-llm-usage-and-cost-tracking.md).
+- **Enforcement**: `InferenceConfig._normalize_legacy_openrouter()`, `seamus.harness.usage`, `ReasoningChatOpenAI` and `SessionAgentRunner` in `src/seamus/harness/runner.py`, `seamus.persistence.events.NON_PERSISTED_EVENT_TYPES`, `llm_usage` table and repository aggregates, `tests/test_usage.py`, `tests/test_usage_persistence.py`, `tests/e2e/test_usage_tracking.py`.
+
 ## Cross-References
 - [backlog.md](./backlog.md)
 - [requirements.md](./requirements.md)
@@ -480,4 +489,5 @@ Properties and rules that must always hold across the repository.
 - [0089-SUPERSEDED-session-pause-toggle.md](../decisions/0089-SUPERSEDED-session-pause-toggle.md)
 - [0090-paused-tool-ui-and-user-interruption.md](../decisions/0090-paused-tool-ui-and-user-interruption.md)
 - [0096-prompt-overhaul-and-rw-mounts.md](../decisions/0096-prompt-overhaul-and-rw-mounts.md)
+- [0097-llm-usage-and-cost-tracking.md](../decisions/0097-llm-usage-and-cost-tracking.md)
 - [persistence.md](./persistence.md)

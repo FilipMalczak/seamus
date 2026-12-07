@@ -133,7 +133,7 @@ export function DaemonsSection({
                 updateDraft((d) => {
                   ensureDaemonField(d, "naming");
                   d.daemons.naming.provider = {
-                    format: "openai",
+                    format: "openrouter",
                     base_url: "https://openrouter.ai/api/v1",
                     credential: "openrouter",
                   };
@@ -151,7 +151,7 @@ export function DaemonsSection({
 
       {hasCustomDaemonProvider && (
         <InferenceProviderFields
-          format={namingProvider?.format ?? "openai"}
+          format={namingProvider?.format ?? "openrouter"}
           baseUrl={namingProvider?.base_url ?? ""}
           credential={namingProvider?.credential ?? null}
           labels={{
@@ -276,7 +276,7 @@ export function DaemonsSection({
                 updateDraft((d) => {
                   ensureDaemonField(d, "autocontinue");
                   d.daemons.autocontinue.provider = {
-                    format: "openai",
+                    format: "openrouter",
                     base_url: "https://openrouter.ai/api/v1",
                     credential: null,
                   };
@@ -295,7 +295,7 @@ export function DaemonsSection({
 
       {hasCustomAutocontinueProvider && (
         <InferenceProviderFields
-          format={autocontinueProvider?.format ?? "openai"}
+          format={autocontinueProvider?.format ?? "openrouter"}
           baseUrl={autocontinueProvider?.base_url ?? ""}
           credential={autocontinueProvider?.credential ?? null}
           labels={{

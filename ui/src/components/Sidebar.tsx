@@ -25,6 +25,7 @@ import {
 import { getAgent, getSession } from "../api/client";
 import type { AgentConfig, AgentStatus, SystemInfoResponse } from "../api/types";
 import type { FullAgentNode } from "../hooks/useAgentsTree";
+import { formatCost } from "../utils/formatCost";
 
 interface SidebarProps {
   style?: React.CSSProperties;
@@ -51,6 +52,7 @@ interface SidebarProps {
     uiScopeKey?: string
   ) => void;
   enableDelete?: boolean;
+  showTreeCosts?: boolean;
   onArchiveAgent?: (agentId: string) => Promise<void>;
   onDeleteAgent?: (agentId: string) => Promise<void>;
   onArchiveSession?: (agentId: string, sessionId: string) => Promise<void>;
@@ -77,6 +79,7 @@ export function Sidebar({
   onUpdateSessionConfig,
   onEditConfig,
   enableDelete,
+  showTreeCosts = true,
   onArchiveAgent,
   onDeleteAgent,
   onArchiveSession,
@@ -376,6 +379,17 @@ export function Sidebar({
                   ) : (
                     <span className="node-label" title={`Agent: ${agentDisplay}`}>
                       {agentDisplay}
+                      {showTreeCosts &&
+                        (agent.cost_usd != null || agent.total_cost_usd != null) && (
+                        <span
+                          className="tree-agent-cost"
+                          title="Active sessions cost (All sessions incl. archived)"
+                        >
+                          {" "}
+                          {formatCost(agent.cost_usd ?? 0)} (
+                          {formatCost(agent.total_cost_usd ?? agent.cost_usd ?? 0)})
+                        </span>
+                      )}
                     </span>
                   )}
 
@@ -543,6 +557,15 @@ export function Sidebar({
                                   title={`Session: ${sessionDisplay}`}
                                 >
                                   {sessionDisplay}
+                                  {showTreeCosts && session.cost_usd != null && (
+                                    <span
+                                      className="tree-session-cost"
+                                      title="Session cost (incl. daemons)"
+                                    >
+                                      {" "}
+                                      {formatCost(session.cost_usd)}
+                                    </span>
+                                  )}
                                 </span>
                               )}
 
@@ -735,6 +758,15 @@ export function Sidebar({
                                           ) : (
                                             <span className="thread-name">
                                               {threadDisplay}
+                                              {showTreeCosts && thread.cost_usd != null && (
+                                                <span
+                                                  className="tree-thread-cost"
+                                                  title="Thread cost"
+                                                >
+                                                  {" "}
+                                                  {formatCost(thread.cost_usd)}
+                                                </span>
+                                              )}
                                             </span>
                                           )}
                                         </button>

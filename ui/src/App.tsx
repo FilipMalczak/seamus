@@ -14,6 +14,7 @@ import type {
   ArtifactInfo,
   SystemInfoResponse,
   SystemSettings,
+  UsageUpdatedEvent,
 } from "./api/types";
 import { ArtifactRenderer } from "./components/ArtifactRenderer";
 import { AgentInspector, type InspectorSubTab } from "./components/AgentInspector";
@@ -193,7 +194,7 @@ export function App() {
   const [modalTitle, setModalTitle] = useState<string>("Config Template");
   const [modalConfig, setModalConfig] = useState<AgentConfig>({
     inference: {
-      format: "openai",
+      format: "openrouter",
       base_url: "https://openrouter.ai/api/v1",
       credential: "openrouter",
     },
@@ -301,6 +302,119 @@ export function App() {
     updateSessionConfig,
     refreshTree,
   } = useAgentsTree();
+
+  const [liveCostDeltas, setLiveCostDeltas] = useState<{
+    agents: Record<string, number>;
+    sessions: Record<string, number>;
+    threads: Record<string, number>;
+  }>({ agents: {}, sessions: {}, threads: {} });
+
+  useEffect(() => {
+    setLiveCostDeltas({ agents: {}, sessions: {}, threads: {} });
+  }, [agents]);
+
+  const handleUsageUpdate = useCallback((ev: UsageUpdatedEvent) => {
+    if (typeof ev.delta_cost_usd !== "number" || !Number.isFinite(ev.delta_cost_usd)) {
+      return;
+    }
+    const delta = ev.delta_cost_usd;
+    setLiveCostDeltas((prev) => ({
+      agents: {
+        ...prev.agents,
+        [ev.agent_id]: (prev.agents[ev.agent_id] ?? 0) + delta,
+      },
+      sessions: {
+        ...prev.sessions,
+        [ev.session_id]: (prev.sessions[ev.session_id] ?? 0) + delta,
+      },
+      threads: ev.thread_id
+        ? {
+            ...prev.threads,
+            [ev.thread_id]: (prev.threads[ev.thread_id] ?? 0) + delta,
+          }
+        : prev.threads,
+    }));
+  }, []);
+
+  const agentsWithLiveCosts = useMemo(
+    () =>
+      agents.map((a) => {
+        const agentDelta = liveCostDeltas.agents[a.id];
+        let nextSessionsMap = a.sessionsMap;
+
+        if (a.sessionsMap) {
+          const baseSessionsMap = a.sessionsMap;
+          let clonedSessionsMap: typeof baseSessionsMap | null = null;
+          for (const [sessionId, session] of Object.entries(baseSessionsMap)) {
+            const sessionDelta = liveCostDeltas.sessions[sessionId];
+            let nextThreads = session.threads;
+            if (session.threads) {
+              for (let i = 0; i < session.threads.length; i += 1) {
+                const thread = session.threads[i];
+                const threadDelta = liveCostDeltas.threads[thread.id];
+                if (threadDelta !== undefined) {
+                  if (nextThreads === session.threads) {
+                    nextThreads = [...session.threads];
+                  }
+                  nextThreads[i] = {
+                    ...thread,
+                    cost_usd: (thread.cost_usd ?? 0) + threadDelta,
+                  };
+                }
+              }
+            }
+
+            if (sessionDelta !== undefined || nextThreads !== session.threads) {
+              if (!clonedSessionsMap) {
+                clonedSessionsMap = { ...baseSessionsMap };
+              }
+              clonedSessionsMap[sessionId] = {
+                ...session,
+                ...(sessionDelta !== undefined
+                  ? { cost_usd: (session.cost_usd ?? 0) + sessionDelta }
+                  : {}),
+                threads: nextThreads,
+              };
+            }
+          }
+          if (clonedSessionsMap) {
+            nextSessionsMap = clonedSessionsMap;
+          }
+        }
+
+        if (agentDelta === undefined && nextSessionsMap === a.sessionsMap) {
+          return a;
+        }
+
+        return {
+          ...a,
+          ...(agentDelta !== undefined
+            ? {
+                cost_usd: (a.cost_usd ?? 0) + agentDelta,
+                total_cost_usd: (a.total_cost_usd ?? a.cost_usd ?? 0) + agentDelta,
+              }
+            : {}),
+          sessionsMap: nextSessionsMap,
+        };
+      }),
+    [agents, liveCostDeltas]
+  );
+
+  const activeSessionCostUsd = useMemo(() => {
+    if (!selectedSessionId) return null;
+    const base = activeSession?.cost_usd ?? null;
+    const delta = liveCostDeltas.sessions[selectedSessionId];
+    if (base == null && delta === undefined) return null;
+    return (base ?? 0) + (delta ?? 0);
+  }, [activeSession?.cost_usd, liveCostDeltas.sessions, selectedSessionId]);
+
+  const activeThreadCostUsd = useMemo(() => {
+    if (!activeThread?.id) return null;
+    const base = activeThread.cost_usd ?? null;
+    const delta = liveCostDeltas.threads[activeThread.id];
+    if (base == null && delta === undefined) return null;
+    return (base ?? 0) + (delta ?? 0);
+  }, [activeThread?.id, activeThread?.cost_usd, liveCostDeltas.threads]);
 
   const loadTemplate = async () => {
     try {
@@ -422,7 +536,7 @@ export function App() {
     setModalConfig(
       configTemplate || {
         inference: {
-          format: "openai",
+          format: "openrouter",
           base_url: "https://openrouter.ai/api/v1",
           credential: "openrouter",
         },
@@ -475,7 +589,7 @@ export function App() {
       <div className="app-body" ref={appBodyRef}>
         <Sidebar
           style={{ width: `${sidebarRatio * 100}%` }}
-          agents={agents}
+          agents={agentsWithLiveCosts}
           selectedAgentId={selectedAgentId}
           selectedSessionId={selectedSessionId}
           selectedThreadId={selectedThreadId}
@@ -493,6 +607,7 @@ export function App() {
           onUpdateSessionConfig={updateSessionConfig}
           onEditConfig={handleEditEntityConfig}
           enableDelete={Boolean(systemSettings?.enable_delete)}
+          showTreeCosts={systemSettings?.show_tree_costs ?? true}
           onArchiveAgent={archiveAgent}
           onDeleteAgent={deleteAgent}
           onArchiveSession={archiveSession}
@@ -700,6 +815,9 @@ export function App() {
                 showReasoning={showReasoning && !compactMode}
                 showToolCalls={showToolCalls && !compactMode}
                 compactMode={compactMode}
+                threadCostUsd={activeThreadCostUsd}
+                sessionCostUsd={activeSessionCostUsd}
+                onUsageUpdate={handleUsageUpdate}
                 onSelectThread={selectThread}
                 onStatusChange={setActiveStatus}
                 onOpenArtifactTab={handleOpenArtifactTab}

@@ -110,7 +110,7 @@ class ConfigTemplateStore:
 
         return AgentConfig(
             inference=InferenceConfig(
-                format=InferenceFormat.OPENAI,
+                format=InferenceFormat.OPENROUTER,
                 base_url=base_url,
                 credential=default_cred_id,
             ),

@@ -1,6 +1,9 @@
 """Routes for agent lifecycle operations."""
 
 import asyncio
+import logging
+from decimal import Decimal
+from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, status
 
@@ -20,6 +23,7 @@ from seamus.server.schemas import (
 )
 
 router = APIRouter(tags=["agents"])
+logger = logging.getLogger(__name__)
 
 
 def _to_agent_detail(agent: Agent) -> AgentDetailResponse:
@@ -58,11 +62,31 @@ def _to_agent_detail(agent: Agent) -> AgentDetailResponse:
 async def get_agents_tree() -> list[AgentTreeResponse]:
     """Return the complete Agent -> Session -> Thread navigation tree in a single request."""
     store = get_harness_store()
+    agents = store.list_agents()
+    all_session_ids = [s.id for a in agents for s in a.sessions.values()]
+    all_thread_ids = [
+        t.id for a in agents for s in a.sessions.values() for t in s.resolve_attempt_threads()
+    ]
+
+    agent_costs: dict[UUID, tuple[Decimal | None, Decimal | None]] = {}
+    session_costs: dict[UUID, Decimal | None] = {}
+    thread_costs: dict[UUID, Decimal | None] = {}
+    try:
+        from seamus.persistence.db.repository import SqlPersistenceRepository
+
+        repo = SqlPersistenceRepository()
+        agent_costs = await repo.get_agent_cost_totals()
+        session_costs = await repo.get_session_costs(all_session_ids)
+        thread_costs = await repo.get_thread_costs(all_thread_ids)
+    except Exception:
+        logger.debug("Failed to aggregate usage costs for /tree", exc_info=True)
+
     trees: list[AgentTreeResponse] = []
-    for agent in store.list_agents():
+    for agent in agents:
         tree_sessions: list[TreeSessionResponse] = []
         for s in sorted(agent.sessions.values(), key=lambda s: s.created_at):
             attempts = [attempt_to_summary(a) for a in s.ordered_attempts()]
+            s_cost = session_costs.get(s.id)
             tree_sessions.append(
                 TreeSessionResponse(
                     id=s.id,
@@ -81,11 +105,21 @@ async def get_agents_tree() -> list[AgentTreeResponse]:
                     attempt_count=len(attempts),
                     attempts=attempts,
                     threads=[
-                        thread_to_response(t, session=s)
+                        thread_to_response(
+                            t,
+                            session=s,
+                            cost_usd=(
+                                float(t_cost)
+                                if (t_cost := thread_costs.get(t.id)) is not None
+                                else None
+                            ),
+                        )
                         for t in sorted(s.resolve_attempt_threads(), key=lambda t: t.created_at)
                     ],
+                    cost_usd=float(s_cost) if s_cost is not None else None,
                 )
             )
+        active_cost, total_cost = agent_costs.get(agent.id, (None, None))
         trees.append(
             AgentTreeResponse(
                 id=agent.id,
@@ -94,6 +128,8 @@ async def get_agents_tree() -> list[AgentTreeResponse]:
                 last_touched_at=agent.last_touched_at,
                 config=None,
                 sessions=tree_sessions,
+                cost_usd=float(active_cost) if active_cost is not None else None,
+                total_cost_usd=float(total_cost) if total_cost is not None else None,
             )
         )
     return trees

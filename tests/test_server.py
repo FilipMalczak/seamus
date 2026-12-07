@@ -935,3 +935,65 @@ async def test_attempt_rest_endpoints_messages_stream_and_branch(client: TestCli
         "/api/v-alpha/agent/{agent_identifier}/session/{session_identifier}/attempts/retry"
         in schema["paths"]
     )
+
+
+def test_tree_exposes_usage_costs_and_usage_updated_is_non_persisted(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify /tree returns agent/session/thread costs and USAGE_UPDATED is never persisted."""
+    from decimal import Decimal
+    from uuid import UUID
+
+    from seamus.persistence.db.repository import SqlPersistenceRepository
+    from seamus.persistence.events import compact_event_list, is_persisted_event
+
+    assert is_persisted_event({"type": "USAGE_UPDATED", "delta_cost_usd": 0.01}) is False
+    compacted = compact_event_list(
+        [
+            (0, "USAGE_UPDATED", {"type": "USAGE_UPDATED", "delta_cost_usd": 0.01}, None, None),
+            (
+                1,
+                "TEXT_MESSAGE_START",
+                {"type": "TEXT_MESSAGE_START", "message_id": "m1"},
+                None,
+                None,
+            ),
+        ]
+    )
+    assert len(compacted) == 1
+    assert compacted[0][1] == "TEXT_MESSAGE_START"
+
+    agent = client.post("/api/v-alpha/agents", json={"name": "tree-cost-agent"}).json()
+    agent_id = UUID(agent["id"])
+    sess = client.post(
+        f"/api/v-alpha/agent/{agent['id']}/session",
+        json={"name": "tree-cost-sess"},
+    ).json()
+    sess_id = UUID(sess["id"])
+    thread_id = UUID(sess["threads"][0]["id"])
+
+    async def fake_agent_totals(self: object) -> dict[UUID, tuple[Decimal | None, Decimal | None]]:
+        return {agent_id: (Decimal("0.0125"), Decimal("0.0500"))}
+
+    async def fake_session_costs(self: object, _ids: object) -> dict[UUID, Decimal | None]:
+        return {sess_id: Decimal("0.0125")}
+
+    async def fake_thread_costs(self: object, _ids: object) -> dict[UUID, Decimal | None]:
+        return {thread_id: Decimal("0.0075")}
+
+    monkeypatch.setattr(SqlPersistenceRepository, "get_agent_cost_totals", fake_agent_totals)
+    monkeypatch.setattr(SqlPersistenceRepository, "get_session_costs", fake_session_costs)
+    monkeypatch.setattr(SqlPersistenceRepository, "get_thread_costs", fake_thread_costs)
+
+    tree_res = client.get("/api/v-alpha/tree")
+    assert tree_res.status_code == 200
+    tree = tree_res.json()
+    target_agent = next(a for a in tree if a["id"] == str(agent_id))
+    assert target_agent["cost_usd"] == pytest.approx(0.0125)
+    assert target_agent["total_cost_usd"] == pytest.approx(0.05)
+
+    target_sess = next(s for s in target_agent["sessions"] if s["id"] == str(sess_id))
+    assert target_sess["cost_usd"] == pytest.approx(0.0125)
+    target_thread = next(t for t in target_sess["threads"] if t["id"] == str(thread_id))
+    assert target_thread["cost_usd"] == pytest.approx(0.0075)

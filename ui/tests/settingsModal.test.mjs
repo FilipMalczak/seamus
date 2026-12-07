@@ -481,3 +481,44 @@ test("REQ-071: settings modal validates batch size ordering invariants", async (
 
   await unmount();
 });
+
+test("SettingsModal exposes show_tree_costs toggle in General and Raw JSON tabs", async () => {
+  const { container, unmount, calls } = await renderSettings();
+
+  const checkbox = container.querySelector("#show-tree-costs-checkbox");
+  assert.ok(checkbox, "show-tree-costs checkbox should exist");
+  assert.equal(checkbox.checked, true, "show_tree_costs should default to true");
+
+  await click(checkbox);
+  assert.equal(checkbox.checked, false);
+
+  await click(buttonByText(container, "Save Settings"));
+  await settle();
+
+  assert.equal(calls.saved.length, 1);
+  assert.equal(calls.saved[0].show_tree_costs, false);
+
+  await unmount();
+
+  const jsonView = await renderSettings({
+    initialSettings: { skill_directories: ["/opt/skills"], show_tree_costs: true },
+  });
+  try {
+    await click(buttonByText(jsonView.container, "Raw JSON"));
+    const textarea = jsonView.container.querySelector(".json-textarea");
+    const parsed = JSON.parse(textarea.value);
+    assert.equal(parsed.show_tree_costs, true);
+
+    await type(
+      textarea,
+      JSON.stringify({ ...parsed, show_tree_costs: false })
+    );
+    await click(buttonByText(jsonView.container, "Save Settings"));
+    await settle();
+
+    assert.equal(jsonView.calls.saved.length, 1);
+    assert.equal(jsonView.calls.saved[0].show_tree_costs, false);
+  } finally {
+    await jsonView.unmount();
+  }
+});

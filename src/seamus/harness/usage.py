@@ -1,0 +1,492 @@
+"""LLM token-usage normalization, OpenRouter request context, and pricing catalog."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from decimal import Decimal, InvalidOperation
+from typing import Any, Literal
+from uuid import UUID
+
+import httpx
+from pydantic import BaseModel, Field
+
+from seamus.config.models import InferenceFormat
+
+logger = logging.getLogger(__name__)
+
+QUANT_8DP = Decimal("0.00000001")
+PRICING_STATE_KEY = "openrouter_pricing_catalog"
+DEFAULT_PRICING_TTL_SECONDS = 86400.0
+_OPENROUTER_VARIANT_SUFFIXES: tuple[str, ...] = (
+    ":free",
+    ":batch",
+    ":nitro",
+    ":floor",
+    ":online",
+    ":extended",
+    ":thinking",
+)
+
+CostSource = Literal["provider", "estimated", "unavailable"]
+UsageSource = Literal["stream", "response"]
+UsageRole = Literal["agent", "daemon"]
+DaemonKind = Literal["naming", "autocontinue"]
+
+
+def _non_negative_int(value: Any) -> int:
+    if isinstance(value, bool) or value is None:
+        return 0
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return 0
+    return parsed if parsed > 0 else 0
+
+
+def _to_decimal_cost(value: Any) -> Decimal | None:
+    """Parse a numeric/string USD cost into an 8-dp non-negative Decimal, or None."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        dec = value if isinstance(value, Decimal) else Decimal(str(value).strip())
+    except (InvalidOperation, ValueError, TypeError):
+        return None
+    if not dec.is_finite() or dec < Decimal("0"):
+        return None
+    return dec.quantize(QUANT_8DP)
+
+
+def has_meaningful_usage(raw: Any) -> bool:
+    """Return True if raw usage mapping contains at least one token or cost field."""
+    if not isinstance(raw, Mapping):
+        return False
+    for key in (
+        "prompt_tokens",
+        "completion_tokens",
+        "total_tokens",
+        "input_tokens",
+        "output_tokens",
+        "cost",
+    ):
+        if raw.get(key) is not None:
+            return True
+    return False
+
+
+@dataclass(frozen=True)
+class OpenRouterRequestContext:
+    """Immutable UUID-only correlation context attached to OpenRouter requests."""
+
+    agent_id: UUID
+    session_id: UUID
+    attempt_id: UUID | None = None
+    thread_id: UUID | None = None
+    role: UsageRole = "agent"
+    daemon_kind: DaemonKind | None = None
+    session_tracking: bool = True
+
+    def to_request_fields(self) -> tuple[str, dict[str, Any]]:
+        """Return ``(user, extra_body)`` for OpenAI SDK chat completion payloads."""
+        user = self.agent_id.hex
+        metadata: dict[str, str] = {
+            "agent_id": self.agent_id.hex,
+            "session_id": self.session_id.hex,
+            "role": self.role,
+        }
+        trace: dict[str, str] = {
+            "trace_id": self.session_id.hex,
+            "trace_name": self.role,
+            "span_name": self.daemon_kind or "agent_turn",
+        }
+        if self.attempt_id is not None:
+            metadata["attempt_id"] = self.attempt_id.hex
+            trace["attempt_id"] = self.attempt_id.hex
+        if self.thread_id is not None:
+            metadata["thread_id"] = self.thread_id.hex
+            trace["thread_id"] = self.thread_id.hex
+        if self.daemon_kind is not None:
+            metadata["daemon_kind"] = self.daemon_kind
+
+        extra_body: dict[str, Any] = {
+            "metadata": metadata,
+            "trace": trace,
+        }
+        if self.session_tracking:
+            extra_body["session_id"] = self.session_id.hex
+        return user, extra_body
+
+
+class RawUsage(BaseModel):
+    """Normalized provider-level usage extracted from a single LLM call."""
+
+    model: str
+    provider_format: InferenceFormat
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cached_input_tokens: int = 0
+    reasoning_tokens: int = 0
+    provider_cost_usd: Decimal | None = None
+    usage_source: UsageSource
+    provider_generation_id: str | None = None
+
+
+class UsageRecord(BaseModel):
+    """Attributed, cost-resolved LLM usage record ready for SQL persistence."""
+
+    agent_id: UUID
+    session_id: UUID
+    attempt_id: UUID | None = None
+    thread_id: UUID | None = None
+    role: UsageRole
+    daemon_kind: DaemonKind | None = None
+    model: str
+    provider_format: str
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cached_input_tokens: int = 0
+    reasoning_tokens: int = 0
+    cost_usd: Decimal | None = None
+    cost_source: CostSource
+    usage_source: UsageSource
+    provider_generation_id: str | None = None
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+
+def normalize_raw_usage(
+    raw: Mapping[str, Any],
+    *,
+    provider_format: InferenceFormat,
+    model: str,
+    usage_source: UsageSource,
+    generation_id: str | None = None,
+) -> RawUsage:
+    """Normalize an OpenAI/OpenRouter usage dict into a ``RawUsage`` value object.
+
+    Provider-reported monetary cost is extracted exclusively for ``InferenceFormat.OPENROUTER``.
+    """
+    input_tokens = _non_negative_int(
+        raw.get("prompt_tokens")
+        if raw.get("prompt_tokens") is not None
+        else raw.get("input_tokens")
+    )
+    output_tokens = _non_negative_int(
+        raw.get("completion_tokens")
+        if raw.get("completion_tokens") is not None
+        else raw.get("output_tokens")
+    )
+
+    prompt_details = raw.get("prompt_tokens_details")
+    input_details = raw.get("input_token_details")
+    cached_raw: Any = None
+    if isinstance(prompt_details, Mapping):
+        cached_raw = prompt_details.get("cached_tokens")
+    if cached_raw is None and isinstance(input_details, Mapping):
+        cached_raw = input_details.get("cache_read")
+    cached_input_tokens = _non_negative_int(cached_raw)
+
+    completion_details = raw.get("completion_tokens_details")
+    output_details = raw.get("output_token_details")
+    reasoning_raw: Any = None
+    if isinstance(completion_details, Mapping):
+        reasoning_raw = completion_details.get("reasoning_tokens")
+    if reasoning_raw is None and isinstance(output_details, Mapping):
+        reasoning_raw = output_details.get("reasoning")
+    reasoning_tokens = _non_negative_int(reasoning_raw)
+
+    provider_cost_usd: Decimal | None = None
+    if provider_format == InferenceFormat.OPENROUTER:
+        provider_cost_usd = _to_decimal_cost(raw.get("cost"))
+        if provider_cost_usd is None:
+            cost_details = raw.get("cost_details")
+            if isinstance(cost_details, Mapping):
+                provider_cost_usd = _to_decimal_cost(cost_details.get("upstream_inference_cost"))
+
+    return RawUsage(
+        model=model,
+        provider_format=provider_format,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        cached_input_tokens=cached_input_tokens,
+        reasoning_tokens=reasoning_tokens,
+        provider_cost_usd=provider_cost_usd,
+        usage_source=usage_source,
+        provider_generation_id=generation_id,
+    )
+
+
+def resolve_usage_cost(
+    raw: RawUsage,
+    *,
+    catalog: PricingCatalog | None = None,
+) -> tuple[Decimal | None, CostSource]:
+    """Resolve monetary USD cost and provenance following provider > estimated > unavailable."""
+    if raw.provider_format == InferenceFormat.OPENROUTER:
+        if raw.provider_cost_usd is not None:
+            return raw.provider_cost_usd, "provider"
+        if catalog is not None:
+            estimated = catalog.estimate(
+                raw.model,
+                input_tokens=raw.input_tokens,
+                output_tokens=raw.output_tokens,
+                cached_input_tokens=raw.cached_input_tokens,
+            )
+            if estimated is not None:
+                return estimated, "estimated"
+    return None, "unavailable"
+
+
+class UsageBuffer:
+    """In-memory buffer of un-flushed ``UsageRecord`` entries on an asyncio loop."""
+
+    def __init__(self) -> None:
+        self._records: list[UsageRecord] = []
+
+    def add(self, record: UsageRecord) -> None:
+        """Append a finalized usage record to the buffer."""
+        self._records.append(record)
+
+    def drain(self) -> list[UsageRecord]:
+        """Atomically drain and return all buffered usage records."""
+        if not self._records:
+            return []
+        drained = self._records
+        self._records = []
+        return drained
+
+    def requeue(self, records: Sequence[UsageRecord]) -> None:
+        """Restore previously drained records to the front of the buffer after a flush failure."""
+        if not records:
+            return
+        self._records = [*records, *self._records]
+
+    def __bool__(self) -> bool:
+        return bool(self._records)
+
+    def __len__(self) -> int:
+        return len(self._records)
+
+
+class PricingCatalog:
+    """Cached OpenRouter ``/models`` pricing catalog backed by ``system_state``."""
+
+    def __init__(
+        self,
+        *,
+        ttl_seconds: float | None = None,
+        http_client: httpx.AsyncClient | None = None,
+    ) -> None:
+        if ttl_seconds is None:
+            raw_ttl = os.getenv("SEAMUS_OPENROUTER_PRICING_TTL_S", "").strip()
+            try:
+                ttl_seconds = float(raw_ttl) if raw_ttl else DEFAULT_PRICING_TTL_SECONDS
+            except ValueError:
+                ttl_seconds = DEFAULT_PRICING_TTL_SECONDS
+        self._ttl_seconds = max(0.0, ttl_seconds)
+        self._http_client = http_client
+        self._models: dict[str, dict[str, str]] = {}
+        self._fetched_at: datetime | None = None
+        self._lock = asyncio.Lock()
+
+    def _is_fresh(self, now: datetime) -> bool:
+        if self._fetched_at is None or not self._models:
+            return False
+        return (now - self._fetched_at).total_seconds() < self._ttl_seconds
+
+    def _hydrate_from_payload(self, models: Mapping[str, Any], fetched_at: datetime) -> None:
+        normalized: dict[str, dict[str, str]] = {}
+        for model_id, entry in models.items():
+            if not isinstance(model_id, str) or not isinstance(entry, Mapping):
+                continue
+            cleaned: dict[str, str] = {}
+            for key in ("prompt", "completion", "input_cache_read"):
+                val = entry.get(key)
+                if val is not None:
+                    cleaned[key] = str(val)
+            if cleaned:
+                normalized[model_id] = cleaned
+        if normalized:
+            self._models = normalized
+            self._fetched_at = fetched_at
+
+    async def ensure_loaded(
+        self,
+        *,
+        base_url: str = "https://openrouter.ai/api/v1",
+        repo: Any | None = None,
+    ) -> None:
+        """Ensure OpenRouter pricing data is loaded in memory, degrading silently on error."""
+        now = datetime.now(UTC)
+        if self._is_fresh(now):
+            return
+
+        async with self._lock:
+            now = datetime.now(UTC)
+            if self._is_fresh(now):
+                return
+
+            if repo is None:
+                try:
+                    from seamus.persistence.db.repository import SqlPersistenceRepository
+
+                    repo = SqlPersistenceRepository()
+                except Exception:
+                    repo = None
+
+            if repo is not None:
+                try:
+                    cached = await repo.get_system_value(PRICING_STATE_KEY)
+                    if cached and isinstance(cached.get("models"), Mapping):
+                        raw_ts = cached.get("fetched_at")
+                        if isinstance(raw_ts, str):
+                            parsed_ts = datetime.fromisoformat(raw_ts)
+                            if parsed_ts.tzinfo is None:
+                                parsed_ts = parsed_ts.replace(tzinfo=UTC)
+                            if (now - parsed_ts).total_seconds() < self._ttl_seconds:
+                                self._hydrate_from_payload(cached["models"], parsed_ts)
+                                if self._models:
+                                    return
+                except Exception:
+                    logger.debug("Failed to read OpenRouter pricing cache from SQL", exc_info=True)
+
+            models_url = f"{base_url.rstrip('/')}/models"
+            fetched_models: dict[str, dict[str, str]] = {}
+            try:
+                if self._http_client is not None:
+                    resp = await self._http_client.get(models_url)
+                    resp.raise_for_status()
+                    payload = resp.json()
+                else:
+                    async with httpx.AsyncClient(timeout=5.0) as client:
+                        resp = await client.get(models_url)
+                        resp.raise_for_status()
+                        payload = resp.json()
+
+                data_items = payload.get("data") if isinstance(payload, Mapping) else None
+                if isinstance(data_items, list):
+                    for item in data_items:
+                        if not isinstance(item, Mapping):
+                            continue
+                        model_id = item.get("id")
+                        pricing = item.get("pricing")
+                        if not isinstance(model_id, str) or not isinstance(pricing, Mapping):
+                            continue
+                        entry: dict[str, str] = {}
+                        for key in ("prompt", "completion", "input_cache_read"):
+                            val = pricing.get(key)
+                            if val is not None:
+                                entry[key] = str(val)
+                        if entry:
+                            fetched_models[model_id] = entry
+            except Exception:
+                logger.debug(
+                    "Failed to fetch OpenRouter pricing catalog from %s",
+                    models_url,
+                    exc_info=True,
+                )
+                return
+
+            if not fetched_models:
+                return
+
+            self._hydrate_from_payload(fetched_models, now)
+            if repo is not None:
+                try:
+                    async with repo.db.transaction() as conn:
+                        await repo.set_system_value(
+                            conn,
+                            PRICING_STATE_KEY,
+                            {
+                                "fetched_at": now.isoformat(),
+                                "models": fetched_models,
+                            },
+                        )
+                except Exception:
+                    logger.debug(
+                        "Failed to persist OpenRouter pricing catalog to SQL",
+                        exc_info=True,
+                    )
+
+    def _lookup_pricing(self, model: str) -> Mapping[str, str] | None:
+        raw = model.strip()
+        if not raw:
+            return None
+
+        candidates = [raw]
+        no_tilde = raw[1:] if raw.startswith("~") else raw
+        if no_tilde not in candidates:
+            candidates.append(no_tilde)
+
+        for candidate in list(candidates):
+            for suffix in _OPENROUTER_VARIANT_SUFFIXES:
+                if candidate.endswith(suffix):
+                    stripped = candidate[: -len(suffix)]
+                    if stripped and stripped not in candidates:
+                        candidates.append(stripped)
+
+        for candidate in candidates:
+            entry = self._models.get(candidate)
+            if entry is not None:
+                return entry
+
+        if no_tilde.endswith(":free"):
+            return {"prompt": "0", "completion": "0"}
+        return None
+
+    def estimate(
+        self,
+        model: str,
+        *,
+        input_tokens: int,
+        output_tokens: int,
+        cached_input_tokens: int = 0,
+    ) -> Decimal | None:
+        """Estimate USD cost for a model call from catalog pricing, or None if unavailable."""
+        entry = self._lookup_pricing(model)
+        if entry is None:
+            return None
+
+        prompt_rate = _to_decimal_cost(entry.get("prompt"))
+        completion_rate = _to_decimal_cost(entry.get("completion"))
+        if prompt_rate is None or completion_rate is None:
+            return None
+
+        in_toks = max(0, input_tokens)
+        out_toks = max(0, output_tokens)
+        cached_toks = max(0, cached_input_tokens)
+        cache_read_rate = _to_decimal_cost(entry.get("input_cache_read"))
+
+        if cache_read_rate is not None and cached_toks > 0:
+            billable_cached = min(cached_toks, in_toks)
+            uncached_input = max(0, in_toks - billable_cached)
+            cost = (
+                Decimal(uncached_input) * prompt_rate
+                + Decimal(billable_cached) * cache_read_rate
+                + Decimal(out_toks) * completion_rate
+            )
+        else:
+            cost = Decimal(in_toks) * prompt_rate + Decimal(out_toks) * completion_rate
+
+        return cost.quantize(QUANT_8DP)
+
+
+_GLOBAL_PRICING_CATALOG: PricingCatalog | None = None
+
+
+def get_pricing_catalog() -> PricingCatalog:
+    """Return the process-wide singleton ``PricingCatalog``."""
+    global _GLOBAL_PRICING_CATALOG
+    if _GLOBAL_PRICING_CATALOG is None:
+        _GLOBAL_PRICING_CATALOG = PricingCatalog()
+    return _GLOBAL_PRICING_CATALOG
+
+
+def reset_pricing_catalog(catalog: PricingCatalog | None = None) -> PricingCatalog:
+    """Reset the singleton ``PricingCatalog`` (useful in tests)."""
+    global _GLOBAL_PRICING_CATALOG
+    _GLOBAL_PRICING_CATALOG = catalog if catalog is not None else PricingCatalog()
+    return _GLOBAL_PRICING_CATALOG

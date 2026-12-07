@@ -28,6 +28,10 @@ from seamus.harness.inspector import (
     SteerableInspectInfo,
     SubAgentInspectInfo,
     ToolInspectInfo,
+    UsageBreakdownInfo,
+    UsageBucketInfo,
+    UsageInspectInfo,
+    UsageTotalsInfo,
     WorkspaceInspectInfo,
 )
 from seamus.harness.steerable import SteerableError, SteerableResponse
@@ -67,6 +71,10 @@ __all__ = [
     "ThreadResponse",
     "ThreadUpdateRequest",
     "ToolInspectInfo",
+    "UsageBreakdownInfo",
+    "UsageBucketInfo",
+    "UsageInspectInfo",
+    "UsageTotalsInfo",
     "UserInputRequest",
     "VaultSecretCreateRequest",
     "VaultSecretDetailResponse",
@@ -201,6 +209,7 @@ class ThreadResponse(BaseModel):
     phase: str | None = None
     mode_label: str = "chat"
     attempt_count: int = 1
+    cost_usd: float | None = None
 
 
 class RunErrorInfoSchema(BaseModel):
@@ -353,6 +362,7 @@ class TreeSessionResponse(BaseModel):
     attempts: list[AttemptSummaryResponse] = Field(default_factory=list)
     threads: list[ThreadResponse]
     runnability: RunnabilityStatus = Field(default_factory=RunnabilityStatus)
+    cost_usd: float | None = None
 
 
 class AgentTreeResponse(BaseModel):
@@ -364,6 +374,8 @@ class AgentTreeResponse(BaseModel):
     last_touched_at: datetime
     config: AgentConfig | None = None
     sessions: list[TreeSessionResponse]
+    cost_usd: float | None = None
+    total_cost_usd: float | None = None
 
 
 class SystemLogfireInfo(BaseModel):
