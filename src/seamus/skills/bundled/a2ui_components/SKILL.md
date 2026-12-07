@@ -1,6 +1,6 @@
 ---
 name: a2ui_components
-description: Canonical reference for authoring A2UI basic catalog components (Text, TextField, ChoicePicker, Button, Column, Row, Card, Divider) and root hierarchy in Seamus artifacts.
+description: Reference for A2UI basic catalog components (Text, TextField, ChoicePicker, Button, Column, Row, Card, Divider) and root trees.
 ---
 
 # A2UI Basic Catalog Reference

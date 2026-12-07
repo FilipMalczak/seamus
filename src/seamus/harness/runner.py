@@ -10,6 +10,7 @@ import traceback
 import urllib.error
 import urllib.request
 from collections.abc import AsyncGenerator, Mapping, Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal, cast
 from uuid import UUID, uuid4
@@ -78,7 +79,6 @@ from seamus.domain.modes import (
     PlanPhase,
     normalize_mode_and_phase,
     resolve_available_harness_tools,
-    resolve_mount_policy,
 )
 from seamus.domain.resolution import resolve_attempt
 from seamus.harness.artifacts import (
@@ -891,6 +891,7 @@ class SessionAgentRunner:
         self._sandbox_backend: SeamusOpenSandboxBackend | None = None
         self.checkpointer: GitCheckpointSaver | None = getattr(agent, "checkpointer", None)
         self._turn_created_artifact_ids: set[str] = set()
+        self._turn_timestamp: datetime | None = None
         self._pending_phase_transition: tuple[str, str | None, bool] | None = None
         self._pending_retained_skills: list[str] | None = None
         self._pending_attempt_resume: tuple[Thread, UserMessage | None] | None = None
@@ -1027,8 +1028,6 @@ class SessionAgentRunner:
         artifacts_dir = ws_mgr.get_session_artifacts_dir(self.session.agent_id, self.session.id)
         artifacts_dir.mkdir(parents=True, exist_ok=True)
         seed_default_artifacts(artifacts_dir)
-        notes_dir = ws_mgr.get_session_notes_dir(self.session.agent_id, self.session.id)
-        notes_dir.mkdir(parents=True, exist_ok=True)
 
         ext_mgr = get_external_repo_manager()
         if self.session.config.repositories:
@@ -1060,7 +1059,6 @@ class SessionAgentRunner:
         )
         mode = open_thread.mode if open_thread else ModeName.CHAT.value
         phase = open_thread.phase if open_thread else None
-        mount_policy = resolve_mount_policy(mode, phase)
 
         sandbox_settings = get_sandbox_settings()
         if self.session.config.sandbox_image:
@@ -1073,11 +1071,7 @@ class SessionAgentRunner:
             session_id=self.session.id,
             data_dir=data_dir,
             artifacts_dir=artifacts_dir,
-            notes_dir=notes_dir,
             workspace_root=getattr(ws_mgr, "workspace_root", None),
-            workspace_readonly=mount_policy.workspace_readonly,
-            notes_mounted=mount_policy.notes_mounted,
-            notes_readonly=mount_policy.notes_readonly,
             settings=sandbox_settings,
             skill_directories=system_settings.skill_directories,
             repositories=self.session.config.repositories,
@@ -1090,7 +1084,12 @@ class SessionAgentRunner:
             phase=phase,
             active_plan_id=self.session.active_plan_id,
             active_plan_title=self._get_active_plan_title(),
+            artifacts_implementation=self.session.config.artifacts_implementation,
+            persona=self.session.config.persona,
             toolchain_catalog=sandbox_backend.toolchain_catalog,
+            mounted_projects=self._mounted_project_paths(),
+            todo_implementation=self.session.config.todo_implementation,
+            thread_message_overlap=self.session.config.thread_message_overlap,
         )
         effective_prompt = self.build_effective_system_prompt()
 
@@ -1193,9 +1192,8 @@ class SessionAgentRunner:
         plan_tool = StructuredTool.from_function(
             name="plan",
             description=(
-                "Transition the session from the Discuss phase to the Make phase in a new "
-                "thread. Call only after recording organized requirement notes in "
-                "`/workspace` (e.g. `/workspace/notes`)."
+                "Transition the session from Discuss to Make in a new thread. Call only after "
+                "recording self-sufficient requirement notes in `/workspace`."
             ),
             func=self.handle_plan,
             args_schema=PlanTransitionInput,
@@ -1204,9 +1202,9 @@ class SessionAgentRunner:
         start_executing_tool = StructuredTool.from_function(
             name="start_executing",
             description=(
-                "Transition the session from the Make phase to the Execute phase in a new "
-                "thread. Call only after presenting the implementation plan and receiving user "
-                "approval when artifacts are disabled."
+                "Transition the session from Make to Execute in a new thread. Call only after "
+                "saving the plan to `/workspace/plan.md`, presenting it in chat, and receiving "
+                "user approval when artifacts are disabled."
             ),
             func=self.handle_start_executing,
             args_schema=StartExecutingInput,
@@ -1555,25 +1553,12 @@ class SessionAgentRunner:
             return [
                 HumanMessage(
                     content=(
-                        f"Begin execution for mode '{open_thread.mode}'"
+                        f"Begin mode '{open_thread.mode}'"
                         + (f" phase '{open_thread.phase}'." if open_thread.phase else ".")
                     )
                 )
             ]
         return None
-
-    def sync_sandbox_mounts(self, thread: Thread | None = None) -> None:
-        """Synchronize sandbox volume mount permissions with the active thread's mode/phase."""
-        if self._sandbox_backend is None:
-            return
-        target_thread = thread or self.session.get_open_thread()
-        policy = resolve_mount_policy(target_thread.mode, target_thread.phase)
-        self._sandbox_backend.reconfigure_mounts(
-            workspace_readonly=policy.workspace_readonly,
-            notes_mounted=policy.notes_mounted,
-            notes_readonly=policy.notes_readonly,
-            repositories=self.session.config.repositories,
-        )
 
     def get_sandbox_backend(self) -> SeamusOpenSandboxBackend:
         """Return or lazily initialize the SeamusOpenSandboxBackend for this session."""
@@ -1763,10 +1748,21 @@ class SessionAgentRunner:
             "candidates": candidates,
         }
 
+    def _mounted_project_paths(self) -> list[str]:
+        """Return ordered `/projects/<mount_name>` paths for configured repositories."""
+        if not self.session.config.repositories:
+            return []
+        mount_paths = calculate_mount_paths(self.session.config.repositories)
+        return [
+            f"/projects/{mount_paths.get(repo.id, 'repo')}"
+            for repo in self.session.config.repositories
+        ]
+
     def build_effective_system_prompt(
         self,
         include_dynamic_context: bool = True,
         thread: Thread | None = None,
+        timestamp: datetime | None = None,
     ) -> str:
         """Dynamically assemble the effective LMXML system prompt for the session."""
         sandbox_settings = get_sandbox_settings()
@@ -1819,12 +1815,15 @@ class SessionAgentRunner:
             if target_thread and target_thread.todos:
                 plan_str = render_plan_text(target_thread.todos)
 
+        effective_timestamp = timestamp if timestamp is not None else self._turn_timestamp
+
         return build_effective_system_prompt(
             workdir=sandbox_settings.workdir,
             custom_prompt=custom_prompt or None,
             session_id=str(self.session.id),
             agent_id=str(self.session.agent_id),
             include_dynamic_context=include_dynamic_context,
+            timestamp=effective_timestamp,
             mode=mode,
             phase=phase,
             active_plan_id=self.session.active_plan_id,
@@ -1839,6 +1838,9 @@ class SessionAgentRunner:
                 if self._sandbox_backend is not None
                 else None
             ),
+            mounted_projects=self._mounted_project_paths(),
+            todo_implementation=self.session.config.todo_implementation,
+            thread_message_overlap=self.session.config.thread_message_overlap,
         )
 
     def get_discovered_skills(self, thread: Thread | None = None) -> list[DiscoveredSkill]:
@@ -1869,7 +1871,11 @@ class SessionAgentRunner:
             phase=open_thread.phase,
             active_plan_id=self.session.active_plan_id,
             active_plan_title=self._get_active_plan_title(),
+            artifacts_implementation=self.session.config.artifacts_implementation,
             persona=self.session.config.persona,
+            mounted_projects=self._mounted_project_paths(),
+            todo_implementation=self.session.config.todo_implementation,
+            thread_message_overlap=self.session.config.thread_message_overlap,
         )
 
     @property
@@ -2723,7 +2729,6 @@ class SessionAgentRunner:
         )
         if auto_wake and not self.session.paused:
             new_thread.status = AgentStatus.AWAITING_LLM
-        self.sync_sandbox_mounts(new_thread)
 
         try:
             from seamus.persistence.db.repository import SqlPersistenceRepository
@@ -3387,9 +3392,9 @@ class SessionAgentRunner:
             return
 
         self._turn_finishing = False
+        self._turn_timestamp = datetime.now(UTC)
         self._turn_created_artifact_ids.clear()
         self._pending_phase_transition = None
-        self.sync_sandbox_mounts(thread)
         self._seed_thread_overlap(thread)
         input_data = RunAgentInput(
             thread_id=thread.id.hex,
@@ -3599,6 +3604,7 @@ class SessionAgentRunner:
                         await self.broadcaster.broadcast(err_event)
                     finally:
                         self._current_run_control = None
+                        self._turn_timestamp = None
                         was_drained = bool(getattr(request_agent, "_was_drained", False))
                         pending_transition = self._pending_phase_transition
                         pending_skills = self._pending_retained_skills

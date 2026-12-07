@@ -145,11 +145,7 @@ class StubSandboxBackend:
     session_id: Any = None
     data_dir: Path = field(default_factory=Path)
     artifacts_dir: Path | None = None
-    notes_dir: Path | None = None
     workspace_root: Path | None = None
-    workspace_readonly: bool = False
-    notes_mounted: bool = False
-    notes_readonly: bool = True
     settings: StubSandboxSettings = field(default_factory=StubSandboxSettings)
     skill_directories: list[str] = field(default_factory=list)
     repositories: list[Any] = field(default_factory=list)
@@ -191,21 +187,6 @@ class StubSandboxBackend:
     def run_with_recovery(self, fn: Any) -> Any:
         """Execute *fn* directly, mirroring the recovery wrapper on the real backend."""
         return fn()
-
-    def reconfigure_mounts(
-        self,
-        *,
-        workspace_readonly: bool,
-        notes_mounted: bool = False,
-        notes_readonly: bool = True,
-        repositories: list[Any] | None = None,
-    ) -> None:
-        """Update mount flags, mirroring the real backend's reconfiguration."""
-        self.workspace_readonly = workspace_readonly
-        self.notes_mounted = notes_mounted
-        self.notes_readonly = notes_readonly
-        if repositories is not None:
-            self.repositories = list(repositories)
 
     def get_skill_sources(self, artifacts_implementation: Any = None) -> list[tuple[str, str]]:
         """Return skill sources ordered from lowest to highest priority."""
@@ -267,17 +248,8 @@ class StubSandboxBackend:
             return f"{prefix}/{rel.as_posix()}"
         return str(resolved)
 
-    def _is_workspace(self, host_path: Path) -> bool:
-        try:
-            Path(host_path).resolve().relative_to(self.data_dir.resolve())
-        except ValueError:
-            return False
-        return True
-
     def _guard_write(self, host_path: Path) -> str | None:
         """Return an error message when the target path must not be written."""
-        if self.workspace_readonly and self._is_workspace(host_path):
-            return "Error: /workspace is mounted read-only in this phase."
         if self.artifacts_dir is not None:
             try:
                 Path(host_path).resolve().relative_to(self.artifacts_dir.resolve())
@@ -503,11 +475,6 @@ class StubSandboxBackend:
     def execute(self, command: str, *, timeout: int | None = None) -> ExecuteResponse:
         """Execute a shell command with the host shell."""
         self.executed_commands.append(command)
-        if self.workspace_readonly:
-            return ExecuteResponse(
-                output="Error: /workspace is mounted read-only in this phase.",
-                exit_code=1,
-            )
         translated = self._translate_command(command)
         cwd = self._resolve("/workspace")
         completed = subprocess.run(  # noqa: S602 - test-only stub executing scripted commands

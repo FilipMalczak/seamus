@@ -170,8 +170,7 @@ def describe_git_shim() -> SandboxToolInfo:
         version="seamus-git (harness-mediated)",
         usage=f"git <verb>  (permitted verbs: {verbs})",
         description=(
-            "Harness-mediated Git RPC shim, not native git. Remotes, credentials, and "
-            "network operations are harness-managed; "
+            "Harness-mediated Git RPC shim (not native git); "
             "`git remote add|set-url|remove|rm|rename|get-url` is rejected."
         ),
     )

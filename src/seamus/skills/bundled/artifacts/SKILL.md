@@ -1,6 +1,6 @@
 ---
 name: artifacts
-description: Comprehensive operational guide for A2UI renderable artifacts, questionnaires, forms, plans, button whitelist manifests, wait_for_click, and synthetic interaction notifications in Seamus.
+description: Guide for A2UI artifacts, questionnaires, forms, plans, button whitelists, and wait_for_click.
 ---
 
 # Seamus Renderable Artifacts Guide

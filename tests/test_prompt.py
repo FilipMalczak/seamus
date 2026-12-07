@@ -609,3 +609,133 @@ def test_prompt_artifacts_implementation_none() -> None:
         artifacts_implementation=ArtifactsImplementation.NONE,
     )
     assert SYNTHETIC_MESSAGE_INDICATOR in chat_prompt_none
+
+
+def test_prompt_orders_static_sections_before_volatile_sections() -> None:
+    """INV-027 / 0096: static prompt sections precede volatile skills, plan, and dynamic_context."""
+    from seamus.harness.prompt import (
+        AvailableSkillPromptItem,
+        DiscoveredContextItem,
+        SkillsPromptDocument,
+    )
+
+    catalog = build_declarative_catalog(ToolchainManifest())
+    prompt = build_effective_system_prompt(
+        toolchain_catalog=catalog,
+        discovered_context=[DiscoveredContextItem(path="/workspace/AGENTS.md", content="rules")],
+        custom_prompt="Custom prompt block.",
+        skills=SkillsPromptDocument(
+            available_skills=[AvailableSkillPromptItem(name="demo", description="demo skill")]
+        ),
+        plan="1. (abcd) [WIP] Step one",
+        include_dynamic_context=True,
+        session_id="sess-1",
+        agent_id="agent-1",
+    )
+
+    static_tail_tags = ["<toolchain_catalog>", "<discovered_context>", "<custom_instructions>"]
+    volatile_tags = ["<skills>", "<plan>", "<dynamic_context>"]
+    for s_tag in static_tail_tags:
+        for v_tag in volatile_tags:
+            assert prompt.index(s_tag) < prompt.index(v_tag)
+    assert prompt.index("<skills>") < prompt.index("<plan>") < prompt.index("<dynamic_context>")
+
+
+def test_runner_freezes_timestamp_within_turn(monkeypatch: pytest.MonkeyPatch) -> None:
+    """INV-027 / 0096: consecutive prompt builds within one turn share identical timestamp."""
+    from unittest.mock import patch
+
+    monkeypatch.setenv("SEAMUS_PERSISTENCE_ENABLED", "false")
+    config = AgentConfig(
+        model_name="openai/gpt-4o",
+        inference=InferenceConfig(credential="sk-test", base_url="https://api.openai.com/v1"),
+    )
+    agent = Agent(config=config, name="ts-agent")
+    session = agent.create_session(name="ts-session")
+
+    with patch("seamus.harness.runner.create_deep_agent", return_value=MagicMock()):
+        runner = SessionAgentRunner(session=session, agent_entity=agent)
+
+    frozen_ts = datetime(2026, 12, 7, 15, 0, 0, tzinfo=UTC)
+    runner._turn_timestamp = frozen_ts
+    p1 = runner._provide_prompt_for_request(MagicMock())
+    p2 = runner._provide_prompt_for_request(MagicMock())
+    assert p1 == p2
+    assert "<current_timestamp>2026-12-07T15:00:00+00:00</current_timestamp>" in p1
+
+
+def test_conditional_mounted_projects_and_todo_guidance() -> None:
+    """0096: projects omitted when unmounted, cited when mounted; todos gated on SEAMUS."""
+    from seamus.config.models import TodoImplementation
+    from seamus.harness.todos import SeamusTodoMiddleware
+    from seamus.persistence.workspace import GitWorkspaceManager
+
+    prompt_no_proj = build_effective_system_prompt(
+        include_dynamic_context=False,
+        mounted_projects=None,
+    )
+    assert "<projects_directory>" not in prompt_no_proj
+    assert "/projects/" not in prompt_no_proj
+
+    prompt_with_proj = build_effective_system_prompt(
+        include_dynamic_context=False,
+        mounted_projects=["/projects/seamus"],
+    )
+    assert "<projects_directory>/projects</projects_directory>" in prompt_with_proj
+    assert "/projects/seamus" in prompt_with_proj
+
+    tools_seamus = build_tool_usage(todo_implementation=TodoImplementation.SEAMUS)
+    assert "create_todo_item" in " ".join(tools_seamus)
+
+    for impl in (TodoImplementation.NONE, TodoImplementation.DEEPAGENTS):
+        tools_other = build_tool_usage(todo_implementation=impl)
+        assert "create_todo_item" not in " ".join(tools_other)
+
+    # Auto-state propagation rules reside on edit_todo_item's tool description.
+    from uuid import uuid4
+
+    todo_mw = SeamusTodoMiddleware(
+        get_thread=lambda: None,
+        workspace_manager=GitWorkspaceManager(),
+        agent_id=uuid4(),
+        session_id=uuid4(),
+    )
+    edit_tool = next(t for t in todo_mw.tools if t.name == "edit_todo_item")
+    assert "Auto-state rules" in edit_tool.description
+
+
+def test_plan_phase_handoff_contracts_and_exploration_caps() -> None:
+    """0096: Discuss produces self-sufficient notes; Make/Execute enforce exploration caps."""
+    from seamus.config.models import ArtifactsImplementation
+
+    discuss_prompt = build_effective_system_prompt(
+        mode="plan", phase="discuss", include_dynamic_context=False
+    )
+    assert "self-sufficient notes" in discuss_prompt
+    assert "Batch clarifying questions" in discuss_prompt
+
+    make_seamus = build_effective_system_prompt(
+        mode="plan",
+        phase="make",
+        artifacts_implementation=ArtifactsImplementation.SEAMUS,
+        include_dynamic_context=False,
+    )
+    assert "Exploration cap" in make_seamus
+    assert "Do NOT broadly re-explore" in make_seamus
+
+    make_none = build_effective_system_prompt(
+        mode="plan",
+        phase="make",
+        artifacts_implementation=ArtifactsImplementation.NONE,
+        include_dynamic_context=False,
+    )
+    assert "/workspace/plan.md" in make_none
+
+    exec_none = build_effective_system_prompt(
+        mode="plan",
+        phase="execute",
+        artifacts_implementation=ArtifactsImplementation.NONE,
+        include_dynamic_context=False,
+    )
+    assert "/workspace/plan.md" in exec_none
+    assert "Exploration cap" in exec_none

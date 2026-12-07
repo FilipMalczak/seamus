@@ -2816,7 +2816,6 @@ class HarnessStore:
             registry.reload_session_runner(session)
             reloaded_runner = registry.peek_runner(str(session.id))
         if reloaded_runner is not None:
-            reloaded_runner.sync_sandbox_mounts(new_thread)
             reloaded_runner._sql_flushed_seq[new_thread.id] = 0
 
         return {
@@ -3046,8 +3045,6 @@ class HarnessStore:
         )
         if res["runner"] is not None:
             runner = res["runner"]
-        if runner is not None:
-            runner.sync_sandbox_mounts(new_thread)
 
         head_after = get_local_head_sha(session_dir)
         workspace_changed = bool(head_after and head_after != head_before)
@@ -3338,7 +3335,6 @@ class HarnessStore:
 
                 runner = get_runner_registry()._runners.get(str(session.id))
                 if runner is not None:
-                    runner.sync_sandbox_mounts(new_thread)
                     runner.broadcaster.broadcast_sync(
                         {
                             "type": "THREAD_TRANSITION",
@@ -3434,7 +3430,6 @@ class HarnessStore:
         agent.touch()
 
         if runner is not None:
-            runner.sync_sandbox_mounts(new_thread)
             runner.broadcaster.broadcast_sync(
                 {
                     "type": "THREAD_TRANSITION",
@@ -3530,7 +3525,6 @@ class HarnessStore:
         agent.touch()
 
         if runner is not None:
-            runner.sync_sandbox_mounts(new_thread)
             await runner.broadcaster.broadcast(
                 {
                     "type": "THREAD_TRANSITION",

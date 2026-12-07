@@ -1,3 +1,5 @@
+> Superseded in part by [0096-prompt-overhaul-and-rw-mounts.md](./0096-prompt-overhaul-and-rw-mounts.md) (`plan/make` now mounts `/workspace` read-write and persists `/workspace/plan.md` alongside presenting the plan in chat when `artifacts_implementation == "none"`).
+
 # 0064. `start_executing` Tool for `plan/make` When Artifacts Are Disabled
 
 Date: 2026-11-15

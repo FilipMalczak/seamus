@@ -180,10 +180,21 @@ async def test_the_prompt_names_the_projects_directory(
     client: httpx.AsyncClient,
     make_session: Any,
 ) -> None:
-    """REQ-036: the operating environment tells the agent about `/projects/`."""
+    """REQ-036 / 0096: list `/projects/` only when external repositories are mounted."""
     ctx = make_session("external-repo-prompt", mode="chat")
 
+    body = await _inspect(client, ctx)
+    assert "<projects_directory>" not in body["prompts"]["composite"]
+
+    ctx["session"].config.repositories.append(
+        ExternalRepositoryConfig(
+            id="repo-1",
+            url="https://github.com/example/widgets.git",
+            branch="main",
+        )
+    )
     body = await _inspect(client, ctx)
     composite = body["prompts"]["composite"]
 
     assert "<projects_directory>/projects</projects_directory>" in composite
+    assert "/projects/widgets" in composite

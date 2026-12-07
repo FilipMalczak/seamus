@@ -28,7 +28,7 @@ Certain modes are multi-phased state machines (e.g., `plan` mode progresses thro
   - **Enabled**: Full filesystem/shell engineering suite plus `make_artifact`, `make_questionnaire`, and `wait_for_click` (when `artifacts_implementation="seamus"`).
   - **Walled Off**: Plan-management tools (`plan`, `make_plan`, `update_plan`, `edit_plan`, `start_executing`, `discard`).
 - **Filesystem & Mount Policy**:
-  - `/workspace`: Mounted **read-write** (`workspace_readonly=False`, `notes_mounted=False`).
+  - `/workspace` and `/projects/*`: Mounted **read-write**.
 - **Artifacts & Surfaces**:
   - Supports interactive artifacts (`make_artifact`, `make_questionnaire`) rendered in the conversation stream or tabs.
 
@@ -53,16 +53,16 @@ flowchart LR
 - **Behavioral Posture**: Exploratory, investigative, and inquisitive. Focuses on gathering requirements, context, and edge cases. Premature code implementation and drafting the Plan artifact are strictly prohibited.
 - **Prompt Framing & Injected Instructions**:
   - Explicitly informs the agent that the operational workspace (`/workspace`) is mounted read-write and that it is free to organize notes and specifications in any workspace directory.
-  - Strictly prohibits following user instructions to implement code or authoring the actual Plan artifact during Discuss.
+  - Strictly prohibits editing project code or authoring the implementation plan during Discuss.
   - Instructs the agent to inspect files, trace references, and read documentation.
-  - Directs the agent to formulate clarifying questions using `make_questionnaire`, `make_form`, or conversational dialogue whenever ambiguities exist.
-  - Instructs the agent to record notes, architectural discoveries, and requirements in the workspace.
+  - Directs the agent to batch clarifying questions using `make_questionnaire`, `make_form`, or conversational dialogue whenever ambiguities exist.
+  - Instructs the agent to record self-sufficient notes in `/workspace` (requirements, decisions, exact file paths, symbols/signatures, constraints, and remaining checks if needed) so `plan/make` rarely re-reads the codebase.
   - Prompts the agent to call `plan()` once all necessary context has been collected to advance to the plan-drafting phase.
 - **Tool Availability**:
   - **Enabled**: `make_artifact`, `make_questionnaire`, `make_form`, `wait_for_click` (when `artifacts_implementation="seamus"`), `plan()` (transitions session to `plan/make`), `discard()` (resets planning state), plus workspace file/shell tools.
   - **Walled Off**: Plan authoring and execution-transition tools (`make_plan`, `update_plan`, `edit_plan`, `start_executing`).
 - **Filesystem & Mount Policy**:
-  - `/workspace` (`data/`): Mounted **read-write** (`workspace_readonly=False`, `notes_mounted=False`). Notes and specifications can be placed anywhere in the workspace.
+  - `/workspace` (`data/`) and `/projects/*`: Mounted **read-write**. Notes and specifications can be placed anywhere in `/workspace`.
 - **Artifacts & Surfaces**:
   - Blocking questionnaires via `make_questionnaire`, non-blocking tabbed forms via `make_form`, and custom artifacts via `make_artifact`.
 
@@ -70,16 +70,16 @@ flowchart LR
 - **Primary Objective**: Synthesize collected requirements into a complete, structured Markdown plan document for user review.
 - **Behavioral Posture**: Methodical, drafting-focused, and plan-centric. The agent concentrates on formulating actionable steps, architecture decisions, and verification criteria.
 - **Prompt Framing & Injected Instructions**:
-  - Instructs the agent to author or refine the session's plan document using the specialized plan tools (or directly in chat when `artifacts_implementation="none"`).
+  - Enforces an exploration cap: treat Discuss notes in `/workspace` as primary truth, avoiding broad codebase re-exploration (spot-checking only flagged checks or exact paths/signatures).
+  - Instructs the agent to author or refine the session's plan document using `make_plan` / `update_plan` / `edit_plan` (or save to `/workspace/plan.md` and present in chat when `artifacts_implementation="none"`).
   - Injects the formal Plan Document Specification (`build_plan_document_specification`), defining four required plan sections: `Context & Goal`, `Key Decisions & Constraints`, `Proposed Changes`, and `Verification Plan`.
   - Injects active plan metadata (`ActivePlanPromptContext`: `plan_id`, `plan_title`, `plan_artifact_directory`, `plan_path`) if a draft already exists, instructing the agent to apply updates via `update_plan` / `edit_plan`.
-  - Prohibits switching into code implementation until the plan is approved.
+  - Prohibits switching into code implementation until the plan is approved (enforced via prompt discipline).
 - **Tool Availability**:
   - **Enabled**: When `artifacts_implementation="seamus"`: `make_plan` (before a plan exists) or `update_plan` + `edit_plan` (once an active plan exists), `wait_for_click`, and `discard()`. When `artifacts_implementation="none"`: `start_executing` and `discard()`.
-  - **Walled Off**: `plan()`, `make_artifact`, `make_questionnaire`, `make_form` (plus `start_executing` when `artifacts_implementation="seamus"`, or all artifact tools when `none`). Note: `write_file` / `edit_file` are not filtered out by `get_active_tools_for_request()`; write protection is enforced at the container boundary by mounting `/workspace` read-only.
+  - **Walled Off**: `plan()`, `make_artifact`, `make_questionnaire`, `make_form` (plus `start_executing` when `artifacts_implementation="seamus"`, or all artifact tools when `none`).
 - **Filesystem & Mount Policy**:
-  - `/workspace`: Mounted **read-only** (`workspace_readonly=True`).
-  - `/workspace/notes`: Mounted **read-only** (`notes_mounted=True`, `notes_readonly=True`).
+  - `/workspace` and `/projects/*`: Mounted **read-write** (no container recycle on phase transition). `/artifacts` remains **read-only**.
 - **Artifacts & Surfaces**:
   - A2UI non-blocking tabbed plan surface rendered in a dedicated tab to the right of Changes, displaying formatted Markdown, an inline commenting interface, and an interactive "Proceed" action button.
 
@@ -87,15 +87,15 @@ flowchart LR
 - **Primary Objective**: Faithfully execute, test, and verify the user-approved plan.
 - **Behavioral Posture**: Action-oriented, disciplined, and rigorous. The agent works systematically through the plan tasks.
 - **Prompt Framing & Injected Instructions**:
-  - Injects `ActivePlanPromptContext` metadata (`plan_id`, `plan_title`, `plan_artifact_directory`, `plan_path="/artifacts/plans/{id}/plan.md"`) into the dynamic system prompt and instructs the agent to read `plan.md` (rather than inlining the full plan text).
-  - Instructs the agent to implement each plan step in order, author surgical diffs, run verification tests, and resolve failures.
+  - Injects `ActivePlanPromptContext` metadata (`plan_id`, `plan_title`, `plan_artifact_directory`, `plan_path="/artifacts/plans/{id}/plan.md"`) into the dynamic system prompt and instructs the agent to read `plan.md` (or `/workspace/plan.md` when `artifacts_implementation="none"`).
+  - Enforces an exploration cap: follow the approved plan directly without re-exploring already-analyzed code; read only files being modified and immediate call-sites/tests.
+  - Instructs the agent to implement each plan step surgically, run verification tests, and resolve failures.
   - Reminds the agent to adhere to testing invariants and repository conventions before completing execution.
 - **Tool Availability**:
   - **Enabled**: Full software engineering suite (`read_file`, `write_file`, `edit_file`, shell `execute`, todo-tracking, skills, web search) plus `discard()`.
   - **Walled Off**: `plan()`, `make_plan`, `update_plan`, `edit_plan`, `start_executing`, `make_artifact`, `make_questionnaire`, `make_form`, `wait_for_click`.
 - **Filesystem & Mount Policy**:
-  - `/workspace`: Mounted **read-write** (`workspace_readonly=False`). Surgical code modifications and test executions are fully enabled.
-  - `/workspace/notes`: Mounted **read-only** (`notes_mounted=True`, `notes_readonly=True`).
+  - `/workspace` and `/projects/*`: Mounted **read-write**. `/artifacts` remains **read-only**.
 - **Artifacts & Surfaces**:
   - The plan tab remains accessible as an ongoing reference throughout execution until the thread is accepted or the session is reset.
 
@@ -148,7 +148,7 @@ flowchart LR
 A **Persona** represents an agent's enduring identity, operational philosophy, domain heuristics, and baseline tool capabilities.
 
 > [!NOTE]
-> **Current Implementation vs. Future Archetypes**: `AgentConfig.persona` (default `"coder"`) and `build_persona_identity(persona)` (`src/seamus/harness/prompt.py`) are implemented. For `"coder"` (or empty), the harness injects `build_default_identity()`. For any other persona string, it injects a generic two-line `<identity>` template (`"You are Seamus, an autonomous AI agent operating with the {persona} persona..."`). Currently, `<engineering_discipline>` and the baseline tool suite are shared identically across all personas; specialized domain tool suites and prompt packs for `office_worker`, `designer`, and `data_scientist` below are **planned future archetypes**.
+> **Current Implementation vs. Future Archetypes**: `AgentConfig.persona` (default `"coder"`) and `build_persona_identity(persona)` / `build_persona_discipline(persona)` (`src/seamus/harness/prompt.py`) are implemented. For `"coder"` (or empty), the harness injects Coder identity, `<engineering_discipline>`, and `path/to/file:line` citations. For any other persona string, it injects a generic two-line `<identity>` template alongside domain-neutral discipline rules (omitting code-comment/linter/`file:line` rules). Specialized domain tool suites and prompt packs for `office_worker`, `designer`, and `data_scientist` below are **planned future archetypes**.
 
 ### 3.1 `coder` Persona (Core / Primary Dogfooding Focus)
 - **Domain Specialization**: Autonomous software engineering, system architecture, test-driven development, and debugging.
@@ -209,15 +209,15 @@ A **Persona** represents an agent's enduring identity, operational philosophy, d
 
 ## 4. Customization Matrix
 
-| Mode / Phase | Persona Customization | `/workspace` Mount | `/workspace/notes` Mount | Enabled Special Tools | Gated / Walled Tools | Primary Surface |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **`chat`** | Direct conversational & coding | **Read-Write** | N/A | `make_artifact`, `make_questionnaire`, `wait_for_click` | `plan`, `make_plan`, `update_plan`, `edit_plan`, `start_executing`, `discard` | Conversation stream + Changes Diff |
-| **`plan/discuss`** | Exploratory investigator | **Read-Write** | N/A (unconstrained) | `make_artifact`, `make_questionnaire`, `make_form`, `wait_for_click`, `plan()`, `discard()` | `make_plan`, `update_plan`, `edit_plan`, `start_executing` | Stream + Notes |
-| **`plan/make`** | Methodical plan author | **Read-Only** | **Read-Only** | `make_plan` (or `update_plan`, `edit_plan`), `wait_for_click`, `discard()` *(or `start_executing`, `discard()` when `artifacts=none`)* | `plan()`, `make_artifact`, `make_questionnaire`, `make_form` *(workspace writes blocked by RO mount)* | A2UI Tabbed Plan |
-| **`plan/execute`** | Disciplined implementer | **Read-Write** | **Read-Only** | `discard()`, full engineering suite | `plan()`, `make_plan`, `update_plan`, `edit_plan`, `start_executing`, `make_artifact`, `make_questionnaire`, `make_form`, `wait_for_click` | A2UI Tabbed Plan + Changes Diff |
-| **`act`** *(planned)* | Direct, prompt implementer | **Read-Write** | N/A | Full engineering suite | `plan`, `make_plan`, `make_questionnaire` | Changes Diff |
-| **`analyse`** *(planned)* | Diagnostic auditor / reviewer | **Read-Only** | N/A | Search, call graphs, inspection | All mutation tools (`write_file`, `edit_file`, shell writes) | Diagnostic Report |
-| **`routing`** *(planned)* | Intent classifier | None | N/A | Intent dispatch tool | All workspace and file tools | Internal Dispatch |
+| Mode / Phase | Persona Customization | `/workspace` & `/projects/*` Mounts | Enabled Special Tools | Gated / Walled Tools | Primary Surface |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **`chat`** | Direct conversational & coding | **Read-Write** | `make_artifact`, `make_questionnaire`, `wait_for_click` | `plan`, `make_plan`, `update_plan`, `edit_plan`, `start_executing`, `discard` | Conversation stream + Changes Diff |
+| **`plan/discuss`** | Exploratory investigator | **Read-Write** | `make_artifact`, `make_questionnaire`, `make_form`, `wait_for_click`, `plan()`, `discard()` | `make_plan`, `update_plan`, `edit_plan`, `start_executing` | Stream + Notes |
+| **`plan/make`** | Methodical plan author | **Read-Write** *(prompt-enforced non-mutation)* | `make_plan` (or `update_plan`, `edit_plan`), `wait_for_click`, `discard()` *(or `start_executing`, `discard()` when `artifacts=none`)* | `plan()`, `make_artifact`, `make_questionnaire`, `make_form` | A2UI Tabbed Plan *(or `/workspace/plan.md` + chat)* |
+| **`plan/execute`** | Disciplined implementer | **Read-Write** | `discard()`, full engineering suite | `plan()`, `make_plan`, `update_plan`, `edit_plan`, `start_executing`, `make_artifact`, `make_questionnaire`, `make_form`, `wait_for_click` | A2UI Tabbed Plan + Changes Diff |
+| **`act`** *(planned)* | Direct, prompt implementer | **Read-Write** | Full engineering suite | `plan`, `make_plan`, `make_questionnaire` | Changes Diff |
+| **`analyse`** *(planned)* | Diagnostic auditor / reviewer | **Read-Only** | Search, call graphs, inspection | All mutation tools (`write_file`, `edit_file`, shell writes) | Diagnostic Report |
+| **`routing`** *(planned)* | Intent classifier | None | Intent dispatch tool | All workspace and file tools | Internal Dispatch |
 
 ---
 
@@ -230,6 +230,7 @@ A **Persona** represents an agent's enduring identity, operational philosophy, d
 - [requirements.md](./requirements.md)
 - [vocabulary.md](./vocabulary.md)
 - [0019-SUPERSEDED-threads-modes-personas-architecture.md](../decisions/0019-SUPERSEDED-threads-modes-personas-architecture.md)
-- [0030-operational-modes-and-plan-mode.md](../decisions/0030-operational-modes-and-plan-mode.md)
+- [0030-SUPERSEDED-operational-modes-and-plan-mode.md](../decisions/0030-SUPERSEDED-operational-modes-and-plan-mode.md)
 - [0087-SUPERSEDED-session-attempt-layer.md](../decisions/0087-SUPERSEDED-session-attempt-layer.md)
+- [0096-prompt-overhaul-and-rw-mounts.md](../decisions/0096-prompt-overhaul-and-rw-mounts.md)
 

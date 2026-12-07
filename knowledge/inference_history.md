@@ -92,7 +92,8 @@ Several valid `BaseMessage`s inside LangGraph checkpoints have no 1-to-1 AG-UI e
 - [abstractions.md](./abstractions.md) — `GitCheckpointSaver`, `get_thread_seed_messages`, `strip_seed_prefix`, `select_message_overlap`, `SessionAgentRunner`.
 - [0019-SUPERSEDED-threads-modes-personas-architecture.md](../decisions/0019-SUPERSEDED-threads-modes-personas-architecture.md)
 - [0022-SUPERSEDED-branching-out-and-session-lifecycle.md](../decisions/0022-SUPERSEDED-branching-out-and-session-lifecycle.md)
-- [0030-operational-modes-and-plan-mode.md](../decisions/0030-operational-modes-and-plan-mode.md)
+- [0030-SUPERSEDED-operational-modes-and-plan-mode.md](../decisions/0030-SUPERSEDED-operational-modes-and-plan-mode.md)
+- [0096-prompt-overhaul-and-rw-mounts.md](../decisions/0096-prompt-overhaul-and-rw-mounts.md)
 - [0073-SUPERSEDED-restartability-and-container-resilience.md](../decisions/0073-SUPERSEDED-restartability-and-container-resilience.md)
 - [0087-SUPERSEDED-session-attempt-layer.md](../decisions/0087-SUPERSEDED-session-attempt-layer.md)
 - [0088-storage-split-and-event-dedup.md](../decisions/0088-storage-split-and-event-dedup.md)

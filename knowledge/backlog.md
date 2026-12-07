@@ -5,13 +5,13 @@ Persistent record of work intentionally left outstanding across the project, mai
 ## Core harness features
 
 ### Operational Execution Modes and Thread Transition Triggers (act, analyse, routing)
-- **Description**: Following the initial implementation of `chat` and `plan` modes in [0030-operational-modes-and-plan-mode.md](../decisions/0030-operational-modes-and-plan-mode.md), expand the operational mode set to include:
+- **Description**: Following the initial implementation of `chat` and `plan` modes in [0030-SUPERSEDED-operational-modes-and-plan-mode.md](../decisions/0030-SUPERSEDED-operational-modes-and-plan-mode.md), expand the operational mode set to include:
   1. `act`: Direct task execution; executes user commands and edits promptly without upfront planning cycles.
   2. `analyse`: Read-only workspace investigation; answers questions and analyzes code without modifying persistent files.
   3. `routing`: Uses a classifier model (such as Jev or an LLM wrapped in dedicated tools) to triage user input and dispatch to an appropriate operational mode.
   Switching between operational modes closes non-empty threads and opens a fresh thread (reusing empty initial threads).
 - **Rationale**: Aligns agent behavior with specific user intents while using threads as deterministic boundaries between planning, discussion, analysis, and execution.
-- **Provenance**: [0019-SUPERSEDED-threads-modes-personas-architecture.md](../decisions/0019-SUPERSEDED-threads-modes-personas-architecture.md), [0030-operational-modes-and-plan-mode.md](../decisions/0030-operational-modes-and-plan-mode.md), [threads_modes_personas.md](./threads_modes_personas.md), [REQ-025](./requirements.md#req-025-operational-modes-and-thread-transition-triggers), [INV-028](./invariants.md#inv-028-mode-transition-thread-spawning-boundary).
+- **Provenance**: [0019-SUPERSEDED-threads-modes-personas-architecture.md](../decisions/0019-SUPERSEDED-threads-modes-personas-architecture.md), [0030-SUPERSEDED-operational-modes-and-plan-mode.md](../decisions/0030-SUPERSEDED-operational-modes-and-plan-mode.md), [threads_modes_personas.md](./threads_modes_personas.md), [REQ-025](./requirements.md#req-025-operational-modes-and-thread-transition-triggers), [INV-028](./invariants.md#inv-028-mode-transition-thread-spawning-boundary).
 
 
 ### Pluggable Agent Personas (Coder, Office Worker, Designer, etc.)
@@ -41,6 +41,18 @@ Persistent record of work intentionally left outstanding across the project, mai
 
 
 ## Deferred
+
+### Read-Only `/projects/*` Mounts During Early Planning Phases (`plan/discuss`, `plan/make`)
+- **Description**: Carefully explore enforcing read-only (`readOnly=True`) mounts on mounted external repositories (`/projects/{mount_name}`) during early planning phases (`plan/discuss` and `plan/make`) while keeping `/workspace` read-write for notes and `/workspace/plan.md`. Must account for build/diagnostic tools that write temporary files, `git` read-only invocations, and avoiding disruptive sandbox container recycles when transitioning into `plan/execute`.
+- **Why Deferred**: Removing `MountPolicy` and making `/workspace` and `/projects/*` uniformly read-write ([0096-prompt-overhaul-and-rw-mounts.md](../decisions/0096-prompt-overhaul-and-rw-mounts.md)) eliminates inverted RO `/workspace` vs. RW `/projects/*` behavior and needless container teardown/recreation at the current stage of maturity. Adding RO enforcement specifically for `/projects/*` requires careful sandbox and toolchain ergonomics testing.
+- **Revisit Trigger**: When hardening safety boundaries against accidental codebase edits during planning, or alongside implementing the read-only `analyse` operational mode.
+- **Provenance**: [0096-prompt-overhaul-and-rw-mounts.md](../decisions/0096-prompt-overhaul-and-rw-mounts.md), [INV-041](./invariants.md#inv-041-operational-mount-permissions-non-blocking-tabbed-plans-and-recursion-limit), `src/seamus/harness/sandbox.py`.
+
+### Automatically Persist Plan Markdown to `/workspace/plan.md` When Artifacts Are Enabled
+- **Description**: Automatically write and keep `/workspace/plan.md` in sync whenever `make_plan`, `update_plan`, or `edit_plan` mutates the session's active Plan artifact (`artifacts_implementation="seamus"`), matching the `/workspace/plan.md` workspace file produced in `plan/make` when `artifacts_implementation="none"`.
+- **Why Deferred**: When artifacts are enabled, `/artifacts/plans/<plan_id>/plan.md` already provides the authoritative read-only handoff to `plan/execute`. Automatically mirroring to `/workspace/plan.md` touches `PlanBuilder` / Sync PR diff scoping and is deferred until plan file conventions are unified.
+- **Revisit Trigger**: When unifying plan consumption across artifact-enabled and artifact-disabled sessions or auditing Plan mode artifact lifecycle.
+- **Provenance**: [0096-prompt-overhaul-and-rw-mounts.md](../decisions/0096-prompt-overhaul-and-rw-mounts.md), `src/seamus/harness/artifacts.py`, `src/seamus/harness/prompt.py`.
 
 ### Continuous Two-Color Merged Line for Oversized Compact Gap Pixel Traces
 - **Description**: When a compact stream gap contains more than 25 reasoning/tool-call sections (the current `CompactStreamSeparator` pixel-trace cap with 3 gray omitted middle squares), replace the discrete square sequence with a **continuous line** — actually two lines that visually merge with a tiny gradient at their junction. The two segments are rendered in the category colors (sky for reasoning, amber for tool calls) and their relative proportions match the reasoning-to-tool-call ratio of the hidden content in that gap.
@@ -274,7 +286,7 @@ Persistent record of work intentionally left outstanding across the project, mai
 ### Session Branching Interaction with Session-Local Non-Blocking Artifacts and Multi-Repo Git Mounts
 - **Current Problem**: Session branching (`branch_session`) copies thread checkpoint history and Git commits from a specific parent assistant turn (and `fork_attempt` creates a new `Attempt` epoch within the same session via monotonic workspace rewind). However, non-blocking artifacts (such as `plan`) and session-level directories (such as notes and specs in `/workspace`) are session-scoped and encompass multi-turn, multi-phase exchanges. In addition, when future multi-repository mounts are introduced, multiple Git repositories must remain synchronized across branches, attempt forks, phases, and thread checkpoints. We need to rethink and review how session branching, attempt forking, session-local non-blocking artifacts, and multi-repo Git mounts interact safely without orphaned artifacts, desynchronized working trees, or broken plan lineage.
 - **Improvement**: Formally model artifact provenance and multi-repo checkpoint synchronization in `branch_session` and `fork_attempt`, ensuring child branched sessions and forked attempts cleanly copy or scope active plan artifacts and multi-mount Git states without conflicting with parent epochs.
-- **Provenance**: [0030-operational-modes-and-plan-mode.md](../decisions/0030-operational-modes-and-plan-mode.md), [0087-SUPERSEDED-session-attempt-layer.md](../decisions/0087-SUPERSEDED-session-attempt-layer.md), `src/seamus/harness/runner.py`, `src/seamus/harness/store.py`, `src/seamus/persistence/workspace.py`.
+- **Provenance**: [0030-SUPERSEDED-operational-modes-and-plan-mode.md](../decisions/0030-SUPERSEDED-operational-modes-and-plan-mode.md), [0087-SUPERSEDED-session-attempt-layer.md](../decisions/0087-SUPERSEDED-session-attempt-layer.md), `src/seamus/harness/runner.py`, `src/seamus/harness/store.py`, `src/seamus/persistence/workspace.py`.
 
 ### In-Memory Store State Isolation Across Multiple Server Workers
 - **Current Problem**: `HarnessStore` maintains an in-memory dictionary of agents and sessions hydrated at startup (from SQL or Gitea). Running multiple server worker processes or replicas leads to desynchronized in-memory state, as mutations in one worker process are not reflected in the memory of another.
@@ -370,11 +382,6 @@ Persistent record of work intentionally left outstanding across the project, mai
 - **Rationale**: Keeps mirrors clean and lightweight without confusing dormant issue trackers, while securing state repositories and ensuring predictable merge behavior during thread acceptance.
 - **Provenance**: [0068-organization-and-session-gitea-layers.md](../decisions/0068-organization-and-session-gitea-layers.md), `src/seamus/persistence/client.py`, `src/seamus/persistence/workspace.py`.
 
-### End-to-End Coverage of Real Sandbox Container Provisioning
-- **Description**: The in-process `tests/e2e/` suite substitutes a host-filesystem stub for the OpenSandbox container. While [0073-SUPERSEDED-restartability-and-container-resilience.md](../decisions/0073-SUPERSEDED-restartability-and-container-resilience.md) added `./test.sh --restart` (`tests/restart/driver.py`), which provisions real OpenSandbox containers, mounts `/workspace` and `/projects/{name}`, and verifies container prune recovery end to end in CI, the read-only `plan/make` mount write-rejection policy is still asserted only against `StubSandboxBackend` and mocked unit tests. Extend container-backed testing to assert read-only `plan/make` mount rejection inside a live OpenSandbox container.
-- **Rationale**: Proves that the live Docker bind-mount flags (`readOnly=True`) reject writes inside `seamus-sandbox` during `plan/make`, matching the stub's enforcement.
-- **Provenance**: [0073-SUPERSEDED-restartability-and-container-resilience.md](../decisions/0073-SUPERSEDED-restartability-and-container-resilience.md), [REQ-017](./requirements.md#req-017-containerized-opensandbox-execution--operational-directory-mount), [INV-041](./invariants.md#inv-041-operational-mode-mount-policy-non-blocking-tabbed-plans-and-recursion-limit), `src/seamus/harness/sandbox.py`.
-
 ### Extract Pure Event Reducer from `useThreadStream` for Direct Unit Testing
 - **Description**: `ui/tests/chatArea.test.mjs` exercises `useThreadStream` indirectly through `ChatArea` and a scripted SSE `fetch` stub. Extract a pure state-reduction function for AG-UI event sequences (streaming deltas, tool calls, reasoning chunks, `RUN_ERROR`, reconnects, and malformed frames) out of `ui/src/hooks/useThreadStream.ts` and cover every transition directly in `ui/tests/`.
 - **Rationale**: Recorded during [0058-coverage-baseline-and-tiering.md](../decisions/0058-coverage-baseline-and-tiering.md) when production refactors were kept out of scope; separating pure reduction from React hook wiring enables deterministic edge-case testing.
@@ -407,7 +414,7 @@ Persistent record of work intentionally left outstanding across the project, mai
 ### Review and Audit Plan Mode Implementation
 - **Description**: Conduct a thorough review and audit of the Plan mode and planner implementation (`PlanBuilder`, prompt composition, `make_plan` tool lifecycle, phase transitions, and UI presentation). In particular, evaluate whether the current A2UI structure and tool mechanics provide optimal model steerability, assess how user comments and section-level revisions should be incorporated, and review whether the prompt instructions and sandbox handoff (`/artifacts/plans/<id>/plan.md`) cleanly support execution across long tasks.
 - **Rationale**: Plan mode was quickly composed across multiple iterations (initial mode scaffolding, Adaptive Cards migration, and A2UI decoupling). A dedicated review pass will consolidate lessons learned, eliminate residual rough edges, and prepare the foundation for rich plan commenting and section-level revisions.
-- **Provenance**: [0030-operational-modes-and-plan-mode.md](../decisions/0030-operational-modes-and-plan-mode.md), [0034-SUPERSEDED-mature-a2ui-artifacts-model.md](../decisions/0034-SUPERSEDED-mature-a2ui-artifacts-model.md), [0033-decouple-plans-and-submissions-from-a2ui.md](../decisions/0033-decouple-plans-and-submissions-from-a2ui.md), `src/seamus/harness/artifacts.py`, `src/seamus/harness/prompt.py`.
+- **Provenance**: [0030-SUPERSEDED-operational-modes-and-plan-mode.md](../decisions/0030-SUPERSEDED-operational-modes-and-plan-mode.md), [0034-SUPERSEDED-mature-a2ui-artifacts-model.md](../decisions/0034-SUPERSEDED-mature-a2ui-artifacts-model.md), [0033-decouple-plans-and-submissions-from-a2ui.md](../decisions/0033-decouple-plans-and-submissions-from-a2ui.md), `src/seamus/harness/artifacts.py`, `src/seamus/harness/prompt.py`.
 
 ### Configuration Synchronization (Template-to-Agent and Agent-to-Session)
 - **Description**: Implement mechanisms to synchronize configurations across entity hierarchies:
@@ -460,7 +467,7 @@ Persistent record of work intentionally left outstanding across the project, mai
 ### Plan Artifact Presentation & A2UI Surface Rendering Overhaul
 - **Description**: Redesign the visual layout, typography, and component structure used when rendering implementation plans and translating the internal plan entity into A2UI surfaces, making plan reviews visually engaging and ergonomic.
 - **Rationale**: The current plan artifact presentation is visually raw, unpolished, and difficult to scan during detailed architectural reviews.
-- **Provenance**: `ui/src/components/ArtifactRenderer.tsx`, `ui/src/components/A2UIArtifactRenderer.tsx`, `src/seamus/harness/artifacts.py`, [0030-operational-modes-and-plan-mode.md](../decisions/0030-operational-modes-and-plan-mode.md).
+- **Provenance**: `ui/src/components/ArtifactRenderer.tsx`, `ui/src/components/A2UIArtifactRenderer.tsx`, `src/seamus/harness/artifacts.py`, [0030-SUPERSEDED-operational-modes-and-plan-mode.md](../decisions/0030-SUPERSEDED-operational-modes-and-plan-mode.md).
 
 ### Comprehensive Web UI Design System and CSS Architecture Overhaul
 - **Description**: Undertake a comprehensive design review of the Web UI: harmonize color schemes, borders, elevations, component proportions, typography, and simplify the monolithic CSS layout in `App.css`.
