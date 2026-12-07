@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
-from seamus.harness.daemons.engine import invoke_daemon
+from seamus.harness.daemons.engine import flush_runner_usage, invoke_daemon
 from seamus.harness.daemons.formatter import format_thread_history
 from seamus.harness.steerable import daemon_instance_id
 
@@ -72,15 +72,28 @@ async def execute_thread_naming(runner: SessionAgentRunner, thread: Thread) -> s
     occupied_str = "\n".join(f"- {s}" for s in sorted(occupied)) if occupied else "(none)"
     input_payload = f"Occupied Slugs:\n{occupied_str}\n\nMessages:\n{history_text}"
 
-    slug = await invoke_daemon(
-        provider=provider,
-        model=model,
-        instructions=THREAD_NAMING_INSTRUCTIONS,
-        input_payload=input_payload,
-        occupied_slugs=occupied,
-        fallback_credential_id=runner.session.config.inference.credential,
-        steerable_instance_id=daemon_instance_id(runner.session.id),
-    )
+    try:
+        slug = await invoke_daemon(
+            provider=provider,
+            model=model,
+            instructions=THREAD_NAMING_INSTRUCTIONS,
+            input_payload=input_payload,
+            occupied_slugs=occupied,
+            fallback_credential_id=runner.session.config.inference.credential,
+            steerable_instance_id=daemon_instance_id(runner.session.id),
+            usage_sink=runner.make_daemon_usage_sink(
+                daemon_kind="naming",
+                thread_id=thread.id,
+            ),
+            openrouter_context=runner.build_openrouter_context(
+                role="daemon",
+                daemon_kind="naming",
+                thread_id=thread.id,
+                provider=provider,
+            ),
+        )
+    finally:
+        await flush_runner_usage(runner)
     if not slug:
         return None
 
@@ -177,15 +190,28 @@ async def execute_session_naming(runner: SessionAgentRunner) -> str | None:
     threads_str = "\n".join(f"- {s}" for s in thread_slugs) if thread_slugs else "(none)"
     input_payload = f"Occupied Session Slugs:\n{occupied_str}\n\nThreads in Session:\n{threads_str}"
 
-    slug = await invoke_daemon(
-        provider=provider,
-        model=model,
-        instructions=SESSION_NAMING_INSTRUCTIONS,
-        input_payload=input_payload,
-        occupied_slugs=occupied,
-        fallback_credential_id=runner.session.config.inference.credential,
-        steerable_instance_id=daemon_instance_id(runner.session.id),
-    )
+    try:
+        slug = await invoke_daemon(
+            provider=provider,
+            model=model,
+            instructions=SESSION_NAMING_INSTRUCTIONS,
+            input_payload=input_payload,
+            occupied_slugs=occupied,
+            fallback_credential_id=runner.session.config.inference.credential,
+            steerable_instance_id=daemon_instance_id(runner.session.id),
+            usage_sink=runner.make_daemon_usage_sink(
+                daemon_kind="naming",
+                thread_id=None,
+            ),
+            openrouter_context=runner.build_openrouter_context(
+                role="daemon",
+                daemon_kind="naming",
+                thread_id=None,
+                provider=provider,
+            ),
+        )
+    finally:
+        await flush_runner_usage(runner)
     if not slug:
         return None
 

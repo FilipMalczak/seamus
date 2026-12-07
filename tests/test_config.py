@@ -25,10 +25,49 @@ from seamus.config.template import ConfigTemplateStore
 
 def test_inference_config_defaults() -> None:
     cfg = InferenceConfig()
-    assert cfg.format == InferenceFormat.OPENAI
+    assert cfg.format == InferenceFormat.OPENROUTER
     assert cfg.base_url == "https://openrouter.ai/api/v1"
     assert cfg.credential is None
+    assert cfg.openrouter_session_tracking is True
     assert cfg.is_complete() is False
+    assert cfg.requires_api_key() is True
+
+
+def test_legacy_openrouter_auto_migration_and_fingerprint() -> None:
+    legacy = InferenceConfig.model_validate(
+        {
+            "format": "openai",
+            "base_url": "https://openrouter.ai/api/v1",
+            "credential": "openrouter",
+        }
+    )
+    assert legacy.format == InferenceFormat.OPENROUTER
+
+    native = InferenceConfig(
+        format=InferenceFormat.OPENROUTER,
+        base_url="https://openrouter.ai/api/v1",
+        credential="openrouter",
+    )
+    assert (
+        AgentConfig(inference=legacy, model_name="openai/gpt-oss-120b").execution_fingerprint()
+        == AgentConfig(inference=native, model_name="openai/gpt-oss-120b").execution_fingerprint()
+    )
+
+    # Generic OpenAI endpoint must remain OPENAI
+    generic_openai = InferenceConfig.model_validate(
+        {
+            "format": "openai",
+            "base_url": "https://api.openai.com/v1",
+            "credential": "openai-key",
+        }
+    )
+    assert generic_openai.format == InferenceFormat.OPENAI
+
+    # Ollama stays OLLAMA
+    ollama_cfg = InferenceConfig.model_validate(
+        {"format": "ollama", "base_url": "http://localhost:11434/v1"}
+    )
+    assert ollama_cfg.format == InferenceFormat.OLLAMA
 
 
 def test_agent_config_completeness() -> None:
@@ -321,7 +360,7 @@ def test_config_template_load_from_environment_fresh_defaults(
     env_file.write_text("", encoding="utf-8")
 
     loaded = ConfigTemplateStore._load_from_environment(env_file=env_file)
-    assert loaded.inference.format == InferenceFormat.OPENAI
+    assert loaded.inference.format == InferenceFormat.OPENROUTER
     assert loaded.inference.base_url == "https://openrouter.ai/api/v1"
     assert loaded.inference.credential == "openrouter"
     assert loaded.model_name == "deepseek/deepseek-v4.1-flash-1017"

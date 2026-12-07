@@ -259,6 +259,21 @@ A chat stream presentation mode (decisions 0094/0095) toggled via the `[...]` el
 ### Strengthen Visual Organization
 A UI refinement directive meaning: improve readability and component delineation in views where items or sections visually merge together, by introducing structured cards, subtle outlines/borders, section dividers, shaded headers, responsive grids, and clear spacing/badges—without overdoing visual noise. In the Seamus Web UI, styling must be implemented with semantic CSS classes in `ui/src/App.css` using the app's CSS custom properties (the UI does not use Tailwind CSS, so unbacked utility classes are ignored at runtime).
 
+### Cost Source
+The provenance classification recorded on every `llm_usage` row ([0097-llm-usage-and-cost-tracking.md](../decisions/0097-llm-usage-and-cost-tracking.md)):
+- `provider`: Monetary USD cost returned directly by OpenRouter (`cost` or `cost_details.upstream_inference_cost`).
+- `estimated`: Monetary USD cost calculated locally from the cached OpenRouter `/models` pricing catalog (`PricingCatalog`).
+- `unavailable`: No provider cost or catalog rate was available (for example, `openai`/`ollama` providers or `-1` dynamic-router sentinels).
+
+### Usage Source
+Indicates which OpenAI SDK extraction path captured a `RawUsage` measurement: `stream` (from the usage-bearing final streaming chunk in `_convert_chunk_to_generation_chunk`) or `response` (from a non-streaming completion in `_create_chat_result`).
+
+### Daemon Spend
+Token usage and USD cost attributed to one-shot non-agentic background daemons (`role="daemon"`, `daemon_kind` in `{"naming", "autocontinue"}`). Tracked distinctly in `llm_usage` and shown as a separate subtotal in the Inspector while included in session totals by default.
+
+### Active vs. Total Agent Cost
+The two agent-level cost aggregates displayed in the navigation tree (`<slug> <active> (<total>)`) and Inspector: **active agent cost** sums spend over unarchived sessions only, whereas **total agent cost** sums spend across all existing sessions including archived ones (hard-deleted sessions cascade-remove their usage rows and are not accounted).
+
 ## Cross-References
 - [0001-project-initialization.md](../decisions/0001-project-initialization.md)
 - [0002-SUPERSEDED-harness-server-mvp.md](../decisions/0002-SUPERSEDED-harness-server-mvp.md)
@@ -288,6 +303,7 @@ A UI refinement directive meaning: improve readability and component delineation
 - [0070-SUPERSEDED-autocontinue-daemon.md](../decisions/0070-SUPERSEDED-autocontinue-daemon.md)
 - [0071-paginated-chat-scroll-and-memory-limits.md](../decisions/0071-paginated-chat-scroll-and-memory-limits.md)
 - [0087-SUPERSEDED-session-attempt-layer.md](../decisions/0087-SUPERSEDED-session-attempt-layer.md)
+- [0097-llm-usage-and-cost-tracking.md](../decisions/0097-llm-usage-and-cost-tracking.md)
 - [artifacts.md](./artifacts.md)
 - [threads_modes_personas.md](./threads_modes_personas.md)
 - [architecture.md](./architecture.md)

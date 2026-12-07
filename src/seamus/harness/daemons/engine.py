@@ -2,19 +2,31 @@
 
 from __future__ import annotations
 
+import inspect
 import logging
-from typing import TYPE_CHECKING
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any
 
 from langchain_core.messages import HumanMessage
 from pydantic import SecretStr
 
 from seamus.config.models import InferenceConfig, InferenceFormat
 from seamus.harness.daemons.parser import parse_loose_slug
+from seamus.harness.usage import OpenRouterRequestContext, RawUsage, get_pricing_catalog
 
 if TYPE_CHECKING:
     pass
 
 logger = logging.getLogger(__name__)
+
+
+async def flush_runner_usage(runner: Any) -> None:
+    """Flush buffered usage on ``runner`` if it exposes an async ``flush_usage`` method."""
+    flush_fn = getattr(runner, "flush_usage", None)
+    if callable(flush_fn):
+        res = flush_fn()
+        if inspect.isawaitable(res):
+            await res
 
 
 async def _invoke_steerable_daemon(
@@ -81,6 +93,8 @@ async def invoke_daemon(
     fallback_credential_id: str | None = None,
     steerable_instance_id: str | None = None,
     raw: bool = False,
+    usage_sink: Callable[[RawUsage], None] | None = None,
+    openrouter_context: OpenRouterRequestContext | None = None,
 ) -> str | None:
     """Execute a one-shot plain-prefill daemon prompt against the specified provider and model.
 
@@ -150,6 +164,9 @@ async def invoke_daemon(
                 )
                 return None
 
+    if provider.format == InferenceFormat.OPENROUTER:
+        await get_pricing_catalog().ensure_loaded(base_url=base_url)
+
     prompt_text = (
         f"Instructions:\n{instructions.strip()}\n\nInput:\n{input_payload.strip()}\n\nOutput:\n"
     )
@@ -160,6 +177,12 @@ async def invoke_daemon(
             api_key=SecretStr(api_key),
             base_url=base_url,
             temperature=0.0,
+            stream_usage=True,
+        )
+        llm._provider_format = provider.format
+        llm._usage_sink = usage_sink
+        llm._openrouter_request_context = (
+            openrouter_context if provider.format == InferenceFormat.OPENROUTER else None
         )
         response = await llm.ainvoke([HumanMessage(content=prompt_text)])
         raw_output = response.content

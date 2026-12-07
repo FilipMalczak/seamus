@@ -266,6 +266,18 @@ Persistent record of work intentionally left outstanding across the project, mai
 - **Revisit Trigger**: If dogfooding shows that monotonic `rewind:` commits on `main` or shared-repo `Changes` diffs across attempts confuse users or complicate Sync PR review.
 - **Provenance**: [0087-SUPERSEDED-session-attempt-layer.md](../decisions/0087-SUPERSEDED-session-attempt-layer.md), `src/seamus/persistence/workspace.py`.
 
+### Non-OpenRouter Cost Estimators (OpenAI, Anthropic, Gemini)
+- **Description**: Add rate-card or API-driven cost estimation (`cost_source="estimated"`) for non-OpenRouter inference providers (`openai`-compatible endpoints, direct OpenAI, Anthropic, Gemini) when no provider cost is returned in the response payload.
+- **Why Deferred**: OpenRouter returns per-call `cost` directly and publishes a public `/models` pricing catalog, covering the primary provider immediately; generic `openai`-format endpoints span diverse self-hosted/third-party servers without a standard rate source.
+- **Revisit Trigger**: When operators run sustained workloads on direct OpenAI or other non-OpenRouter paid endpoints and need estimated USD accounting there.
+- **Provenance**: [0097-llm-usage-and-cost-tracking.md](../decisions/0097-llm-usage-and-cost-tracking.md), `src/seamus/harness/usage.py`.
+
+### `llm_usage` Table Compaction and Retention Pruning
+- **Description**: Introduce background rollup/compaction (e.g., summarizing old per-call `llm_usage` rows into closed-thread or closed-session summaries) and/or configurable retention pruning policies.
+- **Why Deferred**: Retaining one append-only row per LLM call keeps SQL queries simple and preserves exact historical auditability while per-instance row volume remains modest.
+- **Revisit Trigger**: When `llm_usage` table size noticeably slows `/tree` or `/inspect` aggregations or storage footprints require retention caps.
+- **Provenance**: [0097-llm-usage-and-cost-tracking.md](../decisions/0097-llm-usage-and-cost-tracking.md), `src/seamus/persistence/db/tables.py`, `src/seamus/persistence/db/repository.py`.
+
 ## Technical debt
 
 ### Simplify Synthetic 3-Level Telemetry Span Hierarchy
@@ -474,10 +486,15 @@ Persistent record of work intentionally left outstanding across the project, mai
 - **Rationale**: Features and controls were added incrementally across dozens of spikes and tasks, resulting in visual drift and disjointed component styling.
 - **Provenance**: `ui/src/App.css`, `ui/src/components/`.
 
-### OpenRouter Session Telemetry, Generation ID Tracking, and Per-Turn Cost Accounting
-- **Description**: Capture OpenRouter generation IDs from response envelopes, propagate session tracking metadata/headers to group requests on OpenRouter dashboards, and surface cumulative token usage and cost accounting in chat bubble inspection.
-- **Rationale**: Enables accurate cost accounting and observability across multi-turn agent runs.
-- **Provenance**: `src/seamus/harness/runner.py`, `ui/src/components/MessageItem.tsx`.
+### OpenRouter Generation ID Reconciliation & Per-Bubble Cost Inspection
+- **Description**: Reconcile captured `provider_generation_id` values asynchronously against OpenRouter `GET /api/v1/generation?id=...` when provider cost was missing from a streaming/response envelope, and expose per-turn / per-bubble token and cost attribution directly in chat bubble inspection (`MessageItem.tsx`). (Session correlation metadata, `session_id` tracking, and thread/session/agent/model cost accounting were delivered in [0097-llm-usage-and-cost-tracking.md](../decisions/0097-llm-usage-and-cost-tracking.md).)
+- **Rationale**: Completes turn-level cost granularity and backfills edge-case generations where OpenRouter omits inline cost.
+- **Provenance**: [0097-llm-usage-and-cost-tracking.md](../decisions/0097-llm-usage-and-cost-tracking.md), `src/seamus/harness/runner.py`, `src/seamus/harness/usage.py`, `ui/src/components/MessageItem.tsx`.
+
+### Finer-Grained Agent & Daemon Cost Inclusion Controls
+- **Description**: Add persisted/configurable controls (such as a `SystemSettings` or `/tree` query parameter) to include or exclude background daemon spend and estimated costs from navigation tree agent/session summaries and chat top-bar chips, complementing the ephemeral toggles already available in the Agent Inspector.
+- **Rationale**: Gives operators who want agent-only spend in the sidebar tree a persistent toggle without altering default session-inclusive accounting.
+- **Provenance**: [0097-llm-usage-and-cost-tracking.md](../decisions/0097-llm-usage-and-cost-tracking.md), `src/seamus/server/routes/agents.py`, `ui/src/components/AgentInspector.tsx`.
 
 ### Session Health Scoring and Automated Thrashing Safeguard
 - **Description**: Track a dynamic session health score that decays on repeated tool errors or rapid identical tool calls and recovers over successful turns; pause execution and prompt the operator if health falls below an operational threshold. While fatal unhandled exceptions and persistent retry loops are managed by the Autocontinue Daemon ([0070-SUPERSEDED-autocontinue-daemon.md](../decisions/0070-SUPERSEDED-autocontinue-daemon.md), [0087-SUPERSEDED-session-attempt-layer.md](../decisions/0087-SUPERSEDED-session-attempt-layer.md)), this safeguard monitors in-turn non-fatal tool error spirals before an unhandled crash occurs.

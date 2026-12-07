@@ -9,7 +9,7 @@ import time
 import traceback
 import urllib.error
 import urllib.request
-from collections.abc import AsyncGenerator, Mapping, Sequence
+from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal, cast
@@ -42,10 +42,12 @@ from langchain_openai import ChatOpenAI
 from langgraph.errors import GraphDrained
 from langgraph.runtime import RunControl
 from langgraph.types import Command
-from pydantic import BaseModel, Field, SecretStr, model_validator
+from pydantic import BaseModel, Field, PrivateAttr, SecretStr, model_validator
 
 from seamus.config.models import (
+    AgentConfig,
     ArtifactsImplementation,
+    InferenceConfig,
     InferenceFormat,
     ReasoningEffort,
     SkillsImplementation,
@@ -124,6 +126,19 @@ from seamus.harness.steerable import (
 from seamus.harness.todos import (
     SeamusTodoMiddleware,
     render_plan_text,
+)
+from seamus.harness.usage import (
+    DaemonKind,
+    OpenRouterRequestContext,
+    RawUsage,
+    UsageBuffer,
+    UsageRecord,
+    UsageRole,
+    UsageSource,
+    get_pricing_catalog,
+    has_meaningful_usage,
+    normalize_raw_usage,
+    resolve_usage_cost,
 )
 from seamus.harness.web_search import (
     WEB_SEARCH_TOOL_NAMES,
@@ -348,7 +363,52 @@ def _ensure_ollama_model(base_url: str, model_name: str) -> str:
 
 
 class ReasoningChatOpenAI(ChatOpenAI):
-    """ChatOpenAI subclass that preserves OpenAI-compatible and OpenRouter reasoning fields."""
+    """ChatOpenAI subclass preserving reasoning fields, usage capture, and OpenRouter context."""
+
+    _usage_sink: Callable[[RawUsage], None] | None = PrivateAttr(default=None)
+    _provider_format: InferenceFormat = PrivateAttr(default=InferenceFormat.OPENAI)
+    _openrouter_request_context: OpenRouterRequestContext | None = PrivateAttr(default=None)
+
+    def _get_request_payload(
+        self,
+        input_: Any,
+        *,
+        stop: list[str] | None = None,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = super()._get_request_payload(input_, stop=stop, **kwargs)
+        if (
+            self._provider_format == InferenceFormat.OPENROUTER
+            and self._openrouter_request_context is not None
+        ):
+            user_id, extra = self._openrouter_request_context.to_request_fields()
+            payload["user"] = user_id
+            existing_extra = payload.get("extra_body")
+            merged_extra = dict(existing_extra) if isinstance(existing_extra, Mapping) else {}
+            merged_extra.update(extra)
+            payload["extra_body"] = merged_extra
+        return payload
+
+    def _emit_raw_usage(
+        self,
+        raw_usage: Any,
+        *,
+        usage_source: UsageSource,
+        generation_id: Any,
+    ) -> None:
+        if self._usage_sink is None or not has_meaningful_usage(raw_usage):
+            return
+        try:
+            normalized = normalize_raw_usage(
+                raw_usage,
+                provider_format=self._provider_format,
+                model=self.model_name or "",
+                usage_source=usage_source,
+                generation_id=str(generation_id) if generation_id else None,
+            )
+            self._usage_sink(normalized)
+        except Exception:
+            logger.debug("Failed to emit normalized LLM usage", exc_info=True)
 
     def _convert_chunk_to_generation_chunk(
         self,
@@ -359,8 +419,13 @@ class ReasoningChatOpenAI(ChatOpenAI):
         gen_chunk = super()._convert_chunk_to_generation_chunk(
             chunk, default_chunk_class, base_generation_info
         )
+        nested = chunk.get("chunk")
+        nested_map = nested if isinstance(nested, Mapping) else {}
+        raw_usage = chunk.get("usage") or nested_map.get("usage")
+        gen_id = chunk.get("id") or nested_map.get("id")
+        self._emit_raw_usage(raw_usage, usage_source="stream", generation_id=gen_id)
         if gen_chunk is not None:
-            choices = chunk.get("choices") or chunk.get("chunk", {}).get("choices") or []
+            choices = chunk.get("choices") or nested_map.get("choices") or []
             if choices and isinstance(choices[0], Mapping):
                 delta = choices[0].get("delta")
                 if isinstance(delta, Mapping):
@@ -384,6 +449,11 @@ class ReasoningChatOpenAI(ChatOpenAI):
             )
             if hasattr(response, "model_dump")
             else {}
+        )
+        self._emit_raw_usage(
+            response_dict.get("usage"),
+            usage_source="response",
+            generation_id=response_dict.get("id"),
         )
         choices = response_dict.get("choices") or []
         for choice, gen in zip(choices, result.generations, strict=False):
@@ -912,6 +982,8 @@ class SessionAgentRunner:
         self._blocked_error: CredentialResolutionError | None = None
         self._resolved_system_prompt: str | None = None
         self._llm: ReasoningChatOpenAI | SteerableChatModel | None = None
+        self._usage_buffer = UsageBuffer()
+        self._active_usage_thread_id: UUID | None = None
         self._sql_flushed_seq: dict[UUID, int] = {
             t.id: len(t.events) for t in session.all_threads().values()
         }
@@ -1011,7 +1083,9 @@ class SessionAgentRunner:
                 api_key=SecretStr(api_key),
                 base_url=base_url,
                 reasoning_effort=reasoning_effort,
+                stream_usage=True,
             )
+            self._attach_llm_usage_hooks(llm, resolved_config)
         self._llm = llm
         # The daemon may be steerable independently of the agent model, so its
         # instance is registered whenever the daemon provider is steerable.
@@ -1417,13 +1491,147 @@ class SessionAgentRunner:
                 api_key=SecretStr(new_api_key),
                 base_url=new_base_url,
                 reasoning_effort=reasoning_effort,
+                stream_usage=True,
             )
             self._llm.openai_api_key = fresh_llm.openai_api_key
             self._llm.openai_api_base = fresh_llm.openai_api_base
             self._llm.model_name = fresh_llm.model_name
+            self._llm.stream_usage = True
             for attr in ("root_client", "client", "root_async_client", "async_client"):
                 if hasattr(fresh_llm, attr):
                     setattr(self._llm, attr, getattr(fresh_llm, attr))
+        self._attach_llm_usage_hooks(self._llm, resolved_config)
+
+    def build_openrouter_context(
+        self,
+        *,
+        role: UsageRole = "agent",
+        daemon_kind: DaemonKind | None = None,
+        thread_id: UUID | None = None,
+        provider: InferenceConfig | None = None,
+    ) -> OpenRouterRequestContext | None:
+        """Build UUID-only OpenRouter request correlation context when format is OPENROUTER."""
+        eff_provider = provider or self.session.config.inference
+        if eff_provider.format != InferenceFormat.OPENROUTER:
+            return None
+        resolved_thread_id = thread_id if thread_id is not None else self._active_usage_thread_id
+        if role == "daemon" and thread_id is None:
+            resolved_thread_id = None
+        return OpenRouterRequestContext(
+            agent_id=self.session.agent_id,
+            session_id=self.session.id,
+            attempt_id=self.session.head_attempt_id,
+            thread_id=resolved_thread_id,
+            role=role,
+            daemon_kind=daemon_kind,
+            session_tracking=eff_provider.openrouter_session_tracking,
+        )
+
+    def _attach_llm_usage_hooks(
+        self,
+        llm: ReasoningChatOpenAI,
+        config: AgentConfig,
+    ) -> None:
+        """Attach usage sink, provider format, and OpenRouter context onto a chat model."""
+        llm._provider_format = config.inference.format
+        llm._usage_sink = self._on_agent_raw_usage
+        llm._openrouter_request_context = self.build_openrouter_context(
+            role="agent",
+            provider=config.inference,
+        )
+
+    def _on_agent_raw_usage(self, raw: RawUsage) -> None:
+        self._record_raw_usage(
+            raw,
+            role="agent",
+            daemon_kind=None,
+            thread_id=self._active_usage_thread_id,
+        )
+
+    def make_daemon_usage_sink(
+        self,
+        *,
+        daemon_kind: DaemonKind,
+        thread_id: UUID | None = None,
+    ) -> Callable[[RawUsage], None]:
+        """Return a synchronous sink that attributes a daemon LLM call to this session."""
+
+        def _sink(raw: RawUsage) -> None:
+            self._record_raw_usage(
+                raw,
+                role="daemon",
+                daemon_kind=daemon_kind,
+                thread_id=thread_id,
+            )
+
+        return _sink
+
+    def _record_raw_usage(
+        self,
+        raw: RawUsage,
+        *,
+        role: UsageRole,
+        daemon_kind: DaemonKind | None,
+        thread_id: UUID | None,
+    ) -> None:
+        cost_usd, cost_source = resolve_usage_cost(raw, catalog=get_pricing_catalog())
+        record = UsageRecord(
+            agent_id=self.session.agent_id,
+            session_id=self.session.id,
+            attempt_id=self.session.head_attempt_id,
+            thread_id=thread_id,
+            role=role,
+            daemon_kind=daemon_kind,
+            model=raw.model,
+            provider_format=raw.provider_format.value,
+            input_tokens=raw.input_tokens,
+            output_tokens=raw.output_tokens,
+            cached_input_tokens=raw.cached_input_tokens,
+            reasoning_tokens=raw.reasoning_tokens,
+            cost_usd=cost_usd,
+            cost_source=cost_source,
+            usage_source=raw.usage_source,
+            provider_generation_id=raw.provider_generation_id,
+        )
+        self._usage_buffer.add(record)
+        self.broadcaster.broadcast_sync(
+            {
+                "type": "USAGE_UPDATED",
+                "agent_id": str(self.session.agent_id),
+                "session_id": str(self.session.id),
+                "attempt_id": str(record.attempt_id) if record.attempt_id else None,
+                "thread_id": str(record.thread_id) if record.thread_id else None,
+                "role": record.role,
+                "daemon_kind": record.daemon_kind,
+                "model": record.model,
+                "input_tokens": record.input_tokens,
+                "output_tokens": record.output_tokens,
+                "cached_input_tokens": record.cached_input_tokens,
+                "reasoning_tokens": record.reasoning_tokens,
+                "delta_cost_usd": float(record.cost_usd) if record.cost_usd is not None else None,
+                "cost_source": record.cost_source,
+            }
+        )
+
+    async def flush_usage(self, *, conn: Any | None = None) -> None:
+        """Persist buffered LLM usage records to SQL, re-queuing on failure."""
+        records = self._usage_buffer.drain()
+        if not records:
+            return
+        try:
+            from seamus.persistence.db.repository import SqlPersistenceRepository
+
+            repo = SqlPersistenceRepository()
+            if conn is not None:
+                await repo.append_llm_usage_batch(conn, records=records)
+            else:
+                async with repo.db.transaction() as tx_conn:
+                    await repo.append_llm_usage_batch(tx_conn, records=records)
+        except Exception:
+            self._usage_buffer.requeue(records)
+            logger.debug(
+                "Async SQL usage flush failed for session %s", self.session.id, exc_info=True
+            )
 
     def _get_watched_secret_refs(self) -> list[tuple[str, str]]:
         """Return `(normalized_path, field)` pairs for the inference credential."""
@@ -3265,6 +3473,7 @@ class SessionAgentRunner:
         first_seq = start_seq - 1 if (dirty_tail and start_seq > 0) else start_seq
         end_seq = len(thread.events)
         if first_seq >= end_seq:
+            await self.flush_usage(conn=conn)
             return
 
         try:
@@ -3298,6 +3507,7 @@ class SessionAgentRunner:
                     thread_id=thread.id,
                     status=thread.status.value,
                 )
+                await self.flush_usage(conn=tx_conn)
 
             if conn is not None:
                 await _write(conn)
@@ -3395,6 +3605,16 @@ class SessionAgentRunner:
         self._turn_timestamp = datetime.now(UTC)
         self._turn_created_artifact_ids.clear()
         self._pending_phase_transition = None
+        self._active_usage_thread_id = thread.id
+        if isinstance(self._llm, ReasoningChatOpenAI):
+            self._llm._openrouter_request_context = self.build_openrouter_context(
+                role="agent",
+                thread_id=thread.id,
+            )
+        if self.session.config.inference.format == InferenceFormat.OPENROUTER:
+            await get_pricing_catalog().ensure_loaded(
+                base_url=self.session.config.inference.base_url
+            )
         self._seed_thread_overlap(thread)
         input_data = RunAgentInput(
             thread_id=thread.id.hex,

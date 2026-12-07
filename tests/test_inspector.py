@@ -720,3 +720,152 @@ def test_inspector_snapshot_includes_attempts_metadata() -> None:
     assert report.attempts[0].status == "SUPERSEDED"
     assert report.attempts[1].status == "ACTIVE"
     assert report.attempts[1].trigger == "retry"
+
+
+def test_inspector_endpoint_includes_usage_and_degrades_on_db_error(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify /inspect and PATCH /inspector/tools surface usage and degrade on DB errors."""
+    from seamus.persistence.db.repository import SqlPersistenceRepository
+
+    agent = client.post("/api/v-alpha/agents", json={"name": "usage-inspect-agent"}).json()
+    session = client.post(
+        f"/api/v-alpha/agent/{agent['id']}/session",
+        json={"name": "usage-inspect-session"},
+    ).json()
+
+    sample_report: dict[str, object] = {
+        "thread": [
+            {
+                "role": "agent",
+                "cost_source": "provider",
+                "input_tokens": 100,
+                "output_tokens": 25,
+                "cached_input_tokens": 10,
+                "reasoning_tokens": 5,
+                "cost_usd": 0.0025,
+                "call_count": 1,
+            }
+        ],
+        "attempt": [
+            {
+                "role": "agent",
+                "cost_source": "provider",
+                "input_tokens": 100,
+                "output_tokens": 25,
+                "cached_input_tokens": 10,
+                "reasoning_tokens": 5,
+                "cost_usd": 0.0025,
+                "call_count": 1,
+            }
+        ],
+        "session": [
+            {
+                "role": "agent",
+                "cost_source": "provider",
+                "input_tokens": 100,
+                "output_tokens": 25,
+                "cached_input_tokens": 10,
+                "reasoning_tokens": 5,
+                "cost_usd": 0.0025,
+                "call_count": 1,
+            },
+            {
+                "role": "daemon",
+                "cost_source": "estimated",
+                "input_tokens": 40,
+                "output_tokens": 5,
+                "cached_input_tokens": 0,
+                "reasoning_tokens": 0,
+                "cost_usd": 0.0005,
+                "call_count": 1,
+            },
+        ],
+        "agent": [
+            {
+                "role": "agent",
+                "cost_source": "provider",
+                "input_tokens": 100,
+                "output_tokens": 25,
+                "cached_input_tokens": 10,
+                "reasoning_tokens": 5,
+                "cost_usd": 0.0025,
+                "call_count": 1,
+            },
+            {
+                "role": "daemon",
+                "cost_source": "estimated",
+                "input_tokens": 40,
+                "output_tokens": 5,
+                "cached_input_tokens": 0,
+                "reasoning_tokens": 0,
+                "cost_usd": 0.0005,
+                "call_count": 1,
+            },
+        ],
+        "agent_including_archived": [
+            {
+                "role": "agent",
+                "cost_source": "provider",
+                "input_tokens": 200,
+                "output_tokens": 50,
+                "cached_input_tokens": 10,
+                "reasoning_tokens": 5,
+                "cost_usd": 0.0125,
+                "call_count": 2,
+            },
+            {
+                "role": "daemon",
+                "cost_source": "estimated",
+                "input_tokens": 40,
+                "output_tokens": 5,
+                "cached_input_tokens": 0,
+                "reasoning_tokens": 0,
+                "cost_usd": 0.0005,
+                "call_count": 1,
+            },
+        ],
+        "by_model": [
+            {
+                "model": "anthropic/claude-sonnet-4",
+                "role": "agent",
+                "cost_source": "provider",
+                "input_tokens": 100,
+                "output_tokens": 25,
+                "cached_input_tokens": 10,
+                "reasoning_tokens": 5,
+                "cost_usd": 0.0025,
+                "call_count": 1,
+            }
+        ],
+    }
+
+    async def fake_get_usage_report(self: object, **_kwargs: object) -> dict[str, object]:
+        return sample_report
+
+    monkeypatch.setattr(SqlPersistenceRepository, "get_usage_report", fake_get_usage_report)
+    res = client.get(f"/api/v-alpha/agent/{agent['id']}/session/{session['id']}/inspect")
+    assert res.status_code == 200
+    usage = res.json()["usage"]
+    assert usage["session"]["cost_usd"] == pytest.approx(0.003)
+    assert usage["session_excluding_daemons"]["cost_usd"] == pytest.approx(0.0025)
+    assert usage["daemons"]["cost_usd"] == pytest.approx(0.0005)
+    assert usage["agent_including_archived"]["cost_usd"] == pytest.approx(0.013)
+    assert len(usage["by_model"]) == 1
+
+    patch_res = client.patch(
+        f"/api/v-alpha/agent/{agent['id']}/session/{session['id']}/inspector/tools",
+        json={"tool_name": "execute", "enabled": False},
+    )
+    assert patch_res.status_code == 200
+    assert patch_res.json()["usage"]["session"]["cost_usd"] == pytest.approx(0.003)
+
+    # DB failure degrades usage to None instead of 500-ing the inspector.
+    async def broken_get_usage_report(self: object, **_kwargs: object) -> dict[str, object]:
+        raise RuntimeError("db unavailable")
+
+    monkeypatch.setattr(SqlPersistenceRepository, "get_usage_report", broken_get_usage_report)
+    degraded = client.get(f"/api/v-alpha/agent/{agent['id']}/session/{session['id']}/inspect")
+    assert degraded.status_code == 200
+    assert degraded.json()["usage"] is None

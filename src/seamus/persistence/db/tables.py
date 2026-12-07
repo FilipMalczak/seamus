@@ -13,6 +13,7 @@ from sqlalchemy import (
     Integer,
     LargeBinary,
     MetaData,
+    Numeric,
     Table,
     Text,
     Uuid,
@@ -321,3 +322,52 @@ system_state_table = Table(
     Column("version", BigInteger, nullable=False, server_default="1"),
     Column("updated_at", DateTime(timezone=True), nullable=False),
 )
+
+llm_usage_table = Table(
+    "llm_usage",
+    metadata,
+    Column("id", BigIntPK, primary_key=True, autoincrement=True),
+    Column(
+        "agent_id",
+        Uuid(as_uuid=True),
+        ForeignKey("agents.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    ),
+    Column(
+        "session_id",
+        Uuid(as_uuid=True),
+        ForeignKey("sessions.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    ),
+    Column(
+        "attempt_id",
+        Uuid(as_uuid=True),
+        ForeignKey("attempts.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    ),
+    Column(
+        "thread_id",
+        Uuid(as_uuid=True),
+        ForeignKey("threads.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    ),
+    Column("role", Text, nullable=False),
+    Column("daemon_kind", Text, nullable=True),
+    Column("model", Text, nullable=False),
+    Column("provider_format", Text, nullable=False),
+    Column("input_tokens", Integer, nullable=False, server_default="0"),
+    Column("output_tokens", Integer, nullable=False, server_default="0"),
+    Column("cached_input_tokens", Integer, nullable=False, server_default="0"),
+    Column("reasoning_tokens", Integer, nullable=False, server_default="0"),
+    Column("cost_usd", Numeric(18, 8), nullable=True),
+    Column("cost_source", Text, nullable=False),
+    Column("usage_source", Text, nullable=False),
+    Column("provider_generation_id", Text, nullable=True),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+)
+Index("ix_llm_usage_session_role", llm_usage_table.c.session_id, llm_usage_table.c.role)
+Index("ix_llm_usage_agent_created", llm_usage_table.c.agent_id, llm_usage_table.c.created_at)

@@ -30,7 +30,9 @@ import {
   type SessionBranchProvenance,
   type SessionStatus,
   type ThreadInfo,
+  type UsageUpdatedEvent,
 } from "../api/types";
+import { formatCost } from "../utils/formatCost";
 import { useThreadStream } from "../hooks/useThreadStream";
 import { useInteractionNotifications } from "../hooks/useInteractionNotifications";
 import { useAutoGrowTextarea } from "../hooks/useAutoGrowTextarea";
@@ -108,6 +110,9 @@ interface ChatAreaProps {
   showReasoning?: boolean;
   showToolCalls?: boolean;
   compactMode?: boolean;
+  threadCostUsd?: number | null;
+  sessionCostUsd?: number | null;
+  onUsageUpdate?: (event: UsageUpdatedEvent) => void;
 }
 
 export function ChatArea({
@@ -147,6 +152,9 @@ export function ChatArea({
   showReasoning = true,
   showToolCalls = true,
   compactMode = false,
+  threadCostUsd = null,
+  sessionCostUsd = null,
+  onUsageUpdate,
 }: ChatAreaProps) {
   const [inputText, setInputText] = useState<string>("");
   const [composerExpanded, setComposerExpanded] = useState<boolean>(false);
@@ -218,6 +226,7 @@ export function ChatArea({
       isHistoricalAttempt: isViewingHistoricalAttempt,
       onAttemptTransition,
       onSessionPausedChange,
+      onUsageUpdate,
     }
   );
 
@@ -802,6 +811,21 @@ export function ChatArea({
         </div>
 
         <div className="chat-top-actions">
+          {(threadCostUsd != null || sessionCostUsd != null) && (
+            <span
+              className="chat-cost-chip"
+              data-testid="chat-cost-chip"
+              title={
+                isSessionView
+                  ? "Session cost (best-effort, incl. daemons)"
+                  : "Thread cost / Session cost (best-effort, incl. daemons)"
+              }
+            >
+              {isSessionView
+                ? formatCost(sessionCostUsd)
+                : `${formatCost(threadCostUsd)} / ${formatCost(sessionCostUsd)}`}
+            </span>
+          )}
           {sessionStatus === "ACTIVE" && onSwitchMode && (
             <div className="mode-selector-group" role="group" aria-label="Operational Mode">
               <button

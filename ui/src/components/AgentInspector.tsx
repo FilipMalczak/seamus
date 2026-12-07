@@ -35,6 +35,12 @@ import type {
 } from "../api/types";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import { SteerableInspector } from "./SteerableInspector";
+import {
+  computeFilteredByModel,
+  computeFilteredScopeTotals,
+  formatCost,
+  formatTokens,
+} from "../utils/formatCost";
 
 export type InspectorSubTab =
   | "prompt"
@@ -86,6 +92,8 @@ export function AgentInspector({
   const [expandedSkills, setExpandedSkills] = useState<Record<string, boolean>>({});
   const [togglingTools, setTogglingTools] = useState<Record<string, boolean>>({});
   const [selectedToolCategory, setSelectedToolCategory] = useState<string>("All");
+  const [includeDaemons, setIncludeDaemons] = useState<boolean>(true);
+  const [includeEstimates, setIncludeEstimates] = useState<boolean>(true);
 
   const toolCategories = useMemo(() => {
     if (!report?.tools) return [];
@@ -1002,6 +1010,141 @@ export function AgentInspector({
                 </div>
               </div>
             </div>
+
+            {report.usage && (() => {
+              const filterOpts = { includeDaemons, includeEstimates };
+              const scopes = [
+                {
+                  label: "Thread",
+                  totals: computeFilteredScopeTotals(report.usage.thread, filterOpts),
+                },
+                {
+                  label: "Attempt",
+                  totals: computeFilteredScopeTotals(report.usage.attempt, filterOpts),
+                },
+                {
+                  label: "Session",
+                  totals: computeFilteredScopeTotals(report.usage.session, filterOpts),
+                },
+                {
+                  label: "Daemons (subtotal)",
+                  totals: computeFilteredScopeTotals(report.usage.daemons, {
+                    includeDaemons: true,
+                    includeEstimates,
+                  }),
+                },
+                {
+                  label: "Agent (active)",
+                  totals: computeFilteredScopeTotals(report.usage.agent, filterOpts),
+                },
+                {
+                  label: "Agent (incl. archived)",
+                  totals: computeFilteredScopeTotals(
+                    report.usage.agent_including_archived,
+                    filterOpts
+                  ),
+                },
+              ];
+              const modelRows = computeFilteredByModel(report.usage.by_model, filterOpts);
+              return (
+                <div className="inference-card inspector-usage-card">
+                  <div className="card-header inspector-usage-header">
+                    <div className="inspector-usage-title">
+                      <Cpu className="size-4 text-emerald-400" />
+                      <h4>Usage &amp; Cost ({report.usage.currency || "USD"})</h4>
+                    </div>
+                    <div className="usage-toggles">
+                      <label className="usage-toggle-label">
+                        <input
+                          type="checkbox"
+                          checked={includeDaemons}
+                          onChange={(e) => setIncludeDaemons(e.target.checked)}
+                        />
+                        <span>Include daemons</span>
+                      </label>
+                      <label className="usage-toggle-label">
+                        <input
+                          type="checkbox"
+                          checked={includeEstimates}
+                          onChange={(e) => setIncludeEstimates(e.target.checked)}
+                        />
+                        <span>Include estimates</span>
+                      </label>
+                    </div>
+                  </div>
+                  <div className="card-body">
+                    <div className="usage-scope-grid">
+                      {scopes.map((s) => (
+                        <div key={s.label} className="usage-scope-tile">
+                          <div className="usage-scope-label">{s.label}</div>
+                          <div className="usage-scope-cost-row">
+                            <span className="usage-scope-cost">
+                              {formatCost(s.totals.cost_usd)}
+                            </span>
+                            <span className={`usage-provenance-badge source-${s.totals.provenance}`}>
+                              {s.totals.provenance}
+                            </span>
+                          </div>
+                          <div className="usage-scope-tokens">
+                            {formatTokens(s.totals.input_tokens)} in /{" "}
+                            {formatTokens(s.totals.output_tokens)} out ({s.totals.call_count} calls)
+                          </div>
+                          {(s.totals.cached_input_tokens > 0 || s.totals.reasoning_tokens > 0) && (
+                            <div className="usage-scope-tokens-sub">
+                              {s.totals.cached_input_tokens > 0 && (
+                                <span>{formatTokens(s.totals.cached_input_tokens)} cached</span>
+                              )}
+                              {s.totals.reasoning_tokens > 0 && (
+                                <span>{formatTokens(s.totals.reasoning_tokens)} reasoning</span>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+
+                    {modelRows.length > 0 ? (
+                      <div className="usage-model-table-wrap">
+                        <table className="usage-model-table">
+                          <thead>
+                            <tr>
+                              <th>Model</th>
+                              <th>Role</th>
+                              <th>Calls</th>
+                              <th>Input</th>
+                              <th>Output</th>
+                              <th>Cost</th>
+                              <th>Source</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {modelRows.map((row) => (
+                              <tr key={`${row.model}:${row.role}`}>
+                                <td className="usage-model-name">{row.model}</td>
+                                <td>{row.role}</td>
+                                <td>{row.call_count}</td>
+                                <td>{formatTokens(row.input_tokens)}</td>
+                                <td>{formatTokens(row.output_tokens)}</td>
+                                <td>{formatCost(row.cost_usd)}</td>
+                                <td>
+                                  <span className={`usage-provenance-badge source-${row.provenance}`}>
+                                    {row.provenance}
+                                  </span>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    ) : (
+                      <div className="usage-empty-hint">
+                        No LLM usage recorded for this session yet.
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
 
             {report.attempts && report.attempts.length > 0 && (
               <div className="inference-card">

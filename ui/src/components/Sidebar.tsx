@@ -25,6 +25,7 @@ import {
 import { getAgent, getSession } from "../api/client";
 import type { AgentConfig, AgentStatus, SystemInfoResponse } from "../api/types";
 import type { FullAgentNode } from "../hooks/useAgentsTree";
+import { formatCost } from "../utils/formatCost";
 
 interface SidebarProps {
   style?: React.CSSProperties;
@@ -376,6 +377,16 @@ export function Sidebar({
                   ) : (
                     <span className="node-label" title={`Agent: ${agentDisplay}`}>
                       {agentDisplay}
+                      {(agent.cost_usd != null || agent.total_cost_usd != null) && (
+                        <span
+                          className="tree-agent-cost"
+                          title="Active sessions cost (All sessions incl. archived)"
+                        >
+                          {" "}
+                          {formatCost(agent.cost_usd ?? 0)} (
+                          {formatCost(agent.total_cost_usd ?? agent.cost_usd ?? 0)})
+                        </span>
+                      )}
                     </span>
                   )}
 

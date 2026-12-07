@@ -3,7 +3,7 @@
 import json
 import logging
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, cast
 from uuid import UUID
@@ -271,6 +271,109 @@ class AttemptInspectInfo(BaseModel):
     thread_count: int = 1
 
 
+class UsageBucketInfo(BaseModel):
+    """Aggregated token and cost bucket grouped by `(role, cost_source)`."""
+
+    role: str
+    cost_source: str
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cached_input_tokens: int = 0
+    reasoning_tokens: int = 0
+    cost_usd: float | None = None
+    call_count: int = 0
+
+
+class UsageTotalsInfo(BaseModel):
+    """Aggregated token usage and USD cost totals for a single scope."""
+
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cached_input_tokens: int = 0
+    reasoning_tokens: int = 0
+    total_tokens: int = 0
+    cost_usd: float | None = None
+    call_count: int = 0
+    cost_sources: list[str] = Field(default_factory=list)
+    buckets: list[UsageBucketInfo] = Field(default_factory=list)
+
+
+class UsageBreakdownInfo(BaseModel):
+    """Session usage breakdown grouped by `(model, role, cost_source)`."""
+
+    model: str
+    role: str
+    cost_source: str
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cached_input_tokens: int = 0
+    reasoning_tokens: int = 0
+    cost_usd: float | None = None
+    call_count: int = 0
+
+
+class UsageInspectInfo(BaseModel):
+    """Multi-scope LLM token-usage and monetary cost inspection report."""
+
+    currency: str = "USD"
+    thread: UsageTotalsInfo = Field(default_factory=UsageTotalsInfo)
+    attempt: UsageTotalsInfo = Field(default_factory=UsageTotalsInfo)
+    session: UsageTotalsInfo = Field(default_factory=UsageTotalsInfo)
+    session_excluding_daemons: UsageTotalsInfo = Field(default_factory=UsageTotalsInfo)
+    daemons: UsageTotalsInfo = Field(default_factory=UsageTotalsInfo)
+    agent: UsageTotalsInfo = Field(default_factory=UsageTotalsInfo)
+    agent_including_archived: UsageTotalsInfo = Field(default_factory=UsageTotalsInfo)
+    by_model: list[UsageBreakdownInfo] = Field(default_factory=list)
+
+
+def _aggregate_usage_buckets(buckets: Sequence[UsageBucketInfo]) -> UsageTotalsInfo:
+    input_tokens = sum(b.input_tokens for b in buckets)
+    output_tokens = sum(b.output_tokens for b in buckets)
+    cached_input_tokens = sum(b.cached_input_tokens for b in buckets)
+    reasoning_tokens = sum(b.reasoning_tokens for b in buckets)
+    call_count = sum(b.call_count for b in buckets)
+    costs = [b.cost_usd for b in buckets if b.cost_usd is not None]
+    total_cost = round(sum(costs), 8) if costs else None
+    sources = sorted({b.cost_source for b in buckets})
+    return UsageTotalsInfo(
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        cached_input_tokens=cached_input_tokens,
+        reasoning_tokens=reasoning_tokens,
+        total_tokens=input_tokens + output_tokens,
+        cost_usd=total_cost,
+        call_count=call_count,
+        cost_sources=sources,
+        buckets=list(buckets),
+    )
+
+
+def build_usage_inspect_info(report_data: Mapping[str, Any]) -> UsageInspectInfo:
+    """Convert raw SQL bucket mappings from ``get_usage_report`` into ``UsageInspectInfo``."""
+
+    def _parse_buckets(key: str) -> list[UsageBucketInfo]:
+        raw_list = report_data.get(key) or []
+        return [UsageBucketInfo.model_validate(item) for item in raw_list]
+
+    session_buckets = _parse_buckets("session")
+    by_model_raw = report_data.get("by_model") or []
+    return UsageInspectInfo(
+        currency="USD",
+        thread=_aggregate_usage_buckets(_parse_buckets("thread")),
+        attempt=_aggregate_usage_buckets(_parse_buckets("attempt")),
+        session=_aggregate_usage_buckets(session_buckets),
+        session_excluding_daemons=_aggregate_usage_buckets(
+            [b for b in session_buckets if b.role != "daemon"]
+        ),
+        daemons=_aggregate_usage_buckets([b for b in session_buckets if b.role == "daemon"]),
+        agent=_aggregate_usage_buckets(_parse_buckets("agent")),
+        agent_including_archived=_aggregate_usage_buckets(
+            _parse_buckets("agent_including_archived")
+        ),
+        by_model=[UsageBreakdownInfo.model_validate(item) for item in by_model_raw],
+    )
+
+
 class AgentInspectReport(BaseModel):
     """Consolidated agent inspection report as of the latest inference run."""
 
@@ -300,6 +403,7 @@ class AgentInspectReport(BaseModel):
     workspace: WorkspaceInspectInfo
     steerable_models: list[SteerableInspectInfo] = Field(default_factory=list)
     native_git_shadow_warning: str | None = None
+    usage: UsageInspectInfo | None = None
 
 
 _CACHED_DEFAULT_TOOLS: list[ToolInspectInfo] | None = None
@@ -903,6 +1007,7 @@ def build_agent_inspect_report(
     agent_identifier: str,
     session_identifier: str,
     thread_identifier: str | None = None,
+    usage: UsageInspectInfo | None = None,
 ) -> AgentInspectReport:
     """Build a complete AgentInspectReport for the requested agent, session, and thread."""
     store = get_harness_store()
@@ -1266,4 +1371,5 @@ def build_agent_inspect_report(
         workspace=workspace_info,
         steerable_models=steerable_models,
         native_git_shadow_warning=sandbox_warning,
+        usage=usage,
     )

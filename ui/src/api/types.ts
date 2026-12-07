@@ -14,10 +14,11 @@ export type SteerableConfig = {
 };
 
 export type InferenceConfig = {
-  format: "openai" | "ollama" | "steerable";
+  format: "openrouter" | "openai" | "ollama" | "steerable";
   base_url: string;
   credential?: string | null;
   reasoning_effort?: ReasoningEffort;
+  openrouter_session_tracking?: boolean;
   steerable?: SteerableConfig;
 };
 
@@ -227,6 +228,7 @@ export type ThreadInfo = {
   phase?: string | null;
   mode_label?: string;
   attempt_count?: number;
+  cost_usd?: number | null;
 };
 
 export type SessionSummary = {
@@ -264,6 +266,7 @@ export type SessionDetail = {
   attempts?: AttemptSummary[];
   threads: ThreadInfo[];
   runnability?: RunnabilityStatus;
+  cost_usd?: number | null;
 };
 
 export type AgentSummary = {
@@ -272,6 +275,8 @@ export type AgentSummary = {
   created_at: string;
   last_touched_at: string;
   config?: AgentConfig | null;
+  cost_usd?: number | null;
+  total_cost_usd?: number | null;
 };
 
 export type AgentDetail = {
@@ -759,6 +764,70 @@ export interface AttemptInspectInfo {
   thread_count: number;
 }
 
+export interface UsageBucketInfo {
+  role: string;
+  cost_source: string;
+  input_tokens: number;
+  output_tokens: number;
+  cached_input_tokens: number;
+  reasoning_tokens: number;
+  cost_usd: number | null;
+  call_count: number;
+}
+
+export interface UsageTotalsInfo {
+  input_tokens: number;
+  output_tokens: number;
+  cached_input_tokens: number;
+  reasoning_tokens: number;
+  total_tokens: number;
+  cost_usd: number | null;
+  call_count: number;
+  cost_sources: string[];
+  buckets: UsageBucketInfo[];
+}
+
+export interface UsageBreakdownInfo {
+  model: string;
+  role: string;
+  cost_source: string;
+  input_tokens: number;
+  output_tokens: number;
+  cached_input_tokens: number;
+  reasoning_tokens: number;
+  cost_usd: number | null;
+  call_count: number;
+}
+
+export interface UsageInspectInfo {
+  currency: string;
+  thread: UsageTotalsInfo;
+  attempt: UsageTotalsInfo;
+  session: UsageTotalsInfo;
+  session_excluding_daemons: UsageTotalsInfo;
+  daemons: UsageTotalsInfo;
+  agent: UsageTotalsInfo;
+  agent_including_archived: UsageTotalsInfo;
+  by_model: UsageBreakdownInfo[];
+}
+
+export interface UsageUpdatedEvent {
+  type: "USAGE_UPDATED";
+  agent_id: string;
+  session_id: string;
+  attempt_id?: string | null;
+  thread_id?: string | null;
+  role: "agent" | "daemon";
+  daemon_kind?: "naming" | "autocontinue" | null;
+  model: string;
+  input_tokens: number;
+  output_tokens: number;
+  cached_input_tokens: number;
+  reasoning_tokens: number;
+  delta_cost_usd?: number | null;
+  cost_source: "provider" | "estimated" | "unavailable";
+}
+
 export interface AgentInspectReport {
   agent_id: string;
   agent_name: string | null;
@@ -786,6 +855,7 @@ export interface AgentInspectReport {
   workspace: WorkspaceInspectInfo;
   steerable_models?: SteerableInspectInfo[];
   native_git_shadow_warning?: string | null;
+  usage?: UsageInspectInfo | null;
 }
 
 export interface TerminalStreamRequest {

@@ -6,7 +6,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 NON_PERSISTED_EVENT_TYPES: frozenset[str] = frozenset(
-    {"RAW", "STATE_SNAPSHOT", "STATE_DELTA", "MESSAGES_SNAPSHOT"}
+    {"RAW", "STATE_SNAPSHOT", "STATE_DELTA", "MESSAGES_SNAPSHOT", "USAGE_UPDATED"}
 )
 
 COALESCABLE_DELTA_TYPES: frozenset[str] = frozenset(

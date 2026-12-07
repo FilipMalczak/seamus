@@ -24,7 +24,8 @@ The bedrock principle of Seamus is that **the developer's live host filesystem m
 | Filtered, coalesced AG-UI events & time-travel anchors | **SQL** (`thread_events`) | Immutable append-only `(thread_id, seq)` rows carrying `git_commit_sha` & `checkpoint_id`; active streaming delta row upserts until `*_END` |
 | LangGraph checkpoints, pending writes & binary channel blobs | **SQL** (`lg_checkpoints`, `lg_checkpoint_writes`, `lg_checkpoint_blobs`, `lg_blob_data`) | O(1) per-superstep writes; binary channel payloads SHA-256 deduplicated in `lg_blob_data` |
 | Mounted external repo per-checkpoint manifests | **SQL** (`thread_external_checkpoints`) | Stores `(thread_id, checkpoint_id) -> manifest_json` for exact historical `/projects/{name}` restore |
-| Outbox WAL, remote sync cursor, local diff cache, migration version | **SQL** (`git_outbox`, `git_sync_state`, `diff_cache`, `system_state`) | Crash-safe deferred Git push/pin/archive/delete queue (`BACKFILL_SCHEMA_VERSION = 3`) |
+| Outbox WAL, remote sync cursor, local diff cache, migration version | **SQL** (`git_outbox`, `git_sync_state`, `diff_cache`, `system_state`) | Crash-safe deferred Git push/pin/archive/delete queue (`BACKFILL_SCHEMA_VERSION = 3`); `system_state` also caches OpenRouter `/models` pricing (`openrouter_pricing_catalog`) |
+| LLM token usage & monetary cost ledger | **SQL** (`llm_usage`) | Append-only per-call rows (`role`, `daemon_kind`, `model`, `provider_format`, token counts, `cost_usd`, `cost_source`, `usage_source`, `provider_generation_id`); cascades on `agents`/`sessions` delete (`0097`) |
 | Workspace deliverables, artifacts & notes | **Git / Gitea** (`agent-{hex}/session-{id}`, branch `main`) | `data/`, `artifacts/`, `notes/` only; pure chat turns produce **0 commits** and **0 outbox pushes** |
 | Attempt history tip refs & monotonic rewinds | **Git / Gitea** (`session-{id}`) | Outgoing Attempt heads pinned at `refs/seamus/attempts/{id}/tip`; `rewind:` commits keep `main` fast-forward |
 | Mounted external codebases | **Git / Gitea** (`mirrors/*`, `project-*-{session8}`) | Dual-index `.seamus_indexes/{id}.idx` checkpoint commits without touching agent `.git/index` or `HEAD` |
@@ -32,9 +33,10 @@ The bedrock principle of Seamus is that **the developer's live host filesystem m
 
 ```mermaid
 flowchart TD
-    subgraph SQL["Authoritative Harness State (PostgreSQL 16 / SQLite - 14 Tables)"]
+    subgraph SQL["Authoritative Harness State (PostgreSQL 16 / SQLite - 15 Tables)"]
         Entities["agents, sessions, attempts, threads\n(configs, slugs, todos, pending_wait_json,\nzero-copy parent_thread_id/cutoff)"]
         Events["thread_events\n(filtered + coalesced + batched;\ngit_commit_sha + checkpoint_id anchors)"]
+        Usage["llm_usage\n(append-only per-call tokens & USD cost)"]
         ExtCP["thread_external_checkpoints\n(checkpoint_id -> repo manifest)"]
         CP["lg_checkpoints + lg_checkpoint_writes\n+ lg_checkpoint_blobs -> lg_blob_data (SHA-256)"]
         Outbox["git_outbox WAL + git_sync_state + diff_cache + system_state"]
@@ -67,7 +69,7 @@ flowchart TD
 
 `DatabaseManager` (`src/seamus/persistence/db/engine.py`) manages async SQLAlchemy 2.0 connections (`psycopg` v3 for PostgreSQL 16, `aiosqlite` + WAL + `NullPool` for local/in-memory SQLite) and applies idempotent additive migrations (`_apply_additive_migrations`) during `init_schema()`.
 
-The **14 operational tables** (`src/seamus/persistence/db/tables.py`) are:
+The **15 operational tables** (`src/seamus/persistence/db/tables.py`) are:
 
 1. **Entities**:
    - `agents`: `id`, `custom_name`, `generated_name`, `config_json`, `credentials_snapshot_json`, `archived`, `created_at`, `updated_at`.
@@ -86,7 +88,9 @@ The **14 operational tables** (`src/seamus/persistence/db/tables.py`) are:
    - `git_sync_state`: `repo_key` PK (`agent:{id}`, `session:{id}`), `repo_path`, `local_head_sha`, `remote_head_sha`, `dirty_local`, `last_synced_at`.
    - `git_outbox`: durable WAL queue (`PUSH_BRANCH`, `PUSH_REF`, `OPEN_SYNC_PR`, `MERGE_SYNC_PR`, `CLOSE_SYNC_PR`, `ARCHIVE_*_GITEA`, `DELETE_*_GITEA`, plus legacy no-op `COMMIT_*` op types for rolling upgrades) with `unpushed_bundle` recovery payloads.
    - `diff_cache`: `session_id` FK PK, `base_sha`, `head_sha`, `diff_text`, `computed_at`.
-   - `system_state`: key-value table tracking `sql_backfill_status` (`BACKFILL_SCHEMA_VERSION = 3`).
+   - `system_state`: key-value table tracking `sql_backfill_status` (`BACKFILL_SCHEMA_VERSION = 3`) and cached OpenRouter catalog pricing (`openrouter_pricing_catalog`).
+5. **LLM Usage & Cost Ledger**:
+   - `llm_usage`: `id` PK, `agent_id` FK (`CASCADE`), `session_id` FK (`CASCADE`), `attempt_id` FK (`SET NULL`), `thread_id` FK (`SET NULL`), `role`, `daemon_kind`, `model`, `provider_format`, `input_tokens`, `output_tokens`, `cached_input_tokens`, `reasoning_tokens`, `cost_usd` (`Numeric(18, 8)`), `cost_source`, `usage_source`, `provider_generation_id`, `created_at`, indexed on `(session_id, role)` and `(agent_id, created_at)` ([0097-llm-usage-and-cost-tracking.md](../decisions/0097-llm-usage-and-cost-tracking.md)).
 
 ---
 
@@ -96,7 +100,7 @@ To eliminate redundant storage while retaining lossless conversation and tool hi
 
 1. **Transport-Only Filtering**:
    - `SeamusLangGraphAgent(..., emit_raw_events=False)` suppresses `RAW` event generation from `ag_ui_langgraph`.
-   - `is_persisted_event(event)` drops `RAW`, `STATE_SNAPSHOT`, and `MESSAGES_SNAPSHOT` (`NON_PERSISTED_EVENT_TYPES`). These events may still stream live over SSE (if ever emitted) without touching `thread.events` or `thread_events`.
+   - `is_persisted_event(event)` drops `RAW`, `STATE_SNAPSHOT`, `STATE_DELTA`, `MESSAGES_SNAPSHOT`, and `USAGE_UPDATED` (`NON_PERSISTED_EVENT_TYPES`). These events may still stream live over SSE (if ever emitted) without touching `thread.events` or `thread_events`.
    - `serialize_event_for_storage(event)` recursively strips `raw_event` and `rawEvent` keys.
 2. **In-Memory & SQL Delta Coalescing**:
    - `Thread.append_event(event, coalesce=True)` merges consecutive streaming delta frames (`TEXT_MESSAGE_CONTENT`, `TEXT_MESSAGE_CHUNK`, `REASONING_MESSAGE_CONTENT`, `TOOL_CALL_ARGS`) sharing the same `message_id` or `tool_call_id` into the trailing tail event (`can_coalesce_events` / `coalesce_event_into`).
@@ -212,7 +216,7 @@ External repositories follow the two-tier `mirrors/project-{name}-{hash8}` $\to$
 
 | Property | Agent Workspace (`/workspace`) | External Repositories (`/projects/{name}`) | Harness State (SQL) |
 | :--- | :--- | :--- | :--- |
-| **Authority** | `agent-{hex}/session-{id}` (`data/`, `artifacts/`) | `mirrors/*` $\to$ `agent-{hex}/project-*-{s8}` | PostgreSQL 16 / SQLite (`14` tables) |
+| **Authority** | `agent-{hex}/session-{id}` (`data/`, `artifacts/`) | `mirrors/*` $\to$ `agent-{hex}/project-*-{s8}` | PostgreSQL 16 / SQLite (`15` tables) |
 | **Agent Access** | `/workspace` (no `.git/`) & `/artifacts` (RO) | `/projects/{mount}` (full `.git/` + CLI) | Host-only; never mounted |
 | **Write Strategy** | Local commit on `TOOL_CALL_RESULT` / artifacts + async outbox push | Dual-index (`GIT_INDEX_FILE`) push to fork refs | Incremental batched SQL transactions + SHA-256 `lg_blob_data` |
 | **Chat-Only Turns** | **0 commits / 0 pushes** | Unchanged | Filtered, coalesced, batched events |
@@ -229,3 +233,4 @@ External repositories follow the two-tier `mirrors/project-{name}-{hash8}` $\to$
 - [0088-storage-split-and-event-dedup.md](../decisions/0088-storage-split-and-event-dedup.md) — Canonical decision record for the Git vs. SQL storage split and deduplication.
 - [0087-SUPERSEDED-session-attempt-layer.md](../decisions/0087-SUPERSEDED-session-attempt-layer.md) — Attempt epoch model and G1 monotonic workspace rewind.
 - [0074-SUPERSEDED-persistence-performance-and-wal.md](../decisions/0074-SUPERSEDED-persistence-performance-and-wal.md) — Transactional outbox WAL and async SQL foundations.
+- [0097-llm-usage-and-cost-tracking.md](../decisions/0097-llm-usage-and-cost-tracking.md) — Append-only `llm_usage` table, SQL cost aggregations, and `system_state` pricing cache.

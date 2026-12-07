@@ -23,6 +23,18 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 UI_DIST_DIR = REPO_ROOT / "ui" / "dist"
 
 
+async def _warmup_pricing_catalog() -> None:
+    """Best-effort startup warmup of the OpenRouter pricing catalog."""
+    try:
+        from seamus.harness.usage import get_pricing_catalog
+
+        await get_pricing_catalog().ensure_loaded()
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        logger.debug("Startup pricing catalog warmup skipped", exc_info=True)
+
+
 async def _background_hydration_and_recovery() -> None:
     """Retry Gitea hydration during staggered container wakeup and resume interrupted turns."""
     from seamus.harness.store import get_harness_store
@@ -50,6 +62,7 @@ async def _background_hydration_and_recovery() -> None:
 async def _app_lifespan(_app: FastAPI) -> AsyncIterator[None]:
     """Sweep stale locks, hydrate state (retrying if Gitea is booting), and resume turns."""
     recovery_task: asyncio.Task[None] | None = None
+    pricing_task: asyncio.Task[None] | None = None
     try:
         from seamus.harness.store import HarnessStore, get_harness_store, reset_harness_store
         from seamus.persistence.backfill import (
@@ -65,6 +78,7 @@ async def _app_lifespan(_app: FastAPI) -> AsyncIterator[None]:
         from seamus.persistence.workspace import get_workspace_manager
 
         await get_db_manager().init_schema()
+        pricing_task = asyncio.create_task(_warmup_pricing_catalog())
         await get_outbox_worker().start()
 
         ws_mgr = get_workspace_manager()
@@ -104,6 +118,10 @@ async def _app_lifespan(_app: FastAPI) -> AsyncIterator[None]:
             recovery_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await recovery_task
+        if pricing_task is not None and not pricing_task.done():
+            pricing_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await pricing_task
 
 
 def create_app(dist_dir: Path | None = None) -> FastAPI:

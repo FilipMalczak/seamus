@@ -105,6 +105,8 @@ export function useAgentsTree() {
           created_at: a.created_at,
           last_touched_at: a.last_touched_at,
           config: a.config,
+          cost_usd: a.cost_usd ?? null,
+          total_cost_usd: a.total_cost_usd ?? null,
           sessionsMap,
           isExpanded: true,
         };

@@ -391,6 +391,12 @@ Requirements, rationale, provenance, and stable IDs.
 - **Provenance**: [inference_history.md](./inference_history.md), `src/seamus/persistence/checkpointer.py`, `src/seamus/harness/store.py`, `src/seamus/harness/runner.py`, `tests/test_restartability.py`, `tests/e2e/test_inference_history.py`, `tests/benchmark/test_benchmarks.py`.
 - **Linked Invariants**: [INV-078](./invariants.md#inv-078-exact-inference-history-preservation-non-duplicated-overlap-seeding--rewind-non-truncation), [INV-030](./invariants.md#inv-030-granular-arbitrary-point-session-branching--git-snapshot-fidelity), [INV-067](./invariants.md#inv-067-crash-safe-atomic-state-persistence-and-checkpoint-event-self-healing).
 
+### REQ-064: Per-Call LLM Usage & Cost Accounting, Provider Separation, and Multi-Surface Reporting
+- **Description**: The harness must model OpenRouter as a first-class inference provider (`InferenceFormat.OPENROUTER`, default format on `InferenceConfig` and template defaults, with deterministic legacy auto-migration from `format="openai"` targeting `openrouter.ai` hosts), capture token usage (`input_tokens`, `output_tokens`, `cached_input_tokens`, `reasoning_tokens`) and USD cost across both agent turns and one-shot background daemons (`naming`, `autocontinue`), and persist one append-only row per LLM call in SQL (`llm_usage`). Cost provenance (`cost_source`) must prefer OpenRouter-reported `cost` / `cost_details.upstream_inference_cost` (`provider`), fall back to cached OpenRouter `/models` catalog pricing (`estimated`), or record `unavailable` with `cost_usd = NULL`. OpenRouter request correlation (`user`, `extra_body.metadata`, `extra_body.trace`, and toggleable `extra_body.session_id` via `openrouter_session_tracking`) must transmit UUIDs only and never apply to generic `openai` or `ollama` endpoints. Usage and cost totals (including daemon attribution, by-model breakdowns, active vs. all-sessions including archived agent totals, and live `USAGE_UPDATED` SSE deltas) must be surfaced in the Agent Inspector (`Usage & Cost` card with ephemeral `Include daemons` / `Include estimates` toggles), the Chat top bar cost chip left of `Chat | Plan`, and the navigation tree agent node (`<slug> <active> (<total>)`).
+- **Rationale**: Gives operators transparent, accurate spend visibility across models, threads, sessions, agents, and background daemons while keeping OpenRouter-specific behavior strictly isolated from generic OpenAI-compatible endpoints.
+- **Provenance**: [0097-llm-usage-and-cost-tracking.md](../decisions/0097-llm-usage-and-cost-tracking.md), `src/seamus/config/models.py`, `src/seamus/harness/usage.py`, `src/seamus/harness/runner.py`, `src/seamus/harness/daemons/`, `src/seamus/persistence/db/tables.py`, `src/seamus/persistence/db/repository.py`, `src/seamus/harness/inspector.py`, `src/seamus/server/routes/`, `ui/src/`.
+- **Linked Invariants**: [INV-079](./invariants.md#inv-079-openrouter-provider-isolation-append-only-usage-ledger-and-non-persisted-live-usage-events).
+
 ## Cross-References
 - [backlog.md](./backlog.md)
 - [invariants.md](./invariants.md)
@@ -455,4 +461,5 @@ Requirements, rationale, provenance, and stable IDs.
 - [0089-SUPERSEDED-session-pause-toggle.md](../decisions/0089-SUPERSEDED-session-pause-toggle.md)
 - [0090-paused-tool-ui-and-user-interruption.md](../decisions/0090-paused-tool-ui-and-user-interruption.md)
 - [0096-prompt-overhaul-and-rw-mounts.md](../decisions/0096-prompt-overhaul-and-rw-mounts.md)
+- [0097-llm-usage-and-cost-tracking.md](../decisions/0097-llm-usage-and-cost-tracking.md)
 - [persistence.md](./persistence.md)

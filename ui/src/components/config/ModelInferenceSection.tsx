@@ -15,7 +15,7 @@ export function ModelInferenceSection({
 }: ModelInferenceSectionProps) {
   const currentModel = draft.model_name ?? initialConfig.model_name ?? "";
   const currentFormat =
-    draft.inference?.format ?? initialConfig.inference?.format ?? "openai";
+    draft.inference?.format ?? initialConfig.inference?.format ?? "openrouter";
   const currentBaseUrl =
     draft.inference?.base_url ?? initialConfig.inference?.base_url ?? "";
   const currentCredential =
@@ -26,6 +26,10 @@ export function ModelInferenceSection({
     draft.inference?.reasoning_effort ??
     initialConfig.inference?.reasoning_effort ??
     "default";
+  const currentSessionTracking =
+    draft.inference?.openrouter_session_tracking ??
+    initialConfig.inference?.openrouter_session_tracking ??
+    true;
   const isPresetModel = MODEL_PRESETS.includes(currentModel);
 
   return (
@@ -95,19 +99,29 @@ export function ModelInferenceSection({
         format={currentFormat}
         baseUrl={currentBaseUrl}
         credential={currentCredential}
+        sessionTracking={currentSessionTracking}
         onChangeFormat={(val) =>
           updateDraft((d) => {
+            if (!d.inference) d.inference = {};
             d.inference.format = val;
           })
         }
         onChangeBaseUrl={(val) =>
           updateDraft((d) => {
+            if (!d.inference) d.inference = {};
             d.inference.base_url = val;
           })
         }
         onChangeCredential={(val) =>
           updateDraft((d) => {
+            if (!d.inference) d.inference = {};
             d.inference.credential = val;
+          })
+        }
+        onChangeSessionTracking={(val) =>
+          updateDraft((d) => {
+            if (!d.inference) d.inference = {};
+            d.inference.openrouter_session_tracking = val;
           })
         }
       />

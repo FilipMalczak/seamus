@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 from seamus.domain.artifacts import SYNTHETIC_MESSAGE_INDICATOR
 from seamus.domain.entities import AttemptTrigger
-from seamus.harness.daemons.engine import invoke_daemon
+from seamus.harness.daemons.engine import flush_runner_usage, invoke_daemon
 from seamus.harness.daemons.formatter import format_thread_history
 from seamus.harness.steerable import daemon_instance_id
 
@@ -387,15 +387,28 @@ async def execute_autocontinue(
     input_payload = _format_autocontinue_payload(runner, thread, exc, err_event)
 
     steerable_id = daemon_instance_id(runner.session.id, daemon="autocontinue")
-    raw_response = await invoke_daemon(
-        provider=provider,
-        model=model,
-        instructions=AUTOCONTINUE_INSTRUCTIONS,
-        input_payload=input_payload,
-        fallback_credential_id=runner.session.config.inference.credential,
-        steerable_instance_id=steerable_id,
-        raw=True,
-    )
+    try:
+        raw_response = await invoke_daemon(
+            provider=provider,
+            model=model,
+            instructions=AUTOCONTINUE_INSTRUCTIONS,
+            input_payload=input_payload,
+            fallback_credential_id=runner.session.config.inference.credential,
+            steerable_instance_id=steerable_id,
+            raw=True,
+            usage_sink=runner.make_daemon_usage_sink(
+                daemon_kind="autocontinue",
+                thread_id=thread.id,
+            ),
+            openrouter_context=runner.build_openrouter_context(
+                role="daemon",
+                daemon_kind="autocontinue",
+                thread_id=thread.id,
+                provider=provider,
+            ),
+        )
+    finally:
+        await flush_runner_usage(runner)
 
     should_retry = parse_autocontinue_response(raw_response)
     logger.info(
