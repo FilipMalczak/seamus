@@ -308,10 +308,10 @@ class TestFingerprintAndRefs:
 class TestRepositoryState:
     def _runner(self, *, commit: str, branch: str, status: str = "") -> FakeCommandRunner:
         runner = FakeCommandRunner()
-        runner.respond("rev-parse", "HEAD", stdout=commit)
-        runner.respond("symbolic-ref", stdout=branch)
-        runner.respond("describe", stdout=commit)
-        runner.respond("status", "--porcelain", stdout=status)
+        runner.respond(" rev-parse HEAD", stdout=commit)
+        runner.respond(" symbolic-ref --short", stdout=branch)
+        runner.respond(" describe --tags", stdout=commit)
+        runner.respond(" status --porcelain", stdout=status)
         return runner
 
     def test_read_repo_state_reports_clean_head(self) -> None:
@@ -331,22 +331,22 @@ class TestRepositoryState:
 
     def test_read_repo_state_reports_a_detached_head(self) -> None:
         runner = FakeCommandRunner()
-        runner.respond("rev-parse", "HEAD", stdout="b" * 40)
-        runner.respond("symbolic-ref", returncode=1)
-        runner.respond("describe", stdout="b" * 40)
-        runner.respond("status", "--porcelain", stdout="")
+        runner.respond(" rev-parse HEAD", stdout="b" * 40)
+        runner.respond(" symbolic-ref --short", returncode=1)
+        runner.respond(" describe --tags", stdout="b" * 40)
+        runner.respond(" status --porcelain", stdout="")
         assert read_repo_state(runner, Path("/repo")).branch == "HEAD"
 
     def test_checkout_commit_detaches_at_the_archived_commit(self) -> None:
         runner = self._runner(commit="c" * 40, branch="main")
-        runner.respond("cat-file", returncode=0)
-        runner.respond("switch", stdout=b"")
+        runner.respond(" cat-file -e", returncode=0)
+        runner.respond(" switch --detach", stdout=b"")
 
         checkout_commit(runner, Path("/repo"), "c" * 40)
 
-        switch = runner.matching("switch")[-1]
+        switch = runner.matching(" switch --detach")[-1]
         assert switch.argv[-3:] == ("switch", "--detach", "c" * 40)
-        assert not runner.matching("fetch")
+        assert not runner.matching(" fetch ")
 
     def test_checkout_commit_refuses_a_dirty_tree(self) -> None:
         runner = self._runner(commit="c" * 40, branch="main", status=" M dirty.txt")
@@ -354,27 +354,27 @@ class TestRepositoryState:
         with pytest.raises(StateArchiveError, match="uncommitted changes"):
             checkout_commit(runner, Path("/repo"), "c" * 40)
 
-        assert not runner.matching("switch")
-        assert not runner.matching("fetch")
+        assert not runner.matching(" switch ")
+        assert not runner.matching(" fetch ")
 
     def test_checkout_commit_fetches_an_unknown_commit_then_fails_cleanly(self) -> None:
         runner = self._runner(commit="c" * 40, branch="main")
-        runner.respond("cat-file", returncode=1)
-        runner.respond("fetch", stdout=b"")
+        runner.respond(" cat-file -e", returncode=1)
+        runner.respond(" fetch --all", stdout=b"")
 
         with pytest.raises(StateArchiveError, match="not available in the local clone"):
             checkout_commit(runner, Path("/repo"), "0" * 40)
 
-        assert runner.matching("fetch")
-        assert not runner.matching("switch")
+        assert runner.matching(" fetch --all")
+        assert not runner.matching(" switch ")
 
     def test_has_commit_reflects_git_cat_file(self) -> None:
         runner = FakeCommandRunner()
-        runner.respond("cat-file", returncode=0)
+        runner.respond(" cat-file -e", returncode=0)
         assert has_commit(runner, Path("/repo"), "c" * 40) is True
 
         missing = FakeCommandRunner()
-        missing.respond("cat-file", returncode=1)
+        missing.respond(" cat-file -e", returncode=1)
         assert has_commit(missing, Path("/repo"), "0" * 40) is False
 
 
@@ -385,7 +385,7 @@ class TestComposeDiscovery:
 
     def test_discovery_derives_volume_names_and_databases(self, tmp_path: Path) -> None:
         runner = FakeCommandRunner()
-        runner.respond("compose", "config", stdout=compose_config_json())
+        runner.respond(" config --format json", stdout=compose_config_json())
         installation = discover_installation(runner, self._invocation(tmp_path))
 
         assert installation.project == "seamus-test"
@@ -401,8 +401,7 @@ class TestComposeDiscovery:
     def test_discovery_honours_an_explicit_volume_name(self, tmp_path: Path) -> None:
         runner = FakeCommandRunner()
         runner.respond(
-            "compose",
-            "config",
+            " config --format json",
             stdout=compose_config_json(volumes={"gitea-data": {"name": "custom-gitea"}}),
         )
         installation = discover_installation(runner, self._invocation(tmp_path))
@@ -412,19 +411,19 @@ class TestComposeDiscovery:
         payload = json.loads(compose_config_json())
         payload["services"]["backend"]["environment"].pop("DATABASE_URL")
         runner = FakeCommandRunner()
-        runner.respond("compose", "config", stdout=json.dumps(payload))
+        runner.respond(" config --format json", stdout=json.dumps(payload))
         installation = discover_installation(runner, self._invocation(tmp_path))
         assert installation.seamus_db == "seamus"
 
     def test_discovery_rejects_unparseable_output(self, tmp_path: Path) -> None:
         runner = FakeCommandRunner()
-        runner.respond("compose", "config", stdout="not json")
+        runner.respond(" config --format json", stdout="not json")
         with pytest.raises(StateArchiveError, match="could not parse"):
             discover_installation(runner, self._invocation(tmp_path))
 
     def test_image_versions_include_only_services_with_an_image(self, tmp_path: Path) -> None:
         runner = FakeCommandRunner()
-        runner.respond("compose", "config", stdout=compose_config_json())
+        runner.respond(" config --format json", stdout=compose_config_json())
         versions = discover_image_versions(runner, self._invocation(tmp_path))
         assert versions == {
             "backend": "seamus-backend:local",
@@ -463,37 +462,32 @@ class TestComposeDiscovery:
 
     def test_published_port_parses_the_host_port(self, tmp_path: Path) -> None:
         runner = FakeCommandRunner()
-        runner.respond("port", "backend", stdout="0.0.0.0:49153\n")
+        runner.respond(" port backend", stdout="0.0.0.0:49153\n")
         assert published_port(runner, self._invocation(tmp_path), "backend", 8000) == 49153
 
     def test_published_port_returns_none_when_unpublished(self, tmp_path: Path) -> None:
         runner = FakeCommandRunner()
-        runner.respond("port", "backend", stdout="")
+        runner.respond(" port backend", stdout="")
         assert published_port(runner, self._invocation(tmp_path), "backend", 8000) is None
 
     def test_sandbox_containers_exclude_the_backend(self, tmp_path: Path) -> None:
         runner = FakeCommandRunner()
-        runner.respond("ps", "-q", "backend", stdout="abcdef123\n")
-        runner.respond("docker", "ps", "-q", "--filter", "volume=", stdout="abcdef123999\nffff\n")
-        runner.respond("docker", "ps", "-q", "--filter", "label=opensandbox.io/id", stdout="")
+        runner.respond(" ps -q backend", stdout="abcdef123\n")
+        runner.respond("docker ps -q --filter volume=", stdout="abcdef123999\nffff\n")
+        runner.respond("docker ps -q --filter label=opensandbox.io/id", stdout="")
         ids = sandbox_container_ids(runner, self._invocation(tmp_path), "seamus-workspaces")
         assert ids == ["ffff"]
 
     def test_sandbox_containers_match_opensandbox_bind_mounts(self, tmp_path: Path) -> None:
         runner = FakeCommandRunner()
-        runner.respond("ps", "-q", "backend", stdout="abcdef123\n")
-        runner.respond("docker", "ps", "-q", "--filter", "volume=", stdout="")
+        runner.respond(" ps -q backend", stdout="abcdef123\n")
+        runner.respond("docker ps -q --filter volume=", stdout="")
         runner.respond(
-            "docker",
-            "ps",
-            "-q",
-            "--filter",
-            "label=opensandbox.io/id",
+            "docker ps -q --filter label=opensandbox.io/id",
             stdout="abcdef123\nsbx-live\nsbx-other\n",
         )
         runner.respond(
-            "docker",
-            "inspect",
+            "docker inspect",
             stdout=(
                 'sbx-live-full\t[{"Type":"bind","Source":"/var/lib/docker/volumes/seamus-workspaces/_data/a/b/data"}]\n'
                 'sbx-other-full\t[{"Type":"bind","Source":"/var/lib/docker/volumes/other-workspaces/_data/c/d/data"}]\n'
@@ -501,7 +495,7 @@ class TestComposeDiscovery:
         )
         ids = sandbox_container_ids(runner, self._invocation(tmp_path), "seamus-workspaces")
         assert ids == ["sbx-live-full"]
-        inspect_call = runner.matching("docker", "inspect")[0]
+        inspect_call = runner.matching("docker inspect")[0]
         assert "sbx-live" in inspect_call.argv
         assert "sbx-other" in inspect_call.argv
         assert "abcdef123" not in inspect_call.argv
@@ -600,7 +594,7 @@ class TestVolumeHelpers:
     def test_archive_volume_writes_to_the_destination(self, tmp_path: Path) -> None:
         runner = FakeCommandRunner()
         dest = tmp_path / "vol.tar.gz"
-        runner.respond("docker", "run")
+        runner.respond("docker run")
         archive_volume(runner, "vol", ("git/repositories",), dest, helper_image="helper:1")
         call = runner.calls[-1]
         assert call.stdout_path == dest

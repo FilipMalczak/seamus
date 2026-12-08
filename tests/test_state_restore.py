@@ -52,24 +52,27 @@ def _runner(counts: dict[str, int] | None = None) -> FakeCommandRunner:
     """A runner whose canned output describes a healthy installation."""
     counts = counts or {"agents": 1, "sessions": 2}
     runner = FakeCommandRunner()
-    runner.respond("compose", "config", stdout=compose_config_json())
-    runner.respond("ps", "--services", stdout="postgres\nbackend\ngitea\n")
-    runner.respond("ps", "-q", "backend", stdout="abc123\n")
-    runner.respond("docker", "ps", "-q", stdout="abc123\ndef456\n")
-    runner.respond("inspect", stdout="healthy\n")
-    runner.respond("up", "-d", stdout=b"")
-    runner.respond("port", "gitea", stdout="0.0.0.0:3001\n")
-    runner.respond("port", "backend", stdout="0.0.0.0:8000\n")
-    runner.respond("docker", "run", stdout=b"")
-    runner.respond("stop", stdout=b"")
-    runner.respond("rm", "-f", stdout=b"")
-    runner.respond("fetch", stdout=b"")
-    runner.respond("switch", stdout=b"")
-    runner.respond("cat-file", returncode=0)
-    runner.respond("rev-parse", "HEAD", stdout="e" * 40)
-    runner.respond("symbolic-ref", stdout="main")
-    runner.respond("describe", stdout="e" * 40)
-    runner.respond("status", "--porcelain", stdout="")
+    runner.respond(" config --format json", stdout=compose_config_json())
+    runner.respond(" ps --services", stdout="postgres\nbackend\ngitea\n")
+    runner.respond(" ps -q postgres", stdout="pg123\n")
+    runner.respond(" ps -q gitea", stdout="gt123\n")
+    runner.respond(" ps -q backend", stdout="abc123\n")
+    runner.respond("docker ps -q --filter volume=", stdout="abc123\ndef456\n")
+    runner.respond("docker ps -q --filter label=opensandbox.io/id", stdout="")
+    runner.respond("docker inspect", stdout="healthy\n")
+    runner.respond(" up -d", stdout=b"")
+    runner.respond(" port gitea", stdout="0.0.0.0:3001\n")
+    runner.respond(" port backend", stdout="0.0.0.0:8000\n")
+    runner.respond("docker run", stdout=b"")
+    runner.respond(" stop ", stdout=b"")
+    runner.respond("docker rm -f", stdout=b"")
+    runner.respond(" fetch --all", stdout=b"")
+    runner.respond(" switch --detach", stdout=b"")
+    runner.respond(" cat-file -e", returncode=0)
+    runner.respond(" rev-parse HEAD", stdout="e" * 40)
+    runner.respond(" symbolic-ref --short", stdout="main")
+    runner.respond(" describe --tags", stdout="e" * 40)
+    runner.respond(" status --porcelain", stdout="")
     runner.respond("pg_restore", stdout=b"")
     runner.respond("ALTER SCHEMA public OWNER TO", stdout=b"")
     runner.respond("DROP TABLE", stdout=b"")
@@ -88,7 +91,7 @@ def _runner(counts: dict[str, int] | None = None) -> FakeCommandRunner:
 def _override(runner: FakeCommandRunner, needle: str, responder: Responder) -> None:
     """Replace the first canned response matching `needle` with `responder`."""
     for index, existing in enumerate(runner.responders):
-        if needle in existing.needles:
+        if any(needle in existing_needle for existing_needle in existing.needles):
             runner.responders[index] = responder
             return
     raise AssertionError(f"no canned response matched {needle!r}")
@@ -145,18 +148,18 @@ class TestRestoreOrdering:
         )
 
         order = [
-            ("up", "-d", "postgres"),
+            (" up -d postgres",),
             ("information_schema.columns",),
-            ("ps", "--services"),
-            ("stop", "backend"),
-            ("stop", "gitea"),
+            (" ps --services",),
+            (" stop backend",),
+            (" stop gitea",),
             (GITEA_DUMP,),
             (SEAMUS_DUMP,),
             ("ALTER SCHEMA public OWNER TO", "seamus"),
             (GITEA_VOLUME_ARCHIVE,),
             ("count(*)",),
-            ("up", "-d", "gitea"),
-            ("up", "-d", "backend"),
+            (" up -d gitea",),
+            (" up -d backend",),
         ]
         indexes = [runner.index_of(*needles) for needles in order]
         assert indexes == sorted(indexes)
@@ -201,9 +204,7 @@ class TestRestoreOrdering:
             progress=messages.append,
         )
 
-        assert runner.index_of("up", "-d", "postgres") < runner.index_of(
-            "information_schema.columns"
-        )
+        assert runner.index_of(" up -d postgres") < runner.index_of("information_schema.columns")
         assert any("starting postgres" in m for m in messages)
         assert any("verifying backend health" in m for m in messages)
 
@@ -235,9 +236,7 @@ class TestRestoreOrdering:
             http_probe=_noop_probe,
         )
 
-        volume_calls = [
-            call for call in runner.matching("docker", "run") if "custom:1" in call.argv
-        ]
+        volume_calls = [call for call in runner.matching("docker run") if "custom:1" in call.argv]
         assert volume_calls
 
 
@@ -363,7 +362,7 @@ class TestVerification:
 class TestGitMismatch:
     def _mismatched_runner(self) -> FakeCommandRunner:
         runner = _runner()
-        _override(runner, "rev-parse", Responder(("rev-parse", "HEAD"), b"0" * 40 + b"\n", 0))
+        _override(runner, "rev-parse", Responder((" rev-parse HEAD",), b"0" * 40 + b"\n", 0))
         return runner
 
     def test_warn_only_records_a_warning(self, tmp_path: Path) -> None:
@@ -375,7 +374,7 @@ class TestGitMismatch:
         )
 
         assert any("Seamus clone is at 000000000000" in warning for warning in report.warnings)
-        assert not runner.matching("switch")
+        assert not runner.matching(" switch ")
 
     def test_checkout_detaches_the_clone_at_the_archived_commit(self, tmp_path: Path) -> None:
         archive = state_archive(tmp_path)
@@ -388,14 +387,14 @@ class TestGitMismatch:
             http_probe=_noop_probe,
         )
 
-        switch = runner.matching("switch", "--detach")[-1]
+        switch = runner.matching(" switch --detach")[-1]
         assert switch.argv[-1] == "e" * 40
         assert any("checked the Seamus clone out" in warning for warning in report.warnings)
 
     def test_checkout_refuses_a_dirty_clone(self, tmp_path: Path) -> None:
         archive = state_archive(tmp_path)
         runner = self._mismatched_runner()
-        _override(runner, "status", Responder(("status", "--porcelain"), b" M src/app.py\n", 0))
+        _override(runner, "status", Responder((" status --porcelain",), b" M src/app.py\n", 0))
 
         with pytest.raises(RestoreRefused, match="uncommitted changes"):
             restore_state(
@@ -405,5 +404,5 @@ class TestGitMismatch:
                 http_probe=_noop_probe,
             )
 
-        assert not runner.matching("switch")
+        assert not runner.matching(" switch ")
         assert not runner.matching("pg_restore")
