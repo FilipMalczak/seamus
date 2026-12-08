@@ -108,6 +108,7 @@ def restore_state(
     *,
     gitea: GiteaApi | None = None,
     http_probe: Callable[[str], None] | None = None,
+    progress: Callable[[str], None] | None = None,
 ) -> RestoreReport:
     """Apply `options.archive` to the compose installation, verifying the result.
 
@@ -115,8 +116,10 @@ def restore_state(
     function refuses before touching the installation, after printing the destructive plan.
     Hard divergence (table counts, system state, repository refs) is reported, not hidden.
     """
+    report = progress or (lambda _msg: None)
     stage = Path(tempfile.mkdtemp(prefix="seamus-state-restore-"))
     try:
+        report(f"unpacking and verifying {options.archive}")
         manifest = _unpack(options.archive, stage)
         if not options.force:
             raise RestoreRefused(
@@ -124,6 +127,7 @@ def restore_state(
                 plan=destructive_plan(manifest),
             )
 
+        report("discovering installation")
         invocation = compose_invocation(options.project_dir, options.compose_files, options.project)
         installation = discover_installation(runner, invocation)
 
@@ -132,27 +136,36 @@ def restore_state(
 
         _align_git_clone(runner, options, manifest, warnings)
         _warn_about_env(options.project_dir, warnings)
-        _warn_about_schema_drift(runner, invocation, installation, manifest, warnings)
 
+        report("starting postgres")
         runner.run(invocation.argv("up", "-d", "postgres"))
         wait_container_healthy(runner, invocation, "postgres")
+        _warn_about_schema_drift(runner, invocation, installation, manifest, warnings)
 
+        report("stopping services")
         _stop_services(runner, invocation, installation)
-        _restore_databases(runner, invocation, installation, stage)
+        _restore_databases(runner, invocation, installation, stage, report)
+        gitea_volume = _gitea_volume_name(installation)
+        report(f"restoring volume {gitea_volume!r}")
         restore_volume(
             runner,
-            _gitea_volume_name(installation),
+            gitea_volume,
             stage / GITEA_VOLUME_ARCHIVE,
             helper_image=options.helper_image,
         )
+        report("verifying database state")
         _verify_database_state(runner, invocation, installation, manifest, hard_failures)
 
         if options.restart:
+            report("starting gitea")
             runner.run(invocation.argv("up", "-d", "gitea"))
             wait_container_healthy(runner, invocation, "gitea")
+            report("verifying gitea metadata")
             _verify_gitea(runner, invocation, installation, manifest, gitea, hard_failures)
+            report("starting backend")
             runner.run(invocation.argv("up", "-d", "backend"))
             wait_container_healthy(runner, invocation, "backend")
+            report("verifying backend health")
             _verify_backend_health(runner, invocation, http_probe or wait_http_ok, hard_failures)
         else:
             warnings.append(
@@ -257,12 +270,14 @@ def _restore_databases(
     invocation: ComposeInvocation,
     installation: Installation,
     stage: Path,
+    report: Callable[[str], None],
 ) -> None:
     user = installation.postgres_user
     for database, archive in (
         (installation.postgres_db, GITEA_DUMP),
         (installation.seamus_db, SEAMUS_DUMP),
     ):
+        report(f"restoring database {database!r}")
         owner = read_database_owner(runner, invocation, user, database)
         drop_public_objects(runner, invocation, user, database)
         restore_database(runner, invocation, user, database, stage / archive)

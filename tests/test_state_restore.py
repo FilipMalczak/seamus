@@ -71,7 +71,7 @@ def _runner(counts: dict[str, int] | None = None) -> FakeCommandRunner:
     runner.respond("describe", stdout="e" * 40)
     runner.respond("status", "--porcelain", stdout="")
     runner.respond("pg_restore", stdout=b"")
-    runner.respond("REASSIGN OWNED", stdout=b"")
+    runner.respond("ALTER SCHEMA public OWNER TO", stdout=b"")
     runner.respond("DROP TABLE", stdout=b"")
     runner.respond("pg_get_userbyid", stdout="gitea\n")
     runner.respond("information_schema.columns", stdout="agents|id|uuid\n")
@@ -146,12 +146,13 @@ class TestRestoreOrdering:
 
         order = [
             ("up", "-d", "postgres"),
+            ("information_schema.columns",),
             ("ps", "--services"),
             ("stop", "backend"),
             ("stop", "gitea"),
             (GITEA_DUMP,),
             (SEAMUS_DUMP,),
-            ("REASSIGN", "seamus"),
+            ("ALTER SCHEMA public OWNER TO", "seamus"),
             (GITEA_VOLUME_ARCHIVE,),
             ("count(*)",),
             ("up", "-d", "gitea"),
@@ -181,9 +182,30 @@ class TestRestoreOrdering:
             runner, _options(tmp_path, archive), gitea=FakeGiteaApi(), http_probe=_noop_probe
         )
 
-        reassign = runner.matching("REASSIGN")
+        reassign = runner.matching("ALTER SCHEMA public OWNER TO")
         assert len(reassign) == 2
-        assert all('TO "gitea"' in call.text for call in reassign)
+        assert all('ALTER SCHEMA public OWNER TO "gitea"' in call.text for call in reassign)
+
+    def test_postgres_starts_before_schema_drift_check_and_reports_progress(
+        self, tmp_path: Path
+    ) -> None:
+        archive = state_archive(tmp_path)
+        runner = _runner()
+        messages: list[str] = []
+
+        restore_state(
+            runner,
+            _options(tmp_path, archive),
+            gitea=FakeGiteaApi(),
+            http_probe=_noop_probe,
+            progress=messages.append,
+        )
+
+        assert runner.index_of("up", "-d", "postgres") < runner.index_of(
+            "information_schema.columns"
+        )
+        assert any("starting postgres" in m for m in messages)
+        assert any("verifying backend health" in m for m in messages)
 
     def test_no_restart_skips_gitea_and_backend_startup(self, tmp_path: Path) -> None:
         archive = state_archive(tmp_path)

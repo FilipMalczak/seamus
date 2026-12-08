@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import dataclasses
+import email.message
+import io
 import json
 import subprocess
 import tarfile
+import urllib.error
+import urllib.request
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -20,6 +24,7 @@ from seamus.ops.state_archive import (
     ComposeInvocation,
     DatabaseDump,
     EntryChecksum,
+    GiteaApi,
     RepoMetadata,
     RepoRef,
     SeamusRepoState,
@@ -469,9 +474,37 @@ class TestComposeDiscovery:
     def test_sandbox_containers_exclude_the_backend(self, tmp_path: Path) -> None:
         runner = FakeCommandRunner()
         runner.respond("ps", "-q", "backend", stdout="abcdef123\n")
-        runner.respond("docker", "ps", "-q", "--filter", stdout="abcdef123999\nffff\n")
+        runner.respond("docker", "ps", "-q", "--filter", "volume=", stdout="abcdef123999\nffff\n")
+        runner.respond("docker", "ps", "-q", "--filter", "label=opensandbox.io/id", stdout="")
         ids = sandbox_container_ids(runner, self._invocation(tmp_path), "seamus-workspaces")
         assert ids == ["ffff"]
+
+    def test_sandbox_containers_match_opensandbox_bind_mounts(self, tmp_path: Path) -> None:
+        runner = FakeCommandRunner()
+        runner.respond("ps", "-q", "backend", stdout="abcdef123\n")
+        runner.respond("docker", "ps", "-q", "--filter", "volume=", stdout="")
+        runner.respond(
+            "docker",
+            "ps",
+            "-q",
+            "--filter",
+            "label=opensandbox.io/id",
+            stdout="abcdef123\nsbx-live\nsbx-other\n",
+        )
+        runner.respond(
+            "docker",
+            "inspect",
+            stdout=(
+                'sbx-live-full\t[{"Type":"bind","Source":"/var/lib/docker/volumes/seamus-workspaces/_data/a/b/data"}]\n'
+                'sbx-other-full\t[{"Type":"bind","Source":"/var/lib/docker/volumes/other-workspaces/_data/c/d/data"}]\n'
+            ),
+        )
+        ids = sandbox_container_ids(runner, self._invocation(tmp_path), "seamus-workspaces")
+        assert ids == ["sbx-live-full"]
+        inspect_call = runner.matching("docker", "inspect")[0]
+        assert "sbx-live" in inspect_call.argv
+        assert "sbx-other" in inspect_call.argv
+        assert "abcdef123" not in inspect_call.argv
 
 
 class TestSqlHelpers:
@@ -486,7 +519,13 @@ class TestSqlHelpers:
         dump_database(runner, self._invocation(tmp_path), "gitea", "seamus", dest)
         call = runner.calls[-1]
         assert call.argv[-1] == "seamus"
-        for flag in ("-Fc", "--no-owner", "--no-privileges"):
+        for flag in (
+            "-Fc",
+            "--no-owner",
+            "--no-privileges",
+            "--exclude-table=public.vault_kv_store",
+            "--exclude-table=public.vault_ha_locks",
+        ):
             assert flag in call.argv
         assert call.stdout_path == dest
 
@@ -516,7 +555,11 @@ class TestSqlHelpers:
         runner.respond("psql", stdout="")
         reassign_ownership(runner, self._invocation(tmp_path), "gitea", "seamus", "gitea", "seamus")
         sql = runner.calls[-1].argv[-1]
-        assert 'REASSIGN OWNED BY "gitea" TO "seamus"' in sql
+        assert "REASSIGN OWNED" not in sql
+        assert "ALTER TABLE public." in sql
+        assert "ALTER SEQUENCE public." in sql
+        assert "vault_kv_store" in sql
+        assert "quote_ident('seamus')" in sql
         assert 'ALTER SCHEMA public OWNER TO "seamus"' in sql
 
     def test_table_counts_generate_one_union_query(self, tmp_path: Path) -> None:
@@ -539,7 +582,7 @@ class TestSqlHelpers:
 class TestVolumeHelpers:
     def test_archive_argv_uses_the_include_list_not_excludes(self) -> None:
         argv = volume_archive_argv("vol", ("git/repositories", "gitea/lfs"), "helper:1")
-        assert argv[:5] == ["docker", "run", "--rm", "-v", "vol:/data"]
+        assert argv[:5] == ["docker", "run", "--rm", "-v", "vol:/data:ro"]
         script = argv[-1]
         assert "--exclude" not in script
         assert "git/repositories" in script
@@ -550,7 +593,9 @@ class TestVolumeHelpers:
         assert "-i" in argv
         script = argv[-1]
         assert script.index("rm -rf") < script.index("tar -xzf")
+        assert script.index("tar -xzf") < script.index("chown")
         assert "tar -xzf - -C /data" in script
+        assert "/data/git /data/gitea" in script
 
     def test_archive_volume_writes_to_the_destination(self, tmp_path: Path) -> None:
         runner = FakeCommandRunner()
@@ -621,3 +666,138 @@ class TestSubprocessRunner:
         result = SubprocessRunner().run(["sh", "-c", "echo boom >&2; exit 3"], check=False)
         assert result.returncode == 3
         assert result.text() == ""
+
+
+class _FakeHttpResponse:
+    def __init__(self, payload: object) -> None:
+        self._body = json.dumps(payload).encode("utf-8")
+
+    def read(self) -> bytes:
+        return self._body
+
+    def __enter__(self) -> _FakeHttpResponse:
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        return None
+
+
+class TestGiteaApi:
+    def test_list_repos_paginates_search_deduplicates_and_fetches_refs(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        calls: list[str] = []
+
+        def fake_urlopen(req: urllib.request.Request, timeout: float = 0) -> _FakeHttpResponse:
+            path = req.full_url.removeprefix("http://gitea:3000")
+            calls.append(path)
+            if path == "/api/v1/repos/search?private=true&limit=2&page=1":
+                return _FakeHttpResponse(
+                    {
+                        "ok": True,
+                        "data": [
+                            {
+                                "name": "session-1",
+                                "owner": {"login": "agent-b"},
+                                "private": True,
+                                "archived": False,
+                                "mirror": False,
+                                "empty": False,
+                                "default_branch": "main",
+                            },
+                            {
+                                "name": "agent",
+                                "owner": {"login": "agent-a"},
+                                "private": True,
+                                "archived": False,
+                                "mirror": False,
+                                "empty": False,
+                                "default_branch": "main",
+                            },
+                        ],
+                    }
+                )
+            if path == "/api/v1/repos/search?private=true&limit=2&page=2":
+                return _FakeHttpResponse(
+                    {
+                        "ok": True,
+                        "data": [
+                            {
+                                "name": "agent",
+                                "owner": {"login": "agent-a"},
+                                "private": True,
+                                "archived": False,
+                                "mirror": False,
+                                "empty": False,
+                                "default_branch": "main",
+                            }
+                        ],
+                    }
+                )
+            if path == "/api/v1/repos/agent-a/agent/git/refs":
+                return _FakeHttpResponse([{"ref": "refs/heads/main", "object": {"sha": "a" * 40}}])
+            if path == "/api/v1/repos/agent-b/session-1/git/refs":
+                return _FakeHttpResponse([{"ref": "refs/heads/main", "object": {"sha": "b" * 40}}])
+            raise AssertionError(f"unexpected URL: {req.full_url}")
+
+        monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+        api = GiteaApi("http://gitea:3000", "seamus", "pw", page_size=2)
+
+        repos = api.list_repos()
+
+        assert [(repo.owner, repo.name) for repo in repos] == [
+            ("agent-a", "agent"),
+            ("agent-b", "session-1"),
+        ]
+        assert repos[0].head_sha == "a" * 40
+        assert repos[1].head_sha == "b" * 40
+        assert calls.count("/api/v1/repos/search?private=true&limit=2&page=1") == 1
+        assert calls.count("/api/v1/repos/search?private=true&limit=2&page=2") == 1
+
+    def test_list_orgs_supports_name_fallback_and_public_orgs_endpoint(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def fake_urlopen(req: urllib.request.Request, timeout: float = 0) -> _FakeHttpResponse:
+            path = req.full_url.removeprefix("http://gitea:3000")
+            if path.startswith("/api/v1/admin/orgs"):
+                raise urllib.error.HTTPError(
+                    req.full_url,
+                    404,
+                    "Not Found",
+                    email.message.Message(),
+                    io.BytesIO(b"not found"),
+                )
+            if path.startswith("/api/v1/orgs"):
+                return _FakeHttpResponse(
+                    [
+                        {"username": "agent-1", "visibility": "public"},
+                        {"name": "mirrors", "visibility": "limited"},
+                    ]
+                )
+            raise AssertionError(f"unexpected URL: {req.full_url}")
+
+        monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+        orgs = GiteaApi("http://gitea:3000", "seamus", "pw").list_orgs()
+        assert [(org.name, org.visibility) for org in orgs] == [
+            ("agent-1", "public"),
+            ("mirrors", "limited"),
+        ]
+
+    @pytest.mark.parametrize("status", [404, 409])
+    def test_repo_refs_treats_404_and_409_as_empty(
+        self, monkeypatch: pytest.MonkeyPatch, status: int
+    ) -> None:
+        def fake_urlopen(req: urllib.request.Request, timeout: float = 0) -> _FakeHttpResponse:
+            raise urllib.error.HTTPError(
+                req.full_url, status, "err", email.message.Message(), io.BytesIO(b"empty")
+            )
+
+        monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+        assert GiteaApi("http://gitea:3000", "seamus", "pw")._repo_refs("o/r") == ()
+
+    def test_repo_refs_treats_json_null_as_empty(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        def fake_urlopen(req: urllib.request.Request, timeout: float = 0) -> _FakeHttpResponse:
+            return _FakeHttpResponse(None)
+
+        monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+        assert GiteaApi("http://gitea:3000", "seamus", "pw")._repo_refs("o/r") == ()
