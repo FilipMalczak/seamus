@@ -9,6 +9,7 @@ and it never talks to the network or Docker directly outside of the injected `Co
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import json
 import os
@@ -35,12 +36,16 @@ GITEA_VOLUME_ARCHIVE = "volumes/gitea-data.tar.gz"
 GITEA_VOLUME_KEY = "gitea-data"
 GITEA_VOLUME_INCLUDES = (
     "git/repositories",
+    "git/lfs",
     "gitea/attachments",
     "gitea/avatars",
+    "gitea/repo-avatars",
     "gitea/lfs",
 )
 
 DEFAULT_HELPER_IMAGE = "postgres:16-alpine"
+
+EXCLUDED_VAULT_TABLES = ("vault_kv_store", "vault_ha_locks")
 
 EXCLUDED_SURFACES = (
     "openbao database (vault_kv_store, vault_ha_locks)",
@@ -581,19 +586,25 @@ def pack_archive(stage_dir: Path, output: Path) -> None:
     if not (stage_dir / MANIFEST_NAME).is_file():
         raise StateArchiveError(f"{stage_dir / MANIFEST_NAME} is missing; cannot pack archive")
     output.parent.mkdir(parents=True, exist_ok=True)
-    with tarfile.open(output, "w:gz") as tar:
-        for name in sorted(expected_members()):
-            path = stage_dir / name
-            if not path.is_file():
-                raise StateArchiveError(f"staged archive payload {name!r} is missing")
-            info = tar.gettarinfo(str(path), arcname=name)
-            info.uid = 0
-            info.gid = 0
-            info.uname = "root"
-            info.gname = "root"
-            info.mtime = 0
-            with path.open("rb") as handle:
-                tar.addfile(info, handle)
+    tmp_output = output.with_name(f".{output.name}.tmp-{os.getpid()}")
+    try:
+        with tarfile.open(tmp_output, "w:gz", compresslevel=1) as tar:
+            for name in sorted(expected_members()):
+                path = stage_dir / name
+                if not path.is_file():
+                    raise StateArchiveError(f"staged archive payload {name!r} is missing")
+                info = tar.gettarinfo(str(path), arcname=name)
+                info.uid = 0
+                info.gid = 0
+                info.uname = "root"
+                info.gname = "root"
+                info.mtime = 0
+                with path.open("rb") as handle:
+                    tar.addfile(info, handle)
+        os.replace(tmp_output, output)
+    except Exception:
+        tmp_output.unlink(missing_ok=True)
+        raise
 
 
 _MEMBER_PATTERN = re.compile(r"^[A-Za-z0-9_./-]+$")
@@ -774,28 +785,24 @@ class SubprocessRunner:
         env = dict(os.environ)
         if list(argv[:2]) == ["docker", "compose"]:
             env["COMPOSE_ENV_FILES"] = self.compose_env_files
-        payload = stdin_path.read_bytes() if stdin_path is not None else stdin
-        if stdout_path is not None:
-            stdout_path.parent.mkdir(parents=True, exist_ok=True)
-            with stdout_path.open("wb") as handle:
-                result = subprocess.run(
-                    list(argv),
-                    input=payload,
-                    stdout=handle,
-                    stderr=subprocess.PIPE,
-                    env=env,
-                    check=False,
-                )
-            stdout = b""
-        else:
+        with contextlib.ExitStack() as stack:
+            stdin_handle = (
+                stack.enter_context(stdin_path.open("rb")) if stdin_path is not None else None
+            )
+            stdout_handle = None
+            if stdout_path is not None:
+                stdout_path.parent.mkdir(parents=True, exist_ok=True)
+                stdout_handle = stack.enter_context(stdout_path.open("wb"))
             result = subprocess.run(
                 list(argv),
-                input=payload,
-                capture_output=True,
+                input=stdin if stdin_handle is None else None,
+                stdin=stdin_handle,
+                stdout=stdout_handle if stdout_handle is not None else subprocess.PIPE,
+                stderr=subprocess.PIPE,
                 env=env,
                 check=False,
             )
-            stdout = result.stdout
+        stdout = b"" if stdout_path is not None else result.stdout
         if check and result.returncode != 0:
             raise CommandError(
                 argv=argv,
@@ -982,6 +989,32 @@ def running_services(runner: CommandRunner, invocation: ComposeInvocation) -> se
     return {line.strip() for line in result.text().splitlines() if line.strip()}
 
 
+def _matches_id(cid: str, existing: Sequence[str]) -> bool:
+    return any(other.startswith(cid) or cid.startswith(other) for other in existing)
+
+
+def _mount_matches_volume(mounts_json: str, workspaces_volume: str) -> bool:
+    try:
+        mounts = json.loads(mounts_json)
+    except json.JSONDecodeError:
+        return False
+    if not isinstance(mounts, list):
+        return False
+    volume_subpath = f"/{workspaces_volume}/_data"
+    for mount in mounts:
+        if not isinstance(mount, dict):
+            continue
+        name = mount.get("Name")
+        source = mount.get("Source")
+        if name == workspaces_volume:
+            return True
+        if isinstance(source, str) and (
+            source.endswith(volume_subpath) or f"{volume_subpath}/" in source
+        ):
+            return True
+    return False
+
+
 def sandbox_container_ids(
     runner: CommandRunner, invocation: ComposeInvocation, workspaces_volume: str
 ) -> list[str]:
@@ -989,7 +1022,7 @@ def sandbox_container_ids(
     backend_cid = (
         runner.run(invocation.argv("ps", "-q", "backend"), check=False).text().splitlines()
     )
-    backend = backend_cid[0].strip() if backend_cid else ""
+    backend = [line.strip() for line in backend_cid if line.strip()]
     listing = runner.run(
         [
             "docker",
@@ -1003,11 +1036,41 @@ def sandbox_container_ids(
     ids: list[str] = []
     for raw in listing.text().splitlines():
         cid = raw.strip()
-        if not cid:
-            continue
-        if backend and (backend.startswith(cid) or cid.startswith(backend)):
+        if not cid or _matches_id(cid, backend) or _matches_id(cid, ids):
             continue
         ids.append(cid)
+
+    # OpenSandbox bind-mounts subpaths of /var/lib/docker/volumes/<workspaces_volume>/_data,
+    # which Docker's --filter volume= does not match; inspect labeled sandbox containers instead.
+    labeled = runner.run(
+        ["docker", "ps", "-q", "--filter", "label=opensandbox.io/id"],
+        check=False,
+    )
+    candidates = [
+        raw.strip()
+        for raw in labeled.text().splitlines()
+        if raw.strip()
+        and not _matches_id(raw.strip(), backend)
+        and not _matches_id(raw.strip(), ids)
+    ]
+    if candidates:
+        inspected = runner.run(
+            [
+                "docker",
+                "inspect",
+                "--format",
+                "{{.Id}}\t{{json .Mounts}}",
+                *candidates,
+            ],
+            check=False,
+        )
+        for line in inspected.text().splitlines():
+            cid, _, mounts_spec = line.partition("\t")
+            cid = cid.strip()
+            if not cid or _matches_id(cid, backend) or _matches_id(cid, ids):
+                continue
+            if _mount_matches_volume(mounts_spec, workspaces_volume):
+                ids.append(cid)
     return ids
 
 
@@ -1198,9 +1261,12 @@ class GiteaApi:
         for item in items:
             payload = _obj(item, "org")
             visibility = payload.get("visibility")
+            raw_name = payload.get("username")
+            if raw_name is None or raw_name == "":
+                raw_name = _field(payload, "name", "org")
             orgs.append(
                 OrgMetadata(
-                    name=_str(_field(payload, "username", "org"), "org.username"),
+                    name=_str(raw_name, "org.username"),
                     visibility=visibility if isinstance(visibility, str) else "public",
                 )
             )
@@ -1210,9 +1276,11 @@ class GiteaApi:
         try:
             payload = self._request(f"/api/v1/repos/{full_name}/git/refs")
         except GiteaApiError as error:
-            if error.status == 404:
+            if error.status in (404, 409):
                 return ()
             raise
+        if payload is None:
+            return ()
         refs: list[RepoRef] = []
         for item in _list(payload, "refs"):
             entry = _obj(item, "ref")
@@ -1259,7 +1327,21 @@ class GiteaApi:
         )
 
     def list_repos(self) -> list[RepoMetadata]:
-        return self._repos("/api/v1/admin/repos", key="repos")
+        deduped: dict[tuple[str, str], RepoMetadata] = {}
+        page = 1
+        while True:
+            payload = self._request(
+                f"/api/v1/repos/search?private=true&limit={self.page_size}&page={page}"
+            )
+            envelope = _obj(payload, "repos")
+            batch = _list(_field(envelope, "data", "repos"), "repos.data")
+            for item in batch:
+                repo = self._repo_from_payload(_obj(item, "repos.data"))
+                deduped[(repo.owner, repo.name)] = repo
+            if len(batch) < self.page_size:
+                break
+            page += 1
+        return sorted(deduped.values(), key=lambda repo: (repo.owner, repo.name))
 
     def verify_repo(self, repo: RepoMetadata) -> RepoMetadata:
         payload = self._request(f"/api/v1/repos/{repo.full_name}")
@@ -1309,6 +1391,7 @@ def dump_database(
     database: str,
     dest: Path,
 ) -> None:
+    exclude_args = [f"--exclude-table=public.{table}" for table in EXCLUDED_VAULT_TABLES]
     runner.run(
         invocation.argv(
             "exec",
@@ -1320,6 +1403,7 @@ def dump_database(
             "-Fc",
             "--no-owner",
             "--no-privileges",
+            *exclude_args,
             database,
         ),
         stdout_path=dest,
@@ -1407,6 +1491,7 @@ def drop_public_objects(
 def read_fingerprint(
     runner: CommandRunner, invocation: ComposeInvocation, user: str, database: str
 ) -> tuple[TableFingerprint, ...]:
+    excluded_sql = ", ".join(quote_literal(table) for table in EXCLUDED_VAULT_TABLES)
     result = _psql(
         runner,
         invocation,
@@ -1414,7 +1499,8 @@ def read_fingerprint(
         database,
         sql=(
             "SELECT table_name, column_name, data_type FROM information_schema.columns "
-            "WHERE table_schema = 'public' ORDER BY table_name, ordinal_position"
+            f"WHERE table_schema = 'public' AND table_name NOT IN ({excluded_sql}) "
+            "ORDER BY table_name, ordinal_position"
         ),
         separator="|",
     )
@@ -1509,7 +1595,7 @@ def volume_archive_argv(volume: str, includes: Sequence[str], helper_image: str)
         "run",
         "--rm",
         "-v",
-        f"{volume}:/data",
+        f"{volume}:/data:ro",
         helper_image,
         "sh",
         "-c",

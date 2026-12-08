@@ -71,7 +71,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         helper_image=str(args.helper_image),
     )
     try:
-        result = dump_state(SubprocessRunner(), options)
+        result = dump_state(
+            SubprocessRunner(),
+            options,
+            progress=lambda msg: print(f"[dump] {msg}", file=sys.stderr, flush=True),
+        )
     except StateArchiveError as error:
         print(f"dump failed: {error}", file=sys.stderr)
         return 2 if "refusing" in str(error) else 1

@@ -64,6 +64,7 @@ SEAMUS_TABLES = (
     "git_sync_state",
     "git_outbox",
     "diff_cache",
+    "llm_usage",
     "system_state",
 )
 
@@ -91,6 +92,7 @@ def dump_state(
     *,
     gitea: GiteaApi | None = None,
     http_probe: Callable[[str], None] | None = None,
+    progress: Callable[[str], None] | None = None,
 ) -> DumpResult:
     """Dump both databases and the Gitea data volume into `options.output`.
 
@@ -98,6 +100,8 @@ def dump_state(
     else keeps running unless `options.stop_gitea` is set. Services stopped here are restarted
     (and waited for) unless `options.restart` is false.
     """
+    report = progress or (lambda _msg: None)
+    report("discovering installation")
     invocation = compose_invocation(options.project_dir, options.compose_files, options.project)
     installation = discover_installation(runner, invocation)
     warnings: list[str] = []
@@ -115,6 +119,7 @@ def dump_state(
     gitea_port = published_port(runner, invocation, "gitea", 3000)
     api = gitea or _gitea_client(installation, gitea_port)
 
+    report("querying Gitea metadata")
     users = api.list_users()
     orgs = api.list_orgs()
     repos = api.list_repos()
@@ -122,14 +127,18 @@ def dump_state(
     active = running_services(runner, invocation)
     stopped: list[str] = []
     if "backend" in active:
+        report("stopping backend")
         runner.run(invocation.argv("stop", "backend"))
         stopped.append("backend")
     sandbox_ids = sandbox_container_ids(runner, invocation, installation.workspaces_volume)
+    if sandbox_ids:
+        report(f"removing {len(sandbox_ids)} running sandbox container(s)")
     for container_id in sandbox_ids:
         runner.run(["docker", "rm", "-f", container_id])
     if sandbox_ids:
         warnings.append(f"removed {len(sandbox_ids)} running sandbox container(s)")
     if options.stop_gitea and "gitea" in active:
+        report("stopping gitea")
         runner.run(invocation.argv("stop", "gitea"))
         stopped.append("gitea")
         warnings.append(
@@ -138,21 +147,33 @@ def dump_state(
 
     stage = Path(tempfile.mkdtemp(prefix="seamus-state-dump-"))
     try:
-        manifest = _capture(
-            runner,
-            invocation,
-            installation,
-            options,
-            stage=stage,
-            repo_state=repo_state,
-            versions=versions,
-            users=users,
-            orgs=orgs,
-            repos=repos,
-            warnings=warnings,
-        )
-        if options.restart:
-            _restart(runner, invocation, stopped, backend_port, http_probe or wait_http_ok)
+        capture_succeeded = False
+        try:
+            manifest = _capture(
+                runner,
+                invocation,
+                installation,
+                options,
+                stage=stage,
+                repo_state=repo_state,
+                versions=versions,
+                users=users,
+                orgs=orgs,
+                repos=repos,
+                warnings=warnings,
+                report=report,
+            )
+            capture_succeeded = True
+        finally:
+            if options.restart and stopped:
+                report(f"restarting services: {', '.join(reversed(stopped))}")
+                try:
+                    _restart(runner, invocation, stopped, backend_port, http_probe or wait_http_ok)
+                except Exception as restart_error:
+                    if capture_succeeded:
+                        raise
+                    report(f"warning: failed to restart services after dump error: {restart_error}")
+        report(f"packing archive {options.output}")
         pack_archive(stage, options.output)
     finally:
         shutil.rmtree(stage, ignore_errors=True)
@@ -185,17 +206,22 @@ def _capture(
     orgs: Sequence[OrgMetadata],
     repos: Sequence[RepoMetadata],
     warnings: list[str],
+    report: Callable[[str], None],
 ) -> StateManifest:
     user = installation.postgres_user
+    report(f"dumping database {installation.seamus_db!r}")
     dump_database(runner, invocation, user, installation.seamus_db, stage / SEAMUS_DUMP)
     fingerprint = read_fingerprint(runner, invocation, user, installation.seamus_db)
-    counts = read_table_counts(runner, invocation, user, installation.seamus_db, SEAMUS_TABLES)
+    tables = tuple(table.table for table in fingerprint)
+    counts = read_table_counts(runner, invocation, user, installation.seamus_db, tables)
     system_state = read_system_state(runner, invocation, user, installation.seamus_db)
+    report(f"dumping database {installation.postgres_db!r}")
     dump_database(runner, invocation, user, installation.postgres_db, stage / GITEA_DUMP)
 
     gitea_volume = installation.volumes.get(
         GITEA_VOLUME_KEY, f"{installation.project}_{GITEA_VOLUME_KEY}"
     )
+    report(f"archiving volume {gitea_volume!r}")
     archive_volume(
         runner,
         gitea_volume,
@@ -258,8 +284,8 @@ def _restart(
     backend_port: int | None,
     probe: Callable[[str], None],
 ) -> None:
-    for service in stopped:
-        runner.run(invocation.argv("up", "-d", service))
+    for service in reversed(stopped):
+        runner.run(invocation.argv("up", "-d", "--no-deps", service))
         wait_container_healthy(runner, invocation, service)
     if "backend" in stopped and backend_port is not None:
         probe(f"{host_url(backend_port)}/health")
