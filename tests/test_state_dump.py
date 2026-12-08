@@ -42,19 +42,19 @@ def _options(tmp_path: Path, output: Path, **overrides: object) -> DumpOptions:
 
 def _runner(*, status: str = "") -> FakeCommandRunner:
     runner = FakeCommandRunner()
-    runner.respond("compose", "config", stdout=compose_config_json())
-    runner.respond("rev-parse", "HEAD", stdout="e" * 40)
-    runner.respond("symbolic-ref", stdout="main")
-    runner.respond("describe", stdout="e" * 40)
-    runner.respond("status", "--porcelain", stdout=status)
-    runner.respond("port", "backend", stdout="0.0.0.0:8000\n")
-    runner.respond("port", "gitea", stdout="0.0.0.0:3001\n")
-    runner.respond("ps", "--services", stdout="postgres\nbackend\ngitea\n")
-    runner.respond("ps", "-q", "backend", stdout="abc123\n")
-    runner.respond("ps", "-q", "gitea", stdout="ghi789\n")
-    runner.respond("docker", "ps", "-q", "--filter", "volume=", stdout="abc123\ndef456\n")
-    runner.respond("docker", "ps", "-q", "--filter", "label=opensandbox.io/id", stdout="")
-    runner.respond("inspect", stdout="healthy\n")
+    runner.respond(" config --format json", stdout=compose_config_json())
+    runner.respond(" rev-parse HEAD", stdout="e" * 40)
+    runner.respond(" symbolic-ref --short", stdout="main")
+    runner.respond(" describe --tags", stdout="e" * 40)
+    runner.respond(" status --porcelain", stdout=status)
+    runner.respond(" port backend", stdout="0.0.0.0:8000\n")
+    runner.respond(" port gitea", stdout="0.0.0.0:3001\n")
+    runner.respond(" ps --services", stdout="postgres\nbackend\ngitea\n")
+    runner.respond(" ps -q backend", stdout="abc123\n")
+    runner.respond(" ps -q gitea", stdout="ghi789\n")
+    runner.respond("docker ps -q --filter volume=", stdout="abc123\ndef456\n")
+    runner.respond("docker ps -q --filter label=opensandbox.io/id", stdout="")
+    runner.respond("docker inspect", stdout="healthy\n")
     runner.respond("pg_dump", stdout=b"pg-custom-dump")
     runner.respond(
         "information_schema.columns",
@@ -65,10 +65,10 @@ def _runner(*, status: str = "") -> FakeCommandRunner:
         "system_state",
         stdout='sql_backfill_status\x1f{"completed": true, "schema_version": 3}\n',
     )
-    runner.respond("docker", "run", stdout=b"gitea-volume-tar")
-    runner.respond("docker", "rm", "-f", stdout=b"")
-    runner.respond("stop", stdout=b"")
-    runner.respond("up", "-d", stdout=b"")
+    runner.respond("docker run", stdout=b"gitea-volume-tar")
+    runner.respond("docker rm -f", stdout=b"")
+    runner.respond(" stop ", stdout=b"")
+    runner.respond(" up -d", stdout=b"")
     return runner
 
 
@@ -102,7 +102,7 @@ class TestDumpState:
 
         count_sql = runner.matching("count(*)")[0].argv[-1]
         assert 'FROM "llm_usage"' in count_sql
-        up_calls = [call.argv for call in runner.matching("up", "-d")]
+        up_calls = [call.argv for call in runner.matching(" up -d")]
         assert len(up_calls) == 1
         assert "--no-deps" in up_calls[0]
         assert up_calls[0][-1] == "backend"
@@ -149,8 +149,8 @@ class TestDumpState:
     def test_capture_failure_still_restarts_stopped_services(self, tmp_path: Path) -> None:
         runner = _runner()
         for index, responder in enumerate(runner.responders):
-            if "docker" in responder.needles and "run" in responder.needles:
-                runner.responders[index] = type(responder)(("docker", "run"), b"", returncode=1)
+            if responder.needles == ("docker run",):
+                runner.responders[index] = type(responder)(("docker run",), b"", returncode=1)
                 break
         output = tmp_path / "state.tar.gz"
 
@@ -162,7 +162,7 @@ class TestDumpState:
                 http_probe=_noop_probe,
             )
 
-        started = [call.argv[-1] for call in runner.matching("up", "-d")]
+        started = [call.argv[-1] for call in runner.matching(" up -d")]
         assert started == ["backend"]
         assert not output.exists()
 
@@ -183,8 +183,8 @@ class TestDumpState:
     def test_missing_gitea_port_fails_cleanly(self, tmp_path: Path) -> None:
         runner = _runner()
         for index, responder in enumerate(runner.responders):
-            if responder.needles == ("port", "gitea"):
-                runner.responders[index] = type(responder)(("port", "gitea"), b"", returncode=0)
+            if responder.needles == (" port gitea",):
+                runner.responders[index] = type(responder)((" port gitea",), b"", returncode=0)
                 break
 
         with pytest.raises(StateArchiveError, match="published Gitea port"):
