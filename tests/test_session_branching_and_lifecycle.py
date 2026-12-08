@@ -1148,7 +1148,7 @@ async def test_fork_attempt_d3_reconfigure_revival_and_session_branching() -> No
     # 2. Cosmetic / mode change on non-empty active attempt mutates in place (no fork)
     cosmetic_cfg = edited_empty_cfg.model_copy(deep=True)
     cosmetic_cfg.mode = "chat"
-    cosmetic_cfg.daemons.autocontinue.enabled = True
+    cosmetic_cfg.health.judge.enabled = True
     store.update_session(str(agent.id), str(session.id), cosmetic_cfg, "attempt-parent")
     assert len(session.attempts) == 1
 

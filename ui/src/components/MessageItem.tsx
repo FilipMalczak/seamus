@@ -546,6 +546,7 @@ const RESPONDER_LABELS: Record<string, string> = {
   clean_point_reseed: "Clean-Point Reseed",
   auto_continue: "Auto-Continued",
   pause_consult: "Paused for Review",
+  llm_judge: "LLM Judge",
 };
 
 const STATUS_BADGE_LABELS: Record<string, string> = {

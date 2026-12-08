@@ -334,38 +334,43 @@ class CredentialResolver:
                     credential_status=status,
                 )
 
+        sub_providers: list[tuple[str, Any]] = []
         daemons = getattr(config, "daemons", None)
         if daemons is not None:
-            main_cred = getattr(inference, "credential", None) if inference is not None else None
-            for daemon_name in ("naming", "autocontinue"):
-                daemon_cfg = getattr(daemons, daemon_name, None)
-                if daemon_cfg is None or not getattr(daemon_cfg, "enabled", False):
-                    continue
-                provider = getattr(daemon_cfg, "provider", None)
-                if provider is None or not provider.requires_api_key():
-                    continue
-                eff_cred = getattr(provider, "credential", None) or main_cred
-                if not eff_cred or not str(eff_cred).strip():
-                    return RunnabilityStatus(
-                        ok=False,
-                        reason=f"Daemon '{daemon_name}' requires an API token credential.",
-                        credential_id=None,
-                        credential_status=CredentialStatus.MISSING_CREDENTIAL,
-                    )
-                status, reason = self.check_status_sync(
-                    str(eff_cred).strip(),
-                    expected_type=CredentialType.API_TOKEN,
-                    store=store,
-                    client=client,
-                    force=force,
+            sub_providers.append(("Daemon 'naming'", getattr(daemons, "naming", None)))
+        health_cfg = getattr(config, "health", None)
+        if health_cfg is not None:
+            sub_providers.append(("Health judge", getattr(health_cfg, "judge", None)))
+
+        main_cred = getattr(inference, "credential", None) if inference is not None else None
+        for label, sub_cfg in sub_providers:
+            if sub_cfg is None or not getattr(sub_cfg, "enabled", False):
+                continue
+            provider = getattr(sub_cfg, "provider", None)
+            if provider is None or not provider.requires_api_key():
+                continue
+            eff_cred = getattr(provider, "credential", None) or main_cred
+            if not eff_cred or not str(eff_cred).strip():
+                return RunnabilityStatus(
+                    ok=False,
+                    reason=f"{label} requires an API token credential.",
+                    credential_id=None,
+                    credential_status=CredentialStatus.MISSING_CREDENTIAL,
                 )
-                if status != CredentialStatus.OK:
-                    return RunnabilityStatus(
-                        ok=False,
-                        reason=reason,
-                        credential_id=str(eff_cred).strip(),
-                        credential_status=status,
-                    )
+            status, reason = self.check_status_sync(
+                str(eff_cred).strip(),
+                expected_type=CredentialType.API_TOKEN,
+                store=store,
+                client=client,
+                force=force,
+            )
+            if status != CredentialStatus.OK:
+                return RunnabilityStatus(
+                    ok=False,
+                    reason=reason,
+                    credential_id=str(eff_cred).strip(),
+                    credential_status=status,
+                )
 
         return RunnabilityStatus(ok=True)
 
@@ -403,38 +408,43 @@ class CredentialResolver:
                     credential_status=status,
                 )
 
+        sub_providers: list[tuple[str, Any]] = []
         daemons = getattr(config, "daemons", None)
         if daemons is not None:
-            main_cred = getattr(inference, "credential", None) if inference is not None else None
-            for daemon_name in ("naming", "autocontinue"):
-                daemon_cfg = getattr(daemons, daemon_name, None)
-                if daemon_cfg is None or not getattr(daemon_cfg, "enabled", False):
-                    continue
-                provider = getattr(daemon_cfg, "provider", None)
-                if provider is None or not provider.requires_api_key():
-                    continue
-                eff_cred = getattr(provider, "credential", None) or main_cred
-                if not eff_cred or not str(eff_cred).strip():
-                    return RunnabilityStatus(
-                        ok=False,
-                        reason=f"Daemon '{daemon_name}' requires an API token credential.",
-                        credential_id=None,
-                        credential_status=CredentialStatus.MISSING_CREDENTIAL,
-                    )
-                status, reason = await self.check_status_async(
-                    str(eff_cred).strip(),
-                    expected_type=CredentialType.API_TOKEN,
-                    store=store,
-                    client=client,
-                    force=force,
+            sub_providers.append(("Daemon 'naming'", getattr(daemons, "naming", None)))
+        health_cfg = getattr(config, "health", None)
+        if health_cfg is not None:
+            sub_providers.append(("Health judge", getattr(health_cfg, "judge", None)))
+
+        main_cred = getattr(inference, "credential", None) if inference is not None else None
+        for label, sub_cfg in sub_providers:
+            if sub_cfg is None or not getattr(sub_cfg, "enabled", False):
+                continue
+            provider = getattr(sub_cfg, "provider", None)
+            if provider is None or not provider.requires_api_key():
+                continue
+            eff_cred = getattr(provider, "credential", None) or main_cred
+            if not eff_cred or not str(eff_cred).strip():
+                return RunnabilityStatus(
+                    ok=False,
+                    reason=f"{label} requires an API token credential.",
+                    credential_id=None,
+                    credential_status=CredentialStatus.MISSING_CREDENTIAL,
                 )
-                if status != CredentialStatus.OK:
-                    return RunnabilityStatus(
-                        ok=False,
-                        reason=reason,
-                        credential_id=str(eff_cred).strip(),
-                        credential_status=status,
-                    )
+            status, reason = await self.check_status_async(
+                str(eff_cred).strip(),
+                expected_type=CredentialType.API_TOKEN,
+                store=store,
+                client=client,
+                force=force,
+            )
+            if status != CredentialStatus.OK:
+                return RunnabilityStatus(
+                    ok=False,
+                    reason=reason,
+                    credential_id=str(eff_cred).strip(),
+                    credential_status=status,
+                )
 
         return RunnabilityStatus(ok=True)
 

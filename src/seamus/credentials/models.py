@@ -253,11 +253,16 @@ def collect_credential_ids_from_config(config: Any) -> list[str]:
 
     daemons = getattr(config, "daemons", None)
     if daemons is not None:
-        for daemon_name in ("naming", "autocontinue"):
-            daemon_cfg = getattr(daemons, daemon_name, None)
-            provider = getattr(daemon_cfg, "provider", None) if daemon_cfg is not None else None
-            if provider is not None:
-                _add(getattr(provider, "credential", None))
+        naming_cfg = getattr(daemons, "naming", None)
+        provider = getattr(naming_cfg, "provider", None) if naming_cfg is not None else None
+        if provider is not None:
+            _add(getattr(provider, "credential", None))
+
+    health = getattr(config, "health", None)
+    judge = getattr(health, "judge", None) if health is not None else None
+    judge_provider = getattr(judge, "provider", None) if judge is not None else None
+    if judge_provider is not None:
+        _add(getattr(judge_provider, "credential", None))
 
     repositories = getattr(config, "repositories", None) or ()
     for repo in repositories:

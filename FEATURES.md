@@ -325,7 +325,7 @@ Run agents completely offline without external cloud API dependencies or recurri
 - **Active Model Verification & Pre-Loading**: Dispatches healthchecks and pre-loads the model into memory (`POST /api/generate`) before agent execution starts.
 - **Automated Model Pulling**: When the target model is not present, automatically triggers Ollama's model pull API (`POST /api/pull` with `stream: False`) and retries the load, providing zero-configuration setup for local models.
 
-### 13. Non-Agentic Daemons, Automated Naming & Autocontinue Recovery
+### 13. Non-Agentic Daemons, Automated Naming & Health Judge Escalation
 
 Lightweight, non-agentic one-shot LLM utilities using plain `Instructions: ... Input: ... Output:` prefill prompts on fast, cheap, or local models:
 
@@ -334,12 +334,7 @@ Lightweight, non-agentic one-shot LLM utilities using plain `Instructions: ... I
 - **Geometric Stepback Scheduling**: Triggers daemon runs on full completed user/assistant exchanges at doubling intervals ($N = 2^k - 1$: $1, 3, 7, 15, \dots$), balancing fresh naming with low token consumption.
 - **Parallel Slug Model**: User-assigned custom names take precedence over daemon-generated slugs while auto-naming continues running in the background, providing instantaneous fallback if the user clears their custom slug.
 - **Defensive Preemptive Output Parsing**: Resiliently cleans markdown code fences, triple quotes, blockquotes, and conversational prefixes from small or local model outputs into valid slug strings.
-- **Autocontinue Daemon & In-Session Attempt Recovery**: When an agent session encounters an unhandled exception or provider failure in `_run_loop`, the autocontinue daemon evaluates (before terminal `FAILED` teardown) recent messages, failure details (exception class, message, formatted traceback), and per-session attempt/retry error history to decide whether to retry:
-  - **`yes` (`true`)**: Transient errors automatically locate the last fully successful bubble across session attempts and fork a `RECOVERY` `Attempt` inside the **same** `Session`, keeping the live OpenSandbox container and Sync PR intact while resuming execution in the background.
-  - **`no` (`false`)**: Permanent failures (exhausted credits, quota limits, offline network, 401 unauthorized) or persistent retry spirals allow `_run_loop` to proceed with `FAILED` teardown cleanly without wasteful retries.
-- **Smart Boolean Response Parsing**: The daemon output parser accepts standard truthy representations (`yes`, `true`, `True`, `1`, `retry`, `y`, `t`) and falsy representations (`no`, `false`, `False`, `0`, `stop`, empty/None), handling conversational and markdown variations robustly.
-- **Dedicated Steerable Daemon Instances**: Both `naming` and `autocontinue` daemons register independently addressable steerable model instances (`session:{id}:daemon:naming`, `session:{id}:daemon:autocontinue`), with invocation tracking (`invocations`) enabling fully deterministic verification of prompt payloads and multi-turn retry lifecycles.
-- **Config Modal Controls**: The Config modal provides full Form and Raw JSON configuration for autocontinue with status toggle, provider configuration, and model presets defaulting to `openai/gpt-oss-120b`.
+- **Tier-N LLM Health Judge (Unified Replacement for Legacy Autocontinue)**: Unhandled crash recovery and stubborn stall escalation are unified under `health.judge` (Section 17 below, [0099](./decisions/0099-session-health-and-recovery.md)), running only after \$0 deterministic classifiers and retries cannot decide — returning structured JSON actions (`retry_clean_point`, `retry_with_reseed`, `inject_guidance`, `pause_consult`, `fail`) surfaced as inline `HEALTH_SIGNAL` → `HEALTH_INTERVENTION` cards (`session:{id}:daemon:health_judge`). Legacy `daemons.autocontinue` configs migrate transparently into `health.judge`.
 
 ### 14. Steerable Model Provider & Inspector Queue Editor
 
@@ -351,7 +346,7 @@ Drive agents deterministically, without inference cost, by scripting the model r
 - **1-Click Error Fixtures in the Inspector**: Each instance card in the Agent Inspector offers quick fixture buttons (Network Timeout, Out of Cash / Quota Exceeded, Rate Limit, Auth Failure, Server Error) that immediately append the chosen failure to the active queue with a single click.
 - **Dual-Mode Composer**: The queue composer supports `Assistant Response` and `Simulated Error` modes. Error mode allows configuring the error class name (with datalist suggestions), HTTP status code, error message, and optional pre-failure reasoning.
 - **Configurable Empty-Queue Strategy**: `wait` (the default) blocks the model call until a response is queued, turning the Inspector into a live remote control for driving a session turn by turn; `error` fails the turn loudly and `repeat` returns a fixed default response. The strategy can be switched at runtime, per instance.
-- **Separate Agent & Daemon Cards**: Each steerable model is addressed by a session-scoped instance id (`session:{id}:agent`, `session:{id}:daemon:naming`, `session:{id}:daemon:autocontinue`), so the agent model and each daemon model are steered independently and shown as separate cards in the Inspector.
+- **Separate Agent & Daemon Cards**: Each steerable model is addressed by a session-scoped instance id (`session:{id}:agent`, `session:{id}:daemon:naming`, `session:{id}:daemon:health_judge`), so the agent model and each daemon/judge model are steered independently and shown as separate cards in the Inspector.
 - **Unknown-Tool Warnings**: A scripted call to a tool the model never had bound is still emitted exactly as written — so the failure is reproduced — but it is logged as a warning, which makes a typo in a scripted tool name visible instead of silent.
 - **Live Queue Editor in the Agent Inspector**: The `Steerable` sub-tab lists the queued responses in order with distinct visual styling for error items, and lets you append, remove, replace, or clear them, and change the empty-queue strategy at runtime.
 - **Multi-Tool-Call Composer**: One queued turn can request several tool calls at once. The composer accepts any number of tool-call rows (name plus JSON arguments, with known-tool suggestions and validation), and clears every field — including the tool-call rows — once the response is queued.
@@ -365,7 +360,7 @@ Full per-call token and USD spend observability across agents, sessions, attempt
 - **First-Class OpenRouter Provider (`openrouter`)**: Separates OpenRouter (`InferenceFormat.OPENROUTER`, the default format) from generic `openai`-compatible endpoints, auto-migrating legacy `openai` + `openrouter.ai` configs seamlessly without breaking execution fingerprints.
 - **UUID-Only Request Correlation**: Attaches `user` (`agent_id.hex`), `extra_body.metadata`, `extra_body.trace`, and toggleable `extra_body.session_id` (`inference.openrouter_session_tracking`, default `true`) strictly to `openrouter` requests—never to generic `openai` or `ollama` requests.
 - **Explicit Cost Provenance (`provider` / `estimated` / `unavailable`)**: Prefers provider-reported USD cost (`cost` / `cost_details.upstream_inference_cost`), falls back to cached OpenRouter `/models` catalog pricing (`PricingCatalog` persisted in SQL `system_state`, TTL configurable via `SEAMUS_OPENROUTER_PRICING_TTL_S`), and marks unpriced or non-OpenRouter models as `unavailable`.
-- **Daemon Attribution**: Naming and autocontinue daemon LLM calls are recorded under `role="daemon"` (`daemon_kind` in `naming` | `autocontinue`), included in session totals by default and surfaced separately in the Inspector.
+- **Daemon Attribution**: Naming daemon and Tier-N LLM Health Judge calls are recorded under `role="daemon"` (`daemon_kind` in `naming` | `health_judge` | legacy `autocontinue`), included in session totals by default and surfaced separately in the Inspector.
 - **Multi-Surface UI & Live Deltas**:
   - **Agent Inspector → Inference & Runtime**: `Usage & Cost` card with Thread, Attempt, Session, Daemons subtotal, Agent (active), Agent (incl. archived), and per-model breakdown, plus ephemeral `Include daemons` and `Include estimates` toggles.
   - **Chat Top Bar**: Best-effort `Thread / Session` cost chip immediately left of the `Chat | Plan` mode switcher, updated live via broadcast-only `USAGE_UPDATED` SSE deltas.
@@ -400,18 +395,19 @@ Detect non-fatal agentic loops, stagnation, empty terminal stops, and transient 
   - **F2 `model_loop`**: `IDENTICAL_TOOL_CALL`, `IDENTICAL_TOOL_OUTPUT`, and `TOOL_ERROR_CLUSTER`.
   - **F3 `progress_stagnation`**: `SAME_MISTAKE_SIGNATURE` and `WORKSPACE_STAGNATION` (suppressed automatically in `plan/discuss` and `plan/make`, and ignoring read-only inspection tools).
   - **F4 `user_intent_stall`**: `CONTINUE_NEEDED` when `RUN_FINISHED` ends without assistant text after tool/reasoning activity (respecting exempt inquiry/transition tools).
-- **Tiered Recovery Ladder (`active` mode)**:
-  - **R0 `BackoffHold`**: Jittered exponential backoff retries inside `SessionHealthMiddleware` for transient provider failures (`max_retries=0` on `ReasoningChatOpenAI` when active).
-  - **F4 `AutoContinue`**: Bounded synthetic continuation turn when an agent stops empty mid-task (`max_empty_continues`).
-  - **R2 `EvidenceNote`**: Deterministic `FACTS + CONSTRAINT + OPTIONS` corrective guidance injected via `DynamicSystemPromptMiddleware` (`<session_health_guidance>`), clearing automatically when subsequent tool behavior recovers.
-  - **R6 `ToolkitSwap`**: Attempt-scoped temporary tool ban overlay removing a looping non-exempt tool for clean steps or until lifted manually.
-  - **R4-B `CleanPointRetry` + R5 `ResampleKick`**: Cooperative drain and `RECOVERY` `Attempt` fork from the last clean bubble, incrementing `inference.resample_k` for a deterministic unbounded SHA-256 hash-chained `seed` (`derive_session_seed(session_id, resample_k)`, automatically falling back if an upstream endpoint rejects `seed` with HTTP 400).
-  - **R7 `PauseConsult`**: Cooperative drain and session pause (`paused=true`) when intervention/reseed budgets exhaust or in conservative planning phases.
+- **Tiered Recovery Ladder & Unified Defense-in-Depth (`active` mode)**:
+  - **R0 `BackoffHold` (Explicit `Attempt` Fork)**: Classifies model/runner crashes via `ErrorDisposition` (`transient` | `permanent` | `ambiguous`). `PERMANENT` failures (`401`/`403`/billing/quota exhaustion/`404`/`422`) fail fast at \$0 cost; `TRANSIENT` failures (`429`, `408`/`5xx`, timeouts) wait with jittered exponential backoff and explicitly fork a new `AttemptTrigger.RECOVERY` `Attempt` from the last clean bubble (`max_transient_retries`).
+  - **F4 `AutoContinue`**: Bounded synthetic continuation turn when an agent stops empty mid-task (`max_empty_continues`, stays in the current `Attempt`).
+  - **R2 `EvidenceNote`**: Deterministic `FACTS + CONSTRAINT + OPTIONS` corrective guidance injected via `DynamicSystemPromptMiddleware` (`<session_health_guidance>`), clearing automatically when subsequent tool behavior recovers (same `Attempt`).
+  - **R6 `ToolkitSwap`**: Attempt-scoped temporary tool ban overlay removing a looping non-exempt tool for clean steps or until lifted manually (same `Attempt`).
+  - **R4-B `CleanPointRetry` + R5 `ResampleKick`**: Cooperative drain and `RECOVERY` `Attempt` fork from the last clean bubble, incrementing `inference.resample_k` for a deterministic unbounded SHA-256 hash-chained `seed` (`derive_session_seed(session_id, resample_k)`, with one-time 400 fallback).
+  - **Tier-N `LLM_JUDGE` (`health.judge`)**: Final fallback invoked only on unclassified (`AMBIGUOUS`) or R0-exhausted crashes and on pre-pause stall exhaustion before `R7`. Emits structured actions (`retry_clean_point`, `retry_with_reseed`, `inject_guidance`, `pause_consult`, `fail`) surfaced directly in chat health cards and `AgentInspector`.
+  - **R7 `PauseConsult`**: Cooperative drain and session pause (`paused=true`) when budgets or judge options exhaust or in conservative planning phases.
 - **Non-Forking Live Controls & Web UI Visibility**:
-  - Top bar **Health** status pill (`0–100` EWMA score projection) with 1-click live `Observe only` / `Active` / `Off` switching (`PATCH /health`) that excludes `health` from `execution_fingerprint()` (no `RECONFIGURE` attempt fork).
+  - Top bar **Health** status pill (`0–100` EWMA score projection) with 1-click live `Observe only` / `Active` / `Off` switching (`PATCH /health`) that excludes `health` (including `health.judge`) from `execution_fingerprint()` (no `RECONFIGURE` attempt fork).
   - Inline **Trigger → Fix** `HealthEventCard` messages in chat, filterable via the top-right `[H]` stream toggle (`showHealth` persisted in `localStorage` and `include_health` query parameter).
-  - **Config → Session Health & Recovery** collapsible settings section (`HealthSection`) and **Inspector → Health** sub-tab with score bar, live mode buttons, seed/reseed controls, active guidance/bans management, and incident ledger.
-  - Ready-to-import deterministic steerable showcase queues under `examples/steerable/session-health/` (`01` through `06`).
+  - **Config → Session Health & Recovery** collapsible settings section (`HealthSection`) managing static detectors/budgets plus the **Final-Fallback LLM Health Judge (Tier N)** (`enabled`, `model`, custom `provider`, `invoke_on_ambiguous_error`, `invoke_before_pause`, `max_judge_interventions_per_session`), alongside **Inspector → Health** (`score`, live mode buttons, seed/reseed controls, retry & judge budgets, active guidance/bans management, and incident ledger).
+  - Ready-to-import deterministic steerable showcase queues under `examples/steerable/session-health/` (`01` through `07`).
 
 ---
 
@@ -597,9 +593,17 @@ class DaemonAutocontinueConfig(BaseModel):
     model: str | None = "openai/gpt-oss-120b"
 
 
+class HealthJudgeConfig(BaseModel):
+    enabled: bool = True
+    provider: InferenceConfig | None = None
+    model: str | None = "openai/gpt-oss-120b"
+    max_judge_interventions_per_session: int = 3
+    invoke_on_ambiguous_error: bool = True
+    invoke_before_pause: bool = True
+
+
 class DaemonsConfig(BaseModel):
     naming: DaemonNamingConfig = Field(default_factory=DaemonNamingConfig)
-    autocontinue: DaemonAutocontinueConfig = Field(default_factory=DaemonAutocontinueConfig)
 
 
 class AgentConfig(BaseModel):
@@ -636,9 +640,7 @@ class AgentConfig(BaseModel):
 - `daemons.naming.enabled`: Enables automated thread and session naming daemons (default: `true`).
 - `daemons.naming.provider`: Optional provider configuration for naming daemons; if unset, inherits the agent's main `inference` settings.
 - `daemons.naming.model`: Dedicated model identifier for naming daemons (default: `openai/gpt-oss-20b`), keeping naming costs and latency minimal.
-- `daemons.autocontinue.enabled`: Enables the autonomous failure evaluation and autocontinue daemon (default: `true`).
-- `daemons.autocontinue.provider`: Optional provider configuration for the autocontinue daemon; if unset, inherits the agent's main `inference` settings.
-- `daemons.autocontinue.model`: Dedicated model identifier for the autocontinue daemon (default: `openai/gpt-oss-120b`).
+- `health`: Session Health monitoring and recovery configuration (`SessionHealthConfig`: `mode` defaulting to `"observe"`, detector toggles/thresholds, retry/intervention/reseed budgets, `pause_on_exhausted`, and `health.judge` for the Tier-N LLM Health Judge final fallback replacing legacy `daemons.autocontinue`). Excluded from `execution_fingerprint()` so live mode/threshold/judge edits never fork `RECONFIGURE` attempts. Legacy `daemons.autocontinue` JSON fields auto-migrate into `health.judge` on load.
 - `model_name`: Provider model identifier (e.g. `anthropic/claude-3.5-sonnet`, `openai/gpt-4o`, `openai/gpt-oss-120b`, `llama3.2:3b`, `qwen3.8:latest`, `gemma4:e4b`). When targeting Ollama, Seamus actively verifies daemon health and loads the requested model into memory prior to execution.
 - `mode`: Initial operational mode for sessions (`chat` or `plan`).
 - `system_prompt`: Optional custom prompt instructions appended to the dynamic LMXML scaffold.
@@ -648,7 +650,6 @@ class AgentConfig(BaseModel):
 - `thread_message_overlap`: Number of prior thread messages retained when branching or switching modes (default: `5`).
 - `disabled_tools`: List of tool names disabled for the session via the Agent Inspector (filtered out on subsequent inference turns).
 - `inference.resample_k`: Attempt-scoped resample counter (`0` on initial attempt) incremented on clean-point recovery forks to derive deterministic hash-chained provider seeds via `derive_session_seed(session_id, resample_k)`.
-- `health`: Session Health monitoring and recovery configuration (`SessionHealthConfig`: `mode` defaulting to `"observe"`, detector toggles/thresholds, intervention/reseed budgets, `pause_on_exhausted`). Excluded from `execution_fingerprint()` so live mode/threshold edits never fork `RECONFIGURE` attempts.
 
 ---
 

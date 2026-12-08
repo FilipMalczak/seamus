@@ -161,7 +161,7 @@ async def _drive_to_execute_phase(
     resolve_session: Any,
     *,
     name: str = "inf-hist-agent",
-    autocontinue: bool = False,
+    judge: bool = False,
     artifacts_implementation: str | None = None,
 ) -> tuple[dict[str, Any], Any, Any]:
     """Drive a session through discuss -> plan() -> make -> execute."""
@@ -172,8 +172,8 @@ async def _drive_to_execute_phase(
         artifacts_implementation=artifacts_implementation,
     )
     session = resolve_session(ctx["session_id"])
-    session.config.daemons.autocontinue.enabled = autocontinue
-    session.head_attempt.config.daemons.autocontinue.enabled = autocontinue
+    session.config.health.judge.enabled = judge
+    session.head_attempt.config.health.judge.enabled = judge
     runner = get_runner_registry().get_runner(session)
 
     # Discuss turn -> calls plan()
@@ -582,8 +582,8 @@ async def test_retry_cut_points_and_chained_retries_preserve_history_without_dup
     """REQ-063 / INV-078: Make/Execute retries & chained retries preserve inference history."""
     ctx = make_session("retry-chain", mode="plan", phase=PlanPhase.DISCUSS.value)
     session = resolve_session(ctx["session_id"])
-    session.config.daemons.autocontinue.enabled = False
-    session.head_attempt.config.daemons.autocontinue.enabled = False
+    session.config.health.judge.enabled = False
+    session.head_attempt.config.health.judge.enabled = False
     runner = get_runner_registry().get_runner(session)
 
     # Discuss -> Make

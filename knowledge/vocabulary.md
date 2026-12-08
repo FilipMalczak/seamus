@@ -289,11 +289,14 @@ The zero-LLM per-session runtime state machine (`SessionHealthSupervisor` in `sr
 ### Health Mode
 The three-way operating mode governing `SessionHealthConfig.mode`: `observe` (default — detect signals and record Trigger → Observed cards without altering prompts, tools, seeds, attempts, or pause state), `active` (run the automated tiered recovery ladder), or `off` (bypass both detection and UI telemetry).
 
+### LLM Health Judge (Tier N)
+The structured final-fallback LLM evaluator (`src/seamus/harness/health_judge.py`, `HealthJudgeConfig` under `AgentConfig.health.judge`, replacing legacy `daemons.autocontinue` per [0099-session-health-and-recovery.md](../decisions/0099-session-health-and-recovery.md)). Invoked only after \$0 deterministic classifiers/retries cannot resolve an unclassified runtime crash or stubborn pre-pause stall, emitting structured `HealthJudgeDecision` actions (`retry_clean_point`, `retry_with_reseed`, `inject_guidance`, `pause_consult`, `fail`) recorded as `HEALTH_INTERVENTION(llm_judge)` cards.
+
 ### Stall Signal
-A typed diagnostic event (`HEALTH_SIGNAL`, `StallSignal`) emitted when a health detector trips across four families: F1 (`transient_provider_error`), F2 (`identical_tool_call`, `identical_tool_output`, `tool_error_cluster`), F3 (`same_mistake_signature`, `workspace_stagnation`), and F4 (`continue_needed`).
+A typed diagnostic event (`HEALTH_SIGNAL`, `StallSignal`) emitted when a health detector or crash classifier trips across four families: F1 (`transient_provider_error`, `permanent_provider_error`, `ambiguous_execution_error`), F2 (`identical_tool_call`, `identical_tool_output`, `tool_error_cluster`), F3 (`same_mistake_signature`, `workspace_stagnation`), and F4 (`continue_needed`).
 
 ### Health Intervention
-A typed recovery or observation record (`HEALTH_INTERVENTION`, `HealthIntervention`) paired by `signal_id` with a `StallSignal` (`EvidenceNote`, `ToolkitSwap`, `CleanPointReseed`, `PauseConsult`, `AutoContinue`, or `BackoffHold`), surfaced in chat as a single Trigger → Fix `HealthEventCard`.
+A typed recovery or observation record (`HEALTH_INTERVENTION`, `HealthIntervention`) paired by `signal_id` with a `StallSignal` (`EvidenceNote`, `ToolkitSwap`, `CleanPointReseed`, `AutoContinue`, `BackoffHold`, `PauseConsult`, or `LLMJudge`), surfaced in chat as a single Trigger → Fix `HealthEventCard`. Prompt/tool steering stays inside the active `Attempt`, while failure retries and seed increments (`BackoffHold`, `CleanPointReseed`, `LLMJudge` retry actions) explicitly fork a `RECOVERY` `Attempt`.
 
 ### Health Score
 An exponential moving average (`0–100`) maintained by `SessionHealthSupervisor` that decays on health signals and recovers gradually on clean tool executions; serves as a UI display projection (`health_status`) while responders remain driven by typed signal triage.

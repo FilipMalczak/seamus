@@ -213,9 +213,9 @@ export function ConfigModal({
   const repoCount = Array.isArray(draft.repositories) ? draft.repositories.length : 0;
   const rulesCount = Array.isArray(draft.rules_patterns) ? draft.rules_patterns.length : 0;
   const namingEnabled = (draft.daemons?.naming ?? initialConfig.daemons?.naming)?.enabled ?? true;
-  const autocontinueEnabled =
-    (draft.daemons?.autocontinue ?? initialConfig.daemons?.autocontinue)?.enabled ?? true;
   const healthMode = (draft.health ?? initialConfig.health)?.mode ?? "observe";
+  const judgeEnabled =
+    (draft.health?.judge ?? initialConfig.health?.judge)?.enabled ?? true;
   const disabledTools: string[] = Array.isArray(draft.disabled_tools)
     ? draft.disabled_tools
     : Array.isArray(initialConfig.disabled_tools)
@@ -248,12 +248,12 @@ export function ConfigModal({
     {
       id: "daemons",
       label: "Background Daemons",
-      summary: `${Number(namingEnabled) + Number(autocontinueEnabled)}/2 active`,
+      summary: `Naming ${namingEnabled ? "on" : "off"}`,
     },
     {
       id: "health",
       label: "Session Health",
-      summary: `mode: ${healthMode}`,
+      summary: `${healthMode} · judge ${judgeEnabled ? "on" : "off"}`,
     },
     {
       id: "disabledTools",
@@ -402,9 +402,7 @@ export function ConfigModal({
                 <ConfigCard
                   id="daemons"
                   title="Background Daemons"
-                  summary={`Naming ${namingEnabled ? "on" : "off"} · Autocontinue ${
-                    autocontinueEnabled ? "on" : "off"
-                  }`}
+                  summary={`Naming ${namingEnabled ? "on" : "off"}`}
                   isExpanded={expandedCards.daemons}
                   onToggle={() => toggleCard("daemons")}
                   cardRef={(el) => {
@@ -421,7 +419,7 @@ export function ConfigModal({
                 <ConfigCard
                   id="health"
                   title="Session Health & Recovery"
-                  summary={`mode: ${healthMode}`}
+                  summary={`${healthMode} · judge ${judgeEnabled ? "on" : "off"}`}
                   isExpanded={expandedCards.health}
                   onToggle={() => toggleCard("health")}
                   cardRef={(el) => {

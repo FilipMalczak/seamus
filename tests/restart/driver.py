@@ -314,7 +314,9 @@ def main() -> None:
             "system_prompt": "Chaos test agent.",
             "daemons": {
                 "naming": {"enabled": False, "model": None},
-                "autocontinue": {"enabled": False, "model": None},
+            },
+            "health": {
+                "judge": {"enabled": False, "model": None},
             },
             "repositories": [
                 {

@@ -18,15 +18,16 @@ from pydantic import SecretStr
 
 from seamus.config.models import (
     AgentConfig,
-    DaemonAutocontinueConfig,
     DaemonNamingConfig,
     DaemonsConfig,
+    HealthJudgeConfig,
     InferenceConfig,
     InferenceFormat,
+    SessionHealthConfig,
 )
 from seamus.domain.entities import Agent, Session
-from seamus.harness.daemons.autocontinue import execute_autocontinue
 from seamus.harness.daemons.naming import execute_session_naming, execute_thread_naming
+from seamus.harness.health_judge import invoke_health_judge
 from seamus.harness.runner import ReasoningChatOpenAI, SessionAgentRunner, reset_runner_registry
 from seamus.harness.store import HarnessStore, reset_harness_store
 from seamus.harness.usage import (
@@ -426,7 +427,9 @@ async def test_daemons_flush_usage_even_on_null_or_no_retry(
                     credential="cred",
                 ),
             ),
-            autocontinue=DaemonAutocontinueConfig(
+        ),
+        health=SessionHealthConfig(
+            judge=HealthJudgeConfig(
                 enabled=True,
                 model="openai/gpt-oss-120b",
                 provider=InferenceConfig(
@@ -461,16 +464,19 @@ async def test_daemons_flush_usage_even_on_null_or_no_retry(
 
     with (
         patch("seamus.harness.daemons.naming.invoke_daemon", side_effect=fake_invoke_null),
-        patch("seamus.harness.daemons.autocontinue.invoke_daemon", side_effect=fake_invoke_null),
+        patch("seamus.harness.health_judge.invoke_daemon", side_effect=fake_invoke_null),
     ):
         assert await execute_thread_naming(runner, thread) is None
         assert await execute_session_naming(runner) is None
-        assert await execute_autocontinue(runner, thread, RuntimeError("boom"), {}) is None
+        judge_dec = await invoke_health_judge(
+            runner, thread, entry_point="crash", exc=RuntimeError("boom"), err_event={}
+        )
+        assert judge_dec is not None
 
     assert runner.flush_usage.await_count == 3
     drained = runner._usage_buffer.drain()
     assert len(drained) == 3
-    assert [r.daemon_kind for r in drained] == ["naming", "naming", "autocontinue"]
+    assert [r.daemon_kind for r in drained] == ["naming", "naming", "health_judge"]
     assert drained[0].thread_id == thread.id
     assert drained[1].thread_id is None
     assert drained[2].thread_id == thread.id

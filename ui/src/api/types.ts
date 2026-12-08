@@ -97,10 +97,13 @@ export type DaemonNamingConfig = {
   model?: string | null;
 };
 
-export type DaemonAutocontinueConfig = {
+export type HealthJudgeConfig = {
   enabled?: boolean;
   provider?: InferenceConfig | null;
   model?: string | null;
+  max_judge_interventions_per_session?: number;
+  invoke_on_ambiguous_error?: boolean;
+  invoke_before_pause?: boolean;
 };
 
 export type HealthMode = "active" | "observe" | "off";
@@ -127,11 +130,11 @@ export type SessionHealthConfig = {
   backoff_base_seconds?: number;
   max_interventions_per_attempt?: number;
   max_reseed_forks_per_session?: number;
+  judge?: HealthJudgeConfig;
 };
 
 export type DaemonsConfig = {
   naming?: DaemonNamingConfig;
-  autocontinue?: DaemonAutocontinueConfig;
 };
 
 export type AgentConfig = {
@@ -454,6 +457,10 @@ export interface HealthInspectInfo {
   max_interventions_per_attempt: number;
   reseed_forks_this_session: number;
   max_reseed_forks_per_session: number;
+  transient_retries_this_session?: number;
+  max_transient_retries?: number;
+  judge_interventions_this_session?: number;
+  max_judge_interventions_per_session?: number;
   active_signals_count: number;
   incidents: Array<Record<string, unknown>>;
 }
@@ -881,7 +888,7 @@ export interface UsageUpdatedEvent {
   attempt_id?: string | null;
   thread_id?: string | null;
   role: "agent" | "daemon";
-  daemon_kind?: "naming" | "autocontinue" | null;
+  daemon_kind?: "naming" | "autocontinue" | "health_judge" | null;
   model: string;
   input_tokens: number;
   output_tokens: number;

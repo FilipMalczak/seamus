@@ -19,8 +19,9 @@ Ready-to-import `steerable` provider response queues demonstrating Session Healt
 | `02-same-mistake-and-identical-output.json` | **F3** `same_mistake_signature` + **F2** `identical_output` | Logs repeated failing command trigger | Injects **R2** `EvidenceNote` with normalized error excerpt |
 | `03-escalation-ladder-to-reseed-and-pause.json` | **F2** `identical_tool_call` / `tool_error_cluster` | Logs repeated triggers (`Observed`) | Walks full ladder: **R2** `EvidenceNote` → **R6** `ToolkitSwap` (temp-bans `read_file`) → **R4-B + R5** `CleanPointRetry` + Reseed (`k=1`, Attempt #2) → **R7** `PauseConsult` (after budget cap) |
 | `04-empty-turn-autocontinue.json` | **F4** `continue_needed` | Shows `inferenceStopped` + `Observed` health card | Dispatches synthetic **Auto-Continue** turn (`1/2`) after the `ls` step and finishes with the scripted reply |
-| `05-transient-rate-limit-backoff.json` | **F1** `transient_provider_error` (429) | Emits `Observed` then lets `RUN_ERROR` escalate | Runs **R0** `BackoffHold` (exponential + jitter) and recovers in-turn without burning an Attempt |
+| `05-transient-rate-limit-backoff.json` | **F1** `transient_provider_error` (429) | Emits `Observed` (`would backoff & fork RECOVERY Attempt`) then lets `RUN_ERROR` fail | Waits via **R0** `BackoffHold` (exponential + jitter) and explicitly forks `RECOVERY` Attempts #2 → #3 until succeeding |
 | `06-workspace-stagnation.json` | **F3** `workspace_stagnation` | Logs 8 no-diff `execute` turns (`Observed`) | Injects **R2** `EvidenceNote` pointing out unchanged workspace (`chat` or `plan/execute` mode; suppressed in `plan/discuss` & `plan/make`) |
+| `07-ambiguous-crash-llm-judge.json` | **F1** `ambiguous_execution_error` | Emits `Observed` (`would consult Tier-N LLM Judge`) then lets `RUN_ERROR` fail | Escalates past static F1 rules to **Tier-N LLM Health Judge** (`session:...:daemon:health_judge`). Queue `{"action": "retry_with_reseed", "reason": "Transient decode glitch", "guidance_note": "FACTS: ... CONSTRAINT: ... OPTIONS: ..."}` on the `health_judge` card to fork a seeded `RECOVERY` Attempt #2 |
 
 ## Limitations of Static FIFO Steerable Queues
 

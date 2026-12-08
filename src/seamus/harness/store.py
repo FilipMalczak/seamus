@@ -2444,7 +2444,7 @@ class HarnessStore:
             AttemptTrigger.RETRY,
             AttemptTrigger.RECOVERY,
         ):
-            from seamus.harness.daemons.autocontinue import (
+            from seamus.harness.health_judge import (
                 find_last_successful_bubble,
                 find_last_successful_bubble_across_attempts,
             )

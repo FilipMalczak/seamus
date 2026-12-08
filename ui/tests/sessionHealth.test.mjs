@@ -87,6 +87,19 @@ test("HealthEventCard renders trigger -> fix summary, expands details, and fires
   assert.deepEqual(actions, ["resume", "reseed", "inspect", "off"]);
 
   await unmount();
+
+  const judgeCard = await renderComponent(
+    h(HealthEventCard, {
+      info: {
+        ...info,
+        responder: "llm_judge",
+        fixSummary: "LLM Judge forked RECOVERY Attempt",
+      },
+      timestamp: "2026-12-08T00:01:00Z",
+    })
+  );
+  assert.match(judgeCard.container.textContent, /LLM Judge/);
+  await judgeCard.unmount();
 });
 
 test("ChatStreamToggles renders [H] toggle when onToggleHealth is provided", async () => {
@@ -132,7 +145,13 @@ test("ConfigModal includes Session Health & Recovery card", async () => {
   );
 
   assert.match(container.textContent, /Session Health & Recovery/);
-  assert.match(container.textContent, /mode: observe/);
+  assert.match(container.textContent, /observe · judge on/);
+  const healthToggle = Array.from(container.querySelectorAll("button")).find((btn) =>
+    btn.textContent?.includes("Session Health & Recovery")
+  );
+  assert.ok(healthToggle);
+  await click(healthToggle);
+  assert.match(container.textContent, /Final-Fallback LLM Health Judge \(Tier N\)/);
   await unmount();
 });
 
@@ -222,7 +241,7 @@ test("all steerable session-health showcase queue files parse cleanly in UI impo
     .readdirSync(dir)
     .filter((name) => name.endsWith(".json"))
     .sort();
-  assert.equal(files.length, 6);
+  assert.equal(files.length, 7);
 
   for (const file of files) {
     const raw = fs.readFileSync(path.join(dir, file), "utf-8");

@@ -1,6 +1,13 @@
 import { useState } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
-import type { AgentConfig, HealthMode, SessionHealthConfig } from "../../api/types";
+import type {
+  AgentConfig,
+  HealthJudgeConfig,
+  HealthMode,
+  SessionHealthConfig,
+} from "../../api/types";
+import { InferenceProviderFields } from "./InferenceProviderFields";
+import { AUTOCONTINUE_MODEL_PRESETS } from "./presets";
 
 interface HealthSectionProps {
   draft: Record<string, any>;
@@ -8,7 +15,18 @@ interface HealthSectionProps {
   updateDraft: (updater: (draft: Record<string, any>) => void) => void;
 }
 
-const DEFAULT_HEALTH: Required<SessionHealthConfig> = {
+const DEFAULT_JUDGE: Required<Omit<HealthJudgeConfig, "provider">> & {
+  provider: null;
+} = {
+  enabled: true,
+  provider: null,
+  model: "openai/gpt-oss-120b",
+  max_judge_interventions_per_session: 3,
+  invoke_on_ambiguous_error: true,
+  invoke_before_pause: true,
+};
+
+const DEFAULT_HEALTH: Required<Omit<SessionHealthConfig, "judge">> = {
   mode: "observe",
   transient_backoff: true,
   auto_continue_empty_turn: true,
@@ -45,13 +63,33 @@ export function HealthSection({
     ...(draft.health ?? {}),
   };
 
+  const judge: HealthJudgeConfig = {
+    ...DEFAULT_JUDGE,
+    ...(initialConfig.health?.judge ?? {}),
+    ...(draft.health?.judge ?? {}),
+  };
+  const isJudgeEnabled = judge.enabled ?? true;
+  const judgeModel = judge.model ?? "openai/gpt-oss-120b";
+  const judgeProvider = judge.provider ?? null;
+  const hasCustomJudgeProvider = judgeProvider !== null && typeof judgeProvider === "object";
+
   const ensureHealth = (d: Record<string, any>) => {
     if (!d.health || typeof d.health !== "object") {
       d.health = { ...DEFAULT_HEALTH, ...(initialConfig.health ?? {}) };
     }
   };
 
-  const setHealthField = <K extends keyof SessionHealthConfig>(
+  const ensureJudge = (d: Record<string, any>, withProvider = false) => {
+    ensureHealth(d);
+    if (!d.health.judge || typeof d.health.judge !== "object") {
+      d.health.judge = { ...DEFAULT_JUDGE, ...(initialConfig.health?.judge ?? {}) };
+    }
+    if (withProvider && !d.health.judge.provider) {
+      d.health.judge.provider = {};
+    }
+  };
+
+  const setHealthField = <K extends keyof Omit<SessionHealthConfig, "judge">>(
     key: K,
     value: SessionHealthConfig[K]
   ) => {
@@ -98,7 +136,7 @@ export function HealthSection({
             ["allow_toolkit_swap", "Temporarily ban trapping tools (R6)"],
             ["allow_clean_point_reseed", "Clean-point retry + hash-chained reseed (R4/R5)"],
             ["pause_on_exhausted", "Pause & consult human when budget exhausted (R7)"],
-          ] as Array<[keyof SessionHealthConfig, string]>
+          ] as Array<[keyof Omit<SessionHealthConfig, "judge">, string]>
         ).map(([key, label]) => (
           <label key={key} className="health-checkbox-row">
             <input
@@ -139,7 +177,7 @@ export function HealthSection({
                 ["max_transient_retries", "Max Transient Retries", 0],
                 ["max_interventions_per_attempt", "Max Interventions / Attempt", 1],
                 ["max_reseed_forks_per_session", "Max Reseed Forks / Session", 0],
-              ] as Array<[keyof SessionHealthConfig, string, number]>
+              ] as Array<[keyof Omit<SessionHealthConfig, "judge">, string, number]>
             ).map(([key, label, minVal]) => (
               <div key={key} className="config-field">
                 <label className="config-label">{label}</label>
@@ -181,6 +219,203 @@ export function HealthSection({
           </div>
         )}
       </div>
+
+      <div className="config-section-divider">
+        <div className="config-section-title">Final-Fallback LLM Health Judge (Tier N)</div>
+      </div>
+
+      <div className="config-form-row">
+        <div className="config-field">
+          <label className="config-label">LLM Judge Status</label>
+          <select
+            className="config-select"
+            value={isJudgeEnabled ? "enabled" : "disabled"}
+            disabled={mode === "off"}
+            onChange={(e) => {
+              const enabled = e.target.value === "enabled";
+              updateDraft((d) => {
+                ensureJudge(d);
+                d.health.judge.enabled = enabled;
+                if (enabled && !d.health.judge.model) {
+                  d.health.judge.model = "openai/gpt-oss-120b";
+                }
+              });
+            }}
+          >
+            <option value="enabled">Enabled (Final fallback for ambiguous crashes &amp; pre-pause stalls)</option>
+            <option value="disabled">Disabled (Static rules only)</option>
+          </select>
+        </div>
+
+        <div className="config-field">
+          <div className="config-label-row">
+            <label className="config-label">Judge Model Identifier</label>
+            <div className="config-preset-pills">
+              {AUTOCONTINUE_MODEL_PRESETS.map((p) => (
+                <button
+                  key={p}
+                  type="button"
+                  disabled={mode === "off"}
+                  className={`config-preset-pill ${judgeModel === p ? "active" : ""}`}
+                  onClick={() =>
+                    updateDraft((d) => {
+                      ensureJudge(d);
+                      d.health.judge.model = p;
+                    })
+                  }
+                >
+                  {p.split("/").pop()}
+                </button>
+              ))}
+            </div>
+          </div>
+          <input
+            type="text"
+            className="config-input"
+            value={judgeModel}
+            disabled={mode === "off"}
+            placeholder="e.g. openai/gpt-oss-120b"
+            onChange={(e) =>
+              updateDraft((d) => {
+                ensureJudge(d);
+                d.health.judge.model = e.target.value;
+              })
+            }
+          />
+        </div>
+      </div>
+
+      <div className="config-form-row">
+        <label className="health-checkbox-row">
+          <input
+            type="checkbox"
+            checked={Boolean(judge.invoke_on_ambiguous_error ?? true)}
+            disabled={mode === "off" || !isJudgeEnabled}
+            onChange={(e) =>
+              updateDraft((d) => {
+                ensureJudge(d);
+                d.health.judge.invoke_on_ambiguous_error = e.target.checked;
+              })
+            }
+          />
+          <span>Invoke on unclassified or exhausted runtime crashes</span>
+        </label>
+        <label className="health-checkbox-row">
+          <input
+            type="checkbox"
+            checked={Boolean(judge.invoke_before_pause ?? true)}
+            disabled={mode === "off" || !isJudgeEnabled}
+            onChange={(e) =>
+              updateDraft((d) => {
+                ensureJudge(d);
+                d.health.judge.invoke_before_pause = e.target.checked;
+              })
+            }
+          />
+          <span>Invoke before pausing on stubborn stall loops</span>
+        </label>
+        <div className="config-field">
+          <label className="config-label">Max Judge Calls / Session</label>
+          <input
+            type="number"
+            min={0}
+            className="config-input"
+            value={Number(judge.max_judge_interventions_per_session ?? 3)}
+            disabled={mode === "off" || !isJudgeEnabled}
+            onChange={(e) => {
+              const parsed = parseInt(e.target.value, 10);
+              updateDraft((d) => {
+                ensureJudge(d);
+                d.health.judge.max_judge_interventions_per_session = Number.isNaN(parsed)
+                  ? 0
+                  : Math.max(0, parsed);
+              });
+            }}
+          />
+        </div>
+      </div>
+
+      <div className="config-field">
+        <div className="config-label-row">
+          <label className="config-label">
+            Judge Inference Provider:{" "}
+            <span className="config-label-subtle">
+              {hasCustomJudgeProvider
+                ? "Custom provider configured"
+                : "Inherits agent-level provider"}
+            </span>
+          </label>
+          {hasCustomJudgeProvider ? (
+            <button
+              type="button"
+              className="config-clear-btn"
+              onClick={() =>
+                updateDraft((d) => {
+                  if (d.health?.judge) {
+                    d.health.judge.provider = null;
+                  }
+                })
+              }
+            >
+              Reset to Agent Provider
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="config-clear-btn"
+              onClick={() =>
+                updateDraft((d) => {
+                  ensureJudge(d);
+                  d.health.judge.provider = {
+                    format: "openrouter",
+                    base_url: "https://openrouter.ai/api/v1",
+                    credential: null,
+                  };
+                })
+              }
+            >
+              Override with Custom Provider
+            </button>
+          )}
+        </div>
+        <div className="config-hint">
+          Structured Tier-N judge runs only after deterministic backoff/ladder steps cannot
+          resolve a stall or unclassified crash (permanent errors still fail fast at $0 cost).
+        </div>
+      </div>
+
+      {hasCustomJudgeProvider && (
+        <InferenceProviderFields
+          format={judgeProvider?.format ?? "openrouter"}
+          baseUrl={judgeProvider?.base_url ?? ""}
+          credential={judgeProvider?.credential ?? null}
+          labels={{
+            format: "Provider API Format",
+            baseUrl: "Provider Base URL",
+            credential: "API Token Credential",
+            clearBtn: "Clear",
+            credentialPlaceholder: "-- Inherit from agent --",
+          }}
+          onChangeFormat={(val) =>
+            updateDraft((d) => {
+              ensureJudge(d, true);
+              d.health.judge.provider.format = val;
+            })
+          }
+          onChangeBaseUrl={(val) =>
+            updateDraft((d) => {
+              ensureJudge(d, true);
+              d.health.judge.provider.base_url = val;
+            })
+          }
+          onChangeCredential={(val) =>
+            updateDraft((d) => {
+              ensureJudge(d, true);
+              d.health.judge.provider.credential = val;
+            })
+          }
+        />
+      )}
     </div>
   );
 }

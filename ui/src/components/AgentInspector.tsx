@@ -1357,6 +1357,20 @@ export function AgentInspector({
                           {report.health.max_reseed_forks_per_session}
                         </span>
                       </div>
+                      <div className="health-kv">
+                        <span className="health-kv-label">Transient Retries (Session)</span>
+                        <span>
+                          {report.health.transient_retries_this_session ?? 0} /{" "}
+                          {report.health.max_transient_retries ?? 2}
+                        </span>
+                      </div>
+                      <div className="health-kv">
+                        <span className="health-kv-label">LLM Judge Calls (Session)</span>
+                        <span>
+                          {report.health.judge_interventions_this_session ?? 0} /{" "}
+                          {report.health.max_judge_interventions_per_session ?? 3}
+                        </span>
+                      </div>
                     </div>
                     <div className="mt-3">
                       <button

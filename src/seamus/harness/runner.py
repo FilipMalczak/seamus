@@ -72,6 +72,7 @@ from seamus.domain.artifacts import (
 from seamus.domain.entities import (
     Agent,
     AgentStatus,
+    Attempt,
     AttemptStatus,
     AttemptTrigger,
     Session,
@@ -102,10 +103,18 @@ from seamus.harness.artifacts import (
     validate_a2ui_surface,
 )
 from seamus.harness.health import (
+    ErrorDisposition,
     HealthActionDecision,
+    HealthJudgeAction,
     SessionHealthMiddleware,
     SessionHealthSupervisor,
+    classify_provider_error,
     infer_tool_result_is_error,
+)
+from seamus.harness.health_judge import (
+    find_last_successful_bubble,
+    find_last_successful_bubble_across_attempts,
+    invoke_health_judge,
 )
 from seamus.harness.prompt import (
     ActiveSkillPromptItem,
@@ -986,7 +995,7 @@ class SessionAgentRunner:
         self._pending_pause_wake: bool = False
         self._pending_pause_naming_threads: list[UUID] = []
         self._pending_pause_session_naming: bool = False
-        self._pending_pause_autocontinue: (
+        self._pending_pause_health_triage: (
             tuple[Thread, Exception | None, dict[str, Any], str | None, str] | None
         ) = None
         self._pending_clicks: dict[tuple[str, str | None], asyncio.Future[str]] = {}
@@ -1022,10 +1031,51 @@ class SessionAgentRunner:
             reseed_forks_this_session=reseed_count,
         )
         open_th = session.get_open_thread() if (session.is_active or session.threads) else None
+        prior_events: list[Any] = []
+        for att in session.ordered_attempts():
+            for th in att.threads.values():
+                if open_th is not None and th.id == open_th.id:
+                    continue
+                if th.events:
+                    prior_events.extend(th.events)
+        prior_backoff_cnt = sum(
+            1
+            for ev in prior_events
+            if (getattr(ev, "type", None) or (ev.get("type") if isinstance(ev, Mapping) else None))
+            == "HEALTH_INTERVENTION"
+            and (
+                getattr(ev, "responder", None)
+                or (ev.get("responder") if isinstance(ev, Mapping) else None)
+            )
+            == "backoff_hold"
+            and (
+                getattr(ev, "status", None)
+                or (ev.get("status") if isinstance(ev, Mapping) else None)
+            )
+            == "applied"
+        )
+        prior_judge_cnt = sum(
+            1
+            for ev in prior_events
+            if (getattr(ev, "type", None) or (ev.get("type") if isinstance(ev, Mapping) else None))
+            == "HEALTH_INTERVENTION"
+            and (
+                getattr(ev, "responder", None)
+                or (ev.get("responder") if isinstance(ev, Mapping) else None)
+            )
+            == "llm_judge"
+            and (
+                getattr(ev, "status", None)
+                or (ev.get("status") if isinstance(ev, Mapping) else None)
+            )
+            in ("applied", "succeeded")
+        )
         if open_th is not None:
             self.health_supervisor.rehydrate_from_events(
                 session.resolve_thread_events(open_th.id),
                 prior_reseed_count=reseed_count,
+                prior_transient_retries=prior_backoff_cnt,
+                prior_judge_interventions=prior_judge_cnt,
             )
         self._pending_health_drain: HealthActionDecision | None = None
         self._pending_reseed_carryover_note: str | None = None
@@ -1430,12 +1480,12 @@ class SessionAgentRunner:
                     provider.steerable,
                 )
 
-        autocontinue_cfg = resolved_config.daemons.autocontinue
-        if autocontinue_cfg.enabled:
-            provider = autocontinue_cfg.provider or resolved_config.inference
+        judge_cfg = resolved_config.health.judge
+        if judge_cfg.enabled:
+            provider = judge_cfg.provider or resolved_config.inference
             if provider.format == InferenceFormat.STEERABLE:
                 get_steerable_registry().get_or_create(
-                    daemon_instance_id(self.session.id, "autocontinue"),
+                    daemon_instance_id(self.session.id, "health_judge"),
                     "daemon",
                     provider.steerable,
                 )
@@ -1740,11 +1790,6 @@ class SessionAgentRunner:
                         last_user_id = str(mid)
         if last_user_id:
             return str(self.session.head_attempt_id), last_user_id, "user_message"
-
-        from seamus.harness.daemons.autocontinue import (
-            find_last_successful_bubble,
-            find_last_successful_bubble_across_attempts,
-        )
 
         bubble = find_last_successful_bubble(thread, session=self.session)
         if bubble is not None:
@@ -2368,7 +2413,7 @@ class SessionAgentRunner:
                 self._sandbox_backend.destroy()
                 self._sandbox_backend = None
             if session.head_attempt_id != self._loaded_head_attempt_id:
-                self._pending_pause_autocontinue = None
+                self._pending_pause_health_triage = None
                 reseed_count = len(
                     {
                         att.config.inference.resample_k
@@ -2456,7 +2501,279 @@ class SessionAgentRunner:
         if run_session_naming and len(self.session.resolve_attempt_threads()) > 1:
             asyncio.create_task(execute_session_naming(self))
 
-    async def _run_deferred_autocontinue(
+    async def _sleep_interruptible(self, delay: float) -> bool:
+        """Sleep up to ``delay`` seconds in short slices; return False if paused/killed."""
+        if delay <= 0:
+            return not self.session.paused and self.session.is_active
+        deadline = asyncio.get_running_loop().time() + delay
+        while True:
+            if self.session.paused or not self.session.is_active:
+                return False
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                return True
+            await asyncio.sleep(min(0.1, remaining))
+
+    async def _fork_health_recovery_attempt(
+        self,
+        thread: Thread,
+        *,
+        reason: str,
+        reseed: bool,
+        guidance_note: str | None = None,
+    ) -> Attempt | None:
+        """Fork an explicit ``RECOVERY`` Attempt from the last clean bubble."""
+        parent_attempt_id: str | None = str(self.session.head_attempt_id)
+        bubble = find_last_successful_bubble(thread, session=self.session)
+        if bubble is not None:
+            target_id, item_type = bubble
+        else:
+            cross_bubble = find_last_successful_bubble_across_attempts(self.session)
+            if not cross_bubble:
+                logger.warning(
+                    "Health recovery wanted to retry session %s but found no clean bubble",
+                    self.session.id,
+                )
+                return None
+            parent_attempt_id, target_id, item_type = cross_bubble
+
+        new_cfg = None
+        if reseed:
+            next_k = self.session.config.inference.resample_k + 1
+            new_cfg = self.session.config.model_copy(deep=True)
+            new_cfg.inference.resample_k = next_k
+
+        if guidance_note:
+            self._pending_reseed_carryover_note = guidance_note
+
+        from seamus.harness.store import get_harness_store
+
+        store = get_harness_store()
+        try:
+            att = await store.fork_attempt_async(
+                agent_identifier=str(self.session.agent_id),
+                session_identifier=str(self.session.id),
+                trigger=AttemptTrigger.RECOVERY,
+                trigger_reason=reason,
+                target_id=target_id,
+                position="after",
+                item_type=item_type,
+                parent_attempt_id=parent_attempt_id,
+                new_config=new_cfg,
+                allow_active_runner=True,
+                defer_resume=True,
+            )
+            await self._broadcast_health_updated()
+            return att
+        except Exception:
+            if guidance_note:
+                self._pending_reseed_carryover_note = None
+            logger.exception("Health recovery Attempt fork failed for session %s", self.session.id)
+            return None
+
+    async def _persist_health_pause(
+        self,
+        thread: Thread,
+        *,
+        restore_active_attempt: bool = False,
+    ) -> None:
+        """Mark session paused from health guardrails and persist to SQL."""
+        self.health_supervisor.paused_by_health = True
+        self.session.paused = True
+        if restore_active_attempt and self.session.head_attempt.status == AttemptStatus.RETRYING:
+            self.session.head_attempt.status = AttemptStatus.ACTIVE
+            thread.status = AgentStatus.AWAITING_USER
+        self.session.touch()
+        try:
+            from seamus.persistence.db.repository import SqlPersistenceRepository
+
+            _hp_repo = SqlPersistenceRepository()
+            async with _hp_repo.db.transaction() as _conn:
+                await _hp_repo.update_session_paused(
+                    _conn,
+                    session_id=self.session.id,
+                    paused=True,
+                    touched_at=self.session.last_touched_at,
+                )
+        except Exception:
+            logger.debug(
+                "Failed to persist health pause for session %s",
+                self.session.id,
+                exc_info=True,
+            )
+        await self._broadcast_health_updated(thread)
+
+    async def _handle_health_crash_triage(
+        self,
+        thread: Thread,
+        caught_exc: Exception | None,
+        err_dict: dict[str, Any],
+        err_reason: str | None,
+        *,
+        disposition: ErrorDisposition,
+        disp_reason: str,
+    ) -> Literal["retried", "paused", "fail"]:
+        """Execute active crash recovery (R0 backoff Attempt fork -> Tier-N LLM Judge)."""
+        err_type = str(
+            err_dict.get("error_type")
+            or err_dict.get("errorType")
+            or (type(caught_exc).__name__ if caught_exc else "UnknownError")
+        )
+        raw_status = err_dict.get("status_code") or err_dict.get("statusCode")
+        status_code = raw_status if isinstance(raw_status, int) else None
+        sup = self.health_supervisor
+        sig = sup.record_error_signal(
+            disposition,
+            disp_reason,
+            status_code=status_code,
+            error_type=err_type,
+        )
+        sig_ev = sup._signal_to_event(sig)
+
+        can_r0 = (
+            disposition == ErrorDisposition.TRANSIENT
+            and sup.config.transient_backoff
+            and sup.transient_retries_this_session < sup.config.max_transient_retries
+        )
+        if can_r0:
+            retry_idx = sup.transient_retries_this_session
+            sup.transient_retries_this_session += 1
+            delay = sup.compute_backoff_delay(retry_idx)
+            int_ev = sup.make_transient_intervention_event(
+                sig,
+                status="applied",
+                summary=(
+                    f"Waiting {delay:.2f}s before forking RECOVERY Attempt "
+                    f"(transient retry {retry_idx + 1}/{sup.config.max_transient_retries})"
+                ),
+                details={
+                    "delay_seconds": round(delay, 3),
+                    "retry_number": retry_idx + 1,
+                    "max_retries": sup.config.max_transient_retries,
+                },
+            )
+            await self._emit_health_events(thread, [sig_ev, int_ev])
+            ok = await self._sleep_interruptible(delay)
+            if not ok:
+                return "fail"
+            att = await self._fork_health_recovery_attempt(
+                thread,
+                reason=err_reason or disp_reason,
+                reseed=False,
+            )
+            if att is not None:
+                return "retried"
+            return "fail"
+
+        # Transient retries exhausted or unclassified/ambiguous error -> Tier-N LLM Health Judge
+        judge_cfg = sup.config.judge
+        can_judge = (
+            disposition != ErrorDisposition.PERMANENT
+            and judge_cfg.enabled
+            and judge_cfg.invoke_on_ambiguous_error
+            and bool(judge_cfg.model)
+            and sup.judge_interventions_this_session < judge_cfg.max_judge_interventions_per_session
+        )
+        if not can_judge:
+            await self._emit_health_events(thread, [sig_ev])
+            return "fail"
+
+        await self._emit_health_events(thread, [sig_ev])
+        try:
+            decision = await invoke_health_judge(
+                self,
+                thread,
+                entry_point="crash",
+                exc=caught_exc,
+                err_event=err_dict,
+                disposition=disposition,
+            )
+        except Exception:
+            logger.exception("Tier-N Health Judge invocation failed on crash")
+            return "fail"
+
+        if decision is None:
+            return "fail"
+
+        if decision.action in (
+            HealthJudgeAction.RETRY_CLEAN_POINT,
+            HealthJudgeAction.RETRY_WITH_RESEED,
+        ):
+            reseed = decision.action == HealthJudgeAction.RETRY_WITH_RESEED
+            next_k = self.session.config.inference.resample_k + (1 if reseed else 0)
+            int_ev = sup.make_judge_intervention_event(
+                sig,
+                status="applied",
+                summary=decision.reason
+                or (
+                    f"LLM Judge forking RECOVERY Attempt (reseed k={next_k})"
+                    if reseed
+                    else "LLM Judge forking RECOVERY Attempt"
+                ),
+                details={
+                    "action": decision.action.value,
+                    "reason": decision.reason,
+                    "guidance_note": decision.guidance_note,
+                    "delay_seconds": decision.delay_seconds,
+                    "next_resample_k": next_k if reseed else None,
+                },
+            )
+            await self._emit_health_events(thread, [int_ev])
+            ok = await self._sleep_interruptible(decision.delay_seconds)
+            if not ok:
+                return "fail"
+            att = await self._fork_health_recovery_attempt(
+                thread,
+                reason=decision.reason or err_reason or "LLM Judge recovery",
+                reseed=reseed,
+                guidance_note=decision.guidance_note,
+            )
+            if att is not None:
+                return "retried"
+            return "fail"
+
+        if decision.action == HealthJudgeAction.PAUSE_CONSULT:
+            int_ev = sup.make_judge_intervention_event(
+                sig,
+                status="applied",
+                summary=decision.reason or "LLM Judge paused session for operator review",
+                details={
+                    "action": decision.action.value,
+                    "reason": decision.reason,
+                    "guidance_note": decision.guidance_note,
+                },
+            )
+            await self._emit_health_events(thread, [int_ev])
+            await self._persist_health_pause(thread, restore_active_attempt=True)
+            await self.broadcaster.broadcast(
+                {
+                    "type": "SESSION_PAUSED",
+                    "session_id": str(self.session.id),
+                    "paused": True,
+                    "draining": False,
+                }
+            )
+            await self.broadcaster.broadcast(
+                {
+                    "type": "STATUS_CHANGED",
+                    "status": AgentStatus.AWAITING_USER.value,
+                }
+            )
+            return "paused"
+
+        int_ev = sup.make_judge_intervention_event(
+            sig,
+            status="failed",
+            summary=decision.reason or "LLM Judge classified failure as unrecoverable",
+            details={
+                "action": decision.action.value,
+                "reason": decision.reason,
+            },
+        )
+        await self._emit_health_events(thread, [int_ev])
+        return "fail"
+
+    async def _run_deferred_health_crash_triage(
         self,
         thread: Thread,
         caught_exc: Exception | None,
@@ -2464,20 +2781,34 @@ class SessionAgentRunner:
         err_reason: str | None,
         run_id: str,
     ) -> None:
-        """Run autocontinue evaluation that was deferred while the session was paused."""
+        """Run crash health triage that was deferred while the session was paused."""
         if not self.session.is_active or self.session.paused:
             return
-        ac_cfg = self.session.config.daemons.autocontinue
-        retried_attempt = None
-        if ac_cfg.enabled and ac_cfg.model:
-            try:
-                from seamus.harness.daemons.autocontinue import execute_autocontinue
+        outcome = "fail"
+        if self.session.config.health.mode == HealthMode.ACTIVE:
+            err_type = str(
+                err_dict.get("error_type")
+                or err_dict.get("errorType")
+                or (type(caught_exc).__name__ if caught_exc else "UnknownError")
+            )
+            disposition, disp_reason = classify_provider_error(
+                caught_exc,
+                error_type=err_type,
+                error_message=err_reason,
+            )
+            outcome = await self._handle_health_crash_triage(
+                thread,
+                caught_exc,
+                err_dict,
+                err_reason,
+                disposition=disposition,
+                disp_reason=disp_reason,
+            )
 
-                retried_attempt = await execute_autocontinue(self, thread, caught_exc, err_dict)
-            except Exception:
-                logger.exception("Deferred autocontinue daemon execution failed")
+        if outcome == "paused":
+            return
 
-        if retried_attempt is None:
+        if outcome == "fail":
             if self.session.is_active or self.session.head_attempt.status == AttemptStatus.RETRYING:
                 self.session.fail(reason=err_reason)
             if self._sandbox_backend is not None:
@@ -2521,14 +2852,14 @@ class SessionAgentRunner:
 
         self._flush_deferred_naming()
 
-        if self._pending_pause_autocontinue is not None:
+        if self._pending_pause_health_triage is not None:
             ac_thread, ac_exc, ac_err_dict, ac_err_reason, ac_run_id = (
-                self._pending_pause_autocontinue
+                self._pending_pause_health_triage
             )
-            self._pending_pause_autocontinue = None
+            self._pending_pause_health_triage = None
             if self.session.is_active and ac_thread.id in self.session.threads:
                 asyncio.create_task(
-                    self._run_deferred_autocontinue(
+                    self._run_deferred_health_crash_triage(
                         ac_thread, ac_exc, ac_err_dict, ac_err_reason, ac_run_id
                     )
                 )
@@ -2573,7 +2904,7 @@ class SessionAgentRunner:
         self._pending_pause_wake = False
         self._pending_pause_naming_threads.clear()
         self._pending_pause_session_naming = False
-        self._pending_pause_autocontinue = None
+        self._pending_pause_health_triage = None
         was_running = self._active_task is not None and not self._active_task.done()
         self.health_supervisor.paused_by_health = False
         if self._active_task is not None and not self._active_task.done():
@@ -4266,12 +4597,13 @@ class SessionAgentRunner:
                         self._turn_created_artifact_ids.clear()
                         if pending_transition is None and thread.status != AgentStatus.ERROR:
                             self._turn_finishing = True
-                        should_run_autocontinue = False
-                        deferred_autocontinue = False
+                        should_run_crash_triage = False
+                        deferred_crash_triage = False
                         err_reason: str | None = None
                         err_dict: dict[str, Any] = {}
+                        crash_disposition = ErrorDisposition.AMBIGUOUS
+                        crash_disp_reason = "Unhandled error"
                         if thread.status == AgentStatus.ERROR:
-                            ac_cfg = self.session.config.daemons.autocontinue
                             if caught_err_event is not None:
                                 err_dict = caught_err_event
                             else:
@@ -4304,22 +4636,106 @@ class SessionAgentRunner:
                                 or (str(caught_exc).strip() if caught_exc else "")
                                 or None
                             )
-                            should_run_autocontinue = bool(
-                                ac_cfg.enabled and ac_cfg.model and self.session.is_active
+                            err_type_str = str(
+                                err_dict.get("error_type")
+                                or err_dict.get("errorType")
+                                or (type(caught_exc).__name__ if caught_exc else "UnknownError")
                             )
-                            if should_run_autocontinue:
+                            raw_sc = err_dict.get("status_code") or err_dict.get("statusCode")
+                            sc_int = raw_sc if isinstance(raw_sc, int) else None
+                            crash_disposition, crash_disp_reason = classify_provider_error(
+                                caught_exc,
+                                error_type=err_type_str,
+                                error_message=err_reason,
+                                status_code=sc_int,
+                            )
+                            sup = self.health_supervisor
+                            hcfg = sup.config
+                            can_r0 = (
+                                crash_disposition == ErrorDisposition.TRANSIENT
+                                and hcfg.transient_backoff
+                                and sup.transient_retries_this_session < hcfg.max_transient_retries
+                            )
+                            can_judge = (
+                                crash_disposition != ErrorDisposition.PERMANENT
+                                and hcfg.judge.enabled
+                                and hcfg.judge.invoke_on_ambiguous_error
+                                and bool(hcfg.judge.model)
+                                and sup.judge_interventions_this_session
+                                < hcfg.judge.max_judge_interventions_per_session
+                            )
+                            might_recover = bool(
+                                self.session.is_active
+                                and hcfg.mode == HealthMode.ACTIVE
+                                and (can_r0 or can_judge)
+                            )
+                            if might_recover:
                                 self.session.mark_retrying(reason=err_reason)
                                 if self.session.paused:
-                                    self._pending_pause_autocontinue = (
+                                    self._pending_pause_health_triage = (
                                         thread,
                                         caught_exc,
                                         err_dict,
                                         err_reason,
                                         run_id,
                                     )
-                                    should_run_autocontinue = False
-                                    deferred_autocontinue = True
+                                    should_run_crash_triage = False
+                                    deferred_crash_triage = True
+                                else:
+                                    should_run_crash_triage = True
                             else:
+                                if self.session.is_active and hcfg.mode != HealthMode.OFF:
+                                    sig = sup.record_error_signal(
+                                        crash_disposition,
+                                        crash_disp_reason,
+                                        status_code=sc_int,
+                                        error_type=err_type_str,
+                                    )
+                                    sig_ev = sup._signal_to_event(sig)
+                                    if hcfg.mode == HealthMode.OBSERVE:
+                                        if crash_disposition == ErrorDisposition.TRANSIENT:
+                                            obs_ev = sup.make_transient_intervention_event(
+                                                sig,
+                                                status="observed_only",
+                                                summary=(
+                                                    "Observe mode: would wait with backoff and "
+                                                    "fork RECOVERY Attempt"
+                                                ),
+                                                details={"would_responder": "backoff_hold"},
+                                            )
+                                        elif crash_disposition == ErrorDisposition.PERMANENT:
+                                            obs_ev = sup.make_transient_intervention_event(
+                                                sig,
+                                                status="observed_only",
+                                                summary=(
+                                                    "Observe mode: permanent failure "
+                                                    f"({crash_disp_reason}); would fail fast"
+                                                ),
+                                                details={"would_responder": "fail_fast"},
+                                            )
+                                        else:
+                                            obs_ev = sup.make_judge_intervention_event(
+                                                sig,
+                                                status="observed_only",
+                                                summary=(
+                                                    "Observe mode: would consult Tier-N LLM Judge"
+                                                ),
+                                                details={"would_responder": "llm_judge"},
+                                            )
+                                        await self._emit_health_events(thread, [sig_ev, obs_ev])
+                                    elif crash_disposition == ErrorDisposition.PERMANENT:
+                                        fail_ev = sup.make_transient_intervention_event(
+                                            sig,
+                                            status="failed",
+                                            summary=(
+                                                f"Permanent failure ({crash_disp_reason}); "
+                                                "failing fast without LLM Judge"
+                                            ),
+                                            details={"disposition": crash_disposition.value},
+                                        )
+                                        await self._emit_health_events(thread, [sig_ev, fail_ev])
+                                    else:
+                                        await self._emit_health_events(thread, [sig_ev])
                                 if self.session.is_active:
                                     self.session.fail(reason=err_reason)
                                 if self._sandbox_backend is not None:
@@ -4336,7 +4752,7 @@ class SessionAgentRunner:
                         thread.touch()
                         self.session.touch()
                         await self._flush_run_final_state(thread, run_id)
-                        if deferred_autocontinue:
+                        if deferred_crash_triage:
                             await self.broadcaster.broadcast(
                                 {
                                     "type": "SESSION_PAUSED",
@@ -4360,28 +4776,7 @@ class SessionAgentRunner:
                             and self.session.is_active
                         ):
                             if pending_health_drain.request_drain == "pause":
-                                self.session.paused = True
-                                self.session.touch()
-                                try:
-                                    from seamus.persistence.db.repository import (
-                                        SqlPersistenceRepository,
-                                    )
-
-                                    _hp_repo = SqlPersistenceRepository()
-                                    async with _hp_repo.db.transaction() as _conn:
-                                        await _hp_repo.update_session_paused(
-                                            _conn,
-                                            session_id=self.session.id,
-                                            paused=True,
-                                            touched_at=self.session.last_touched_at,
-                                        )
-                                except Exception:
-                                    logger.debug(
-                                        "Failed to persist health pause for session %s",
-                                        self.session.id,
-                                        exc_info=True,
-                                    )
-                                await self._broadcast_health_updated(thread)
+                                await self._persist_health_pause(thread)
                             elif (
                                 pending_health_drain.request_drain == "reseed"
                                 and not self.session.paused
@@ -4422,6 +4817,93 @@ class SessionAgentRunner:
                                             "Health clean-point reseed fork failed for session %s",
                                             self.session.id,
                                         )
+                            elif (
+                                pending_health_drain.request_drain == "judge"
+                                and not self.session.paused
+                            ):
+                                sup = self.health_supervisor
+                                stall_sig = pending_health_drain.stall_signal
+                                judge_dec = None
+                                try:
+                                    judge_dec = await invoke_health_judge(
+                                        self,
+                                        thread,
+                                        entry_point="pre_pause_stall",
+                                        stall_signal=stall_sig,
+                                    )
+                                except Exception:
+                                    logger.exception("Pre-pause Tier-N Health Judge failed")
+
+                                if judge_dec is not None and stall_sig is not None:
+                                    if judge_dec.action == HealthJudgeAction.INJECT_GUIDANCE:
+                                        note = (
+                                            judge_dec.guidance_note
+                                            or judge_dec.reason
+                                            or "Change strategy based on repeated stall signals."
+                                        )
+                                        sup.apply_judge_guidance(note)
+                                        int_ev = sup.make_judge_intervention_event(
+                                            stall_sig,
+                                            status="applied",
+                                            summary=judge_dec.reason
+                                            or "LLM Judge injected corrective guidance",
+                                            details={
+                                                "action": judge_dec.action.value,
+                                                "reason": judge_dec.reason,
+                                                "guidance_note": note,
+                                            },
+                                        )
+                                        await self._emit_health_events(thread, [int_ev])
+                                    elif judge_dec.action in (
+                                        HealthJudgeAction.RETRY_CLEAN_POINT,
+                                        HealthJudgeAction.RETRY_WITH_RESEED,
+                                    ):
+                                        do_reseed = (
+                                            judge_dec.action == HealthJudgeAction.RETRY_WITH_RESEED
+                                        )
+                                        next_k = self.session.config.inference.resample_k + (
+                                            1 if do_reseed else 0
+                                        )
+                                        int_ev = sup.make_judge_intervention_event(
+                                            stall_sig,
+                                            status="applied",
+                                            summary=judge_dec.reason
+                                            or (
+                                                f"LLM Judge forking RECOVERY Attempt (k={next_k})"
+                                                if do_reseed
+                                                else "LLM Judge forking RECOVERY Attempt"
+                                            ),
+                                            details={
+                                                "action": judge_dec.action.value,
+                                                "reason": judge_dec.reason,
+                                                "guidance_note": judge_dec.guidance_note,
+                                                "next_resample_k": next_k if do_reseed else None,
+                                            },
+                                        )
+                                        await self._emit_health_events(thread, [int_ev])
+                                        await self._fork_health_recovery_attempt(
+                                            thread,
+                                            reason=judge_dec.reason
+                                            or pending_health_drain.drain_reason
+                                            or "LLM Judge stall recovery",
+                                            reseed=do_reseed,
+                                            guidance_note=judge_dec.guidance_note,
+                                        )
+                                    else:
+                                        int_ev = sup.make_judge_intervention_event(
+                                            stall_sig,
+                                            status="applied",
+                                            summary=judge_dec.reason
+                                            or "LLM Judge paused session for operator review",
+                                            details={
+                                                "action": judge_dec.action.value,
+                                                "reason": judge_dec.reason,
+                                            },
+                                        )
+                                        await self._emit_health_events(thread, [int_ev])
+                                        await self._persist_health_pause(thread)
+                                else:
+                                    await self._persist_health_pause(thread)
                         if (
                             was_drained
                             and thread.status != AgentStatus.ERROR
@@ -4446,20 +4928,16 @@ class SessionAgentRunner:
                                         "status": AgentStatus.AWAITING_USER.value,
                                     }
                                 )
-                        if should_run_autocontinue:
-                            retried_attempt = None
-                            try:
-                                from seamus.harness.daemons.autocontinue import (
-                                    execute_autocontinue,
-                                )
-
-                                retried_attempt = await execute_autocontinue(
-                                    self, thread, caught_exc, err_dict
-                                )
-                            except Exception:
-                                logger.exception("Autocontinue daemon execution failed")
-
-                            if retried_attempt is None:
+                        if should_run_crash_triage:
+                            triage_outcome = await self._handle_health_crash_triage(
+                                thread,
+                                caught_exc,
+                                err_dict,
+                                err_reason,
+                                disposition=crash_disposition,
+                                disp_reason=crash_disp_reason,
+                            )
+                            if triage_outcome == "fail":
                                 if (
                                     self.session.is_active
                                     or self.session.head_attempt.status == AttemptStatus.RETRYING

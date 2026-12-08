@@ -45,10 +45,10 @@ export function validateConfigDraft(parsed: unknown): string | null {
   }
 
   if (
-    cfg.daemons?.autocontinue?.enabled &&
-    (!cfg.daemons?.autocontinue?.model || !String(cfg.daemons.autocontinue.model).trim())
+    cfg.health?.judge?.enabled &&
+    (!cfg.health?.judge?.model || !String(cfg.health.judge.model).trim())
   ) {
-    return "Autocontinue daemon model must be specified when autocontinue daemon is enabled.";
+    return "Health judge model must be specified when the LLM health judge is enabled.";
   }
 
   if (cfg.health && typeof cfg.health === "object") {

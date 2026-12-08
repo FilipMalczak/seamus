@@ -378,8 +378,8 @@ def test_config_template_load_from_environment_fresh_defaults(
     assert loaded.repositories[0].credential == "github-seamus"
     assert loaded.daemons.naming.enabled is True
     assert loaded.daemons.naming.model == "openai/gpt-oss-20b"
-    assert loaded.daemons.autocontinue.enabled is True
-    assert loaded.daemons.autocontinue.model == "openai/gpt-oss-120b"
+    assert loaded.health.judge.enabled is True
+    assert loaded.health.judge.model == "openai/gpt-oss-120b"
 
     cred_store = get_credential_store()
     openrouter_cred = cred_store.get("openrouter")
@@ -476,11 +476,12 @@ def test_ollama_inference_config_completeness() -> None:
 
 def test_agent_config_execution_fingerprint_sensitivity() -> None:
     from seamus.config.models import (
-        DaemonAutocontinueConfig,
         DaemonNamingConfig,
         DaemonsConfig,
         ExternalRepositoryConfig,
+        HealthJudgeConfig,
         ReasoningEffort,
+        SessionHealthConfig,
         WebSearchImplementation,
     )
 
@@ -498,13 +499,15 @@ def test_agent_config_execution_fingerprint_sensitivity() -> None:
     )
     base_fp = base.execution_fingerprint()
 
-    # Mode and daemon changes must NOT alter execution fingerprint
+    # Mode, health, and daemon changes must NOT alter execution fingerprint
     cosmetic = base.model_copy(
         update={
             "mode": "chat",
             "daemons": DaemonsConfig(
                 naming=DaemonNamingConfig(enabled=False),
-                autocontinue=DaemonAutocontinueConfig(enabled=False),
+            ),
+            "health": SessionHealthConfig(
+                judge=HealthJudgeConfig(enabled=False),
             ),
         }
     )

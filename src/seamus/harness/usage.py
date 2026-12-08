@@ -35,7 +35,7 @@ _OPENROUTER_VARIANT_SUFFIXES: tuple[str, ...] = (
 CostSource = Literal["provider", "estimated", "unavailable"]
 UsageSource = Literal["stream", "response"]
 UsageRole = Literal["agent", "daemon"]
-DaemonKind = Literal["naming", "autocontinue"]
+DaemonKind = Literal["naming", "autocontinue", "health_judge"]
 
 
 def _non_negative_int(value: Any) -> int:

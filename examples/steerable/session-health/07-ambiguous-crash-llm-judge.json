@@ -1,0 +1,29 @@
+{
+  "instance_id": "session:demo-ambiguous-crash-judge:agent",
+  "exported_at": "2026-12-08T00:00:00.000Z",
+  "strategy": "wait",
+  "responses": [
+    {
+      "text": null,
+      "reasoning": "Inspecting workspace before encountering an unclassified provider error.",
+      "tool_calls": [
+        { "name": "ls", "args": { "path": "/workspace" } }
+      ]
+    },
+    {
+      "text": null,
+      "reasoning": null,
+      "tool_calls": [],
+      "error": {
+        "error_type": "CustomProviderWeirdError",
+        "message": "Upstream proxy returned unexpected opaque frame during decode."
+      }
+    },
+    {
+      "text": "Recovered in Attempt #2 with Tier-N LLM Health Judge guidance and clean-point retry.",
+      "reasoning": null,
+      "tool_calls": []
+    }
+  ]
+}
+

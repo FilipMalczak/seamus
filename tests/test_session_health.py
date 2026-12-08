@@ -14,19 +14,24 @@ from pydantic import SecretStr
 
 from seamus.config.models import (
     AgentConfig,
+    HealthJudgeConfig,
     HealthMode,
     InferenceFormat,
     SessionHealthConfig,
 )
 from seamus.harness.health import (
+    ErrorDisposition,
+    HealthJudgeAction,
     ResponderKind,
     SessionHealthSupervisor,
     SignalKind,
+    classify_provider_error,
     classify_transient_provider_error,
     derive_session_seed,
     infer_tool_result_is_error,
     is_seed_unsupported_error,
 )
+from seamus.harness.health_judge import parse_health_judge_decision
 from seamus.harness.messages import aggregate_events_to_chat_messages, paginate_chat_messages
 from seamus.harness.prompt import build_effective_system_prompt
 from seamus.harness.runner import ReasoningChatOpenAI
@@ -85,8 +90,26 @@ def test_config_fingerprint_excludes_health_and_keeps_resample_k() -> None:
     reseeded.inference.resample_k = 1
     assert base.execution_fingerprint() != reseeded.execution_fingerprint()
 
+    # Legacy daemons.autocontinue migrates into health.judge and is excluded from fingerprint
+    migrated = AgentConfig.model_validate(
+        {
+            "daemons": {
+                "autocontinue": {
+                    "enabled": True,
+                    "provider": {"format": "openrouter"},
+                    "model": "google/gemini-2.5-flash",
+                }
+            }
+        }
+    )
+    assert migrated.health.judge.enabled is True
+    assert migrated.health.judge.provider is not None
+    assert migrated.health.judge.provider.format == InferenceFormat.OPENROUTER
+    assert migrated.health.judge.model == "google/gemini-2.5-flash"
+    assert base.execution_fingerprint() == migrated.execution_fingerprint()
 
-def test_transient_classification_and_seed_unsupported() -> None:
+
+def test_error_disposition_classification_and_seed_unsupported() -> None:
     class RateLimitError(Exception):
         status_code = 429
 
@@ -96,13 +119,69 @@ def test_transient_classification_and_seed_unsupported() -> None:
     class AuthenticationError(Exception):
         status_code = 401
 
+    class CustomProviderError(Exception):
+        pass
+
+    class SteerableQueueEmptyError(Exception):
+        pass
+
+    assert (
+        classify_provider_error(RateLimitError("Rate limit reached"))[0]
+        == ErrorDisposition.TRANSIENT
+    )
+    assert (
+        classify_provider_error(RateLimitError("Exceeded your current quota"))[0]
+        == ErrorDisposition.PERMANENT
+    )
+    assert (
+        classify_provider_error(AuthenticationError("Invalid token"))[0]
+        == ErrorDisposition.PERMANENT
+    )
+    assert (
+        classify_provider_error(SteerableQueueEmptyError("No queued responses"))[0]
+        == ErrorDisposition.PERMANENT
+    )
+    assert (
+        classify_provider_error(CustomProviderError("mystery glitch"))[0]
+        == ErrorDisposition.AMBIGUOUS
+    )
     assert classify_transient_provider_error(RateLimitError("Rate limit reached"))[0] is True
     assert (
         classify_transient_provider_error(RateLimitError("Exceeded your current quota"))[0] is False
     )
-    assert classify_transient_provider_error(AuthenticationError("Invalid token"))[0] is False
     assert is_seed_unsupported_error(BadRequestError("Unknown parameter: 'seed'")) is True
     assert is_seed_unsupported_error(BadRequestError("Invalid model")) is False
+
+
+def test_parse_health_judge_decision_structured_and_fallback() -> None:
+    d_reseed = parse_health_judge_decision(
+        '```json\n{"action": "retry_with_reseed", "reason": "bad", "delay_seconds": 2}\n```',
+        entry_point="crash",
+    )
+    assert d_reseed.action == HealthJudgeAction.RETRY_WITH_RESEED
+    assert d_reseed.delay_seconds == 2.0
+
+    # INJECT_GUIDANCE normalizes to RETRY_CLEAN_POINT on crash entry point
+    d_crash_inject = parse_health_judge_decision(
+        '{"action": "inject_guidance", "guidance_note": "check file first"}',
+        entry_point="crash",
+    )
+    assert d_crash_inject.action == HealthJudgeAction.RETRY_CLEAN_POINT
+    assert d_crash_inject.guidance_note == "check file first"
+
+    # FAIL normalizes to PAUSE_CONSULT on pre_pause_stall entry point
+    d_stall_fail = parse_health_judge_decision(
+        '{"action": "fail", "reason": "needs user"}',
+        entry_point="pre_pause_stall",
+    )
+    assert d_stall_fail.action == HealthJudgeAction.PAUSE_CONSULT
+
+    # Loose yes/no backward compatibility
+    assert (
+        parse_health_judge_decision("YES", entry_point="crash").action
+        == HealthJudgeAction.RETRY_CLEAN_POINT
+    )
+    assert parse_health_judge_decision("NO", entry_point="crash").action == HealthJudgeAction.FAIL
 
 
 def test_infer_tool_result_is_error() -> None:
@@ -142,6 +221,42 @@ def test_observe_mode_records_signal_without_mutating_guidance_or_bans() -> None
             assert sup.score < 100.0
 
 
+def test_pre_pause_stall_drains_to_judge_when_enabled() -> None:
+    sup = SessionHealthSupervisor(
+        session_id=uuid4(),
+        config=SessionHealthConfig(
+            mode=HealthMode.ACTIVE,
+            identical_call_threshold=3,
+            max_interventions_per_attempt=3,
+            max_reseed_forks_per_session=0,
+            judge=HealthJudgeConfig(enabled=True, max_judge_interventions_per_session=2),
+        ),
+    )
+    # 1..3 -> R2, 4+5 -> R6, 6+7 -> Stage 3 drain "judge"
+    for _ in range(6):
+        sup.on_tool_call_completed(
+            tool_name="read_file",
+            args={"file_path": "/workspace/missing.txt"},
+            result_text="Error: path not found",
+            is_error=True,
+            workspace_sha="abc",
+            mode="chat",
+            phase=None,
+        )
+    dec = sup.on_tool_call_completed(
+        tool_name="read_file",
+        args={"file_path": "/workspace/missing.txt"},
+        result_text="Error: path not found",
+        is_error=True,
+        workspace_sha="abc",
+        mode="chat",
+        phase=None,
+    )
+    assert dec.request_drain == "judge"
+    assert dec.stall_signal is not None
+    assert any(ev.get("type") == "HEALTH_SIGNAL" for ev in dec.events)
+
+
 def test_active_mode_ladder_escalation_and_recovery() -> None:
     sup = SessionHealthSupervisor(
         session_id=uuid4(),
@@ -150,6 +265,7 @@ def test_active_mode_ladder_escalation_and_recovery() -> None:
             identical_call_threshold=3,
             max_interventions_per_attempt=4,
             max_reseed_forks_per_session=1,
+            judge=HealthJudgeConfig(enabled=False),
         ),
     )
     schemas: dict[str, Any] = {
@@ -431,7 +547,7 @@ def test_steerable_showcase_queues_are_valid() -> None:
 
     showcase_dir = Path("examples/steerable/session-health")
     files = sorted(showcase_dir.glob("*.json"))
-    assert len(files) == 6
+    assert len(files) == 7
     for path in files:
         data = json.loads(path.read_text(encoding="utf-8"))
         assert isinstance(data.get("responses"), list) and len(data["responses"]) >= 3

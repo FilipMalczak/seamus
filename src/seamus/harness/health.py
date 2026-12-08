@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import json
 import logging
@@ -120,6 +119,14 @@ _PERMANENT_CLASS_NAMES = frozenset(
 )
 
 
+class ErrorDisposition(StrEnum):
+    """Tri-state error disposition for runtime exceptions and provider failures."""
+
+    TRANSIENT = "transient"
+    PERMANENT = "permanent"
+    AMBIGUOUS = "ambiguous"
+
+
 class SignalFamily(StrEnum):
     """High-level stall and failure taxonomy."""
 
@@ -133,6 +140,8 @@ class SignalKind(StrEnum):
     """Specific deterministic detector signal identifiers."""
 
     TRANSIENT_PROVIDER_ERROR = "transient_provider_error"
+    PERMANENT_PROVIDER_ERROR = "permanent_provider_error"
+    AMBIGUOUS_EXECUTION_ERROR = "ambiguous_execution_error"
     IDENTICAL_TOOL_CALL = "identical_tool_call"
     IDENTICAL_TOOL_OUTPUT = "identical_tool_output"
     TOOL_ERROR_CLUSTER = "tool_error_cluster"
@@ -150,6 +159,26 @@ class ResponderKind(StrEnum):
     CLEAN_POINT_RESEED = "clean_point_reseed"
     AUTO_CONTINUE = "auto_continue"
     PAUSE_CONSULT = "pause_consult"
+    LLM_JUDGE = "llm_judge"
+
+
+class HealthJudgeAction(StrEnum):
+    """Structured actions returned by the Tier-N LLM Health Judge."""
+
+    RETRY_CLEAN_POINT = "retry_clean_point"
+    RETRY_WITH_RESEED = "retry_with_reseed"
+    INJECT_GUIDANCE = "inject_guidance"
+    PAUSE_CONSULT = "pause_consult"
+    FAIL = "fail"
+
+
+class HealthJudgeDecision(BaseModel):
+    """Structured verdict produced by the Tier-N LLM Health Judge."""
+
+    action: HealthJudgeAction
+    reason: str = ""
+    guidance_note: str | None = None
+    delay_seconds: float = Field(default=0.0, ge=0.0, le=15.0)
 
 
 class StallSignal(BaseModel):
@@ -188,10 +217,11 @@ class HealthActionDecision:
     """Output returned by SessionHealthSupervisor to the runner."""
 
     events: list[dict[str, Any]] = field(default_factory=list)
-    request_drain: Literal["reseed", "pause"] | None = None
+    request_drain: Literal["reseed", "pause", "judge"] | None = None
     drain_reason: str | None = None
     reseed_note: str | None = None
     auto_continue_message: str | None = None
+    stall_signal: StallSignal | None = None
 
 
 class HealthSnapshot(BaseModel):
@@ -209,6 +239,10 @@ class HealthSnapshot(BaseModel):
     max_interventions_per_attempt: int = 4
     reseed_forks_this_session: int = 0
     max_reseed_forks_per_session: int = 3
+    transient_retries_this_session: int = 0
+    max_transient_retries: int = 2
+    judge_interventions_this_session: int = 0
+    max_judge_interventions_per_session: int = 3
     active_signals_count: int = 0
     incidents: list[dict[str, Any]] = Field(default_factory=list)
 
@@ -299,23 +333,32 @@ def is_seed_unsupported_error(exc: BaseException) -> bool:
     return False
 
 
-def classify_transient_provider_error(exc: BaseException) -> tuple[bool, str]:
-    """Return ``(is_transient, short_reason)`` for a model invocation exception."""
-    cls_name = type(exc).__name__
-    msg_lower = str(exc).lower()
-    status = _extract_status_code(exc)
+def classify_provider_error(
+    exc: BaseException | None,
+    *,
+    error_type: str | None = None,
+    error_message: str | None = None,
+    status_code: int | None = None,
+) -> tuple[ErrorDisposition, str]:
+    """Classify a model/runner failure into TRANSIENT, PERMANENT, or AMBIGUOUS."""
+    cls_name = error_type or (type(exc).__name__ if exc is not None else "UnknownError")
+    raw_msg = error_message if error_message is not None else (str(exc) if exc is not None else "")
+    msg_lower = raw_msg.lower()
+    status = (
+        status_code if status_code is not None else (_extract_status_code(exc) if exc else None)
+    )
 
     if any(term in msg_lower for term in _QUOTA_TERMS):
-        return False, f"Quota/billing error ({cls_name})"
+        return ErrorDisposition.PERMANENT, f"Quota/billing error ({cls_name})"
 
     if cls_name in _PERMANENT_CLASS_NAMES or status in (400, 401, 402, 403, 404, 422):
-        return False, f"Non-transient error ({cls_name}, status={status})"
+        return ErrorDisposition.PERMANENT, f"Non-transient error ({cls_name}, status={status})"
 
     if status in (408, 429, 500, 502, 503, 504):
-        return True, f"HTTP {status} ({cls_name})"
+        return ErrorDisposition.TRANSIENT, f"HTTP {status} ({cls_name})"
 
-    if cls_name in _TRANSIENT_CLASS_NAMES or isinstance(exc, TimeoutError):
-        return True, f"Transient exception ({cls_name})"
+    if cls_name in _TRANSIENT_CLASS_NAMES or (exc is not None and isinstance(exc, TimeoutError)):
+        return ErrorDisposition.TRANSIENT, f"Transient exception ({cls_name})"
 
     if any(
         term in msg_lower
@@ -329,9 +372,15 @@ def classify_transient_provider_error(exc: BaseException) -> tuple[bool, str]:
             "bad gateway",
         )
     ):
-        return True, f"Transient message ({cls_name})"
+        return ErrorDisposition.TRANSIENT, f"Transient message ({cls_name})"
 
-    return False, f"Unhandled error ({cls_name})"
+    return ErrorDisposition.AMBIGUOUS, f"Unclassified error ({cls_name})"
+
+
+def classify_transient_provider_error(exc: BaseException) -> tuple[bool, str]:
+    """Return ``(is_transient, short_reason)`` for a model invocation exception."""
+    disp, reason = classify_provider_error(exc)
+    return disp == ErrorDisposition.TRANSIENT, reason
 
 
 @dataclass
@@ -354,6 +403,8 @@ class SessionHealthSupervisor:
         config: SessionHealthConfig,
         resample_k: int = 0,
         reseed_forks_this_session: int = 0,
+        transient_retries_this_session: int = 0,
+        judge_interventions_this_session: int = 0,
     ) -> None:
         self.session_id = session_id
         self.config = config.model_copy(deep=True)
@@ -375,6 +426,8 @@ class SessionHealthSupervisor:
 
         self.interventions_this_attempt: int = 0
         self.reseed_forks_this_session: int = max(0, int(reseed_forks_this_session))
+        self.transient_retries_this_session: int = max(0, int(transient_retries_this_session))
+        self.judge_interventions_this_session: int = max(0, int(judge_interventions_this_session))
         self.paused_by_health: bool = False
         self._incidents: deque[dict[str, Any]] = deque(maxlen=100)
 
@@ -404,12 +457,18 @@ class SessionHealthSupervisor:
         *,
         resample_k: int,
         reseed_forks_this_session: int | None = None,
+        transient_retries_this_session: int | None = None,
+        judge_interventions_this_session: int | None = None,
         initial_guidance: str | None = None,
     ) -> None:
         """Reset attempt-scoped counters when switching to a newly forked Attempt."""
         self.resample_k = max(0, int(resample_k))
         if reseed_forks_this_session is not None:
             self.reseed_forks_this_session = max(0, int(reseed_forks_this_session))
+        if transient_retries_this_session is not None:
+            self.transient_retries_this_session = max(0, int(transient_retries_this_session))
+        if judge_interventions_this_session is not None:
+            self.judge_interventions_this_session = max(0, int(judge_interventions_this_session))
         self.score = 100.0
         self._tool_history.clear()
         self._workspace_stagnation_turns = 0
@@ -450,6 +509,17 @@ class SessionHealthSupervisor:
         """Clear all active <session_health_guidance> notes."""
         self._active_guidance.clear()
         self._active_signal_ids.clear()
+
+    def apply_judge_guidance(self, note: str) -> None:
+        """Inject Tier-N LLM Judge guidance into active prompt guidance."""
+        cleaned = note.strip()
+        if cleaned:
+            self._active_guidance["llm_judge"] = cleaned
+
+    def compute_backoff_delay(self, retry_index: int = 0) -> float:
+        """Compute jittered exponential backoff delay in seconds for transient retry index."""
+        base = max(0.0, float(self.config.backoff_base_seconds))
+        return float(min(15.0, base * (2 ** max(0, retry_index)) * random.uniform(0.75, 1.25)))
 
     def get_active_guidance_notes(self) -> list[str]:
         """Return active guidance notes when in ACTIVE mode."""
@@ -493,6 +563,10 @@ class SessionHealthSupervisor:
             max_interventions_per_attempt=self.config.max_interventions_per_attempt,
             reseed_forks_this_session=self.reseed_forks_this_session,
             max_reseed_forks_per_session=self.config.max_reseed_forks_per_session,
+            transient_retries_this_session=self.transient_retries_this_session,
+            max_transient_retries=self.config.max_transient_retries,
+            judge_interventions_this_session=self.judge_interventions_this_session,
+            max_judge_interventions_per_session=self.config.judge.max_judge_interventions_per_session,
             active_signals_count=len(self._active_guidance) + len(self._temporary_disabled_tools),
             incidents=list(self._incidents),
         )
@@ -502,12 +576,22 @@ class SessionHealthSupervisor:
         events: Sequence[Any],
         *,
         prior_reseed_count: int = 0,
+        prior_transient_retries: int = 0,
+        prior_judge_interventions: int = 0,
     ) -> None:
         """Restore score, budgets, and incident ledger from persisted thread events."""
         self.reseed_forks_this_session = max(self.reseed_forks_this_session, prior_reseed_count)
+        self.transient_retries_this_session = max(
+            self.transient_retries_this_session, prior_transient_retries
+        )
+        self.judge_interventions_this_session = max(
+            self.judge_interventions_this_session, prior_judge_interventions
+        )
         self.score = 100.0
         self.interventions_this_attempt = 0
         self._incidents.clear()
+        seen_backoff = 0
+        seen_judge = 0
         for raw_ev in events:
             ev = (
                 raw_ev.model_dump(mode="json")
@@ -525,11 +609,22 @@ class SessionHealthSupervisor:
                 self._record_incident(ev)
             elif ev_type == "HEALTH_INTERVENTION":
                 status = str(ev.get("status") or "")
+                responder = str(ev.get("responder") or "")
                 if status == "applied":
                     self.interventions_this_attempt += 1
+                    if responder == ResponderKind.BACKOFF_HOLD.value:
+                        seen_backoff += 1
+                    elif responder == ResponderKind.LLM_JUDGE.value:
+                        seen_judge += 1
                 elif status == "succeeded":
                     self._apply_score_recovery()
+                    if responder == ResponderKind.LLM_JUDGE.value:
+                        seen_judge += 1
                 self._record_incident(ev)
+        self.transient_retries_this_session = max(self.transient_retries_this_session, seen_backoff)
+        self.judge_interventions_this_session = max(
+            self.judge_interventions_this_session, seen_judge
+        )
 
     def _apply_score_penalty(self, severity: str) -> None:
         delta = 30.0 if severity == "critical" else (15.0 if severity == "warning" else 5.0)
@@ -663,9 +758,9 @@ class SessionHealthSupervisor:
             else:
                 self._temporary_disabled_tools[banned_tool] = remaining
 
-        # Resolve active identical-call guidance if the agent used a genuinely different call.
+        # Resolve active guidance if the agent used a genuinely different call.
         for key in list(self._active_guidance.keys()):
-            if key == "reseed_carryover":
+            if key in ("reseed_carryover", "llm_judge"):
                 self._active_guidance.pop(key, None)
                 continue
             if key.startswith("identical_call:"):
@@ -1101,7 +1196,22 @@ class SessionHealthSupervisor:
             decision.reseed_note = carryover_note
             return
 
-        # Stage 3 / Budget exhausted: R7 PauseConsult
+        # Stage 3 / Budget exhausted: consult Tier-N LLM Judge if enabled before pausing
+        judge_cfg = self.config.judge
+        if (
+            judge_cfg.enabled
+            and judge_cfg.invoke_before_pause
+            and judge_cfg.model
+            and self.judge_interventions_this_session
+            < judge_cfg.max_judge_interventions_per_session
+        ):
+            self._escalation_stage[stall_key] = 4
+            decision.request_drain = "judge"
+            decision.drain_reason = signal.summary
+            decision.stall_signal = signal
+            return
+
+        # Final deterministic safety stop: R7 PauseConsult
         if self.config.pause_on_exhausted:
             self.paused_by_health = True
             self._escalation_stage[stall_key] = 4
@@ -1234,6 +1344,68 @@ class SessionHealthSupervisor:
         self._record_incident(ev)
         return decision
 
+    def record_error_signal(
+        self,
+        disposition: ErrorDisposition,
+        reason: str,
+        *,
+        status_code: int | None = None,
+        error_type: str | None = None,
+    ) -> StallSignal:
+        """Create and record an F1 runtime/provider error signal across dispositions."""
+        if disposition == ErrorDisposition.TRANSIENT:
+            kind = SignalKind.TRANSIENT_PROVIDER_ERROR
+            severity: Literal["info", "warning", "critical"] = "warning"
+            summary = f"Transient provider failure: {reason}"
+        elif disposition == ErrorDisposition.PERMANENT:
+            kind = SignalKind.PERMANENT_PROVIDER_ERROR
+            severity = "critical"
+            summary = f"Permanent provider failure: {reason}"
+        else:
+            kind = SignalKind.AMBIGUOUS_EXECUTION_ERROR
+            severity = "warning"
+            summary = f"Unclassified execution failure: {reason}"
+        sig = StallSignal(
+            family=SignalFamily.INFRA_TRANSIENT,
+            kind=kind,
+            severity=severity,
+            summary=summary,
+            evidence={
+                "disposition": disposition.value,
+                "reason": reason,
+                "status_code": status_code,
+                "error_type": error_type,
+            },
+        )
+        self._apply_score_penalty(sig.severity)
+        self._record_incident(self._signal_to_event(sig))
+        return sig
+
+    def make_judge_intervention_event(
+        self,
+        signal: StallSignal,
+        *,
+        status: Literal["applied", "succeeded", "failed", "observed_only", "skipped_budget"],
+        summary: str,
+        details: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Create, record, and return a HEALTH_INTERVENTION event for Tier-N LLM Judge."""
+        if status == "applied":
+            self.interventions_this_attempt += 1
+        elif status == "succeeded":
+            self._apply_score_recovery()
+        interv = HealthIntervention(
+            signal_id=signal.id,
+            responder=ResponderKind.LLM_JUDGE,
+            status=status,
+            summary=summary,
+            details=details or {},
+            resolved_at=datetime.now(UTC).isoformat() if status == "succeeded" else None,
+        )
+        ev = self._intervention_to_event(interv)
+        self._record_incident(ev)
+        return ev
+
     def record_transient_signal(
         self,
         reason: str,
@@ -1241,16 +1413,7 @@ class SessionHealthSupervisor:
         status_code: int | None = None,
     ) -> StallSignal:
         """Create and record an F1 transient provider error signal."""
-        sig = StallSignal(
-            family=SignalFamily.INFRA_TRANSIENT,
-            kind=SignalKind.TRANSIENT_PROVIDER_ERROR,
-            severity="warning",
-            summary=f"Transient provider failure: {reason}",
-            evidence={"reason": reason, "status_code": status_code},
-        )
-        self._apply_score_penalty(sig.severity)
-        self._record_incident(self._signal_to_event(sig))
-        return sig
+        return self.record_error_signal(ErrorDisposition.TRANSIENT, reason, status_code=status_code)
 
     def make_transient_intervention_event(
         self,
@@ -1381,95 +1544,14 @@ class SessionHealthMiddleware(AgentMiddleware):
         if sup.config.mode == HealthMode.OFF:
             return await handler(request)
 
-        max_retries = (
-            sup.config.max_transient_retries
-            if sup.config.mode == HealthMode.ACTIVE and sup.config.transient_backoff
-            else 0
-        )
-        seed_retried = False
-        last_signal: StallSignal | None = None
-
-        for attempt in range(max_retries + 1):
-            try:
-                response = await handler(request)
-                if last_signal is not None:
-                    ev = sup.make_transient_intervention_event(
-                        last_signal,
-                        status="succeeded",
-                        summary=f"Transient provider call succeeded after {attempt} retry(s)",
-                        details={"retries": attempt},
-                    )
-                    await self._emit_events([ev])
-                return response
-            except Exception as exc:
-                if not seed_retried and is_seed_unsupported_error(exc):
-                    seed_retried = True
-                    reason = str(exc)[:240]
-                    if self._on_seed_unsupported is not None:
-                        self._on_seed_unsupported(reason)
-                    diag_ev = sup.mark_seed_unsupported(reason)
-                    await self._emit_events([diag_ev])
-                    try:
-                        return await handler(request)
-                    except Exception as inner_exc:
-                        exc = inner_exc
-
-                is_transient, reason = classify_transient_provider_error(exc)
-                if not is_transient:
-                    raise
-
-                status_code = _extract_status_code(exc)
-                sig = sup.record_transient_signal(reason, status_code=status_code)
-                last_signal = sig
-                sig_ev = sup._signal_to_event(sig)
-
-                if sup.config.mode == HealthMode.OBSERVE or not sup.config.transient_backoff:
-                    int_ev = sup.make_transient_intervention_event(
-                        sig,
-                        status="observed_only",
-                        summary="Observe mode: would wait with exponential backoff and retry",
-                        details={"would_responder": ResponderKind.BACKOFF_HOLD.value},
-                    )
-                    await self._emit_events([sig_ev, int_ev])
-                    raise
-
-                if attempt >= max_retries or self._is_aborting():
-                    int_ev = sup.make_transient_intervention_event(
-                        sig,
-                        status="failed",
-                        summary=(
-                            f"Transient retries exhausted ({attempt}/{max_retries}); "
-                            "escalating failure"
-                        ),
-                        details={"retries": attempt, "max_retries": max_retries},
-                    )
-                    await self._emit_events([sig_ev, int_ev])
-                    raise
-
-                base = max(0.0, float(sup.config.backoff_base_seconds))
-                delay = min(15.0, base * (2**attempt) * random.uniform(0.75, 1.25))
-                int_ev = sup.make_transient_intervention_event(
-                    sig,
-                    status="applied",
-                    summary=(
-                        f"Waiting {delay:.2f}s before transient retry {attempt + 1}/{max_retries}"
-                    ),
-                    details={
-                        "delay_seconds": round(delay, 3),
-                        "retry_number": attempt + 1,
-                        "max_retries": max_retries,
-                    },
-                )
-                await self._emit_events([sig_ev, int_ev])
-
-                # Sleep in short slices so pause/kill aborts promptly.
-                deadline = asyncio.get_running_loop().time() + delay
-                while True:
-                    if self._is_aborting():
-                        raise
-                    remaining = deadline - asyncio.get_running_loop().time()
-                    if remaining <= 0:
-                        break
-                    await asyncio.sleep(min(0.1, remaining))
-
-        raise RuntimeError("Unreachable transient retry loop exit")
+        try:
+            return await handler(request)
+        except Exception as exc:
+            if is_seed_unsupported_error(exc):
+                reason = str(exc)[:240]
+                if self._on_seed_unsupported is not None:
+                    self._on_seed_unsupported(reason)
+                diag_ev = sup.mark_seed_unsupported(reason)
+                await self._emit_events([diag_ev])
+                return await handler(request)
+            raise
