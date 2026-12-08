@@ -6,6 +6,7 @@ import { DaemonsSection } from "./config/DaemonsSection";
 import { DisabledToolsCard } from "./config/DisabledToolsCard";
 import { EnvironmentContextSection } from "./config/EnvironmentContextSection";
 import { HarnessBehaviorSection } from "./config/HarnessBehaviorSection";
+import { HealthSection } from "./config/HealthSection";
 import { ModelInferenceSection } from "./config/ModelInferenceSection";
 import { SteerableConfigCard } from "./config/SteerableConfigCard";
 import { validateConfigDraft } from "./config/validation";
@@ -15,6 +16,7 @@ type CardId =
   | "harness"
   | "environment"
   | "daemons"
+  | "health"
   | "disabledTools"
   | "steerable";
 
@@ -23,6 +25,7 @@ const DEFAULT_EXPANDED_CARDS: Record<CardId, boolean> = {
   harness: true,
   environment: false,
   daemons: false,
+  health: false,
   disabledTools: false,
   steerable: false,
 };
@@ -197,6 +200,7 @@ export function ConfigModal({
       harness: expanded,
       environment: expanded,
       daemons: expanded,
+      health: expanded,
       disabledTools: expanded,
       steerable: expanded,
     }));
@@ -211,6 +215,7 @@ export function ConfigModal({
   const namingEnabled = (draft.daemons?.naming ?? initialConfig.daemons?.naming)?.enabled ?? true;
   const autocontinueEnabled =
     (draft.daemons?.autocontinue ?? initialConfig.daemons?.autocontinue)?.enabled ?? true;
+  const healthMode = (draft.health ?? initialConfig.health)?.mode ?? "observe";
   const disabledTools: string[] = Array.isArray(draft.disabled_tools)
     ? draft.disabled_tools
     : Array.isArray(initialConfig.disabled_tools)
@@ -244,6 +249,11 @@ export function ConfigModal({
       id: "daemons",
       label: "Background Daemons",
       summary: `${Number(namingEnabled) + Number(autocontinueEnabled)}/2 active`,
+    },
+    {
+      id: "health",
+      label: "Session Health",
+      summary: `mode: ${healthMode}`,
     },
     {
       id: "disabledTools",
@@ -402,6 +412,23 @@ export function ConfigModal({
                   }}
                 >
                   <DaemonsSection
+                    draft={parsedDraft}
+                    initialConfig={initialConfig}
+                    updateDraft={updateDraft}
+                  />
+                </ConfigCard>
+
+                <ConfigCard
+                  id="health"
+                  title="Session Health & Recovery"
+                  summary={`mode: ${healthMode}`}
+                  isExpanded={expandedCards.health}
+                  onToggle={() => toggleCard("health")}
+                  cardRef={(el) => {
+                    cardRefs.current.health = el;
+                  }}
+                >
+                  <HealthSection
                     draft={parsedDraft}
                     initialConfig={initialConfig}
                     updateDraft={updateDraft}

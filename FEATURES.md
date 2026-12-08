@@ -390,6 +390,29 @@ python3 scripts/restore_state.py seamus-state.tar.gz --force
 - **Stdlib-Only Operator Tooling**: Both scripts run under a plain `python3` (no FastAPI, Pydantic, or project dependencies), so they still work when the backend will not boot.
 - **Proven by the Container-Chaos Suite**: The `state-dump-restore-roundtrip` scenario dumps a live isolated stack, asserts the `--force` refusal, restores, and re-asserts sessions, message bubbles, conversation text, and Gitea refs.
 
+### 17. Session Health Monitoring & Stall Recovery
+
+Detect non-fatal agentic loops, stagnation, empty terminal stops, and transient provider failures early — with full operator visibility and opt-in autonomous recovery ([0099](./decisions/0099-session-health-and-recovery.md)):
+
+- **Default `observe` Mode (`observe` | `active` | `off`)**: Runs deterministic, zero-LLM stall detectors and emits Trigger → Fix timeline cards in `observe` mode by default without altering prompts, tools, seeds, attempts, or pause state until switched to `active` (or disabled via `off`).
+- **Four Stall Signal Families**:
+  - **F1 `infra_transient`**: `TRANSIENT_PROVIDER_ERROR` (HTTP 429 excluding quota exhaustion, 408/5xx, timeouts/network blips).
+  - **F2 `model_loop`**: `IDENTICAL_TOOL_CALL`, `IDENTICAL_TOOL_OUTPUT`, and `TOOL_ERROR_CLUSTER`.
+  - **F3 `progress_stagnation`**: `SAME_MISTAKE_SIGNATURE` and `WORKSPACE_STAGNATION` (suppressed automatically in `plan/discuss` and `plan/make`, and ignoring read-only inspection tools).
+  - **F4 `user_intent_stall`**: `CONTINUE_NEEDED` when `RUN_FINISHED` ends without assistant text after tool/reasoning activity (respecting exempt inquiry/transition tools).
+- **Tiered Recovery Ladder (`active` mode)**:
+  - **R0 `BackoffHold`**: Jittered exponential backoff retries inside `SessionHealthMiddleware` for transient provider failures (`max_retries=0` on `ReasoningChatOpenAI` when active).
+  - **F4 `AutoContinue`**: Bounded synthetic continuation turn when an agent stops empty mid-task (`max_empty_continues`).
+  - **R2 `EvidenceNote`**: Deterministic `FACTS + CONSTRAINT + OPTIONS` corrective guidance injected via `DynamicSystemPromptMiddleware` (`<session_health_guidance>`), clearing automatically when subsequent tool behavior recovers.
+  - **R6 `ToolkitSwap`**: Attempt-scoped temporary tool ban overlay removing a looping non-exempt tool for clean steps or until lifted manually.
+  - **R4-B `CleanPointRetry` + R5 `ResampleKick`**: Cooperative drain and `RECOVERY` `Attempt` fork from the last clean bubble, incrementing `inference.resample_k` for a deterministic unbounded SHA-256 hash-chained `seed` (`derive_session_seed(session_id, resample_k)`, automatically falling back if an upstream endpoint rejects `seed` with HTTP 400).
+  - **R7 `PauseConsult`**: Cooperative drain and session pause (`paused=true`) when intervention/reseed budgets exhaust or in conservative planning phases.
+- **Non-Forking Live Controls & Web UI Visibility**:
+  - Top bar **Health** status pill (`0–100` EWMA score projection) with 1-click live `Observe only` / `Active` / `Off` switching (`PATCH /health`) that excludes `health` from `execution_fingerprint()` (no `RECONFIGURE` attempt fork).
+  - Inline **Trigger → Fix** `HealthEventCard` messages in chat, filterable via the top-right `[H]` stream toggle (`showHealth` persisted in `localStorage` and `include_health` query parameter).
+  - **Config → Session Health & Recovery** collapsible settings section (`HealthSection`) and **Inspector → Health** sub-tab with score bar, live mode buttons, seed/reseed controls, active guidance/bans management, and incident ledger.
+  - Ready-to-import deterministic steerable showcase queues under `examples/steerable/session-health/` (`01` through `06`).
+
 ---
 
 ## Every Goddamn Flag (Exhaustive Configuration & Reference Manual)
@@ -551,6 +574,7 @@ class InferenceConfig(BaseModel):
     credential: str | None = None
     reasoning_effort: ReasoningEffort = ReasoningEffort.DEFAULT
     openrouter_session_tracking: bool = True
+    resample_k: int = 0
     steerable: SteerableConfig = Field(default_factory=SteerableConfig)
 
 
@@ -593,6 +617,7 @@ class AgentConfig(BaseModel):
     toolchains: ToolchainManifest | None = None
     disabled_tools: list[str] = Field(default_factory=list)
     daemons: DaemonsConfig = Field(default_factory=DaemonsConfig)
+    health: SessionHealthConfig = Field(default_factory=SessionHealthConfig)
 ```
 
 #### Field Details
@@ -622,6 +647,8 @@ class AgentConfig(BaseModel):
 - `web_search`: Web search and page extraction implementation (`duckduckgo` [default] or `none`). Powered by DuckDuckGo with zero API keys or external credentials required.
 - `thread_message_overlap`: Number of prior thread messages retained when branching or switching modes (default: `5`).
 - `disabled_tools`: List of tool names disabled for the session via the Agent Inspector (filtered out on subsequent inference turns).
+- `inference.resample_k`: Attempt-scoped resample counter (`0` on initial attempt) incremented on clean-point recovery forks to derive deterministic hash-chained provider seeds via `derive_session_seed(session_id, resample_k)`.
+- `health`: Session Health monitoring and recovery configuration (`SessionHealthConfig`: `mode` defaulting to `"observe"`, detector toggles/thresholds, intervention/reseed budgets, `pause_on_exhausted`). Excluded from `execution_fingerprint()` so live mode/threshold edits never fork `RECONFIGURE` attempts.
 
 ---
 
@@ -753,9 +780,11 @@ The backend exposes a clean, typed REST API under prefix `/api/v-alpha/`:
 - `POST /api/v-alpha/agent/{agent_id}/session/{session_id}/attempts/retry`: Manually forks a new `RETRY` `Attempt` within the same session (optionally from `attempt_id`, `thread_id`, `target_id`, `position`), preserving sandbox/PR and reviving `FAILED` sessions if needed.
 - `GET /api/v-alpha/agent/{agent_id}/session/{session_id}/attempts/{attempt_id}`: Retrieves detailed `Attempt` metadata and constituent threads (addressed by UUID or 1-based index).
 - `GET /api/v-alpha/agents/{agent_id}/sessions/{session_id}/diff`: Returns live unified git diff of `data/` deliverables.
-- `GET /api/v-alpha/agents/{agent_id}/sessions/{session_id}/inspect`: Surfaces complete Agent Inspector runtime manifest (including `attempts` summaries and `head_attempt_id`).
+- `GET /api/v-alpha/agents/{agent_id}/sessions/{session_id}/inspect`: Surfaces complete Agent Inspector runtime manifest (including `attempts` summaries, `head_attempt_id`, and `health` runtime snapshot).
 - `PATCH /api/v-alpha/agents/{agent_id}/sessions/{session_id}/inspector/tools`: Enables or disables a specific tool for the session.
-- `GET /api/v-alpha/agents/{agent_id}/sessions/{session_id}/messages`: Returns paginated, aggregated chat bubbles (`limit`, `before`, `after`, `tail`, `around_id`, optional `attempt_id` defaulting to head Attempt).
+- `PATCH /api/v-alpha/agent/{agent_id}/session/{session_id}/health`: Live updates `health` mode/config, lifts temporary tool bans, or clears active health guidance without forking an `Attempt` (broadcasting `HEALTH_UPDATED`).
+- `POST /api/v-alpha/agent/{agent_id}/session/{session_id}/health/reseed`: Operator-triggered clean-point recovery fork incrementing `inference.resample_k` and carrying over context guidance (`AttemptTrigger.RECOVERY`).
+- `GET /api/v-alpha/agents/{agent_id}/sessions/{session_id}/messages`: Returns paginated, aggregated chat bubbles (`limit`, `before`, `after`, `tail`, `around_id`, `include_reasoning`, `include_tool_calls`, `include_health`, optional `attempt_id` defaulting to head Attempt).
 - `GET /api/v-alpha/agents/{agent_id}/sessions/{session_id}/stream`: Session-level SSE feed streaming unified events for the head Attempt (or historical read-only replay with `attempt_id`). Supports optional `replay=false` to omit historical events on reconnect.
 - `POST /api/v-alpha/agents/{agent_id}/sessions/{session_id}/terminal/stream`: Streams shell command execution inside the session's sandbox container via SSE.
 - `GET /api/v-alpha/agents/{agent_id}/sessions/{session_id}/terminal/info`: Returns active sandbox terminal status, operational directory, and configured idle timeout.

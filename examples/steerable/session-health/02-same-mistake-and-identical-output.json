@@ -1,0 +1,43 @@
+{
+  "instance_id": "session:demo-same-mistake:agent",
+  "exported_at": "2026-12-08T00:00:00.000Z",
+  "strategy": "wait",
+  "responses": [
+    {
+      "text": null,
+      "reasoning": "Attempt 1: running python snippet with missing module.",
+      "tool_calls": [
+        {
+          "name": "execute",
+          "args": { "command": "python3 -c \"import nonexistent_demo_module_1\"" }
+        }
+      ]
+    },
+    {
+      "text": null,
+      "reasoning": "Attempt 2: running another snippet hitting the same error signature.",
+      "tool_calls": [
+        {
+          "name": "execute",
+          "args": { "command": "python3 -c \"import nonexistent_demo_module_1; print(1)\"" }
+        }
+      ]
+    },
+    {
+      "text": null,
+      "reasoning": "Attempt 3: identical failure signature triggers same_mistake_signature.",
+      "tool_calls": [
+        {
+          "name": "execute",
+          "args": { "command": "python3 -c \"import nonexistent_demo_module_1; print(2)\"" }
+        }
+      ]
+    },
+    {
+      "text": "Stopped retrying the missing module import after receiving health guidance.",
+      "reasoning": null,
+      "tool_calls": []
+    }
+  ]
+}
+

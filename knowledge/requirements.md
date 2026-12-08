@@ -405,6 +405,13 @@ Requirements, rationale, provenance, and stable IDs.
 - **Linked Invariants**: [INV-080](./invariants.md#inv-080-state-archive-scope-checksum-fidelity--force-gated-restore).
 
 
+### REQ-066: Session Health Monitoring, Tiered Recovery Ladder & Operator Visibility Controls
+- **Description**: The harness must monitor active sessions for non-fatal agentic pathologies using zero-LLM deterministic detectors across four families — F1 Infra Transients (`TRANSIENT_PROVIDER_ERROR`), F2 Model Loops (`IDENTICAL_TOOL_CALL`, `IDENTICAL_TOOL_OUTPUT`, `TOOL_ERROR_CLUSTER`), F3 Progress Stagnation (`SAME_MISTAKE_SIGNATURE`, `WORKSPACE_STAGNATION` suppressed in `plan/discuss` and `plan/make`), and F4 User-Intent Stalls (`CONTINUE_NEEDED`) — defaulting to `HealthMode.OBSERVE` (`observe` | `active` | `off`) and evaluating tool outcomes synchronously inside `SessionHealthMiddleware.awrap_tool_call` before the next model inference step. In `active` mode, `SessionHealthSupervisor` must escalate through a budgeted ladder: **R0 `BACKOFF_HOLD`**, **F4 `AUTO_CONTINUE`**, **R2 `EVIDENCE_NOTE`** (injected via `<session_health_guidance>` and automatically cleared on recovery), **R6 `TOOLKIT_SWAP`** (attempt-scoped temporary tool ban overlay), **R4-B + R5 `CLEAN_POINT_RESEED`** (forking a `RECOVERY` `Attempt` with unbounded SHA-256 hash-chained `derive_session_seed(session_id, resample_k)`), and **R7 `PAUSE_CONSULT`** (cooperatively draining and pausing the session). Operators must be able to toggle health mode or settings live via `PATCH .../health` without forking an `Attempt` (`health` excluded from `execution_fingerprint()`), trigger manual clean-point reseeding via `POST .../health/reseed`, inspect paired Trigger → Fix cards inline in chat (togglable via the `[H]` / `include_health` filter), configure health settings in `ConfigModal`, inspect incidents/bans in `AgentInspector`, and exercise deterministic scenarios via ready-to-import steerable showcase queues under `examples/steerable/session-health/`.
+- **Rationale**: Surfaces recurring non-fatal loops, error spirals, stagnation, and empty completions directly to operators while giving them safe default observability (`observe`) and bounded autonomous recovery (`active`) that preserves checkpoint fidelity and existing `autocontinue` failure handling.
+- **Provenance**: [0099-session-health-and-recovery.md](../decisions/0099-session-health-and-recovery.md), `src/seamus/config/models.py`, `src/seamus/harness/health.py`, `src/seamus/harness/runner.py`, `src/seamus/harness/prompt.py`, `src/seamus/harness/messages.py`, `src/seamus/persistence/events.py`, `src/seamus/persistence/checkpointer.py`, `src/seamus/server/routes/sessions.py`, `examples/steerable/session-health/`, `ui/src/`.
+- **Linked Invariants**: [INV-081](./invariants.md#inv-081-session-health-observe-only-isolation-synchronous-tool-evaluation-fingerprint-exclusion--rewind-safety).
+
+
 ## Cross-References
 - [backlog.md](./backlog.md)
 - [invariants.md](./invariants.md)
@@ -471,4 +478,5 @@ Requirements, rationale, provenance, and stable IDs.
 - [0096-prompt-overhaul-and-rw-mounts.md](../decisions/0096-prompt-overhaul-and-rw-mounts.md)
 - [0097-llm-usage-and-cost-tracking.md](../decisions/0097-llm-usage-and-cost-tracking.md)
 - [0098-state-dump-and-restore.md](../decisions/0098-state-dump-and-restore.md)
+- [0099-session-health-and-recovery.md](../decisions/0099-session-health-and-recovery.md)
 - [persistence.md](./persistence.md)

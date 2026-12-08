@@ -3,9 +3,11 @@
 from seamus.config.models import (
     AgentConfig,
     ExternalRepositoryConfig,
+    HealthMode,
     InferenceConfig,
     InferenceFormat,
     OperationalMode,
+    SessionHealthConfig,
     SkillsImplementation,
     TodoImplementation,
 )
@@ -28,9 +30,11 @@ __all__ = [
     "ConfigTemplateStore",
     "DEFAULT_SKILL_DIRECTORIES",
     "ExternalRepositoryConfig",
+    "HealthMode",
     "InferenceConfig",
     "InferenceFormat",
     "OperationalMode",
+    "SessionHealthConfig",
     "SkillsImplementation",
     "SystemSettings",
     "SystemSettingsStore",

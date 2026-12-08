@@ -15,6 +15,8 @@ import type {
   AgentStatus,
   ArtifactInfo,
   ChatMessage,
+  HealthEventInfo,
+  HealthInspectInfo,
   HiddenContentSummary,
   MessagePart,
   ToolCallRecord,
@@ -176,11 +178,13 @@ export function useThreadStream(
   visibility?: {
     showReasoning?: boolean;
     showToolCalls?: boolean;
+    showHealth?: boolean;
     attemptId?: string | null;
     isHistoricalAttempt?: boolean;
     onAttemptTransition?: (event: any) => void;
     onSessionPausedChange?: (event: any) => void;
     onUsageUpdate?: (event: UsageUpdatedEvent) => void;
+    onHealthUpdate?: (health: HealthInspectInfo) => void;
   }
 ) {
   const attemptId = visibility?.attemptId ?? null;
@@ -188,12 +192,16 @@ export function useThreadStream(
   const onAttemptTransition = visibility?.onAttemptTransition;
   const onSessionPausedChange = visibility?.onSessionPausedChange;
   const onUsageUpdate = visibility?.onUsageUpdate;
+  const onHealthUpdate = visibility?.onHealthUpdate;
   const showReasoningRef = useRef<boolean>(visibility?.showReasoning ?? true);
   showReasoningRef.current = visibility?.showReasoning ?? true;
   const showToolCallsRef = useRef<boolean>(visibility?.showToolCalls ?? true);
   showToolCallsRef.current = visibility?.showToolCalls ?? true;
+  const showHealthRef = useRef<boolean>(visibility?.showHealth ?? true);
+  showHealthRef.current = visibility?.showHealth ?? true;
   const hasOmittedReasoningRef = useRef<boolean>(false);
   const hasOmittedToolCallsRef = useRef<boolean>(false);
+  const hasOmittedHealthRef = useRef<boolean>(false);
   const visibilityReqIdRef = useRef<number>(0);
   const [syncingVisibility, setSyncingVisibility] = useState<boolean>(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -228,6 +236,7 @@ export function useThreadStream(
   );
   const [sending, setSending] = useState<boolean>(false);
   const [artifacts, setArtifacts] = useState<ArtifactInfo[]>([]);
+  const [liveHealth, setLiveHealth] = useState<HealthInspectInfo | null>(null);
 
   const onThreadTransitionRef = useRef(onThreadTransition);
   onThreadTransitionRef.current = onThreadTransition;
@@ -237,6 +246,8 @@ export function useThreadStream(
   onSessionPausedChangeRef.current = onSessionPausedChange;
   const onUsageUpdateRef = useRef(onUsageUpdate);
   onUsageUpdateRef.current = onUsageUpdate;
+  const onHealthUpdateRef = useRef(onHealthUpdate);
+  onHealthUpdateRef.current = onHealthUpdate;
   const onNamedRef = useRef(onNamed);
   onNamedRef.current = onNamed;
 
@@ -462,6 +473,8 @@ export function useThreadStream(
     trailingHiddenRef.current = null;
     hasOmittedReasoningRef.current = false;
     hasOmittedToolCallsRef.current = false;
+    hasOmittedHealthRef.current = false;
+    setLiveHealth(null);
     runActiveRef.current = false;
     sawTextInRunRef.current = false;
     lastNonTextKindRef.current = "none";
@@ -481,6 +494,7 @@ export function useThreadStream(
           limit: apiBatchSize,
           includeReasoning: showReasoningRef.current,
           includeToolCalls: showToolCallsRef.current,
+          includeHealth: showHealthRef.current,
           ...(attemptId && !threadId ? { attemptId } : {}),
         };
         const res = threadId
@@ -489,6 +503,7 @@ export function useThreadStream(
         if (!active) return;
         hasOmittedReasoningRef.current = !queryOpts.includeReasoning;
         hasOmittedToolCallsRef.current = !queryOpts.includeToolCalls;
+        hasOmittedHealthRef.current = !queryOpts.includeHealth;
         setMessages((prev) => {
           const resIds = new Set((res.messages || []).map((m) => m.id));
           const newLive = prev.filter((m) => !resIds.has(m.id));
@@ -698,6 +713,114 @@ export function useThreadStream(
           onNamedRef.current?.(event);
         } else if (type === "USAGE_UPDATED") {
           onUsageUpdateRef.current?.(event as UsageUpdatedEvent);
+        } else if (type === "HEALTH_UPDATED") {
+          if (event.health) {
+            setLiveHealth(event.health as HealthInspectInfo);
+            onHealthUpdateRef.current?.(event.health as HealthInspectInfo);
+          }
+        } else if (type === "HEALTH_SIGNAL") {
+          const signalId = String(
+            event.signal_id || event.signalId || event.id || `sig-${Date.now()}`
+          );
+          const evId = String(event.id || `health-${signalId}`);
+          const rawSev = String(event.severity || "warning").toLowerCase();
+          const severity: "info" | "warning" | "critical" =
+            rawSev === "critical" ? "critical" : rawSev === "info" ? "info" : "warning";
+          const healthInfo: HealthEventInfo = {
+            eventId: evId,
+            signalId,
+            family: String(event.family || "model_loop"),
+            signalKind: String(event.kind || "unknown"),
+            severity,
+            signalSummary: String(event.summary || "Session health signal triggered."),
+            evidence:
+              event.evidence && typeof event.evidence === "object" ? event.evidence : {},
+            score: typeof event.score === "number" ? event.score : null,
+            mode: event.mode ?? null,
+          };
+          const eventTime = getEventTimestamp(event);
+          setMessages((prev) => {
+            if (prev.some((m) => m.id === evId || m.healthEvent?.signalId === signalId)) {
+              return prev;
+            }
+            return [
+              ...prev,
+              {
+                id: evId,
+                role: "system",
+                text: "",
+                timestamp: eventTime,
+                healthEvent: healthInfo,
+              },
+            ];
+          });
+        } else if (type === "HEALTH_INTERVENTION") {
+          const signalId = String(event.signal_id || event.signalId || "");
+          const intervId = String(
+            event.intervention_id || event.id || `int-${Date.now()}`
+          );
+          const responder = event.responder ? String(event.responder) : null;
+          const interventionStatus = event.status ? String(event.status) : null;
+          const fixSummary = event.summary ? String(event.summary) : null;
+          const fixDetails =
+            event.details && typeof event.details === "object" ? event.details : {};
+          const scoreVal = typeof event.score === "number" ? event.score : null;
+          const modeVal = event.mode ?? null;
+          const eventTime = getEventTimestamp(event);
+          setMessages((prev) => {
+            const idx = signalId
+              ? findLastIndex(prev, (m) => m.healthEvent?.signalId === signalId)
+              : -1;
+            if (idx >= 0) {
+              const next = [...prev];
+              const target = next[idx];
+              if (target.healthEvent) {
+                next[idx] = {
+                  ...target,
+                  timestamp: eventTime,
+                  healthEvent: {
+                    ...target.healthEvent,
+                    responder: responder || target.healthEvent.responder,
+                    interventionStatus:
+                      interventionStatus || target.healthEvent.interventionStatus,
+                    fixSummary: fixSummary || target.healthEvent.fixSummary,
+                    fixDetails: {
+                      ...(target.healthEvent.fixDetails || {}),
+                      ...fixDetails,
+                    },
+                    score: scoreVal !== null ? scoreVal : target.healthEvent.score,
+                    mode: modeVal ?? target.healthEvent.mode,
+                  },
+                };
+              }
+              return next;
+            }
+            const evId = String(event.id || `health-int-${intervId}`);
+            if (prev.some((m) => m.id === evId)) return prev;
+            return [
+              ...prev,
+              {
+                id: evId,
+                role: "system",
+                text: "",
+                timestamp: eventTime,
+                healthEvent: {
+                  eventId: evId,
+                  signalId: signalId || intervId,
+                  family: "infra_transient",
+                  signalKind: "intervention",
+                  severity: "info",
+                  signalSummary: fixSummary || "Health intervention recorded.",
+                  responder,
+                  interventionStatus,
+                  fixSummary,
+                  fixDetails,
+                  score: scoreVal,
+                  mode: modeVal,
+                },
+              },
+            ];
+          });
         } else if (type === "SESSION_PAUSED") {
           if (event.paused && !event.draining) {
             runActiveRef.current = false;
@@ -1743,6 +1866,7 @@ export function useThreadStream(
         limit: apiBatchSize,
         includeReasoning: showReasoningRef.current,
         includeToolCalls: showToolCallsRef.current,
+        includeHealth: showHealthRef.current,
         ...(attemptId && !threadId ? { attemptId } : {}),
       };
       const res = threadId
@@ -1754,6 +1878,9 @@ export function useThreadStream(
       }
       if (!queryOpts.includeToolCalls) {
         hasOmittedToolCallsRef.current = true;
+      }
+      if (!queryOpts.includeHealth) {
+        hasOmittedHealthRef.current = true;
       }
       if (res.messages && res.messages.length > 0) {
         setMessages((prev) => prependMessages(prev, res.messages));
@@ -1790,6 +1917,7 @@ export function useThreadStream(
         limit: apiBatchSize,
         includeReasoning: showReasoningRef.current,
         includeToolCalls: showToolCallsRef.current,
+        includeHealth: showHealthRef.current,
         ...(attemptId && !threadId ? { attemptId } : {}),
       };
       const res = threadId
@@ -1801,6 +1929,9 @@ export function useThreadStream(
       }
       if (!queryOpts.includeToolCalls) {
         hasOmittedToolCallsRef.current = true;
+      }
+      if (!queryOpts.includeHealth) {
+        hasOmittedHealthRef.current = true;
       }
       if (res.messages && res.messages.length > 0) {
         setMessages((prev) => appendMessages(prev, res.messages));
@@ -1834,6 +1965,7 @@ export function useThreadStream(
         limit: apiBatchSize,
         includeReasoning: showReasoningRef.current,
         includeToolCalls: showToolCallsRef.current,
+        includeHealth: showHealthRef.current,
         ...(attemptId && !threadId ? { attemptId } : {}),
       };
       const res = threadId
@@ -1842,6 +1974,7 @@ export function useThreadStream(
 
       hasOmittedReasoningRef.current = !queryOpts.includeReasoning;
       hasOmittedToolCallsRef.current = !queryOpts.includeToolCalls;
+      hasOmittedHealthRef.current = !queryOpts.includeHealth;
       setMessages(res.messages || []);
       setHasMoreBefore(Boolean(res.has_more_before));
       hasMoreBeforeRef.current = Boolean(res.has_more_before);
@@ -1867,19 +2000,23 @@ export function useThreadStream(
       isAtBottom,
       showReasoning,
       showToolCalls,
+      showHealth = true,
     }: {
       anchorBubbleId: string | null;
       isAtBottom: boolean;
       showReasoning: boolean;
       showToolCalls: boolean;
+      showHealth?: boolean;
     }) => {
       showReasoningRef.current = showReasoning;
       showToolCallsRef.current = showToolCalls;
+      showHealthRef.current = showHealth;
       if (!agentId || !sessionId) return;
 
       const needsReasoningUpfetch = showReasoning && hasOmittedReasoningRef.current;
       const needsToolCallsUpfetch = showToolCalls && hasOmittedToolCallsRef.current;
-      if (!needsReasoningUpfetch && !needsToolCallsUpfetch) {
+      const needsHealthUpfetch = showHealth && hasOmittedHealthRef.current;
+      if (!needsReasoningUpfetch && !needsToolCallsUpfetch && !needsHealthUpfetch) {
         return;
       }
 
@@ -1892,6 +2029,7 @@ export function useThreadStream(
             limit: apiBatchSize,
             includeReasoning: showReasoning,
             includeToolCalls: showToolCalls,
+            includeHealth: showHealth,
             ...(attemptId && !threadId ? { attemptId } : {}),
           }
         : {
@@ -1899,6 +2037,7 @@ export function useThreadStream(
             limit: apiBatchSize,
             includeReasoning: showReasoning,
             includeToolCalls: showToolCalls,
+            includeHealth: showHealth,
             ...(attemptId && !threadId ? { attemptId } : {}),
           };
 
@@ -1910,6 +2049,7 @@ export function useThreadStream(
 
         hasOmittedReasoningRef.current = !showReasoning;
         hasOmittedToolCallsRef.current = !showToolCalls;
+        hasOmittedHealthRef.current = !showHealth;
         if (useTail && !res.has_more_after) {
           setMessages((prev) => {
             const resIds = new Set((res.messages || []).map((m) => m.id));
@@ -1966,7 +2106,8 @@ export function useThreadStream(
             m.threadTransition ||
             m.attemptTransition ||
             m.runError ||
-            m.inferenceStopped
+            m.inferenceStopped ||
+            m.healthEvent
           ) {
             if (keepBubbles.has(m.id)) pruned.push(m);
           } else if (m.role === "user") {
@@ -2140,6 +2281,7 @@ export function useThreadStream(
     sending,
     sendMessage,
     artifacts,
+    liveHealth,
     hasOpenBlockingArtifact,
     refreshArtifacts,
     submitArtifact: submitArtifactHandler,

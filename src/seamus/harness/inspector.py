@@ -22,6 +22,7 @@ from seamus.config.settings import get_system_settings_store, resolve_skill_path
 from seamus.domain.entities import AgentStatus, Thread
 from seamus.domain.modes import ALL_HARNESS_TOOLS, resolve_available_harness_tools
 from seamus.domain.resolution import resolve_session, resolve_thread
+from seamus.harness.health import HealthSnapshot, SessionHealthSupervisor
 from seamus.harness.prompt import (
     ActiveSkillPromptItem,
     AvailableSkillPromptItem,
@@ -404,6 +405,7 @@ class AgentInspectReport(BaseModel):
     steerable_models: list[SteerableInspectInfo] = Field(default_factory=list)
     native_git_shadow_warning: str | None = None
     usage: UsageInspectInfo | None = None
+    health: HealthSnapshot | None = None
 
 
 _CACHED_DEFAULT_TOOLS: list[ToolInspectInfo] | None = None
@@ -1329,6 +1331,28 @@ def build_agent_inspect_report(
     if runner is not None and getattr(runner, "_sandbox_backend", None) is not None:
         sandbox_warning = getattr(runner._sandbox_backend, "native_git_shadow_warning", None)
 
+    if runner is not None:
+        health_snapshot = runner.health_supervisor.get_snapshot(is_session_paused=session.paused)
+    else:
+        reseed_count = len(
+            {
+                att.config.inference.resample_k
+                for att in session.ordered_attempts()
+                if getattr(att.config.inference, "resample_k", 0) > 0
+            }
+        )
+        sup = SessionHealthSupervisor(
+            session_id=session.id,
+            config=session.config.health,
+            resample_k=session.config.inference.resample_k,
+            reseed_forks_this_session=reseed_count,
+        )
+        sup.rehydrate_from_events(
+            session.resolve_thread_events(thread.id),
+            prior_reseed_count=reseed_count,
+        )
+        health_snapshot = sup.get_snapshot(is_session_paused=session.paused)
+
     attempt_snapshots = [
         AttemptInspectInfo(
             id=att.id,
@@ -1372,4 +1396,5 @@ def build_agent_inspect_report(
         steerable_models=steerable_models,
         native_git_shadow_warning=sandbox_warning,
         usage=usage,
+        health=health_snapshot,
     )

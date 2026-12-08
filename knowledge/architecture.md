@@ -108,6 +108,9 @@ Seamus is a deep agent harness engineered for full developer ownership, inspecti
 20. **State Archive & Restore Ops (`seamus.ops`)**:
     - Location: `src/seamus/ops/state_archive.py`, `src/seamus/ops/dump.py`, `src/seamus/ops/restore.py`, `scripts/dump_state.py`, `scripts/restore_state.py`
     - Responsibility: Portable whole-installation snapshots independent of the application runtime. `state_archive` owns the manifest schema, checksum-verified packing/unpacking, compose-based installation discovery (`docker compose config --format json`), the `CommandRunner`/`SubprocessRunner` process seam, the `GiteaApi` HTTP seam, Git clone inspection (`read_repo_state`, `checkout_commit`), SQL helpers (dump/restore/DROP DDL/fingerprint/counts/`system_state`), and Gitea-volume tar helpers. `dump.py` orchestrates a minimal-downtime capture (stop `backend` and `sandbox-*` only, optionally `gitea`) and restarts what it stopped; `restore.py` refuses without `--force` after printing a plan derived from the manifest, then drops and replaces both databases, replaces the Gitea volume, and reports verification divergences as hard failures. Both packages are stdlib-only so `scripts/dump_state.py` and `scripts/restore_state.py` run under a plain interpreter. Vault (`openbao`) state, `seamus-workspaces`, `ollama-data`, OpenSandbox volumes, and `.env` are excluded by design.
+21. **Session Health & Recovery Subsystem (`seamus.harness.health`)**:
+    - Location: `src/seamus/harness/health.py`, `src/seamus/harness/runner.py`, `src/seamus/harness/prompt.py`, `src/seamus/harness/messages.py`, `ui/src/components/ChatArea.tsx`, `ui/src/components/AgentInspector.tsx`, `ui/src/components/config/HealthSection.tsx`
+    - Responsibility: Zero-LLM session stall detection (`SessionHealthSupervisor`) and middleware enforcement (`SessionHealthMiddleware`). Monitors transient provider errors (`awrap_model_call` retries + seed 400 fallback), synchronous tool-call completions (`awrap_tool_call` -> `_handle_health_tool_completed`, evaluating loops, error clusters, mistake signatures, and stat-based workspace stagnation before the next `DynamicSystemPromptMiddleware` step), and empty terminal completions (`on_run_finished` -> `AUTO_CONTINUE`). Persists `HEALTH_SIGNAL` / `HEALTH_INTERVENTION` structural events in `thread_events` (rehydrated on restart via `rehydrate_from_events()`, skipped by `_compute_rewind_plan()` and `extract_branchable_bubbles()`) and broadcasts live `HEALTH_UPDATED` snapshots. `messages.py` pairs signal+intervention events into inline Trigger → Fix `HealthEventCard` items gated by `include_health` (`[H]` UI toggle), while `PATCH /health` updates mode/settings live without forking `Attempt`s (`execution_fingerprint()` excludes `"health"`).
 
 ## Cross-References
 - [0001-project-initialization.md](../decisions/0001-project-initialization.md)
@@ -169,6 +172,7 @@ Seamus is a deep agent harness engineered for full developer ownership, inspecti
 - [0096-prompt-overhaul-and-rw-mounts.md](../decisions/0096-prompt-overhaul-and-rw-mounts.md)
 - [0097-llm-usage-and-cost-tracking.md](../decisions/0097-llm-usage-and-cost-tracking.md)
 - [0098-state-dump-and-restore.md](../decisions/0098-state-dump-and-restore.md)
+- [0099-session-health-and-recovery.md](../decisions/0099-session-health-and-recovery.md)
 - [artifacts.md](./artifacts.md)
 - [inference_history.md](./inference_history.md)
 - [threads_modes_personas.md](./threads_modes_personas.md)

@@ -283,6 +283,27 @@ Token usage and USD cost attributed to one-shot non-agentic background daemons (
 ### Active vs. Total Agent Cost
 The two agent-level cost aggregates displayed in the navigation tree (`<slug> <active> (<total>)`) and Inspector: **active agent cost** sums spend over unarchived sessions only, whereas **total agent cost** sums spend across all existing sessions including archived ones (hard-deleted sessions cascade-remove their usage rows and are not accounted).
 
+### Session Health Supervisor
+The zero-LLM per-session runtime state machine (`SessionHealthSupervisor` in `src/seamus/harness/health.py`) that monitors transient provider errors, tool loops, stagnation, and empty terminal turns, scores session health, and executes or previews tiered recovery responders ([0099-session-health-and-recovery.md](../decisions/0099-session-health-and-recovery.md)).
+
+### Health Mode
+The three-way operating mode governing `SessionHealthConfig.mode`: `observe` (default — detect signals and record Trigger → Observed cards without altering prompts, tools, seeds, attempts, or pause state), `active` (run the automated tiered recovery ladder), or `off` (bypass both detection and UI telemetry).
+
+### Stall Signal
+A typed diagnostic event (`HEALTH_SIGNAL`, `StallSignal`) emitted when a health detector trips across four families: F1 (`transient_provider_error`), F2 (`identical_tool_call`, `identical_tool_output`, `tool_error_cluster`), F3 (`same_mistake_signature`, `workspace_stagnation`), and F4 (`continue_needed`).
+
+### Health Intervention
+A typed recovery or observation record (`HEALTH_INTERVENTION`, `HealthIntervention`) paired by `signal_id` with a `StallSignal` (`EvidenceNote`, `ToolkitSwap`, `CleanPointReseed`, `PauseConsult`, `AutoContinue`, or `BackoffHold`), surfaced in chat as a single Trigger → Fix `HealthEventCard`.
+
+### Health Score
+An exponential moving average (`0–100`) maintained by `SessionHealthSupervisor` that decays on health signals and recovers gradually on clean tool executions; serves as a UI display projection (`health_status`) while responders remain driven by typed signal triage.
+
+### Resample Seed & `resample_k`
+An unbounded deterministic SHA-256 hash-chained sampling seed (`derive_session_seed(session_id, resample_k) -> 31-bit non-negative int`) sent to compatible OpenAI/OpenRouter endpoints and incremented cleanly via `InferenceConfig.resample_k` whenever a `Clean-Point Reseed` occurs.
+
+### Clean-Point Reseed
+Combined recovery action (**R4-B + R5**) that cooperatively drains the active run (`RunControl.request_drain("health_reseed")`) and forks a `RECOVERY` `Attempt` via `HarnessStore.fork_attempt_async()` from the last clean bubble while incrementing `inference.resample_k` and seeding a carryover corrective note.
+
 ## Cross-References
 - [0001-project-initialization.md](../decisions/0001-project-initialization.md)
 - [0002-SUPERSEDED-harness-server-mvp.md](../decisions/0002-SUPERSEDED-harness-server-mvp.md)
@@ -314,6 +335,7 @@ The two agent-level cost aggregates displayed in the navigation tree (`<slug> <a
 - [0087-SUPERSEDED-session-attempt-layer.md](../decisions/0087-SUPERSEDED-session-attempt-layer.md)
 - [0097-llm-usage-and-cost-tracking.md](../decisions/0097-llm-usage-and-cost-tracking.md)
 - [0098-state-dump-and-restore.md](../decisions/0098-state-dump-and-restore.md)
+- [0099-session-health-and-recovery.md](../decisions/0099-session-health-and-recovery.md)
 - [artifacts.md](./artifacts.md)
 - [threads_modes_personas.md](./threads_modes_personas.md)
 - [architecture.md](./architecture.md)

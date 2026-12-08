@@ -12,6 +12,7 @@ import {
   ChevronRight,
   Clock,
   Copy,
+  HeartPulse,
   Loader2,
   Maximize2,
   Minimize2,
@@ -27,7 +28,10 @@ import {
   type ArtifactInfo,
   type AttemptSummary,
   type ChatMessage,
+  type HealthInspectInfo,
+  type HealthMode,
   type SessionBranchProvenance,
+  type SessionHealthConfig,
   type SessionStatus,
   type ThreadInfo,
   type UsageUpdatedEvent,
@@ -41,6 +45,7 @@ import {
   AttemptTransitionSeparator,
   BranchProvenanceSeparator,
   CompactStreamSeparator,
+  HealthEventCard,
   InferenceStoppedSeparator,
   MessageItem,
   RunErrorCard,
@@ -109,7 +114,12 @@ interface ChatAreaProps {
   memoryBatchSize?: number;
   showReasoning?: boolean;
   showToolCalls?: boolean;
+  showHealth?: boolean;
   compactMode?: boolean;
+  sessionHealthConfig?: SessionHealthConfig | null;
+  onChangeHealthMode?: (mode: HealthMode) => Promise<void>;
+  onReseedSession?: () => Promise<void>;
+  onOpenHealthInspector?: () => void;
   threadCostUsd?: number | null;
   sessionCostUsd?: number | null;
   onUsageUpdate?: (event: UsageUpdatedEvent) => void;
@@ -151,7 +161,12 @@ export function ChatArea({
   onOpenArtifactTab,
   showReasoning = true,
   showToolCalls = true,
+  showHealth = true,
   compactMode = false,
+  sessionHealthConfig = null,
+  onChangeHealthMode,
+  onReseedSession,
+  onOpenHealthInspector,
   threadCostUsd = null,
   sessionCostUsd = null,
   onUsageUpdate,
@@ -177,9 +192,16 @@ export function ChatArea({
   anchorBubbleIdRef.current = anchorBubbleId;
   const pendingScrollAdjustRef = useRef<{ oldScrollTop: number; oldScrollHeight: number } | null>(null);
   const pendingAnchorRestoreRef = useRef<Array<{ id: string; topOffset: number }> | null>(null);
-  const prevVisibilityRef = useRef<{ showReasoning: boolean; showToolCalls: boolean }>({
+  const [healthMenuOpen, setHealthMenuOpen] = useState<boolean>(false);
+  const [updatingHealthMode, setUpdatingHealthMode] = useState<boolean>(false);
+  const prevVisibilityRef = useRef<{
+    showReasoning: boolean;
+    showToolCalls: boolean;
+    showHealth: boolean;
+  }>({
     showReasoning,
     showToolCalls,
+    showHealth,
   });
 
   const isViewingHistoricalAttempt = Boolean(
@@ -197,6 +219,7 @@ export function ChatArea({
     sending,
     sendMessage,
     artifacts,
+    liveHealth,
     hasOpenBlockingArtifact,
     refreshArtifacts,
     submitArtifact,
@@ -222,6 +245,7 @@ export function ChatArea({
     {
       showReasoning,
       showToolCalls,
+      showHealth,
       attemptId: isSessionView ? selectedAttemptId : null,
       isHistoricalAttempt: isViewingHistoricalAttempt,
       onAttemptTransition,
@@ -374,14 +398,15 @@ export function ChatArea({
 
   // Extract all bubbles in memory
   const allBubbles = useMemo(
-    () => extractBubblesFromMessages(messages, { showReasoning, showToolCalls }),
-    [messages, showReasoning, showToolCalls]
+    () => extractBubblesFromMessages(messages, { showReasoning, showToolCalls, showHealth }),
+    [messages, showReasoning, showToolCalls, showHealth]
   );
 
   // Determine active rendered slice of messages (at most uiBatchSize bubbles before & after anchor)
   const renderedMessages = useMemo(() => {
+    const visibleBase = showHealth ? messages : messages.filter((m) => !m.healthEvent);
     if (allBubbles.length <= uiBatchSize * 2) {
-      return messages;
+      return visibleBase;
     }
 
     let anchorIdx = -1;
@@ -400,12 +425,13 @@ export function ChatArea({
     );
 
     const result: ChatMessage[] = [];
-    for (const m of messages) {
+    for (const m of visibleBase) {
       if (
         m.threadTransition ||
         m.attemptTransition ||
         m.runError ||
-        m.inferenceStopped
+        m.inferenceStopped ||
+        m.healthEvent
       ) {
         if (targetBubbleKeys.has(m.id)) result.push(m);
       } else if (m.role === "user") {
@@ -436,15 +462,16 @@ export function ChatArea({
       }
     }
     return result;
-  }, [messages, allBubbles, anchorBubbleId, uiBatchSize]);
+  }, [messages, allBubbles, anchorBubbleId, uiBatchSize, showHealth]);
 
   // Compute 1-based index for each bubble if part of a streak exceeding the threshold
   const sequenceIndices = useMemo(() => {
     return computeBubbleSequenceIndices(messages, sequenceThreshold, {
       showReasoning,
       showToolCalls,
+      showHealth,
     });
-  }, [messages, sequenceThreshold, showReasoning, showToolCalls]);
+  }, [messages, sequenceThreshold, showReasoning, showToolCalls, showHealth]);
 
   // Compact mode: per-gap hidden-content summaries for live (in-memory)
   // messages. Fetched-pruned messages carry backend `hiddenBefore` maps and
@@ -565,15 +592,19 @@ export function ChatArea({
       }
       pendingAnchorRestoreRef.current = null;
     }
-  }, [messages, renderedMessages, loadingOlder, syncingVisibility, showReasoning, showToolCalls]);
+  }, [messages, renderedMessages, loadingOlder, syncingVisibility, showReasoning, showToolCalls, showHealth]);
 
-  // When reasoning/tool visibility toggles change, refetch around the current anchor or tail
+  // When reasoning/tool/health visibility toggles change, refetch around the current anchor or tail
   useEffect(() => {
     const prev = prevVisibilityRef.current;
-    if (prev.showReasoning === showReasoning && prev.showToolCalls === showToolCalls) {
+    if (
+      prev.showReasoning === showReasoning &&
+      prev.showToolCalls === showToolCalls &&
+      prev.showHealth === showHealth
+    ) {
       return;
     }
-    prevVisibilityRef.current = { showReasoning, showToolCalls };
+    prevVisibilityRef.current = { showReasoning, showToolCalls, showHealth };
 
     const el = viewportRef.current;
     if (!isAtBottomRef.current && el) {
@@ -606,8 +637,9 @@ export function ChatArea({
       isAtBottom: isAtBottomRef.current,
       showReasoning,
       showToolCalls,
+      showHealth,
     });
-  }, [showReasoning, showToolCalls, syncVisibilityWindow]);
+  }, [showReasoning, showToolCalls, showHealth, syncVisibilityWindow]);
 
   // Auto-scroll to bottom ONLY when new messages or new tokens arrive, AND user was already at bottom
   useEffect(() => {
@@ -773,6 +805,28 @@ export function ChatArea({
     }
   };
 
+  const effectiveHealthMode: HealthMode =
+    liveHealth?.mode ?? sessionHealthConfig?.mode ?? "observe";
+  const effectiveHealthScore: number = liveHealth?.score ?? 100;
+  const effectiveHealthStatus: HealthInspectInfo["status"] =
+    liveHealth?.status ??
+    (effectiveHealthMode === "off"
+      ? "off"
+      : effectiveHealthMode === "observe"
+        ? "observe"
+        : "healthy");
+
+  const handleSelectHealthMode = async (nextMode: HealthMode) => {
+    if (!onChangeHealthMode || updatingHealthMode) return;
+    setUpdatingHealthMode(true);
+    try {
+      await onChangeHealthMode(nextMode);
+      setHealthMenuOpen(false);
+    } finally {
+      setUpdatingHealthMode(false);
+    }
+  };
+
   return (
     <main className="chat-main">
       <div className="chat-top-bar">
@@ -811,6 +865,63 @@ export function ChatArea({
         </div>
 
         <div className="chat-top-actions">
+          {sessionStatus === "ACTIVE" && onChangeHealthMode && (
+            <div className="health-pill-wrapper">
+              <button
+                type="button"
+                className={`chat-health-pill health-status-${effectiveHealthStatus}`}
+                data-testid="chat-health-pill"
+                onClick={() => setHealthMenuOpen((prev) => !prev)}
+                title={`Session Health (${effectiveHealthMode}) — Score ${effectiveHealthScore}/100`}
+              >
+                <HeartPulse className="size-3" />
+                <span>
+                  {effectiveHealthMode === "off"
+                    ? "Health: Off"
+                    : effectiveHealthMode === "observe"
+                      ? `Observe · ${effectiveHealthScore}`
+                      : `Health · ${effectiveHealthScore}`}
+                </span>
+              </button>
+              {healthMenuOpen && (
+                <div className="health-pill-popover" role="menu">
+                  <div className="health-popover-title">Session Health Mode</div>
+                  {(
+                    [
+                      { id: "observe", label: "Observe only", desc: "Log triggers, no auto-fix" },
+                      { id: "active", label: "Active", desc: "Auto-recover loops & stalls" },
+                      { id: "off", label: "Off", desc: "Disable health monitoring" },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      className={`health-popover-option ${
+                        effectiveHealthMode === opt.id ? "active" : ""
+                      }`}
+                      disabled={updatingHealthMode}
+                      onClick={() => void handleSelectHealthMode(opt.id)}
+                    >
+                      <span className="health-popover-opt-label">{opt.label}</span>
+                      <span className="health-popover-opt-desc">{opt.desc}</span>
+                    </button>
+                  ))}
+                  {onOpenHealthInspector && (
+                    <button
+                      type="button"
+                      className="health-popover-inspector-link"
+                      onClick={() => {
+                        setHealthMenuOpen(false);
+                        onOpenHealthInspector();
+                      }}
+                    >
+                      Open Health Inspector
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
           {(threadCostUsd != null || sessionCostUsd != null) && (
             <span
               className="chat-cost-chip"
@@ -1110,6 +1221,34 @@ export function ChatArea({
                     <InferenceStoppedSeparator
                       info={msg.inferenceStopped}
                       timestamp={msg.timestamp}
+                    />
+                  </div>
+                );
+              }
+              if (msg.healthEvent) {
+                if (!showHealth) return null;
+                return (
+                  <div key={msg.id} data-bubble-id={msg.id}>
+                    <HealthEventCard
+                      info={msg.healthEvent}
+                      timestamp={msg.timestamp}
+                      isSessionPaused={sessionPaused}
+                      onResumeSession={
+                        sessionPaused && onTogglePauseSession
+                          ? () => void onTogglePauseSession()
+                          : undefined
+                      }
+                      onReseedSession={
+                        onReseedSession && !isViewingHistoricalAttempt && sessionStatus === "ACTIVE"
+                          ? () => void onReseedSession()
+                          : undefined
+                      }
+                      onTurnOffHealth={
+                        onChangeHealthMode
+                          ? () => void onChangeHealthMode("off")
+                          : undefined
+                      }
+                      onOpenHealthInspector={onOpenHealthInspector}
                     />
                   </div>
                 );

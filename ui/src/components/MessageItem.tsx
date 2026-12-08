@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from "react";
 import {
   AlertCircle,
+  AlertTriangle,
+  ArrowRight,
   Bot,
   Brain,
   Check,
@@ -10,7 +12,10 @@ import {
   Copy,
   FileText,
   GitFork,
+  HeartPulse,
+  Play,
   RotateCcw,
+  ShieldAlert,
   User,
   Zap,
 } from "lucide-react";
@@ -19,6 +24,7 @@ import {
   type ArtifactInfo,
   type AttemptTransitionInfo,
   type ChatMessage,
+  type HealthEventInfo,
   type InferenceStoppedInfo,
   type MessagePart,
   type RunErrorInfo,
@@ -529,6 +535,171 @@ export function InferenceStoppedSeparator({
         )}
       </div>
       <div className="separator-line" />
+    </div>
+  );
+}
+
+const RESPONDER_LABELS: Record<string, string> = {
+  backoff_hold: "Backoff & Retry",
+  evidence_note: "Guidance Injected",
+  toolkit_swap: "Tool Temp-Banned",
+  clean_point_reseed: "Clean-Point Reseed",
+  auto_continue: "Auto-Continued",
+  pause_consult: "Paused for Review",
+};
+
+const STATUS_BADGE_LABELS: Record<string, string> = {
+  observed_only: "Observed",
+  applied: "Applied",
+  succeeded: "Succeeded",
+  failed: "Failed",
+  skipped_budget: "Budget Cap",
+};
+
+export function HealthEventCard({
+  info,
+  timestamp,
+  isSessionPaused,
+  onResumeSession,
+  onReseedSession,
+  onTurnOffHealth,
+  onOpenHealthInspector,
+}: {
+  info: HealthEventInfo;
+  timestamp?: string;
+  isSessionPaused?: boolean;
+  onResumeSession?: () => void;
+  onReseedSession?: () => void;
+  onTurnOffHealth?: () => void;
+  onOpenHealthInspector?: () => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const formattedTime = formatBubbleTime(timestamp);
+  const fullTimestamp = formatFullDate(timestamp);
+
+  const responderLabel = info.responder
+    ? RESPONDER_LABELS[info.responder] || info.responder
+    : "No Action";
+  const statusKey = info.interventionStatus || "observed_only";
+  const statusLabel = STATUS_BADGE_LABELS[statusKey] || statusKey;
+  const guidanceNote =
+    typeof info.fixDetails?.guidance_note === "string" ? info.fixDetails.guidance_note : null;
+
+  const sevIcon =
+    info.severity === "critical" ? (
+      <ShieldAlert className="size-3.5 text-rose-400 shrink-0" />
+    ) : info.severity === "info" ? (
+      <HeartPulse className="size-3.5 text-sky-400 shrink-0" />
+    ) : (
+      <AlertTriangle className="size-3.5 text-amber-400 shrink-0" />
+    );
+
+  return (
+    <div
+      className={`health-event-card severity-${info.severity} status-${statusKey}`}
+      data-testid="health-event-card"
+      data-signal-kind={info.signalKind}
+    >
+      <button
+        type="button"
+        className="health-event-header"
+        onClick={() => setExpanded((prev) => !prev)}
+        title={fullTimestamp || "Toggle health trigger and fix details"}
+      >
+        <div className="health-event-summary">
+          {sevIcon}
+          <span className="health-trigger-badge">Trigger</span>
+          <span className="health-trigger-text">{info.signalSummary}</span>
+          <ArrowRight className="size-3 text-zinc-500 shrink-0" />
+          <span className="health-fix-badge">{responderLabel}</span>
+          <span className={`health-outcome-pill outcome-${statusKey}`}>{statusLabel}</span>
+          {typeof info.score === "number" && (
+            <span className="health-score-chip" title="Session health score after event">
+              {info.score}/100
+            </span>
+          )}
+          {formattedTime && <span className="health-event-time">{formattedTime}</span>}
+        </div>
+        {expanded ? (
+          <ChevronDown className="size-3.5 text-zinc-400 shrink-0" />
+        ) : (
+          <ChevronRight className="size-3.5 text-zinc-400 shrink-0" />
+        )}
+      </button>
+
+      {expanded && (
+        <div className="health-event-body">
+          {info.fixSummary && (
+            <div className="health-detail-row">
+              <span className="health-detail-label">Fix:</span>
+              <span>{info.fixSummary}</span>
+            </div>
+          )}
+          {guidanceNote && (
+            <div className="health-detail-block">
+              <div className="health-detail-label">Injected Guidance:</div>
+              <pre className="health-detail-pre">{guidanceNote}</pre>
+            </div>
+          )}
+          {info.evidence && Object.keys(info.evidence).length > 0 && (
+            <div className="health-detail-block">
+              <div className="health-detail-label">Evidence ({info.family} / {info.signalKind}):</div>
+              <pre className="health-detail-pre">
+                {JSON.stringify(info.evidence, null, 2)}
+              </pre>
+            </div>
+          )}
+          {info.fixDetails && Object.keys(info.fixDetails).length > 0 && (
+            <div className="health-detail-block">
+              <div className="health-detail-label">Intervention Metadata:</div>
+              <pre className="health-detail-pre">
+                {JSON.stringify(info.fixDetails, null, 2)}
+              </pre>
+            </div>
+          )}
+          <div className="health-event-actions">
+            {isSessionPaused && onResumeSession && (
+              <button
+                type="button"
+                className="health-action-btn primary"
+                onClick={onResumeSession}
+              >
+                <Play className="size-3" />
+                <span>Resume</span>
+              </button>
+            )}
+            {onReseedSession && (
+              <button
+                type="button"
+                className="health-action-btn"
+                onClick={onReseedSession}
+              >
+                <RotateCcw className="size-3" />
+                <span>Reseed &amp; Retry</span>
+              </button>
+            )}
+            {onOpenHealthInspector && (
+              <button
+                type="button"
+                className="health-action-btn"
+                onClick={onOpenHealthInspector}
+              >
+                <HeartPulse className="size-3" />
+                <span>Health Inspector</span>
+              </button>
+            )}
+            {onTurnOffHealth && info.mode !== "off" && (
+              <button
+                type="button"
+                className="health-action-btn danger"
+                onClick={onTurnOffHealth}
+              >
+                <span>Turn Health Off</span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -18,6 +18,7 @@ from seamus.domain.resolution import (
     resolve_session,
     resolve_thread,
 )
+from seamus.harness.health import HealthSnapshot, SessionHealthSupervisor
 from seamus.harness.inspector import (
     AgentInspectReport,
     SteerableInspectInfo,
@@ -49,8 +50,10 @@ from seamus.server.schemas import (
     SessionDetailResponse,
     SessionDiffResponse,
     SessionGitDetailsResponse,
+    SessionHealthUpdateRequest,
     SessionModeSwitchRequest,
     SessionPauseRequest,
+    SessionReseedRequest,
     SessionUpdateRequest,
     SteerableResponseRequest,
     SteerableStrategyRequest,
@@ -341,6 +344,7 @@ async def get_session_messages(
     tail: bool = False,
     include_reasoning: bool = True,
     include_tool_calls: bool = True,
+    include_health: bool = True,
     attempt_id: str | None = None,
 ) -> PaginatedMessagesResponse:
     """Retrieve paginated session messages (for head attempt by default, or specific attempt_id)."""
@@ -374,6 +378,7 @@ async def get_session_messages(
         tail=tail,
         include_reasoning=include_reasoning,
         include_tool_calls=include_tool_calls,
+        include_health=include_health,
     )
     page.attempt_id = target_attempt.id
     page.attempt_index = target_attempt.index
@@ -450,6 +455,160 @@ async def pause_session(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
     return _to_session_detail(session)
+
+
+@router.patch("/{session_identifier}/health", response_model=HealthSnapshot)
+async def update_session_health(
+    agent_identifier: str,
+    session_identifier: str,
+    payload: SessionHealthUpdateRequest,
+) -> HealthSnapshot:
+    """Update session health mode/config or clear runtime overrides without forking an Attempt."""
+    store = get_harness_store()
+    try:
+        agent = store.resolve_agent(agent_identifier)
+        session = resolve_session(agent, session_identifier)
+    except EntityNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    updated_health = (
+        payload.health.model_copy(deep=True)
+        if payload.health is not None
+        else session.config.health.model_copy(deep=True)
+    )
+    if payload.mode is not None:
+        updated_health.mode = payload.mode
+
+    new_cfg = session.config.model_copy(deep=True)
+    new_cfg.health = updated_health
+
+    try:
+        session = await store.update_session_async(
+            agent_identifier=agent_identifier,
+            session_identifier=session_identifier,
+            config=new_cfg,
+            name=session.name,
+        )
+    except (EntityNotFoundError, ValueError) as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    runner = get_runner_registry().peek_runner(str(session.id))
+    if runner is not None:
+        runner.session.config.health = updated_health.model_copy(deep=True)
+        runner.health_supervisor.update_config(
+            updated_health,
+            resample_k=session.config.inference.resample_k,
+        )
+        if payload.lift_tool_ban:
+            runner.health_supervisor.lift_tool_ban(payload.lift_tool_ban)
+        if payload.clear_guidance:
+            runner.health_supervisor.clear_guidance()
+        runner._sync_llm_health_params()
+        await runner._broadcast_health_updated()
+        return runner.health_supervisor.get_snapshot(is_session_paused=session.paused)
+
+    open_th = session.get_open_thread() if (session.is_active or session.threads) else None
+    if open_th is not None and not open_th.events_loaded:
+        await store.ensure_thread_events_loaded(session, open_th.id)
+    reseed_count = len(
+        {
+            att.config.inference.resample_k
+            for att in session.ordered_attempts()
+            if getattr(att.config.inference, "resample_k", 0) > 0
+        }
+    )
+    sup = SessionHealthSupervisor(
+        session_id=session.id,
+        config=session.config.health,
+        resample_k=session.config.inference.resample_k,
+        reseed_forks_this_session=reseed_count,
+    )
+    if open_th is not None:
+        sup.rehydrate_from_events(
+            session.resolve_thread_events(open_th.id),
+            prior_reseed_count=reseed_count,
+        )
+    return sup.get_snapshot(is_session_paused=session.paused)
+
+
+@router.post("/{session_identifier}/health/reseed", response_model=AttemptDetailResponse)
+async def reseed_session(
+    agent_identifier: str,
+    session_identifier: str,
+    payload: Annotated[SessionReseedRequest | None, Body()] = None,
+) -> AttemptDetailResponse:
+    """Manually trigger a clean-point recovery Attempt fork with incremented resample_k."""
+    store = get_harness_store()
+    try:
+        agent = store.resolve_agent(agent_identifier)
+        session = resolve_session(agent, session_identifier)
+    except EntityNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    if session.status.value == "KILLED" or getattr(session, "archived", False):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Cannot reseed {session.status.value} session '{session.id}'.",
+        )
+
+    runner = get_runner_registry().peek_runner(str(session.id))
+    if runner is not None and runner._active_task is not None and not runner._active_task.done():
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Session '{session.id}' is currently executing a turn.",
+        )
+
+    if session.paused:
+        session = await store.set_session_paused_async(
+            agent_identifier=agent_identifier,
+            session_identifier=session_identifier,
+            paused=False,
+        )
+
+    open_th = session.get_open_thread()
+    if not open_th.events_loaded:
+        await store.ensure_thread_events_loaded(session, open_th.id)
+
+    parent_att_id: str | None = str(session.head_attempt_id)
+    target_id: str | None = None
+    item_type: str | None = None
+    if runner is not None:
+        resolved = runner._resolve_clean_reseed_target(open_th)
+        if resolved is not None:
+            parent_att_id, target_id, item_type = resolved
+
+    next_k = session.config.inference.resample_k + 1
+    reseed_cfg = session.config.model_copy(deep=True)
+    reseed_cfg.inference.resample_k = next_k
+    reason = (
+        payload.reason.strip()
+        if payload is not None and payload.reason and payload.reason.strip()
+        else f"Operator-triggered clean-point reseed (k={next_k})"
+    )
+
+    try:
+        attempt = await store.fork_attempt_async(
+            agent_identifier=agent_identifier,
+            session_identifier=session_identifier,
+            trigger=AttemptTrigger.RECOVERY,
+            trigger_reason=reason,
+            target_id=target_id,
+            position="after",
+            item_type=item_type,
+            parent_attempt_id=parent_att_id,
+            new_config=reseed_cfg,
+            allow_active_runner=False,
+        )
+    except SessionBusyError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    runner_after = get_runner_registry().peek_runner(str(session.id))
+    if runner_after is not None:
+        await runner_after._broadcast_health_updated()
+
+    return attempt_to_detail(attempt)
 
 
 @router.post("/{session_identifier}/archive", status_code=status.HTTP_204_NO_CONTENT)

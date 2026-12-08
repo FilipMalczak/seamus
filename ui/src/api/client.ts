@@ -13,12 +13,15 @@ import type {
   CredentialItem,
   CredentialListResponse,
   CredentialType,
+  HealthInspectInfo,
+  HealthMode,
   PaginatedMessagesResponse,
   RetryAttemptRequest,
   RunErrorInfo,
   SessionDetail,
   SessionDiffResponse,
   SessionGitDetailsResponse,
+  SessionHealthConfig,
   SteerableEmptyQueueStrategy,
   SteerableInspectInfo,
   SteerableResponse,
@@ -430,6 +433,7 @@ export interface GetMessagesOptions {
   tail?: boolean;
   includeReasoning?: boolean;
   includeToolCalls?: boolean;
+  includeHealth?: boolean;
   attemptId?: string;
 }
 
@@ -442,6 +446,7 @@ function buildMessagesQuery(options?: GetMessagesOptions): string {
   if (options?.tail !== undefined) params.set("tail", String(options.tail));
   if (options?.includeReasoning === false) params.set("include_reasoning", "false");
   if (options?.includeToolCalls === false) params.set("include_tool_calls", "false");
+  if (options?.includeHealth === false) params.set("include_health", "false");
   if (options?.attemptId) params.set("attempt_id", options.attemptId);
   return params.toString() ? `?${params.toString()}` : "";
 }
@@ -725,6 +730,43 @@ export async function updateSteerableStrategy(
     }
   );
   return handleResponse<SteerableInspectInfo>(res);
+}
+
+export async function updateSessionHealth(
+  agentId: string,
+  sessionId: string,
+  payload: {
+    health?: SessionHealthConfig;
+    mode?: HealthMode;
+    lift_tool_ban?: string;
+    clear_guidance?: boolean;
+  }
+): Promise<HealthInspectInfo> {
+  const res = await fetch(
+    `${BASE_URL}/agent/${encodeURIComponent(agentId)}/session/${encodeURIComponent(sessionId)}/health`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }
+  );
+  return handleResponse<HealthInspectInfo>(res);
+}
+
+export async function reseedSession(
+  agentId: string,
+  sessionId: string,
+  reason?: string
+): Promise<AttemptDetail> {
+  const res = await fetch(
+    `${BASE_URL}/agent/${encodeURIComponent(agentId)}/session/${encodeURIComponent(sessionId)}/health/reseed`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(reason ? { reason } : {}),
+    }
+  );
+  return handleResponse<AttemptDetail>(res);
 }
 
 export async function getSessionDiff(

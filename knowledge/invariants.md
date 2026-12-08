@@ -432,6 +432,17 @@ Properties and rules that must always hold across the repository.
 - **Justification**: [REQ-065](./requirements.md#req-065-installation-state-dump--restore), [0098-state-dump-and-restore.md](../decisions/0098-state-dump-and-restore.md).
 - **Enforcement**: `EXCLUDED_SURFACES`, `DROP_PUBLIC_DDL`, `expected_members()`, `verify_entries()`, `unpack_archive()` (`src/seamus/ops/state_archive.py`), `destructive_plan()` and `restore_state()` (`src/seamus/ops/restore.py`), `tests/test_state_archive.py`, `tests/test_state_restore.py`, and the `state-dump-restore-roundtrip` scenario in `tests/restart/driver.py`.
 
+### INV-081: Session Health Observe-Only Isolation, Synchronous Tool Evaluation, Fingerprint Exclusion & Rewind Safety
+- **Statement**:
+  1. **Observe-Only & Off Isolation**: When `SessionHealthConfig.mode` is `observe` (default) or `off`, `SessionHealthSupervisor` and `SessionHealthMiddleware` must never inject `<session_health_guidance>`, alter active tools, trigger `AUTO_CONTINUE`, wait/retry on transient failures, fork `RECOVERY` attempts, or pause the session; `off` skips detection entirely.
+  2. **Synchronous Middleware Tool Evaluation Before Next Model Step**: `SessionHealthMiddleware.awrap_tool_call` must evaluate completed tool outcomes synchronously inside the `tools` node before LangGraph advances to `DynamicSystemPromptMiddleware.awrap_model_call`, ensuring newly injected `<session_health_guidance>`, `ToolkitSwap` bans, or `request_drain` signals take effect on the very next model invocation without racing `astream_events`; `SessionAgentRunner._run_loop` retains `TOOL_CALL_RESULT` evaluation strictly as a deduplicated fallback (`_health_evaluated_tool_call_ids`) for custom/mock agents.
+  3. **Fingerprint Exclusion & Reseed Provenance**: `AgentConfig.execution_fingerprint()` must exclude `"health"` (so live changes via `ConfigModal` or `PATCH .../health` never fork a `RECONFIGURE` `Attempt`), while preserving `inference.resample_k` inside the fingerprint so clean-point reseeds remain distinguishable.
+  4. **Persistence & Rewind Neutrality**: `HEALTH_SIGNAL` and `HEALTH_INTERVENTION` persist as structural events (`STRUCTURAL_FLUSH_TYPES`), are ignored by `GitCheckpointSaver._compute_rewind_plan()` and `extract_branchable_bubbles()` (preserving `INV-078` checkpoint rewind semantics), and `SessionHealthSupervisor.rehydrate_from_events()` reconstructs score/budgets/incidents on restart without extra SQL tables. `HEALTH_UPDATED` is broadcast-only (`NON_PERSISTED_EVENT_TYPES`).
+  5. **Bounded Escalation & Phase Suppression**: Per-attempt `max_interventions_per_attempt` and per-session `max_reseed_forks_per_session` caps bound recovery recursion cleanly before optional `PAUSE_CONSULT`, while `WORKSPACE_STAGNATION` and automatic `CLEAN_POINT_RESEED` stay suppressed in `plan/discuss` and `plan/make`.
+- **Rationale**: Prevents unexpected mid-turn prompt or attempt mutations under default observability, eliminates async stream races before the next LLM call, keeps live health toggles non-destructive, and preserves exact rewind and branching guarantees.
+- **Justification**: [REQ-066](./requirements.md#req-066-session-health-monitoring-tiered-recovery-ladder--operator-visibility-controls), [0099-session-health-and-recovery.md](../decisions/0099-session-health-and-recovery.md).
+- **Enforcement**: `AgentConfig.execution_fingerprint()` (`src/seamus/config/models.py`), `SessionHealthSupervisor` and `SessionHealthMiddleware` (`src/seamus/harness/health.py`), `SessionAgentRunner` (`src/seamus/harness/runner.py`), `GitCheckpointSaver._compute_rewind_plan()` (`src/seamus/persistence/checkpointer.py`), `aggregate_events_to_chat_messages()` (`src/seamus/harness/messages.py`), `tests/test_session_health.py`, and `tests/e2e/test_session_health_e2e.py`.
+
 ## Cross-References
 - [backlog.md](./backlog.md)
 - [requirements.md](./requirements.md)
@@ -501,4 +512,5 @@ Properties and rules that must always hold across the repository.
 - [0096-prompt-overhaul-and-rw-mounts.md](../decisions/0096-prompt-overhaul-and-rw-mounts.md)
 - [0097-llm-usage-and-cost-tracking.md](../decisions/0097-llm-usage-and-cost-tracking.md)
 - [0098-state-dump-and-restore.md](../decisions/0098-state-dump-and-restore.md)
+- [0099-session-health-and-recovery.md](../decisions/0099-session-health-and-recovery.md)
 - [persistence.md](./persistence.md)

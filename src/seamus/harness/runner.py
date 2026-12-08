@@ -2,6 +2,7 @@
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import logging
 import os
@@ -47,6 +48,7 @@ from pydantic import BaseModel, Field, PrivateAttr, SecretStr, model_validator
 from seamus.config.models import (
     AgentConfig,
     ArtifactsImplementation,
+    HealthMode,
     InferenceConfig,
     InferenceFormat,
     ReasoningEffort,
@@ -71,6 +73,7 @@ from seamus.domain.entities import (
     Agent,
     AgentStatus,
     AttemptStatus,
+    AttemptTrigger,
     Session,
     SessionStatus,
     Thread,
@@ -97,6 +100,12 @@ from seamus.harness.artifacts import (
     normalize_a2ui_components,
     seed_default_artifacts,
     validate_a2ui_surface,
+)
+from seamus.harness.health import (
+    HealthActionDecision,
+    SessionHealthMiddleware,
+    SessionHealthSupervisor,
+    infer_tool_result_is_error,
 )
 from seamus.harness.prompt import (
     ActiveSkillPromptItem,
@@ -368,6 +377,8 @@ class ReasoningChatOpenAI(ChatOpenAI):
     _usage_sink: Callable[[RawUsage], None] | None = PrivateAttr(default=None)
     _provider_format: InferenceFormat = PrivateAttr(default=InferenceFormat.OPENAI)
     _openrouter_request_context: OpenRouterRequestContext | None = PrivateAttr(default=None)
+    _seed_value: int | None = PrivateAttr(default=None)
+    _seed_enabled: bool = PrivateAttr(default=False)
 
     def _get_request_payload(
         self,
@@ -377,6 +388,12 @@ class ReasoningChatOpenAI(ChatOpenAI):
         **kwargs: Any,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = super()._get_request_payload(input_, stop=stop, **kwargs)
+        if (
+            self._seed_enabled
+            and self._seed_value is not None
+            and self._provider_format in (InferenceFormat.OPENROUTER, InferenceFormat.OPENAI)
+        ):
+            payload["seed"] = self._seed_value
         if (
             self._provider_format == InferenceFormat.OPENROUTER
             and self._openrouter_request_context is not None
@@ -991,6 +1008,29 @@ class SessionAgentRunner:
         self._last_sql_flush_monotonic: dict[UUID, float] = {}
         self._buffered_delta_bytes: dict[UUID, int] = {}
         self._current_workspace_sha: str | None = None
+        reseed_count = len(
+            {
+                att.config.inference.resample_k
+                for att in session.ordered_attempts()
+                if getattr(att.config.inference, "resample_k", 0) > 0
+            }
+        )
+        self.health_supervisor = SessionHealthSupervisor(
+            session_id=session.id,
+            config=session.config.health,
+            resample_k=session.config.inference.resample_k,
+            reseed_forks_this_session=reseed_count,
+        )
+        open_th = session.get_open_thread() if (session.is_active or session.threads) else None
+        if open_th is not None:
+            self.health_supervisor.rehydrate_from_events(
+                session.resolve_thread_events(open_th.id),
+                prior_reseed_count=reseed_count,
+            )
+        self._pending_health_drain: HealthActionDecision | None = None
+        self._pending_reseed_carryover_note: str | None = None
+        self._health_tool_schemas: dict[str, Any] = {}
+        self._health_evaluated_tool_call_ids: set[str] = set()
 
         if agent is not None:
             self._agent = agent
@@ -1078,15 +1118,21 @@ class SessionAgentRunner:
                 model_name=resolved_config.model_name,
             )
         else:
+            use_health_backoff = (
+                resolved_config.health.mode == HealthMode.ACTIVE
+                and resolved_config.health.transient_backoff
+            )
             llm = ReasoningChatOpenAI(
                 model=resolved_config.model_name,
                 api_key=SecretStr(api_key),
                 base_url=base_url,
                 reasoning_effort=reasoning_effort,
                 stream_usage=True,
+                max_retries=0 if use_health_backoff else 2,
             )
             self._attach_llm_usage_hooks(llm, resolved_config)
         self._llm = llm
+        self._sync_llm_health_params()
         # The daemon may be steerable independently of the agent model, so its
         # instance is registered whenever the daemon provider is steerable.
         self._ensure_steerable_daemon_instance(resolved_config)
@@ -1195,7 +1241,14 @@ class SessionAgentRunner:
             else None
         )
 
-        runner_middleware: list[Any] = [dynamic_prompt_middleware]
+        health_middleware = SessionHealthMiddleware(
+            get_supervisor=lambda: self.health_supervisor,
+            emit_events=lambda evs: self._emit_health_events(self.session.get_open_thread(), evs),
+            is_aborting=lambda: bool(self.session.paused or not self.session.is_active),
+            on_seed_unsupported=lambda _reason: self._sync_llm_health_params(),
+            on_tool_completed=self._handle_health_tool_completed,
+        )
+        runner_middleware: list[Any] = [dynamic_prompt_middleware, health_middleware]
         if self.session.config.todo_implementation == TodoImplementation.DEEPAGENTS:
             runner_middleware.append(SeamusTodoListMiddleware())
         elif self.session.config.todo_implementation == TodoImplementation.SEAMUS:
@@ -1355,6 +1408,7 @@ class SessionAgentRunner:
             checkpointer=checkpointer,
             skills=cast(Any, skill_sources),
         )
+        self._health_tool_schemas = self._extract_tool_schemas_from_graph(graph)
 
         return SeamusLangGraphAgent(
             name=f"session-agent-{self.session.id}",
@@ -1428,7 +1482,10 @@ class SessionAgentRunner:
 
         filtered: list[Any] = []
         is_web_search_enabled = self.session.config.web_search == WebSearchImplementation.DUCKDUCKGO
-        disabled_tools = set(self.session.config.disabled_tools)
+        disabled_tools = (
+            set(self.session.config.disabled_tools)
+            | self.health_supervisor.temporary_disabled_tools
+        )
         for tool_obj in request_tools:
             t_name = getattr(tool_obj, "name", None) or (
                 tool_obj.get("name") if isinstance(tool_obj, dict) else None
@@ -1486,12 +1543,17 @@ class SessionAgentRunner:
                 if self.session.config.inference.reasoning_effort != ReasoningEffort.DEFAULT
                 else None
             )
+            use_health_backoff = (
+                resolved_config.health.mode == HealthMode.ACTIVE
+                and resolved_config.health.transient_backoff
+            )
             fresh_llm = ReasoningChatOpenAI(
                 model=new_model,
                 api_key=SecretStr(new_api_key),
                 base_url=new_base_url,
                 reasoning_effort=reasoning_effort,
                 stream_usage=True,
+                max_retries=0 if use_health_backoff else 2,
             )
             self._llm.openai_api_key = fresh_llm.openai_api_key
             self._llm.openai_api_base = fresh_llm.openai_api_base
@@ -1501,6 +1563,193 @@ class SessionAgentRunner:
                 if hasattr(fresh_llm, attr):
                     setattr(self._llm, attr, getattr(fresh_llm, attr))
         self._attach_llm_usage_hooks(self._llm, resolved_config)
+        self._sync_llm_health_params()
+
+    def _sync_llm_health_params(self) -> None:
+        """Synchronize deterministic sampling seed and retry count onto the active LLM."""
+        if not isinstance(self._llm, ReasoningChatOpenAI):
+            return
+        seed = self.health_supervisor.effective_seed()
+        self._llm._seed_value = seed
+        self._llm._seed_enabled = seed is not None
+        use_health_backoff = (
+            self.session.config.health.mode == HealthMode.ACTIVE
+            and self.session.config.health.transient_backoff
+        )
+        desired_retries = 0 if use_health_backoff else 2
+        if getattr(self._llm, "max_retries", None) != desired_retries:
+            self._llm.max_retries = desired_retries
+        for attr in ("root_client", "root_async_client"):
+            client = getattr(self._llm, attr, None)
+            if client is not None and hasattr(client, "max_retries"):
+                with contextlib.suppress(Exception):
+                    client.max_retries = desired_retries
+
+    @staticmethod
+    def _extract_tool_schemas_from_graph(graph: Any) -> dict[str, Any]:
+        """Extract JSON schemas keyed by tool name for deterministic EvidenceNote hints."""
+        schemas: dict[str, Any] = {}
+        try:
+            tools_node = getattr(graph, "nodes", {}).get("tools")
+            bound = getattr(tools_node, "bound", None) if tools_node is not None else None
+            tools_dict = (
+                getattr(bound, "tools_by_name", None)
+                or getattr(bound, "_tools_by_name", None)
+                or {}
+            )
+            for name, tool in tools_dict.items():
+                args_schema = getattr(tool, "args_schema", None)
+                if args_schema is not None and hasattr(args_schema, "model_json_schema"):
+                    schemas[str(name)] = args_schema.model_json_schema()
+        except Exception:
+            logger.debug("Failed extracting tool schemas for health guidance", exc_info=True)
+        return schemas
+
+    async def _broadcast_health_updated(self, thread: Thread | None = None) -> None:
+        """Broadcast a non-persisted HEALTH_UPDATED live state snapshot over SSE."""
+        target_thread = thread or (
+            self.session.get_open_thread()
+            if self.session.is_active or self.session.threads
+            else None
+        )
+        snapshot = self.health_supervisor.get_snapshot(is_session_paused=self.session.paused)
+        await self.broadcaster.broadcast(
+            {
+                "type": "HEALTH_UPDATED",
+                "session_id": str(self.session.id),
+                "thread_id": str(target_thread.id) if target_thread is not None else None,
+                "health": snapshot.model_dump(mode="json"),
+            }
+        )
+
+    async def _emit_health_events(
+        self,
+        thread: Thread,
+        events: Sequence[dict[str, Any]],
+    ) -> None:
+        """Persist HEALTH_SIGNAL / HEALTH_INTERVENTION events and broadcast live delta."""
+        if not events:
+            return
+        for ev in events:
+            thread.append_event(ev)
+        await self._flush_unpersisted_events_to_sql(thread)
+        for ev in events:
+            await self.broadcaster.broadcast(ev)
+        await self._broadcast_health_updated(thread)
+
+    def _compute_workspace_digest(self) -> str | None:
+        """Compute a fast stat digest of the session workspace without touching Git."""
+        ws_dir = get_workspace_manager().get_session_data_dir(
+            self.session.agent_id, self.session.id
+        )
+        if not ws_dir.exists():
+            return self._current_workspace_sha
+        hasher = hashlib.blake2b(digest_size=16)
+        entries: list[tuple[str, int, int]] = []
+        for root, dirs, files in os.walk(ws_dir):
+            dirs[:] = sorted(d for d in dirs if d != ".git")
+            rel_root = os.path.relpath(root, ws_dir)
+            for fname in sorted(files):
+                fpath = os.path.join(root, fname)
+                rel_path = fname if rel_root == "." else f"{rel_root}/{fname}"
+                try:
+                    st = os.stat(fpath, follow_symlinks=False)
+                except OSError:
+                    continue
+                entries.append((rel_path, st.st_mtime_ns, st.st_size))
+        entries.sort()
+        for rel_path, mtime_ns, size in entries:
+            hasher.update(f"{rel_path}:{mtime_ns}:{size}\n".encode("utf-8", errors="replace"))
+        return hasher.hexdigest()
+
+    async def _handle_health_tool_completed(
+        self,
+        tool_name: str,
+        args: Any,
+        result_text: str,
+        is_error: bool,
+        tool_call_id: str | None = None,
+    ) -> None:
+        """Evaluate tool execution synchronously inside middleware before the next model step."""
+        from seamus.harness.health import READ_ONLY_INSPECTION_TOOLS
+
+        if tool_call_id:
+            self._health_evaluated_tool_call_ids.add(tool_call_id)
+        if not (self.session.is_active or self.session.threads):
+            return
+        thread = self.session.get_open_thread()
+        workspace_sha = self._current_workspace_sha
+        if (
+            self.health_supervisor.config.stagnation_detection
+            and tool_name not in READ_ONLY_INSPECTION_TOOLS
+        ):
+            workspace_sha = await asyncio.to_thread(self._compute_workspace_digest)
+        health_decision = self.health_supervisor.on_tool_call_completed(
+            tool_name=tool_name,
+            args=args or {},
+            result_text=result_text,
+            is_error=is_error,
+            workspace_sha=workspace_sha,
+            mode=str(thread.mode),
+            phase=str(thread.phase) if thread.phase is not None else None,
+            available_tool_schemas=self._health_tool_schemas,
+        )
+        if health_decision.events:
+            await self._emit_health_events(thread, health_decision.events)
+        if health_decision.request_drain is not None:
+            self._pending_health_drain = health_decision
+            if self._current_run_control is not None:
+                self._current_run_control.request_drain(f"health_{health_decision.request_drain}")
+
+    def _resolve_clean_reseed_target(self, thread: Thread) -> tuple[str, str, str] | None:
+        """Locate the cleanest cut point ``(attempt_id, target_id, item_type)`` for a reseed."""
+        resolved = self.session.resolve_thread_events(thread.id)
+        last_user_id: str | None = None
+        for idx, ev in enumerate(resolved):
+            ev_type = normalize_event_type_name(ev)
+            role = str(
+                getattr(ev, "role", None)
+                or (ev.get("role") if isinstance(ev, Mapping) else "")
+                or ""
+            ).lower()
+            if ev_type == "USER_MESSAGE" or (ev_type == "TEXT_MESSAGE_START" and role == "user"):
+                mid = (
+                    getattr(ev, "message_id", None)
+                    or getattr(ev, "id", None)
+                    or (ev.get("message_id") or ev.get("id") if isinstance(ev, Mapping) else None)
+                )
+                delta_or_text = str(
+                    getattr(ev, "content", None)
+                    or getattr(ev, "text", None)
+                    or (ev.get("content") or ev.get("text") if isinstance(ev, Mapping) else "")
+                    or ""
+                )
+                if mid and SYNTHETIC_MESSAGE_INDICATOR not in delta_or_text:
+                    # Also check next content event for synthetic indicator
+                    is_synth = False
+                    if idx + 1 < len(resolved):
+                        nxt = resolved[idx + 1]
+                        nxt_delta = str(
+                            getattr(nxt, "delta", None)
+                            or (nxt.get("delta") if isinstance(nxt, Mapping) else "")
+                            or ""
+                        )
+                        if SYNTHETIC_MESSAGE_INDICATOR in nxt_delta:
+                            is_synth = True
+                    if not is_synth:
+                        last_user_id = str(mid)
+        if last_user_id:
+            return str(self.session.head_attempt_id), last_user_id, "user_message"
+
+        from seamus.harness.daemons.autocontinue import (
+            find_last_successful_bubble,
+            find_last_successful_bubble_across_attempts,
+        )
+
+        bubble = find_last_successful_bubble(thread, session=self.session)
+        if bubble is not None:
+            return str(self.session.head_attempt_id), bubble[0], bubble[1]
+        return find_last_successful_bubble_across_attempts(self.session)
 
     def build_openrouter_context(
         self,
@@ -2049,6 +2298,7 @@ class SessionAgentRunner:
             mounted_projects=self._mounted_project_paths(),
             todo_implementation=self.session.config.todo_implementation,
             thread_message_overlap=self.session.config.thread_message_overlap,
+            session_health_guidance=self.health_supervisor.get_active_guidance_notes(),
         )
 
     def get_discovered_skills(self, thread: Thread | None = None) -> list[DiscoveredSkill]:
@@ -2119,6 +2369,29 @@ class SessionAgentRunner:
                 self._sandbox_backend = None
             if session.head_attempt_id != self._loaded_head_attempt_id:
                 self._pending_pause_autocontinue = None
+                reseed_count = len(
+                    {
+                        att.config.inference.resample_k
+                        for att in session.ordered_attempts()
+                        if getattr(att.config.inference, "resample_k", 0) > 0
+                    }
+                )
+                carryover = self._pending_reseed_carryover_note
+                self._pending_reseed_carryover_note = None
+                self.health_supervisor.update_config(
+                    session.config.health,
+                    resample_k=session.config.inference.resample_k,
+                )
+                self.health_supervisor.reset_for_new_attempt(
+                    resample_k=session.config.inference.resample_k,
+                    reseed_forks_this_session=reseed_count,
+                    initial_guidance=carryover,
+                )
+            else:
+                self.health_supervisor.update_config(
+                    session.config.health,
+                    resample_k=session.config.inference.resample_k,
+                )
             self.session = session
             self._loaded_head_attempt_id = session.head_attempt_id
             self._loaded_sandbox_image = session.config.sandbox_image
@@ -2237,6 +2510,12 @@ class SessionAgentRunner:
                 "draining": False,
             }
         )
+        if self.health_supervisor.paused_by_health:
+            self.health_supervisor.paused_by_health = False
+            self.health_supervisor.interventions_this_attempt = max(
+                0, self.health_supervisor.interventions_this_attempt - 2
+            )
+            await self._broadcast_health_updated()
         if self._active_task is not None and not self._active_task.done():
             return False
 
@@ -2296,6 +2575,7 @@ class SessionAgentRunner:
         self._pending_pause_session_naming = False
         self._pending_pause_autocontinue = None
         was_running = self._active_task is not None and not self._active_task.done()
+        self.health_supervisor.paused_by_health = False
         if self._active_task is not None and not self._active_task.done():
             self._active_task.cancel()
         if self._sandbox_backend is not None:
@@ -3350,6 +3630,7 @@ class SessionAgentRunner:
                 await self._cancel_pending_tool_calls_for_interruption(thread)
                 self.session.paused = False
                 self._pending_pause_wake = False
+                self.health_supervisor.paused_by_health = False
                 self.session.touch()
                 try:
                     from seamus.persistence.db.repository import SqlPersistenceRepository
@@ -3672,6 +3953,13 @@ class SessionAgentRunner:
             request_agent._run_control = run_control
         caught_exc: Exception | None = None
         caught_err_event: dict[str, Any] | None = None
+        self._pending_health_drain = None
+        self._health_evaluated_tool_call_ids.clear()
+        tool_calls_in_run: dict[str, dict[str, Any]] = {}
+        saw_text_in_run = False
+        saw_artifact_in_run = False
+        last_non_text_kind_in_run = "none"
+        last_tool_name_in_run: str | None = None
         with logfire.span(
             f"agent {agent_identifier}",
             agent_id=agent_id_str,
@@ -3728,6 +4016,102 @@ class SessionAgentRunner:
                                 self._record_naming_message(thread)
 
                             norm_type = normalize_event_type_name(event)
+                            if norm_type == "RUN_STARTED":
+                                saw_text_in_run = False
+                                saw_artifact_in_run = False
+                                last_non_text_kind_in_run = "none"
+                                last_tool_name_in_run = None
+                            elif norm_type in ("TEXT_MESSAGE_CHUNK", "TEXT_MESSAGE_CONTENT"):
+                                txt_delta = str(
+                                    getattr(event, "delta", None)
+                                    or getattr(event, "content", None)
+                                    or (event.get("delta") if isinstance(event, Mapping) else "")
+                                    or ""
+                                )
+                                ev_role = str(
+                                    getattr(event, "role", None)
+                                    or (event.get("role") if isinstance(event, Mapping) else "")
+                                    or ""
+                                ).lower()
+                                if txt_delta.strip() and ev_role != "user":
+                                    saw_text_in_run = True
+                            elif norm_type in (
+                                "REASONING_MESSAGE_CONTENT",
+                                "REASONING_MESSAGE_CHUNK",
+                            ):
+                                r_delta = str(
+                                    getattr(event, "delta", None)
+                                    or getattr(event, "content", None)
+                                    or (event.get("delta") if isinstance(event, Mapping) else "")
+                                    or ""
+                                )
+                                if r_delta.strip():
+                                    saw_text_in_run = False
+                                    if last_non_text_kind_in_run != "tool_call":
+                                        last_non_text_kind_in_run = "reasoning"
+                            elif norm_type in ("ARTIFACT_CREATED", "ARTIFACT_UPDATED"):
+                                saw_artifact_in_run = True
+                            elif norm_type == "TOOL_CALL_START":
+                                tc_id = str(
+                                    getattr(event, "tool_call_id", None)
+                                    or (
+                                        event.get("tool_call_id") or event.get("toolCallId")
+                                        if isinstance(event, Mapping)
+                                        else ""
+                                    )
+                                    or ""
+                                )
+                                tc_name = str(
+                                    getattr(event, "tool_call_name", None)
+                                    or (
+                                        event.get("tool_call_name") or event.get("toolCallName")
+                                        if isinstance(event, Mapping)
+                                        else ""
+                                    )
+                                    or "tool"
+                                )
+                                saw_text_in_run = False
+                                saw_artifact_in_run = False
+                                last_non_text_kind_in_run = "tool_call"
+                                last_tool_name_in_run = tc_name
+                                if tc_id:
+                                    tool_calls_in_run[tc_id] = {
+                                        "name": tc_name,
+                                        "raw_args": "",
+                                        "args": {},
+                                    }
+                            elif norm_type in ("TOOL_CALL_ARGS", "TOOL_CALL_CHUNK"):
+                                tc_id = str(
+                                    getattr(event, "tool_call_id", None)
+                                    or (
+                                        event.get("tool_call_id") or event.get("toolCallId")
+                                        if isinstance(event, Mapping)
+                                        else ""
+                                    )
+                                    or ""
+                                )
+                                delta_args = str(
+                                    getattr(event, "delta", None)
+                                    or (event.get("delta") if isinstance(event, Mapping) else "")
+                                    or ""
+                                )
+                                if tc_id and tc_id in tool_calls_in_run and delta_args:
+                                    tool_calls_in_run[tc_id]["raw_args"] += delta_args
+                            elif norm_type == "TOOL_CALL_END":
+                                tc_id = str(
+                                    getattr(event, "tool_call_id", None)
+                                    or (
+                                        event.get("tool_call_id") or event.get("toolCallId")
+                                        if isinstance(event, Mapping)
+                                        else ""
+                                    )
+                                    or ""
+                                )
+                                if tc_id and tc_id in tool_calls_in_run:
+                                    raw_a = tool_calls_in_run[tc_id]["raw_args"]
+                                    if raw_a:
+                                        with contextlib.suppress(Exception):
+                                            tool_calls_in_run[tc_id]["args"] = json.loads(raw_a)
                             raw_chunk = (
                                 getattr(event, "delta", None)
                                 or getattr(event, "content", None)
@@ -3803,6 +4187,55 @@ class SessionAgentRunner:
                                 except Exception:
                                     logger.debug("Async SQL event append failed", exc_info=True)
                             await self.broadcaster.broadcast(event)
+                            if norm_type == "TOOL_CALL_RESULT":
+                                tc_id = str(
+                                    getattr(event, "tool_call_id", None)
+                                    or (
+                                        event.get("tool_call_id") or event.get("toolCallId")
+                                        if isinstance(event, Mapping)
+                                        else ""
+                                    )
+                                    or ""
+                                )
+                                if tc_id and tc_id in self._health_evaluated_tool_call_ids:
+                                    continue
+                                tc_meta = tool_calls_in_run.get(tc_id, {})
+                                tc_name = str(
+                                    tc_meta.get("name") or last_tool_name_in_run or "tool"
+                                )
+                                tc_args = tc_meta.get("args")
+                                if not tc_args and tc_meta.get("raw_args"):
+                                    with contextlib.suppress(Exception):
+                                        tc_args = json.loads(str(tc_meta["raw_args"]))
+                                raw_res = (
+                                    getattr(event, "content", None)
+                                    or getattr(event, "result", None)
+                                    or (
+                                        event.get("result") or event.get("content")
+                                        if isinstance(event, Mapping)
+                                        else ""
+                                    )
+                                    or ""
+                                )
+                                res_text = str(raw_res)
+                                is_err = infer_tool_result_is_error(event, res_text)
+                                health_decision = self.health_supervisor.on_tool_call_completed(
+                                    tool_name=tc_name,
+                                    args=tc_args or {},
+                                    result_text=res_text,
+                                    is_error=is_err,
+                                    workspace_sha=git_sha or self._current_workspace_sha,
+                                    mode=str(thread.mode),
+                                    phase=str(thread.phase) if thread.phase is not None else None,
+                                    available_tool_schemas=self._health_tool_schemas,
+                                )
+                                if health_decision.events:
+                                    await self._emit_health_events(thread, health_decision.events)
+                                if health_decision.request_drain is not None:
+                                    self._pending_health_drain = health_decision
+                                    run_control.request_drain(
+                                        f"health_{health_decision.request_drain}"
+                                    )
                     except Exception as exc:
                         caught_exc = exc
                         logger.exception("Error during session agent execution")
@@ -3918,6 +4351,77 @@ class SessionAgentRunner:
                                     "status": AgentStatus.ERROR.value,
                                 }
                             )
+                        pending_health_drain = self._pending_health_drain
+                        self._pending_health_drain = None
+                        if (
+                            was_drained
+                            and pending_health_drain is not None
+                            and thread.status != AgentStatus.ERROR
+                            and self.session.is_active
+                        ):
+                            if pending_health_drain.request_drain == "pause":
+                                self.session.paused = True
+                                self.session.touch()
+                                try:
+                                    from seamus.persistence.db.repository import (
+                                        SqlPersistenceRepository,
+                                    )
+
+                                    _hp_repo = SqlPersistenceRepository()
+                                    async with _hp_repo.db.transaction() as _conn:
+                                        await _hp_repo.update_session_paused(
+                                            _conn,
+                                            session_id=self.session.id,
+                                            paused=True,
+                                            touched_at=self.session.last_touched_at,
+                                        )
+                                except Exception:
+                                    logger.debug(
+                                        "Failed to persist health pause for session %s",
+                                        self.session.id,
+                                        exc_info=True,
+                                    )
+                                await self._broadcast_health_updated(thread)
+                            elif (
+                                pending_health_drain.request_drain == "reseed"
+                                and not self.session.paused
+                            ):
+                                reseed_target = self._resolve_clean_reseed_target(thread)
+                                if reseed_target is not None:
+                                    p_att_id, tgt_id, itype = reseed_target
+                                    next_k = self.session.config.inference.resample_k + 1
+                                    reseed_cfg = self.session.config.model_copy(deep=True)
+                                    reseed_cfg.inference.resample_k = next_k
+                                    self._pending_reseed_carryover_note = (
+                                        pending_health_drain.reseed_note
+                                    )
+                                    try:
+                                        from seamus.harness.store import get_harness_store
+
+                                        store = get_harness_store()
+                                        await store.fork_attempt_async(
+                                            agent_identifier=str(self.session.agent_id),
+                                            session_identifier=str(self.session.id),
+                                            trigger=AttemptTrigger.RECOVERY,
+                                            trigger_reason=(
+                                                pending_health_drain.drain_reason
+                                                or f"Health clean-point reseed (k={next_k})"
+                                            ),
+                                            target_id=tgt_id,
+                                            position="after",
+                                            item_type=itype,
+                                            parent_attempt_id=p_att_id,
+                                            new_config=reseed_cfg,
+                                            allow_active_runner=True,
+                                            defer_resume=True,
+                                        )
+                                        await self._broadcast_health_updated()
+                                    except Exception:
+                                        self._pending_reseed_carryover_note = None
+                                        logger.exception(
+                                            "Health clean-point reseed fork failed for session %s",
+                                            self.session.id,
+                                        )
                         if (
                             was_drained
                             and thread.status != AgentStatus.ERROR
@@ -3983,6 +4487,51 @@ class SessionAgentRunner:
                                 auto_wake=t_auto_wake,
                                 retained_skills=pending_skills,
                             )
+                        if (
+                            not was_drained
+                            and thread.status != AgentStatus.ERROR
+                            and self.session.is_active
+                            and not self.session.paused
+                            and pending_transition is None
+                            and thread.pending_wait is None
+                            and self._pending_attempt_resume is None
+                        ):
+                            finish_decision = self.health_supervisor.on_run_finished(
+                                had_error=caught_exc is not None,
+                                saw_text_since_last_non_text=saw_text_in_run,
+                                saw_artifact_since_last_non_text=saw_artifact_in_run,
+                                last_non_text_kind=last_non_text_kind_in_run,
+                                last_tool_name=last_tool_name_in_run,
+                                is_paused=self.session.paused,
+                                has_pending_transition=pending_transition is not None,
+                                has_pending_wait=thread.pending_wait is not None,
+                            )
+                            if finish_decision.events:
+                                await self._emit_health_events(thread, finish_decision.events)
+                            if finish_decision.auto_continue_message:
+                                cont_msg_id = uuid4().hex
+                                cont_user_msg = UserMessage(
+                                    id=cont_msg_id,
+                                    role="user",
+                                    content=[
+                                        TextInputContent(text=finish_decision.auto_continue_message)
+                                    ],
+                                )
+                                u_start = TextMessageStartEvent(message_id=cont_msg_id, role="user")
+                                u_content = TextMessageContentEvent(
+                                    message_id=cont_msg_id,
+                                    delta=finish_decision.auto_continue_message,
+                                )
+                                u_end = TextMessageEndEvent(message_id=cont_msg_id)
+                                thread.status = AgentStatus.AWAITING_LLM
+                                thread.append_event(u_start)
+                                thread.append_event(u_content)
+                                thread.append_event(u_end)
+                                await self._flush_unpersisted_events_to_sql(thread)
+                                await self.broadcaster.broadcast(u_start)
+                                await self.broadcaster.broadcast(u_content)
+                                await self.broadcaster.broadcast(u_end)
+                                self._pending_attempt_resume = (thread, cont_user_msg)
                         self._turn_finishing = False
                         pending_resume = self._pending_attempt_resume
                         self._pending_attempt_resume = None
