@@ -555,7 +555,11 @@ class TestSqlHelpers:
         runner.respond("psql", stdout="")
         reassign_ownership(runner, self._invocation(tmp_path), "gitea", "seamus", "gitea", "seamus")
         sql = runner.calls[-1].argv[-1]
-        assert 'REASSIGN OWNED BY "gitea" TO "seamus"' in sql
+        assert "REASSIGN OWNED" not in sql
+        assert "ALTER TABLE public." in sql
+        assert "ALTER SEQUENCE public." in sql
+        assert "vault_kv_store" in sql
+        assert "quote_ident('seamus')" in sql
         assert 'ALTER SCHEMA public OWNER TO "seamus"' in sql
 
     def test_table_counts_generate_one_union_query(self, tmp_path: Path) -> None:
@@ -589,7 +593,9 @@ class TestVolumeHelpers:
         assert "-i" in argv
         script = argv[-1]
         assert script.index("rm -rf") < script.index("tar -xzf")
+        assert script.index("tar -xzf") < script.index("chown")
         assert "tar -xzf - -C /data" in script
+        assert "/data/git /data/gitea" in script
 
     def test_archive_volume_writes_to_the_destination(self, tmp_path: Path) -> None:
         runner = FakeCommandRunner()

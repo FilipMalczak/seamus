@@ -61,6 +61,25 @@ DROP_PUBLIC_DDL = """
 DO $$ DECLARE
     r RECORD;
 BEGIN
+    PERFORM pg_terminate_backend(pid)
+    FROM pg_stat_activity
+    WHERE datname = current_database()
+      AND pid <> pg_backend_pid();
+    FOR r IN (
+        SELECT viewname
+        FROM pg_views
+        WHERE schemaname = 'public'
+    ) LOOP
+        EXECUTE 'DROP VIEW IF EXISTS public.' || quote_ident(r.viewname) || ' CASCADE';
+    END LOOP;
+    FOR r IN (
+        SELECT matviewname
+        FROM pg_matviews
+        WHERE schemaname = 'public'
+    ) LOOP
+        EXECUTE 'DROP MATERIALIZED VIEW IF EXISTS public.'
+            || quote_ident(r.matviewname) || ' CASCADE';
+    END LOOP;
     FOR r IN (
         SELECT tablename
         FROM pg_tables
@@ -1473,11 +1492,35 @@ def reassign_ownership(
     restore_role: str,
     owner: str,
 ) -> None:
-    """Hand restored objects from the connecting superuser to the database's real owner."""
+    """Hand restored public-schema objects from the connecting superuser to the database owner."""
+    _ = restore_role
+    owner_lit = quote_literal(owner)
+    owner_ident = quote_ident(owner)
+    excluded_sql = ", ".join(quote_literal(table) for table in EXCLUDED_VAULT_TABLES)
     sql = (
-        f"REASSIGN OWNED BY {quote_ident(restore_role)} TO {quote_ident(owner)}; "
-        f"ALTER SCHEMA public OWNER TO {quote_ident(owner)}; "
-        f"GRANT ALL ON SCHEMA public TO {quote_ident(owner)};"
+        "DO $$ DECLARE r RECORD; BEGIN "
+        "FOR r IN ("
+        "SELECT tablename FROM pg_tables "
+        f"WHERE schemaname = 'public' AND tablename NOT IN ({excluded_sql})"
+        ") LOOP "
+        "EXECUTE 'ALTER TABLE public.' || quote_ident(r.tablename) "
+        f"|| ' OWNER TO ' || quote_ident({owner_lit}); "
+        "END LOOP; "
+        "FOR r IN (SELECT sequencename FROM pg_sequences WHERE schemaname = 'public') LOOP "
+        "EXECUTE 'ALTER SEQUENCE public.' || quote_ident(r.sequencename) "
+        f"|| ' OWNER TO ' || quote_ident({owner_lit}); "
+        "END LOOP; "
+        "FOR r IN (SELECT viewname FROM pg_views WHERE schemaname = 'public') LOOP "
+        "EXECUTE 'ALTER VIEW public.' || quote_ident(r.viewname) "
+        f"|| ' OWNER TO ' || quote_ident({owner_lit}); "
+        "END LOOP; "
+        "FOR r IN (SELECT matviewname FROM pg_matviews WHERE schemaname = 'public') LOOP "
+        "EXECUTE 'ALTER MATERIALIZED VIEW public.' || quote_ident(r.matviewname) "
+        f"|| ' OWNER TO ' || quote_ident({owner_lit}); "
+        "END LOOP; "
+        "END $$; "
+        f"ALTER SCHEMA public OWNER TO {owner_ident}; "
+        f"GRANT ALL ON SCHEMA public TO {owner_ident};"
     )
     _psql(runner, invocation, user, database, sql=sql)
 
@@ -1615,7 +1658,18 @@ def archive_volume(
 
 
 def volume_restore_argv(volume: str, helper_image: str) -> list[str]:
-    script = "set -e\ncd /data\nrm -rf ./* ./.[!.]* ./..?*\ntar -xzf - -C /data\n"
+    script = (
+        "set -e\n"
+        "cd /data\n"
+        "rm -rf ./* ./.[!.]* ./..?*\n"
+        "tar -xzf - -C /data\n"
+        'uid_gid="1000:1000"\n'
+        "if [ -e /data/git/repositories ]; then\n"
+        "  uid_gid=\"$(stat -c '%u:%g' /data/git/repositories)\"\n"
+        "fi\n"
+        "mkdir -p /data/git /data/gitea\n"
+        'chown "$uid_gid" /data/git /data/gitea\n'
+    )
     return [
         "docker",
         "run",

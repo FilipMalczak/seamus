@@ -83,7 +83,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         helper_image=str(args.helper_image),
     )
     try:
-        report = restore_state(SubprocessRunner(), options)
+        report = restore_state(
+            SubprocessRunner(),
+            options,
+            progress=lambda msg: print(f"[restore] {msg}", file=sys.stderr, flush=True),
+        )
     except RestoreRefused as error:
         print(str(error), file=sys.stderr)
         return 2
