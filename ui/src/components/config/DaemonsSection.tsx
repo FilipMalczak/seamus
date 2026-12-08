@@ -1,6 +1,6 @@
 import type { AgentConfig } from "../../api/types";
 import { InferenceProviderFields } from "./InferenceProviderFields";
-import { AUTOCONTINUE_MODEL_PRESETS, DAEMON_MODEL_PRESETS } from "./presets";
+import { DAEMON_MODEL_PRESETS } from "./presets";
 
 interface DaemonsSectionProps {
   draft: Record<string, any>;
@@ -19,17 +19,9 @@ export function DaemonsSection({
   const namingProvider = daemonNaming?.provider ?? null;
   const hasCustomDaemonProvider = namingProvider !== null && typeof namingProvider === "object";
 
-  const daemonAutocontinue =
-    draft.daemons?.autocontinue ?? initialConfig.daemons?.autocontinue;
-  const isAutocontinueEnabled = daemonAutocontinue?.enabled ?? true;
-  const autocontinueModel = daemonAutocontinue?.model ?? "openai/gpt-oss-120b";
-  const autocontinueProvider = daemonAutocontinue?.provider ?? null;
-  const hasCustomAutocontinueProvider =
-    autocontinueProvider !== null && typeof autocontinueProvider === "object";
-
   const ensureDaemonField = (
     d: Record<string, any>,
-    daemonKey: "naming" | "autocontinue",
+    daemonKey: "naming",
     withProvider = false
   ) => {
     if (!d.daemons) d.daemons = {};
@@ -177,150 +169,6 @@ export function DaemonsSection({
             updateDraft((d) => {
               ensureDaemonField(d, "naming", true);
               d.daemons.naming.provider.credential = val;
-            })
-          }
-        />
-      )}
-
-      <div className="config-section-divider">
-        <div className="config-section-title">Background Daemons (Autocontinue &amp; Retry)</div>
-      </div>
-
-      <div className="config-form-row">
-        <div className="config-field">
-          <label className="config-label">Autocontinue Daemon Status</label>
-          <select
-            className="config-select"
-            value={isAutocontinueEnabled ? "enabled" : "disabled"}
-            onChange={(e) => {
-              const enabled = e.target.value === "enabled";
-              updateDraft((d) => {
-                ensureDaemonField(d, "autocontinue");
-                d.daemons.autocontinue.enabled = enabled;
-                if (enabled && !d.daemons.autocontinue.model) {
-                  d.daemons.autocontinue.model = "openai/gpt-oss-120b";
-                }
-              });
-            }}
-          >
-            <option value="enabled">Enabled (Auto-evaluate and retry failed sessions)</option>
-            <option value="disabled">Disabled</option>
-          </select>
-        </div>
-
-        <div className="config-field">
-          <div className="config-label-row">
-            <label className="config-label">Autocontinue Model Identifier</label>
-            <div className="config-preset-pills">
-              {AUTOCONTINUE_MODEL_PRESETS.map((p) => (
-                <button
-                  key={p}
-                  type="button"
-                  className={`config-preset-pill ${autocontinueModel === p ? "active" : ""}`}
-                  onClick={() =>
-                    updateDraft((d) => {
-                      ensureDaemonField(d, "autocontinue");
-                      d.daemons.autocontinue.model = p;
-                    })
-                  }
-                >
-                  {p.split("/").pop()}
-                </button>
-              ))}
-            </div>
-          </div>
-          <input
-            type="text"
-            className="config-input"
-            value={autocontinueModel}
-            placeholder="e.g. openai/gpt-oss-120b"
-            onChange={(e) =>
-              updateDraft((d) => {
-                ensureDaemonField(d, "autocontinue");
-                d.daemons.autocontinue.model = e.target.value;
-              })
-            }
-          />
-        </div>
-      </div>
-
-      <div className="config-field">
-        <div className="config-label-row">
-          <label className="config-label">
-            Daemon Inference Provider:{" "}
-            <span className="config-label-subtle">
-              {hasCustomAutocontinueProvider
-                ? "Custom provider configured"
-                : "Inherits agent-level provider"}
-            </span>
-          </label>
-          {hasCustomAutocontinueProvider ? (
-            <button
-              type="button"
-              className="config-clear-btn"
-              onClick={() =>
-                updateDraft((d) => {
-                  if (d.daemons?.autocontinue) {
-                    d.daemons.autocontinue.provider = null;
-                  }
-                })
-              }
-            >
-              Reset to Agent Provider
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="config-clear-btn"
-              onClick={() =>
-                updateDraft((d) => {
-                  ensureDaemonField(d, "autocontinue");
-                  d.daemons.autocontinue.provider = {
-                    format: "openrouter",
-                    base_url: "https://openrouter.ai/api/v1",
-                    credential: null,
-                  };
-                })
-              }
-            >
-              Override with Custom Provider
-            </button>
-          )}
-        </div>
-        <div className="config-hint">
-          Autocontinue daemon evaluates unhandled session failures, branch-retrying from the last
-          successful bubble.
-        </div>
-      </div>
-
-      {hasCustomAutocontinueProvider && (
-        <InferenceProviderFields
-          format={autocontinueProvider?.format ?? "openrouter"}
-          baseUrl={autocontinueProvider?.base_url ?? ""}
-          credential={autocontinueProvider?.credential ?? null}
-          labels={{
-            format: "Provider API Format",
-            baseUrl: "Provider Base URL",
-            credential: "API Token Credential",
-            clearBtn: "Clear",
-            credentialPlaceholder: "-- Inherit from agent --",
-          }}
-          onChangeFormat={(val) =>
-            updateDraft((d) => {
-              ensureDaemonField(d, "autocontinue", true);
-              d.daemons.autocontinue.provider.format = val;
-            })
-          }
-          onChangeBaseUrl={(val) =>
-            updateDraft((d) => {
-              ensureDaemonField(d, "autocontinue", true);
-              d.daemons.autocontinue.provider.base_url = val;
-            })
-          }
-          onChangeCredential={(val) =>
-            updateDraft((d) => {
-              ensureDaemonField(d, "autocontinue", true);
-              d.daemons.autocontinue.provider.credential = val;
             })
           }
         />

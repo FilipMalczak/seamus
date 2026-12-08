@@ -185,6 +185,7 @@ class SystemPromptDocument(BaseModel):
     custom_instructions: str | None = None
     skills: SkillsPromptDocument | None = None
     plan: str | None = None
+    session_health_guidance: list[str] | None = None
     dynamic_context: DynamicContext | None = None
 
 
@@ -967,6 +968,7 @@ def build_effective_system_prompt(
     mounted_projects: Sequence[str] | None = None,
     todo_implementation: TodoImplementation = TodoImplementation.SEAMUS,
     thread_message_overlap: int = 5,
+    session_health_guidance: Sequence[str] | None = None,
 ) -> str:
     """Assemble and serialize the complete effective LMXML system prompt."""
     dynamic_ctx = (
@@ -985,6 +987,7 @@ def build_effective_system_prompt(
 
     custom_text = custom_prompt.strip() if custom_prompt and custom_prompt.strip() else None
     plan_text = plan.strip() if plan and plan.strip() else None
+    health_notes = [n.strip() for n in (session_health_guidance or ()) if n and n.strip()]
 
     doc = SystemPromptDocument(
         identity=build_persona_identity(persona),
@@ -1018,6 +1021,7 @@ def build_effective_system_prompt(
         custom_instructions=custom_text,
         skills=skills,
         plan=plan_text,
+        session_health_guidance=health_notes or None,
         dynamic_context=dynamic_ctx,
     )
     dumped = doc.model_dump(mode="json", exclude_none=True)

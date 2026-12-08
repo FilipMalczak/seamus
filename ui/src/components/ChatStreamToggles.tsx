@@ -1,21 +1,25 @@
-import { Brain, MoreHorizontal, Wrench } from "lucide-react";
+import { Brain, HeartPulse, MoreHorizontal, Wrench } from "lucide-react";
 
 interface ChatStreamTogglesProps {
   showReasoning: boolean;
   showToolCalls: boolean;
   compact: boolean;
+  showHealth?: boolean;
   onToggleReasoning: (next: boolean) => void;
   onToggleTools: (next: boolean) => void;
   onToggleCompact: (next: boolean) => void;
+  onToggleHealth?: (next: boolean) => void;
 }
 
 export function ChatStreamToggles({
   showReasoning,
   showToolCalls,
   compact,
+  showHealth = true,
   onToggleReasoning,
   onToggleTools,
   onToggleCompact,
+  onToggleHealth,
 }: ChatStreamTogglesProps) {
   const handleToggleReasoning = () => {
     onToggleReasoning(!showReasoning);
@@ -84,6 +88,24 @@ export function ChatStreamToggles({
       >
         <Wrench className="size-3.5" />
       </button>
+      {onToggleHealth && (
+        <button
+          type="button"
+          className={`chat-stream-toggle toggle-health ${showHealth ? "active" : "inactive"}`}
+          onClick={() => onToggleHealth(!showHealth)}
+          aria-pressed={showHealth}
+          aria-label={
+            showHealth ? "Hide health triggers and fixes" : "Show health triggers and fixes"
+          }
+          title={
+            showHealth
+              ? "Session health triggers & fixes visible (click to hide)"
+              : "Session health triggers & fixes hidden (click to show)"
+          }
+        >
+          <HeartPulse className="size-3.5" />
+        </button>
+      )}
     </>
   );
 }

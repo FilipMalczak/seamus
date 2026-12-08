@@ -1,0 +1,110 @@
+{
+  "instance_id": "session:demo-escalation-ladder:agent",
+  "exported_at": "2026-12-08T00:00:00.000Z",
+  "strategy": "wait",
+  "responses": [
+    {
+      "text": null,
+      "reasoning": "Step 1: attempting missing file read.",
+      "tool_calls": [
+        { "name": "read_file", "args": { "file_path": "/workspace/does_not_exist.txt" } }
+      ]
+    },
+    {
+      "text": null,
+      "reasoning": "Step 2: repeating identical failing read.",
+      "tool_calls": [
+        { "name": "read_file", "args": { "file_path": "/workspace/does_not_exist.txt" } }
+      ]
+    },
+    {
+      "text": null,
+      "reasoning": "Step 3: triggers R2 EvidenceNote.",
+      "tool_calls": [
+        { "name": "read_file", "args": { "file_path": "/workspace/does_not_exist.txt" } }
+      ]
+    },
+    {
+      "text": null,
+      "reasoning": "Step 4: ignores guidance (cooldown).",
+      "tool_calls": [
+        { "name": "read_file", "args": { "file_path": "/workspace/does_not_exist.txt" } }
+      ]
+    },
+    {
+      "text": null,
+      "reasoning": "Step 5: triggers R6 ToolkitSwap (temp-bans read_file).",
+      "tool_calls": [
+        { "name": "read_file", "args": { "file_path": "/workspace/does_not_exist.txt" } }
+      ]
+    },
+    {
+      "text": null,
+      "reasoning": "Step 6: cooldown step.",
+      "tool_calls": [
+        { "name": "read_file", "args": { "file_path": "/workspace/does_not_exist.txt" } }
+      ]
+    },
+    {
+      "text": null,
+      "reasoning": "Step 7: triggers R4-B + R5 CleanPointRetry + Reseed (Attempt #2, k=1).",
+      "tool_calls": [
+        { "name": "read_file", "args": { "file_path": "/workspace/does_not_exist.txt" } }
+      ]
+    },
+    {
+      "text": null,
+      "reasoning": "Attempt #2 step 1.",
+      "tool_calls": [
+        { "name": "read_file", "args": { "file_path": "/workspace/does_not_exist.txt" } }
+      ]
+    },
+    {
+      "text": null,
+      "reasoning": "Attempt #2 step 2.",
+      "tool_calls": [
+        { "name": "read_file", "args": { "file_path": "/workspace/does_not_exist.txt" } }
+      ]
+    },
+    {
+      "text": null,
+      "reasoning": "Attempt #2 step 3 (triggers EvidenceNote).",
+      "tool_calls": [
+        { "name": "read_file", "args": { "file_path": "/workspace/does_not_exist.txt" } }
+      ]
+    },
+    {
+      "text": null,
+      "reasoning": "Attempt #2 step 4 (cooldown).",
+      "tool_calls": [
+        { "name": "read_file", "args": { "file_path": "/workspace/does_not_exist.txt" } }
+      ]
+    },
+    {
+      "text": null,
+      "reasoning": "Attempt #2 step 5 (triggers ToolkitSwap).",
+      "tool_calls": [
+        { "name": "read_file", "args": { "file_path": "/workspace/does_not_exist.txt" } }
+      ]
+    },
+    {
+      "text": null,
+      "reasoning": "Attempt #2 step 6 (cooldown).",
+      "tool_calls": [
+        { "name": "read_file", "args": { "file_path": "/workspace/does_not_exist.txt" } }
+      ]
+    },
+    {
+      "text": null,
+      "reasoning": "Attempt #2 step 7 (reseed budget exhausted -> triggers R7 PauseConsult).",
+      "tool_calls": [
+        { "name": "read_file", "args": { "file_path": "/workspace/does_not_exist.txt" } }
+      ]
+    },
+    {
+      "text": "Completed after escalation demonstration.",
+      "reasoning": null,
+      "tool_calls": []
+    }
+  ]
+}

@@ -45,10 +45,48 @@ export function validateConfigDraft(parsed: unknown): string | null {
   }
 
   if (
-    cfg.daemons?.autocontinue?.enabled &&
-    (!cfg.daemons?.autocontinue?.model || !String(cfg.daemons.autocontinue.model).trim())
+    cfg.health?.judge?.enabled &&
+    (!cfg.health?.judge?.model || !String(cfg.health.judge.model).trim())
   ) {
-    return "Autocontinue daemon model must be specified when autocontinue daemon is enabled.";
+    return "Health judge model must be specified when the LLM health judge is enabled.";
+  }
+
+  if (cfg.health && typeof cfg.health === "object") {
+    if (
+      "mode" in cfg.health &&
+      cfg.health.mode !== null &&
+      !["active", "observe", "off"].includes(cfg.health.mode)
+    ) {
+      return `Invalid health.mode '${cfg.health.mode}'. Allowed values: 'active', 'observe', 'off'.`;
+    }
+    const min2Keys = [
+      "identical_call_threshold",
+      "identical_call_window",
+      "identical_output_threshold",
+      "tool_error_cluster_threshold",
+      "tool_error_cluster_window",
+      "same_mistake_threshold",
+      "workspace_stagnation_turns",
+    ];
+    for (const key of min2Keys) {
+      if (key in cfg.health && typeof cfg.health[key] === "number" && cfg.health[key] < 2) {
+        return `health.${key} must be at least 2.`;
+      }
+    }
+    if (
+      "max_interventions_per_attempt" in cfg.health &&
+      typeof cfg.health.max_interventions_per_attempt === "number" &&
+      cfg.health.max_interventions_per_attempt < 1
+    ) {
+      return "health.max_interventions_per_attempt must be at least 1.";
+    }
+    if (
+      "backoff_base_seconds" in cfg.health &&
+      typeof cfg.health.backoff_base_seconds === "number" &&
+      (cfg.health.backoff_base_seconds < 0 || cfg.health.backoff_base_seconds > 30)
+    ) {
+      return "health.backoff_base_seconds must be between 0 and 30.";
+    }
   }
 
   return null;

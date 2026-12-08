@@ -1122,7 +1122,7 @@ async def test_run_loop_persists_failure_reason_when_agent_yields_run_error(
     from ag_ui.core.events import EventType, RunErrorEvent
     from ag_ui.core.types import TextInputContent, UserMessage
 
-    from seamus.config.models import DaemonAutocontinueConfig, DaemonsConfig
+    from seamus.config.models import HealthJudgeConfig, SessionHealthConfig
     from seamus.domain.entities import AttemptStatus, SessionStatus
 
     monkeypatch.setenv("SEAMUS_PERSISTENCE_ENABLED", "false")
@@ -1140,7 +1140,7 @@ async def test_run_loop_persists_failure_reason_when_agent_yields_run_error(
 
     cfg = AgentConfig(
         inference=InferenceConfig(credential="test-key"),
-        daemons=DaemonsConfig(autocontinue=DaemonAutocontinueConfig(enabled=False)),
+        health=SessionHealthConfig(judge=HealthJudgeConfig(enabled=False)),
     )
     agent = Agent(name="yield-err-agent", config=cfg)
     session = agent.create_session(name="yield-err-session")

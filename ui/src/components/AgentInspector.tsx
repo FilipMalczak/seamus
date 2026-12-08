@@ -15,21 +15,29 @@ import {
   FolderGit2,
   FolderOpen,
   Globe,
+  HeartPulse,
   Layers,
   ListOrdered,
   ListTodo,
   Loader2,
   MinusCircle,
   RefreshCw,
+  RotateCcw,
   ShieldCheck,
   Terminal,
   Wrench,
   Zap,
 } from "lucide-react";
-import { getAgentInspection, toggleInspectorTool } from "../api/client";
+import {
+  getAgentInspection,
+  reseedSession,
+  toggleInspectorTool,
+  updateSessionHealth,
+} from "../api/client";
 import type {
   AgentInspectReport,
   AgentStatus,
+  HealthMode,
   SkillInspectInfo,
   ToolInspectInfo,
 } from "../api/types";
@@ -48,6 +56,7 @@ export type InspectorSubTab =
   | "skills"
   | "todos"
   | "inference"
+  | "health"
   | "workspace"
   | "steerable";
 
@@ -94,6 +103,7 @@ export function AgentInspector({
   const [selectedToolCategory, setSelectedToolCategory] = useState<string>("All");
   const [includeDaemons, setIncludeDaemons] = useState<boolean>(true);
   const [includeEstimates, setIncludeEstimates] = useState<boolean>(true);
+  const [healthBusy, setHealthBusy] = useState<boolean>(false);
 
   const toolCategories = useMemo(() => {
     if (!report?.tools) return [];
@@ -172,6 +182,62 @@ export function AgentInspector({
       setError(err?.message || `Failed to update tool ${toolName}`);
     } finally {
       setTogglingTools((prev) => ({ ...prev, [toolName]: false }));
+    }
+  };
+
+  const handleSetHealthMode = async (mode: HealthMode) => {
+    if (!agentId || !sessionId) return;
+    setHealthBusy(true);
+    setError(null);
+    try {
+      const updated = await updateSessionHealth(agentId, sessionId, { mode });
+      setReport((prev) => (prev ? { ...prev, health: updated } : prev));
+    } catch (err: any) {
+      setError(err?.message || "Failed to update session health mode");
+    } finally {
+      setHealthBusy(false);
+    }
+  };
+
+  const handleLiftToolBan = async (toolName: string) => {
+    if (!agentId || !sessionId) return;
+    setHealthBusy(true);
+    setError(null);
+    try {
+      const updated = await updateSessionHealth(agentId, sessionId, { lift_tool_ban: toolName });
+      setReport((prev) => (prev ? { ...prev, health: updated } : prev));
+    } catch (err: any) {
+      setError(err?.message || `Failed to lift ban on ${toolName}`);
+    } finally {
+      setHealthBusy(false);
+    }
+  };
+
+  const handleClearHealthGuidance = async () => {
+    if (!agentId || !sessionId) return;
+    setHealthBusy(true);
+    setError(null);
+    try {
+      const updated = await updateSessionHealth(agentId, sessionId, { clear_guidance: true });
+      setReport((prev) => (prev ? { ...prev, health: updated } : prev));
+    } catch (err: any) {
+      setError(err?.message || "Failed to clear guidance notes");
+    } finally {
+      setHealthBusy(false);
+    }
+  };
+
+  const handleManualReseed = async () => {
+    if (!agentId || !sessionId) return;
+    setHealthBusy(true);
+    setError(null);
+    try {
+      await reseedSession(agentId, sessionId);
+      await fetchReport(true);
+    } catch (err: any) {
+      setError(err?.message || "Failed to trigger clean-point reseed");
+    } finally {
+      setHealthBusy(false);
     }
   };
 
@@ -428,6 +494,20 @@ export function AgentInspector({
         >
           <Cpu className="size-4" />
           <span>Inference & Runtime</span>
+        </button>
+
+        <button
+          type="button"
+          className={`inspector-tab-btn ${subTab === "health" ? "active" : ""}`}
+          onClick={() => setSubTab("health")}
+        >
+          <HeartPulse className="size-4" />
+          <span>Health</span>
+          {report.health && (
+            <span className="tab-counter">
+              {report.health.mode === "off" ? "Off" : `${report.health.score}`}
+            </span>
+          )}
         </button>
 
         <button
@@ -1188,6 +1268,215 @@ export function AgentInspector({
                   })}
                 </div>
               </div>
+            )}
+          </div>
+        )}
+
+        {/* TAB: HEALTH */}
+        {subTab === "health" && (
+          <div className="inspector-health-panel" data-testid="inspector-health-panel">
+            {report.health ? (
+              <>
+                <div className="inference-card">
+                  <div className="card-header">
+                    <HeartPulse className="size-4 text-emerald-400" />
+                    <h4>Session Health &amp; Recovery Mode</h4>
+                  </div>
+                  <div className="card-body">
+                    <div className="health-inspector-score-row">
+                      <div className="health-inspector-score-meta">
+                        <span className="health-inspector-score-num">{report.health.score}/100</span>
+                        <span className={`health-outcome-pill outcome-${report.health.status}`}>
+                          {report.health.status}
+                        </span>
+                      </div>
+                      <div className="health-inspector-mode-group" role="group" aria-label="Session Health Mode">
+                        {(
+                          [
+                            { id: "observe", label: "Observe only" },
+                            { id: "active", label: "Active" },
+                            { id: "off", label: "Off" },
+                          ] as const
+                        ).map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            className={`layer-pill ${report.health?.mode === opt.id ? "active" : ""}`}
+                            disabled={healthBusy}
+                            onClick={() => void handleSetHealthMode(opt.id)}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="health-score-bar-track">
+                      <div
+                        className={`health-score-bar-fill status-${report.health.status}`}
+                        style={{ width: `${Math.max(0, Math.min(100, report.health.score))}%` }}
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="inference-card">
+                  <div className="card-header">
+                    <RotateCcw className="size-4 text-sky-400" />
+                    <h4>Sampling Seed &amp; Recovery Budgets</h4>
+                  </div>
+                  <div className="card-body">
+                    <div className="health-kv-grid">
+                      <div className="health-kv">
+                        <span className="health-kv-label">Resample Counter (k)</span>
+                        <code>{report.health.resample_k}</code>
+                      </div>
+                      <div className="health-kv">
+                        <span className="health-kv-label">Derived Seed</span>
+                        <code>
+                          {report.health.effective_seed !== null &&
+                          report.health.effective_seed !== undefined
+                            ? String(report.health.effective_seed)
+                            : "disabled"}
+                        </code>
+                      </div>
+                      <div className="health-kv">
+                        <span className="health-kv-label">Provider Seed Support</span>
+                        <span>{report.health.seed_supported ? "Supported" : "Unsupported (auto-disabled)"}</span>
+                      </div>
+                      <div className="health-kv">
+                        <span className="health-kv-label">Interventions (Attempt)</span>
+                        <span>
+                          {report.health.interventions_this_attempt} /{" "}
+                          {report.health.max_interventions_per_attempt}
+                        </span>
+                      </div>
+                      <div className="health-kv">
+                        <span className="health-kv-label">Reseed Forks (Session)</span>
+                        <span>
+                          {report.health.reseed_forks_this_session} /{" "}
+                          {report.health.max_reseed_forks_per_session}
+                        </span>
+                      </div>
+                      <div className="health-kv">
+                        <span className="health-kv-label">Transient Retries (Session)</span>
+                        <span>
+                          {report.health.transient_retries_this_session ?? 0} /{" "}
+                          {report.health.max_transient_retries ?? 2}
+                        </span>
+                      </div>
+                      <div className="health-kv">
+                        <span className="health-kv-label">LLM Judge Calls (Session)</span>
+                        <span>
+                          {report.health.judge_interventions_this_session ?? 0} /{" "}
+                          {report.health.max_judge_interventions_per_session ?? 3}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="mt-3">
+                      <button
+                        type="button"
+                        className="btn-secondary btn-sm"
+                        disabled={healthBusy || report.status === "AWAITING_LLM" || report.status === "EXECUTING_TOOL"}
+                        onClick={() => void handleManualReseed()}
+                      >
+                        <RotateCcw className="size-3.5" />
+                        <span>Reseed &amp; Retry from Clean Point</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {(report.health.active_guidance_notes.length > 0 ||
+                  report.health.temporary_disabled_tools.length > 0) && (
+                  <div className="inference-card">
+                    <div className="card-header">
+                      <ShieldCheck className="size-4 text-amber-400" />
+                      <h4>Active Mid-Flight Interventions</h4>
+                    </div>
+                    <div className="card-body">
+                      {report.health.temporary_disabled_tools.length > 0 && (
+                        <div className="mb-3">
+                          <div className="health-detail-label mb-1">Temporarily Disabled Tools:</div>
+                          <div className="flex flex-wrap gap-2">
+                            {report.health.temporary_disabled_tools.map((toolName) => (
+                              <span key={toolName} className="health-ban-chip">
+                                <code>{toolName}</code>
+                                <button
+                                  type="button"
+                                  className="health-ban-lift-btn"
+                                  disabled={healthBusy}
+                                  onClick={() => void handleLiftToolBan(toolName)}
+                                >
+                                  Lift ban
+                                </button>
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                      {report.health.active_guidance_notes.length > 0 && (
+                        <div>
+                          <div className="flex items-center justify-between mb-1">
+                            <span className="health-detail-label">
+                              Injected &lt;session_health_guidance&gt;:
+                            </span>
+                            <button
+                              type="button"
+                              className="config-clear-btn"
+                              disabled={healthBusy}
+                              onClick={() => void handleClearHealthGuidance()}
+                            >
+                              Clear guidance
+                            </button>
+                          </div>
+                          <ul className="health-guidance-list">
+                            {report.health.active_guidance_notes.map((note, idx) => (
+                              <li key={idx} className="health-guidance-item">
+                                {note}
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                <div className="inference-card">
+                  <div className="card-header">
+                    <ListOrdered className="size-4 text-zinc-300" />
+                    <h4>Recent Health Triggers &amp; Fixes ({report.health.incidents.length})</h4>
+                  </div>
+                  <div className="card-body">
+                    {report.health.incidents.length === 0 ? (
+                      <div className="usage-empty-hint">
+                        No health signals or interventions recorded in this attempt yet.
+                      </div>
+                    ) : (
+                      <ul className="health-incident-list">
+                        {[...report.health.incidents].reverse().map((inc, idx) => {
+                          const evType = String(inc.type || "");
+                          const summary = String(inc.summary || evType);
+                          const statusTag = String(inc.status || inc.severity || "");
+                          return (
+                            <li key={String(inc.id || idx)} className="health-incident-row">
+                              <span className="health-incident-type">{evType}</span>
+                              <span className="health-incident-summary">{summary}</span>
+                              {statusTag && (
+                                <span className={`health-outcome-pill outcome-${statusTag}`}>
+                                  {statusTag}
+                                </span>
+                              )}
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    )}
+                  </div>
+                </div>
+              </>
+            ) : (
+              <div className="usage-empty-hint">Health report unavailable.</div>
             )}
           </div>
         )}

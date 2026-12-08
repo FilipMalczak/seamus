@@ -77,7 +77,7 @@ echo "[restart-suite] Building and starting isolated Seamus stack..."
 
 "${COMPOSE_CMD[@]}" up -d --build --wait
 
-echo "[restart-suite] Stack online; executing 6-scenario container chaos driver..."
+echo "[restart-suite] Stack online; executing 7-scenario container chaos driver..."
 uv run python tests/restart/driver.py
-echo "[restart-suite] All 6 container restartability scenarios passed!"
+echo "[restart-suite] All 7 container restartability scenarios passed!"
 

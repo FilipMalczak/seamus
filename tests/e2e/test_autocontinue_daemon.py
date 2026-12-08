@@ -15,11 +15,13 @@ import pytest
 
 from seamus.config.models import (
     AgentConfig,
-    DaemonAutocontinueConfig,
     DaemonNamingConfig,
     DaemonsConfig,
+    HealthJudgeConfig,
+    HealthMode,
     InferenceConfig,
     InferenceFormat,
+    SessionHealthConfig,
     SteerableConfig,
     SteerableEmptyQueueStrategy,
 )
@@ -35,17 +37,24 @@ from seamus.harness.steerable import (
 
 
 async def _drain(runner: Any, *, timeout: float = 30.0) -> None:
-    """Wait for a runner's active task to finish."""
-    task = runner._active_task
-    if task is not None and not task.done():
+    """Wait for a runner's active task (including chained recovery forks) to finish."""
+    while True:
+        task = runner._active_task
+        if task is None or task.done():
+            await asyncio.sleep(0.01)
+            task = runner._active_task
+            if task is None or task.done():
+                return
         await asyncio.wait_for(asyncio.shield(task), timeout=timeout)
 
 
 def _make_autocontinue_session(
     store: Any,
     name: str,
+    *,
+    max_transient_retries: int = 0,
 ) -> dict[str, Any]:
-    """Create a session with steerable agent provider and steerable autocontinue daemon."""
+    """Create a session with steerable agent provider and Tier-N LLM Health Judge."""
     config = AgentConfig(
         inference=InferenceConfig(
             format=InferenceFormat.STEERABLE,
@@ -59,9 +68,14 @@ def _make_autocontinue_session(
         mode="chat",
         daemons=DaemonsConfig(
             naming=DaemonNamingConfig(enabled=False),
-            autocontinue=DaemonAutocontinueConfig(
+        ),
+        health=SessionHealthConfig(
+            mode=HealthMode.ACTIVE,
+            backoff_base_seconds=0.01,
+            max_transient_retries=max_transient_retries,
+            judge=HealthJudgeConfig(
                 enabled=True,
-                model="steerable-autocontinue",
+                model="steerable-health-judge",
                 provider=InferenceConfig(
                     format=InferenceFormat.STEERABLE,
                     base_url="https://openrouter.ai/api/v1",
@@ -97,17 +111,25 @@ async def test_autocontinue_steerable_retry_confirms_input_and_branches(
     session = resolve_session(ctx["session_id"])
     agent = ctx["agent"]
 
-    # Configure session 1 agent model to fail immediately on empty queue
+    # Configure session 1 agent model to fail with an ambiguous provider error, then recover cleanly
     reg = get_steerable_registry()
     inst_agent = reg.get_or_create(agent_instance_id(session.id), role="agent")
-    inst_agent.strategy = SteerableEmptyQueueStrategy.ERROR
+    inst_agent.push(
+        SteerableResponse(
+            error=SteerableError(
+                error_type="CustomProviderError",
+                message="Unclassified upstream error",
+            )
+        )
+    )
+    inst_agent.push(SteerableResponse(text="Recovered cleanly."))
 
-    # Script the autocontinue daemon response to 'yes'
-    daemon_id = daemon_instance_id(session.id, daemon="autocontinue")
+    # Script the health_judge response to 'yes'
+    daemon_id = daemon_instance_id(session.id, daemon="health_judge")
     inst_daemon = reg.get_or_create(daemon_id, role="daemon")
     inst_daemon.push(SteerableResponse(text="yes"))
 
-    # Post message to trigger unhandled provider failure
+    # Post message to trigger provider failure
     await client.post(
         f"/api/v-alpha/agent/{ctx['agent_id']}/session/{ctx['session_id']}/input",
         json={"message": "Please do something that fails."},
@@ -116,16 +138,14 @@ async def test_autocontinue_steerable_retry_confirms_input_and_branches(
     runner = get_runner_registry().get_runner(session)
     await _drain(runner)
 
-    # 1. Verify exact input passed into the autocontinue daemon
+    # 1. Verify exact input passed into the health_judge
     assert inst_daemon.last_invocation is not None
     prompt_text = inst_daemon.last_invocation[0].content
     assert isinstance(prompt_text, str)
     assert "Instructions:" in prompt_text
-    assert "Retry History & Execution Span:" in prompt_text
-    assert "Session lineage depth: 0" in prompt_text
-    assert "Prior parent session: none" in prompt_text
-    assert "Total errors in current thread: 1" in prompt_text
-    assert "Error Type: SteerableQueueEmptyError" in prompt_text
+    assert "Entry Point: crash" in prompt_text
+    assert "Lineage depth: 0, Parent session: none" in prompt_text
+    assert "Error Type: CustomProviderError" in prompt_text
     assert "Please do something that fails." in prompt_text
 
     # 2. Verify recovery Attempt #2 was forked inside the SAME session while #1 is FAILED
@@ -140,11 +160,6 @@ async def test_autocontinue_steerable_retry_confirms_input_and_branches(
     assert attempts[1].provenance is not None
     assert attempts[1].provenance.parent_attempt_id == attempts[0].id
     assert attempts[1].provenance.position == "after"
-
-    # Let Attempt #2 complete cleanly instead of hitting empty ERROR queue again
-    inst_agent.strategy = SteerableEmptyQueueStrategy.WAIT
-    inst_agent.push(SteerableResponse(text="Recovered cleanly."))
-    await _drain(runner)
 
 
 @pytest.mark.asyncio
@@ -205,13 +220,13 @@ async def test_autocontinue_multi_turn_bubbles_and_second_failure(
         )
     )
 
-    # I. Script daemon on Attempt #1 to return 'true', and 'no' on second failure
-    daemon_id_1 = daemon_instance_id(session_1.id, daemon="autocontinue")
+    # I. Script health_judge on Attempt #1 to return 'true', and 'no' on second failure
+    daemon_id_1 = daemon_instance_id(session_1.id, daemon="health_judge")
     inst_daemon_1 = reg.get_or_create(daemon_id_1, role="daemon")
     inst_daemon_1.push(SteerableResponse(text="true"))
     inst_daemon_1.push(SteerableResponse(text="no"))
 
-    # Post initial user input on Attempt #1 (timeout -> autocontinue -> Attempt #2)
+    # Post initial user input on Attempt #1 (timeout -> health_judge -> Attempt #2)
     await client.post(
         f"/api/v-alpha/agent/{ctx['agent_id']}/session/{ctx['session_id']}/input",
         json={"message": "First task: deploy application."},
@@ -220,14 +235,12 @@ async def test_autocontinue_multi_turn_bubbles_and_second_failure(
     runner_1 = get_runner_registry().get_runner(session_1)
     await _drain(runner_1)
 
-    # II. Verify daemon input on Attempt #1
+    # II. Verify judge input on Attempt #1 invocation
     assert inst_daemon_1.last_invocation is not None
-    prompt_1 = inst_daemon_1.last_invocation[0].content
+    prompt_1 = inst_daemon_1.invocations[0][0].content
     assert isinstance(prompt_1, str)
-    assert "Attempt count in session: 1" in prompt_1
-    assert "Session lineage depth: 0" in prompt_1
-    assert "Prior parent session: none" in prompt_1
-    assert "Total errors in current thread: 1" in prompt_1
+    assert "Attempt count: 1" in prompt_1
+    assert "Lineage depth: 0, Parent session: none" in prompt_1
     assert "Error Type: APITimeoutError" in prompt_1
     assert "First task: deploy application." in prompt_1
 
@@ -240,9 +253,6 @@ async def test_autocontinue_multi_turn_bubbles_and_second_failure(
     assert attempts[1].parent_attempt_id == attempts[0].id
     assert attempts[1].trigger.value == "recovery"
 
-    # III. Wait for Attempt #2 (queued bubbles: reasoning -> web_search -> text)
-    await _drain(runner_1)
-
     # Verify that Attempt #2 successfully executed the bubbles
     thread_2 = session_1.get_open_thread()
     assert thread_2 is not None
@@ -254,8 +264,15 @@ async def test_autocontinue_multi_turn_bubbles_and_second_failure(
     assert any("TOOL_CALL" in str(et) for et in event_types), "Tool call bubble expected"
     assert any("TEXT_MESSAGE" in str(et) for et in event_types), "Text bubble expected"
 
-    # IV. Trigger a second exception on Attempt #2
-    inst_agent_1.strategy = SteerableEmptyQueueStrategy.ERROR
+    # IV. Trigger a second unclassified exception on Attempt #2
+    inst_agent_1.push(
+        SteerableResponse(
+            error=SteerableError(
+                error_type="CustomProviderError",
+                message="Integration test runner unavailable",
+            )
+        )
+    )
     await client.post(
         f"/api/v-alpha/agent/{ctx['agent_id']}/session/{session_1.id}/input",
         json={"message": "Second task: execute integration tests."},
@@ -265,14 +282,13 @@ async def test_autocontinue_multi_turn_bubbles_and_second_failure(
     # Session is now permanently FAILED
     assert session_1.status.value == "FAILED"
 
-    # V. Verify all details of the second daemon invocation on Attempt #2
-    assert inst_daemon_1.last_invocation is not None
+    # V. Verify all details of the second judge invocation on Attempt #2
+    assert len(inst_daemon_1.invocations) == 2
     prompt_2 = inst_daemon_1.last_invocation[0].content
     assert isinstance(prompt_2, str)
-    assert "Attempt count in session: 2" in prompt_2
+    assert "Attempt count: 2" in prompt_2
     assert "Attempt #1 (FAILED" in prompt_2
-    assert "Total errors in current thread: 1" in prompt_2
-    assert "Error Type: SteerableQueueEmptyError" in prompt_2
+    assert "Error Type: CustomProviderError" in prompt_2
     assert "First task: deploy application." in prompt_2
     assert "Deployment docs retrieved. Ready for subsequent pipeline step." in prompt_2
     assert "Second task: execute integration tests." in prompt_2
@@ -298,7 +314,7 @@ async def test_autocontinue_with_simulated_network_timeout_fixture(
     inst_agent.push(SteerableResponse.for_error("timeout"))
     inst_agent.push(SteerableResponse(text="Query succeeded after timeout recovery."))
 
-    daemon_id = daemon_instance_id(session.id, daemon="autocontinue")
+    daemon_id = daemon_instance_id(session.id, daemon="health_judge")
     inst_daemon = reg.get_or_create(daemon_id, role="daemon")
     inst_daemon.push(SteerableResponse(text="yes"))
 
@@ -334,7 +350,7 @@ async def test_autocontinue_with_simulated_out_of_cash_quota_fixture(
     steerable_store: Any,
     resolve_session: Any,
 ) -> None:
-    """When a steerable model emits an out-of-cash fixture, autocontinue halts without retry."""
+    """When a steerable model emits an out-of-cash fixture, $0 classifier halts without judge."""
     ctx = _make_autocontinue_session(steerable_store, "autocontinue-quota-agent")
     session = resolve_session(ctx["session_id"])
     agent = ctx["agent"]
@@ -343,9 +359,8 @@ async def test_autocontinue_with_simulated_out_of_cash_quota_fixture(
     inst_agent = reg.get_or_create(agent_instance_id(session.id), role="agent")
     inst_agent.push(SteerableResponse.for_error("out_of_cash"))
 
-    daemon_id = daemon_instance_id(session.id, daemon="autocontinue")
+    daemon_id = daemon_instance_id(session.id, daemon="health_judge")
     inst_daemon = reg.get_or_create(daemon_id, role="daemon")
-    inst_daemon.push(SteerableResponse(text="no"))
 
     await client.post(
         f"/api/v-alpha/agent/{ctx['agent_id']}/session/{ctx['session_id']}/input",
@@ -355,18 +370,15 @@ async def test_autocontinue_with_simulated_out_of_cash_quota_fixture(
     runner = get_runner_registry().get_runner(session)
     await _drain(runner)
 
-    # 1. Daemon receives RateLimitError with quota message
-    assert inst_daemon.last_invocation is not None
-    prompt = inst_daemon.last_invocation[0].content
-    assert isinstance(prompt, str)
-    assert "Error Type: RateLimitError" in prompt
-    assert "You exceeded your current quota" in prompt
+    # 1. Permanent quota error skips the LLM Health Judge ($0 fast-fail)
+    assert len(inst_daemon.invocations) == 0
 
     # 2. Root session failed
     assert session.status.value == "FAILED"
 
-    # 3. No child session created because daemon halted retry
+    # 3. No recovery branch created
     assert len(agent.sessions) == 1
+    assert len(session.attempts) == 1
 
 
 @pytest.mark.asyncio
@@ -390,7 +402,7 @@ async def test_autocontinue_with_reasoning_before_timeout_branches_after_reasoni
     )
     inst_agent.push(SteerableResponse(text="Database migration completed."))
 
-    daemon_id = daemon_instance_id(session.id, daemon="autocontinue")
+    daemon_id = daemon_instance_id(session.id, daemon="health_judge")
     inst_daemon = reg.get_or_create(daemon_id, role="daemon")
     inst_daemon.push(SteerableResponse(text="yes"))
 
@@ -434,7 +446,7 @@ async def test_autocontinue_matrix_transient_rate_limit_retry(
     inst_agent.push(SteerableResponse.for_error("rate_limit"))
     inst_agent.push(SteerableResponse(text="Calculation finished successfully after backoff."))
 
-    daemon_id = daemon_instance_id(session.id, daemon="autocontinue")
+    daemon_id = daemon_instance_id(session.id, daemon="health_judge")
     inst_daemon = reg.get_or_create(daemon_id, role="daemon")
     inst_daemon.push(SteerableResponse(text="yes, retry please"))
 
@@ -482,7 +494,7 @@ async def test_autocontinue_matrix_transient_server_error_retry(
     inst_agent.push(SteerableResponse.for_error("server_error"))
     inst_agent.push(SteerableResponse(text="Recovered backend task."))
 
-    daemon_id = daemon_instance_id(session.id, daemon="autocontinue")
+    daemon_id = daemon_instance_id(session.id, daemon="health_judge")
     inst_daemon = reg.get_or_create(daemon_id, role="daemon")
     inst_daemon.push(SteerableResponse(text="1"))  # Numeric truthy response
 
@@ -515,7 +527,7 @@ async def test_autocontinue_matrix_permanent_auth_failure_ignore(
     steerable_store: Any,
     resolve_session: Any,
 ) -> None:
-    """Permanent authentication failure (401) is evaluated as no-retry and halts."""
+    """Permanent authentication failure (401) fast-fails at $0 without invoking judge."""
     ctx = _make_autocontinue_session(steerable_store, "matrix-auth-agent")
     session = resolve_session(ctx["session_id"])
     agent = ctx["agent"]
@@ -524,9 +536,8 @@ async def test_autocontinue_matrix_permanent_auth_failure_ignore(
     inst_agent = reg.get_or_create(agent_instance_id(session.id), role="agent")
     inst_agent.push(SteerableResponse.for_error("auth_failure"))
 
-    daemon_id = daemon_instance_id(session.id, daemon="autocontinue")
+    daemon_id = daemon_instance_id(session.id, daemon="health_judge")
     inst_daemon = reg.get_or_create(daemon_id, role="daemon")
-    inst_daemon.push(SteerableResponse(text="no"))
 
     await client.post(
         f"/api/v-alpha/agent/{ctx['agent_id']}/session/{ctx['session_id']}/input",
@@ -537,13 +548,11 @@ async def test_autocontinue_matrix_permanent_auth_failure_ignore(
     await _drain(runner)
 
     assert session.status.value == "FAILED"
-    assert inst_daemon.last_invocation is not None
-    prompt = inst_daemon.last_invocation[0].content
-    assert "Error Type: AuthenticationError" in prompt
-    assert "Incorrect API key provided" in prompt
+    assert len(inst_daemon.invocations) == 0
 
-    # No child session created
+    # No recovery branch created
     assert len(agent.sessions) == 1
+    assert len(session.attempts) == 1
 
 
 @pytest.mark.asyncio
@@ -568,7 +577,7 @@ async def test_autocontinue_matrix_unexpected_exception_ignore(
         )
     )
 
-    daemon_id = daemon_instance_id(session.id, daemon="autocontinue")
+    daemon_id = daemon_instance_id(session.id, daemon="health_judge")
     inst_daemon = reg.get_or_create(daemon_id, role="daemon")
     inst_daemon.push(SteerableResponse(text="stop"))
 
@@ -605,7 +614,7 @@ async def test_autocontinue_matrix_unrecognized_response_defaults_to_halt(
     inst_agent = reg.get_or_create(agent_instance_id(session.id), role="agent")
     inst_agent.push(SteerableResponse.for_error("timeout"))
 
-    daemon_id = daemon_instance_id(session.id, daemon="autocontinue")
+    daemon_id = daemon_instance_id(session.id, daemon="health_judge")
     inst_daemon = reg.get_or_create(daemon_id, role="daemon")
     inst_daemon.push(
         SteerableResponse(text="I am not sure whether to proceed or abort, consult human.")
@@ -640,7 +649,7 @@ async def test_autocontinue_matrix_daemon_craps_out_with_simulated_error(
     inst_agent.push(SteerableResponse.for_error("timeout"))
 
     # Autocontinue daemon's own steerable model emits an InternalServerError
-    daemon_id = daemon_instance_id(session.id, daemon="autocontinue")
+    daemon_id = daemon_instance_id(session.id, daemon="health_judge")
     inst_daemon = reg.get_or_create(daemon_id, role="daemon")
     inst_daemon.push(SteerableResponse.for_error("server_error"))
 
@@ -675,7 +684,7 @@ async def test_autocontinue_matrix_daemon_craps_out_empty_queue(
     inst_agent.push(SteerableResponse.for_error("timeout"))
 
     # Autocontinue daemon's queue is configured to fail on empty queue
-    daemon_id = daemon_instance_id(session.id, daemon="autocontinue")
+    daemon_id = daemon_instance_id(session.id, daemon="health_judge")
     inst_daemon = reg.get_or_create(daemon_id, role="daemon")
     inst_daemon.strategy = SteerableEmptyQueueStrategy.ERROR
 

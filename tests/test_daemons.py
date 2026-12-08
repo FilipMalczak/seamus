@@ -8,26 +8,19 @@ import pytest
 
 from seamus.config.models import (
     AgentConfig,
-    DaemonAutocontinueConfig,
     DaemonNamingConfig,
     DaemonsConfig,
+    HealthJudgeConfig,
     InferenceConfig,
+    SessionHealthConfig,
 )
 from seamus.domain.artifacts import SYNTHETIC_MESSAGE_INDICATOR
 from seamus.domain.entities import (
     Attempt,
     AttemptStatus,
-    AttemptTrigger,
     Session,
     SessionBranchProvenance,
     Thread,
-)
-from seamus.harness.daemons.autocontinue import (
-    _format_autocontinue_payload,
-    execute_autocontinue,
-    find_last_successful_bubble,
-    find_last_successful_bubble_across_attempts,
-    parse_autocontinue_response,
 )
 from seamus.harness.daemons.formatter import format_thread_history
 from seamus.harness.daemons.naming import (
@@ -36,6 +29,18 @@ from seamus.harness.daemons.naming import (
     is_stepback_trigger,
 )
 from seamus.harness.daemons.parser import parse_loose_slug
+from seamus.harness.health import (
+    ErrorDisposition,
+    HealthJudgeAction,
+    SessionHealthSupervisor,
+)
+from seamus.harness.health_judge import (
+    find_last_successful_bubble,
+    find_last_successful_bubble_across_attempts,
+    format_health_judge_payload,
+    invoke_health_judge,
+    parse_health_judge_decision,
+)
 
 
 def test_daemon_config_validation() -> None:
@@ -366,25 +371,25 @@ def test_agent_coolname_slug_generation_and_fallback() -> None:
     assert a2.name == a2.generated_name
 
 
-def test_autocontinue_config_validation() -> None:
+def test_health_judge_config_validation() -> None:
     # 1. Default enabled with openai/gpt-oss-120b
-    ac_cfg = DaemonAutocontinueConfig()
-    assert ac_cfg.enabled is True
-    assert ac_cfg.provider is None
-    assert ac_cfg.model == "openai/gpt-oss-120b"
+    judge_cfg = HealthJudgeConfig()
+    assert judge_cfg.enabled is True
+    assert judge_cfg.provider is None
+    assert judge_cfg.model == "openai/gpt-oss-120b"
 
     # 2. Enabled without model raises ValueError
-    with pytest.raises(ValueError, match="daemons.autocontinue.model must be specified"):
-        DaemonAutocontinueConfig(enabled=True, model=None)
+    with pytest.raises(ValueError, match="health.judge.model must be specified"):
+        HealthJudgeConfig(enabled=True, model=None)
 
     # 3. Enabled with explicit model succeeds
-    valid_cfg = DaemonAutocontinueConfig(enabled=True, model="openai/gpt-4o-mini")
+    valid_cfg = HealthJudgeConfig(enabled=True, model="openai/gpt-4o-mini")
     assert valid_cfg.enabled is True
     assert valid_cfg.model == "openai/gpt-4o-mini"
     assert valid_cfg.provider is None
 
     # 4. Disabled with details provided is valid
-    disabled = DaemonAutocontinueConfig(
+    disabled = HealthJudgeConfig(
         enabled=False,
         provider=InferenceConfig(base_url="http://localhost:11434/v1"),
         model="llama3.2:3b",
@@ -392,54 +397,80 @@ def test_autocontinue_config_validation() -> None:
     assert disabled.enabled is False
     assert disabled.model == "llama3.2:3b"
 
-    # 5. AgentConfig daemons container and copy_with_overrides
+    # 5. AgentConfig health.judge container and copy_with_overrides
     base_agent = AgentConfig(model_name="openai/gpt-oss-120b")
-    assert base_agent.daemons.autocontinue.enabled is True
-    assert base_agent.daemons.autocontinue.model == "openai/gpt-oss-120b"
+    assert base_agent.health.judge.enabled is True
+    assert base_agent.health.judge.model == "openai/gpt-oss-120b"
 
     overridden = base_agent.copy_with_overrides(
         AgentConfig(
-            daemons=DaemonsConfig(
-                autocontinue=DaemonAutocontinueConfig(enabled=False, model="llama3.2:3b")
-            )
+            health=SessionHealthConfig(judge=HealthJudgeConfig(enabled=False, model="llama3.2:3b"))
         )
     )
-    assert overridden.daemons.autocontinue.enabled is False
-    assert overridden.daemons.autocontinue.model == "llama3.2:3b"
-    assert base_agent.daemons.autocontinue.enabled is True
+    assert overridden.health.judge.enabled is False
+    assert overridden.health.judge.model == "llama3.2:3b"
+    assert base_agent.health.judge.enabled is True
 
 
-def test_parse_autocontinue_response() -> None:
-    # 1. Truthy / Retry classifications
-    assert parse_autocontinue_response("yes") is True
-    assert parse_autocontinue_response("YES") is True
-    assert parse_autocontinue_response("true") is True
-    assert parse_autocontinue_response("True") is True
-    assert parse_autocontinue_response("1") is True
-    assert parse_autocontinue_response("retry") is True
-    assert parse_autocontinue_response("RETRY") is True
-    assert parse_autocontinue_response("y") is True
-    assert parse_autocontinue_response("t") is True
-    assert parse_autocontinue_response("'true'") is True
-    assert parse_autocontinue_response("`yes`.") is True
-    assert parse_autocontinue_response("  1 \n") is True
-    assert parse_autocontinue_response("Yes, retry please.") is True
-    assert parse_autocontinue_response("Output: true") is True
+def test_parse_health_judge_decision() -> None:
+    # 1. Structured JSON actions
+    assert (
+        parse_health_judge_decision('{"action": "retry_clean_point"}').action
+        == HealthJudgeAction.RETRY_CLEAN_POINT
+    )
+    assert (
+        parse_health_judge_decision('{"action": "retry_with_reseed", "delay_seconds": 3}').action
+        == HealthJudgeAction.RETRY_WITH_RESEED
+    )
+    assert (
+        parse_health_judge_decision('{"action": "pause_consult"}').action
+        == HealthJudgeAction.PAUSE_CONSULT
+    )
+    assert parse_health_judge_decision('{"action": "fail"}').action == HealthJudgeAction.FAIL
 
-    # 2. Falsy / No classifications
-    assert parse_autocontinue_response("no") is False
-    assert parse_autocontinue_response("NO") is False
-    assert parse_autocontinue_response("false") is False
-    assert parse_autocontinue_response("False") is False
-    assert parse_autocontinue_response("0") is False
-    assert parse_autocontinue_response("n") is False
-    assert parse_autocontinue_response("f") is False
-    assert parse_autocontinue_response("no.") is False
-    assert parse_autocontinue_response("unrecoverable") is False
-    assert parse_autocontinue_response("stop, its dead Jim") is False
-    assert parse_autocontinue_response("stop") is False
-    assert parse_autocontinue_response("") is False
-    assert parse_autocontinue_response(None) is False
+    # 2. Truthy / Retry classifications (backward-compatible loose text)
+    for token in (
+        "yes",
+        "YES",
+        "true",
+        "True",
+        "1",
+        "retry",
+        "RETRY",
+        "y",
+        "t",
+        "'true'",
+        "`yes`.",
+        "  1 \n",
+        "Yes, retry please.",
+        "Output: true",
+    ):
+        assert (
+            parse_health_judge_decision(token, entry_point="crash").action
+            == HealthJudgeAction.RETRY_CLEAN_POINT
+        )
+
+    # 3. Falsy / Fail classifications
+    falsy_tokens: tuple[str | None, ...] = (
+        "no",
+        "NO",
+        "false",
+        "False",
+        "0",
+        "n",
+        "f",
+        "no.",
+        "unrecoverable",
+        "stop, its dead Jim",
+        "stop",
+        "",
+        None,
+    )
+    for opt_token in falsy_tokens:
+        assert (
+            parse_health_judge_decision(opt_token, entry_point="crash").action
+            == HealthJudgeAction.FAIL
+        )
 
 
 def test_find_last_successful_bubble() -> None:
@@ -521,7 +552,7 @@ def test_find_last_successful_bubble() -> None:
     assert bubble == ("call-1", "tool_call")
 
 
-def test_format_autocontinue_payload_deep_lineage() -> None:
+def test_format_health_judge_payload_deep_lineage() -> None:
     parent_id = uuid4()
     ancestor_id = uuid4()
     session = Session(
@@ -561,6 +592,10 @@ def test_format_autocontinue_payload_deep_lineage() -> None:
 
     mock_runner = MagicMock()
     mock_runner.session = session
+    mock_runner.health_supervisor = SessionHealthSupervisor(
+        session_id=session.id,
+        config=session.config.health,
+    )
 
     long_tb = "\n".join(f"  File 'foo.py', line {i}, in test_fn" for i in range(20))
     err_event = {
@@ -569,17 +604,18 @@ def test_format_autocontinue_payload_deep_lineage() -> None:
         "traceback": long_tb,
     }
 
-    payload = _format_autocontinue_payload(
+    payload = format_health_judge_payload(
         runner=mock_runner,
         thread=thread,
+        entry_point="crash",
         exc=TimeoutError("Gateway timeout during rollout"),
         err_event=err_event,
+        disposition=ErrorDisposition.AMBIGUOUS,
     )
 
-    assert "Session lineage depth: 2" in payload
-    assert f"Prior parent session: {parent_id}" in payload
-    assert "Total errors in current thread: 2" in payload
-    assert "Failed tool executions in span: 1" in payload
+    assert "Entry Point: crash" in payload
+    assert f"Lineage depth: 2, Parent session: {parent_id}" in payload
+    assert "Disposition: ambiguous" in payload
     assert "Error Type: DeploymentTimeoutError" in payload
     assert "Error Message: Gateway timeout during rollout" in payload
     assert "... [truncated] ..." in payload
@@ -587,14 +623,14 @@ def test_format_autocontinue_payload_deep_lineage() -> None:
 
 
 @pytest.mark.asyncio
-async def test_execute_autocontinue_retry_confirms_input_and_output(
+async def test_invoke_health_judge_retry_confirms_input_and_output(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     session = Session(
         agent_id=uuid4(),
         config=AgentConfig(
-            daemons=DaemonsConfig(
-                autocontinue=DaemonAutocontinueConfig(enabled=True, model="openai/gpt-oss-120b")
+            health=SessionHealthConfig(
+                judge=HealthJudgeConfig(enabled=True, model="openai/gpt-oss-120b")
             )
         ),
     )
@@ -615,6 +651,10 @@ async def test_execute_autocontinue_retry_confirms_input_and_output(
     mock_runner.session = session
     mock_runner._llm = None
     mock_runner._loaded_secret_versions = {}
+    mock_runner.health_supervisor = SessionHealthSupervisor(
+        session_id=session.id,
+        config=session.config.health,
+    )
 
     captured_kwargs: dict[str, Any] = {}
 
@@ -622,56 +662,34 @@ async def test_execute_autocontinue_retry_confirms_input_and_output(
         captured_kwargs.update(kwargs)
         return "yes"
 
-    monkeypatch.setattr("seamus.harness.daemons.autocontinue.invoke_daemon", mock_invoke)
+    monkeypatch.setattr("seamus.harness.health_judge.invoke_daemon", mock_invoke)
 
-    mock_store = MagicMock()
-    forked_attempt = Attempt(
-        session_id=session.id,
-        index=2,
-        parent_attempt_id=session.head_attempt_id,
-        trigger=AttemptTrigger.RECOVERY,
-        config=session.config,
-    )
-    mock_store.fork_attempt_async = AsyncMock(return_value=forked_attempt)
-    monkeypatch.setattr("seamus.harness.store.get_harness_store", lambda: mock_store)
-
-    res = await execute_autocontinue(
+    res = await invoke_health_judge(
         runner=mock_runner,
         thread=thread,
+        entry_point="crash",
         exc=ConnectionResetError("temporary network hiccup"),
         err_event={"error_type": "ConnectionResetError", "message": "temporary network hiccup"},
+        disposition=ErrorDisposition.AMBIGUOUS,
     )
 
     # 1. Verify input payload passed into daemon
     assert "input_payload" in captured_kwargs
     payload = captured_kwargs["input_payload"]
-    assert "Attempt count in session: 1" in payload
-    assert "Session lineage depth: 0" in payload
-    assert "Prior parent session: none" in payload
-    assert "Total errors in current thread: 1" in payload
-    assert "Failed tool executions in span: 0" in payload
+    assert "Attempt count: 1" in payload
+    assert "Lineage depth: 0, Parent session: none" in payload
     assert "Error Type: ConnectionResetError" in payload
     assert "Error Message: temporary network hiccup" in payload
     assert "hello world" in payload
 
     # 2. Verify daemon instructions passed
     instructions = captured_kwargs.get("instructions", "")
-    assert "supervisor" in instructions or "retry" in instructions
+    assert "judge" in instructions.lower() or "recovery" in instructions.lower()
 
-    # 3. Verify output in-session attempt fork
-    assert res is forked_attempt
-    mock_store.fork_attempt_async.assert_awaited_once_with(
-        agent_identifier=str(session.agent_id),
-        session_identifier=str(session.id),
-        trigger=AttemptTrigger.RECOVERY,
-        trigger_reason="temporary network hiccup",
-        target_id="call-1",
-        position="after",
-        item_type="tool_call",
-        parent_attempt_id=str(session.head_attempt_id),
-        allow_active_runner=True,
-        defer_resume=True,
-    )
+    # 3. Verify parsed decision and budget increment
+    assert res is not None
+    assert res.action == HealthJudgeAction.RETRY_CLEAN_POINT
+    assert mock_runner.health_supervisor.judge_interventions_this_session == 1
 
 
 def test_find_last_successful_bubble_across_attempts_walks_dag_ancestors() -> None:
@@ -711,14 +729,14 @@ def test_find_last_successful_bubble_across_attempts_walks_dag_ancestors() -> No
 
 
 @pytest.mark.asyncio
-async def test_execute_autocontinue_no_confirms_input_and_halts(
+async def test_invoke_health_judge_no_confirms_input_and_halts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     session = Session(
         agent_id=uuid4(),
         config=AgentConfig(
-            daemons=DaemonsConfig(
-                autocontinue=DaemonAutocontinueConfig(enabled=True, model="openai/gpt-oss-120b")
+            health=SessionHealthConfig(
+                judge=HealthJudgeConfig(enabled=True, model="openai/gpt-oss-120b")
             )
         ),
     )
@@ -732,6 +750,10 @@ async def test_execute_autocontinue_no_confirms_input_and_halts(
     mock_runner.session = session
     mock_runner._llm = None
     mock_runner._loaded_secret_versions = {}
+    mock_runner.health_supervisor = SessionHealthSupervisor(
+        session_id=session.id,
+        config=session.config.health,
+    )
 
     captured_kwargs: dict[str, Any] = {}
 
@@ -739,24 +761,26 @@ async def test_execute_autocontinue_no_confirms_input_and_halts(
         captured_kwargs.update(kwargs)
         return "no"
 
-    monkeypatch.setattr("seamus.harness.daemons.autocontinue.invoke_daemon", mock_invoke)
+    monkeypatch.setattr("seamus.harness.health_judge.invoke_daemon", mock_invoke)
 
-    res = await execute_autocontinue(
+    res = await invoke_health_judge(
         runner=mock_runner,
         thread=thread,
+        entry_point="crash",
         exc=RuntimeError("insufficient quota"),
         err_event={"error_type": "RuntimeError", "message": "insufficient quota"},
+        disposition=ErrorDisposition.AMBIGUOUS,
     )
 
     # 1. Confirm input details
     payload = captured_kwargs["input_payload"]
-    assert "Session lineage depth: 0" in payload
-    assert "Total errors in current thread: 1" in payload
+    assert "Lineage depth: 0, Parent session: none" in payload
     assert "Error Type: RuntimeError" in payload
     assert "Error Message: insufficient quota" in payload
 
-    # 2. Confirm output is None (no branching, halts)
-    assert res is None
+    # 2. Confirm output decision halts (FAIL)
+    assert res is not None
+    assert res.action == HealthJudgeAction.FAIL
 
 
 @pytest.mark.asyncio

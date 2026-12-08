@@ -15,6 +15,7 @@ export interface BubbleDescriptor {
 export interface BubbleVisibilityOptions {
   showReasoning?: boolean;
   showToolCalls?: boolean;
+  showHealth?: boolean;
 }
 
 export interface CompactGap {
@@ -172,6 +173,7 @@ export function extractBubblesFromMessages(
 ): BubbleDescriptor[] {
   const showReasoning = visibility?.showReasoning ?? true;
   const showToolCalls = visibility?.showToolCalls ?? true;
+  const showHealth = visibility?.showHealth ?? true;
   const bubbles: BubbleDescriptor[] = [];
 
   for (let mIdx = 0; mIdx < messages.length; mIdx++) {
@@ -213,6 +215,16 @@ export function extractBubblesFromMessages(
         key: msg.id || `inference-stopped-${mIdx}`,
         role: "boundary" as any,
       });
+      continue;
+    }
+
+    if (msg.healthEvent) {
+      if (showHealth) {
+        bubbles.push({
+          key: msg.id || `health-${mIdx}`,
+          role: "health" as any,
+        });
+      }
       continue;
     }
 
@@ -313,6 +325,9 @@ export function computeBubbleSequenceIndices(
   };
 
   for (const b of bubbles) {
+    if ((b.role as string) === "health") {
+      continue;
+    }
     if (b.role !== "user" && b.role !== "assistant") {
       flushStreak();
       continue;

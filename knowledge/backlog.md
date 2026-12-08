@@ -284,6 +284,38 @@ Persistent record of work intentionally left outstanding across the project, mai
 - **Revisit Trigger**: When `llm_usage` table size noticeably slows `/tree` or `/inspect` aggregations or storage footprints require retention caps.
 - **Provenance**: [0097-llm-usage-and-cost-tracking.md](../decisions/0097-llm-usage-and-cost-tracking.md), `src/seamus/persistence/db/tables.py`, `src/seamus/persistence/db/repository.py`.
 
+### Vault, Workspace, and `.env` Inclusion in State Archives
+- **Description**: Extend the state dump/restore tooling (`src/seamus/ops/`, [0098-state-dump-and-restore.md](../decisions/0098-state-dump-and-restore.md)) to optionally include the OpenBao database and `openbao-auth` volume, the `seamus-workspaces` volume, `ollama-data`, OpenSandbox volumes, and `.env`, behind an explicit opt-in flag (e.g. `--include-vault`, `--include-workspaces`) plus an encrypted archive mode.
+- **Why Deferred**: Those surfaces are key material, machine-specific configuration, cache, or reconstructible runtime state. Moving them by default would turn every state archive into a credential-leak risk and would bind archives to a specific host layout. A safe inclusion feature needs encryption or a documented key-handling story first.
+- **Revisit Trigger**: When a real migration requires carrying agent workspace contents alongside the databases, or when an encrypted-archive design is settled.
+- **Provenance**: [0098-state-dump-and-restore.md](../decisions/0098-state-dump-and-restore.md), `src/seamus/ops/state_archive.py` (`EXCLUDED_SURFACES`), `scripts/dump_state.py`.
+
+
+### Incremental and Partial State Exports
+- **Description**: Support incremental state archives (a base archive plus delta dumps) and scoped exports/imports (a single agent organization with its sessions, attempts, and Gitea repositories) instead of only whole-installation snapshots.
+- **Why Deferred**: Whole-installation dumps are simple to verify and reason about, and the current cost (full `pg_dump` plus a full Gitea volume tar) is acceptable for the installation sizes in use. Partial exports require a cross-database dependency model (`sessions` → `attempts` → `threads` → `lg_checkpoint_*`, plus the matching Gitea org and repositories) that is not yet specified.
+- **Revisit Trigger**: When archive size or dump duration becomes a practical problem, or when users need to move a single agent between installations.
+- **Provenance**: [0098-state-dump-and-restore.md](../decisions/0098-state-dump-and-restore.md), `src/seamus/ops/dump.py`, `src/seamus/ops/restore.py`.
+
+### R3 `HistoryPrune` & R4-A In-Place Checkpoint Replay
+- **Description**: Add mid-flight LangGraph checkpoint message tail replacement (`HistoryPrune`) to strip repetitive failed tool-call/result turns in place and rewind/replay a clean checkpoint state (`R4-A`) inside the current `Attempt` before falling back to a full `RECOVERY` `Attempt` fork (`R4-B CleanPointRetry`).
+- **Why Deferred**: Checkpoint surgery on live LangGraph state requires dedicated verification against tool-call balance and inference history preservation guarantees ([INV-078](./invariants.md#inv-078-exact-inference-history-preservation-non-duplicated-overlap-seeding--rewind-non-truncation)); clean-point `RECOVERY` forks (`fork_attempt_async`) deliver deterministic recovery safely in v1.
+- **Revisit Trigger**: When frequent clean-point recovery forks justify lower-overhead in-place trajectory pruning for long-horizon agent runs.
+- **Provenance**: [0099-session-health-and-recovery.md](../decisions/0099-session-health-and-recovery.md), `src/seamus/harness/health.py`, `src/seamus/persistence/checkpointer.py`.
+
+### R1 Automated Environment Repair Playbooks (`EnvRepair`)
+- **Description**: Add an automated environment-repair tier (`R1 EnvRepair`) to `SessionHealthSupervisor` that diagnoses deterministic infrastructure blockers (such as broken virtualenv symlinks, proxy/DNS hiccups, or sandbox daemon state beyond existing stale `.git/*.lock` cleanup and sandbox recreation) and runs bounded remediation playbooks before escalating to `EvidenceNote` or `PauseConsult`.
+- **Why Deferred**: Generic container/toolchain repair playbooks carry side-effect risk and vary widely across project toolchains; v1 focuses on transient backoff (`R0`), loop/stagnation guidance (`R2`/`R6`), and clean-point reseeding (`R4-B + R5`).
+- **Revisit Trigger**: When observed `TOOL_ERROR_CLUSTER` / `TRANSIENT_PROVIDER_ERROR` telemetry highlights recurring deterministic environment failures across sessions.
+- **Provenance**: [0099-session-health-and-recovery.md](../decisions/0099-session-health-and-recovery.md), `src/seamus/harness/health.py`, `src/seamus/harness/sandbox.py`.
+
+### Fuzzy Near-Repeat Argument Detection & Per-Seed Cooldown Memory
+- **Description**: Extend `SessionHealthSupervisor`'s loop detectors from exact canonicalized JSON argument hashes (`canonicalize_tool_args`) to fuzzy/normalized near-repeat argument similarity matching (e.g., identical tool calls varying only pagination offsets or trailing timestamps), and track per-`resample_k` cooldown history across clean-point retries.
+- **Why Deferred**: Canonical exact-argument hashing, sliding-window identical output matching, same-mistake signature clustering, and workspace stagnation detection cover primary loop pathologies with zero false positives in v1.
+- **Revisit Trigger**: When production transcripts show models oscillating across trivially varying parameters (such as offset sweeps or minor query tweaks) that evade exact canonical hashing.
+- **Provenance**: [0099-session-health-and-recovery.md](../decisions/0099-session-health-and-recovery.md), `src/seamus/harness/health.py`.
+
+
 ## Technical debt
 
 ### Simplify Synthetic 3-Level Telemetry Span Hierarchy
@@ -380,11 +412,6 @@ Persistent record of work intentionally left outstanding across the project, mai
 - **Provenance**: [0071-paginated-chat-scroll-and-memory-limits.md](../decisions/0071-paginated-chat-scroll-and-memory-limits.md), `src/seamus/harness/messages.py`, `ui/src/hooks/useThreadStream.ts`.
 
 ## TODO
-
-### Static Daemons / Auto-Continue on Empty Terminal Inference
-- **Description**: Extend the `autocontinue` daemon or introduce a deterministic **"static daemon"** class of components (zero-LLM-call rule-based hooks observing run completion) to detect when inference finishes (`RUN_FINISHED`) without an assistant text message (for example, an empty `AIMessage` with `finish_reason: "stop"` emitted right after tool calls or reasoning, excluding interactive/blocking artifacts and thread transitions) and automatically dispatch a `"continue"` turn, guarded by a max-consecutive-continue cap to prevent infinite loops.
-- **Rationale**: Some LLM providers occasionally return an empty final message with `finish_reason: "stop"` mid-task, leaving the session idle in `AWAITING_USER` after a tool call instead of delivering a summary or continuing work. While the UI now renders an inline stop indicator for operator visibility, deterministic static-daemon auto-continuation can recover cleanly without requiring manual intervention.
-- **Provenance**: [0046-daemons-naming.md](../decisions/0046-daemons-naming.md), [0087-SUPERSEDED-session-attempt-layer.md](../decisions/0087-SUPERSEDED-session-attempt-layer.md), `src/seamus/harness/daemons/autocontinue.py`, `src/seamus/harness/runner.py`, `src/seamus/harness/messages.py`.
 
 ### Reconfiguration When Branching Off a Session
 - **Description**: Allow reconfiguring a newly branched session (for example, changing the model, inference provider, or other session config fields) before resuming execution on the new branch. Today, `branch_session` immediately resumes execution when branching from a resumable point (`should_resume=True`) using a deep copy of the parent session's config.
@@ -502,20 +529,15 @@ Persistent record of work intentionally left outstanding across the project, mai
 - **Rationale**: Gives operators who want agent-only spend in the sidebar tree a persistent toggle without altering default session-inclusive accounting.
 - **Provenance**: [0097-llm-usage-and-cost-tracking.md](../decisions/0097-llm-usage-and-cost-tracking.md), `src/seamus/server/routes/agents.py`, `ui/src/components/AgentInspector.tsx`.
 
-### Session Health Scoring and Automated Thrashing Safeguard
-- **Description**: Track a dynamic session health score that decays on repeated tool errors or rapid identical tool calls and recovers over successful turns; pause execution and prompt the operator if health falls below an operational threshold. While fatal unhandled exceptions and persistent retry loops are managed by the Autocontinue Daemon ([0070-SUPERSEDED-autocontinue-daemon.md](../decisions/0070-SUPERSEDED-autocontinue-daemon.md), [0087-SUPERSEDED-session-attempt-layer.md](../decisions/0087-SUPERSEDED-session-attempt-layer.md)), this safeguard monitors in-turn non-fatal tool error spirals before an unhandled crash occurs.
-- **Rationale**: Prevents agents from getting stuck in tight failure loops that consume tokens without making progress.
-- **Provenance**: `src/seamus/harness/runner.py`, `src/seamus/telemetry.py`, [0070-SUPERSEDED-autocontinue-daemon.md](../decisions/0070-SUPERSEDED-autocontinue-daemon.md), [0087-SUPERSEDED-session-attempt-layer.md](../decisions/0087-SUPERSEDED-session-attempt-layer.md).
-
 ### Alternative Formatting and Presentation Formats in `answers.md`
 - **Description**: Explore and evaluate alternative markdown representations for structured questionnaire and form responses in `answers.md`. In particular, test displaying multiple-choice sets and checkbox options explicitly showing both affirmative and negative selections (e.g. `<option label>: yes/no` or markdown task list checkmarks `- [x] <option>` / `- [ ] <option>`), tabular answer matrices, or grouped question sections.
 - **Rationale**: The current format lists only selected options under blockquotes (`> <picked label>`). While concise, explicit boolean indicators (`<choice>: yes` vs `<choice>: no` or checkboxes) make it immediately clear to readers and LLMs which options were actively declined versus simply unselected.
 - **Provenance**: [0053-artifact-event-snapshots-and-static-context.md](../decisions/0053-artifact-event-snapshots-and-static-context.md), `src/seamus/harness/artifacts.py`.
 
-### Comprehensive Manual and Automated Testing of Autoretry / Autocontinue Daemon
-- **Description**: Perform end-to-end manual and automated testing of the Autoretry / Autocontinue Daemon across a matrix of real-world and simulated error cases: transient network timeouts, rate limit spikes (429), fatal syntax/code execution exceptions, credit/quota exhaustion, and persistent multi-turn error loops. Verify the daemon input prompt structure, bubble boundary detection across diverse conversational trajectories (reasoning blocks, complex multi-tool calls, artifacts), branching recovery latency, and UI state consistency in the live environment.
-- **Rationale**: While steerable unit and E2E simulation tests verify the core decision logic and bubble branching, real-world testing against actual LLM providers and live container environments ensures prompt effectiveness, model alignment across smaller daemon models (e.g. gpt-oss-20b vs gpt-oss-120b), and seamless human operator experience during automatic recoveries.
-- **Provenance**: [0070-SUPERSEDED-autocontinue-daemon.md](../decisions/0070-SUPERSEDED-autocontinue-daemon.md), [0087-SUPERSEDED-session-attempt-layer.md](../decisions/0087-SUPERSEDED-session-attempt-layer.md), [0072-steerable-model-error-fixtures.md](../decisions/0072-steerable-model-error-fixtures.md), `src/seamus/harness/daemons/autocontinue.py`, `tests/e2e/test_autocontinue_daemon.py`.
+### Live Manual Verification of Session Health Recovery & Tier-N LLM Health Judge
+- **Description**: Perform live manual end-to-end verification of the unified Session Health recovery pipeline and Tier-N LLM Health Judge (`health.judge`, replacing legacy `daemons.autocontinue`) against real OpenRouter/OpenAI/Ollama endpoints and live OpenSandbox containers across rate limit spikes (429), proxy timeouts, quota exhaustion, ambiguous provider errors, and stubborn stall loops, verifying seed compatibility fallback and real-world judge model output reliability (e.g. `gpt-oss-20b` vs `gpt-oss-120b`).
+- **Rationale**: Steerable unit and E2E simulation tests cover deterministic detectors, Attempt forks, and structured judge actions, while live provider testing validates prompt alignment and provider quirks in production.
+- **Provenance**: [0099-session-health-and-recovery.md](../decisions/0099-session-health-and-recovery.md), [0070-SUPERSEDED-autocontinue-daemon.md](../decisions/0070-SUPERSEDED-autocontinue-daemon.md), [0072-steerable-model-error-fixtures.md](../decisions/0072-steerable-model-error-fixtures.md), `src/seamus/harness/health.py`, `src/seamus/harness/health_judge.py`, `tests/e2e/test_session_health_e2e.py`.
 
 ### Make Benchmark Measurements More Consequential
 - **Description**: Revisit the `--benchmark` suite ([0075-benchmark-suite.md](../decisions/0075-benchmark-suite.md)) once baseline history accumulates to make measurements more actionable and consequential: (1) calibrate statistical regression thresholds and enable the deferred CI regression gate (`Enforce Benchmark Performance Regression Gates in CI/CD`), (2) expand scenario scale/realism (e.g. larger conversation histories, concurrent sessions, heavier mounted-repo diffs) where current small-scale happy paths hide bottlenecks, and (3) normalize or flag noisy runs using `load_avg_before` / `load_avg_after` and `hostname` metadata.

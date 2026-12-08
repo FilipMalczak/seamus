@@ -256,6 +256,15 @@ The maximum number of chat bubbles retained in browser memory before and after t
 ### Compact Stream Mode
 A chat stream presentation mode (decisions 0094/0095) toggled via the `[...]` ellipsis button in the top-bar toggle cluster (`[...] | [R] | [T]`), distinct from the individual reasoning `[R]` and tool-call `[T]` visibility toggles (decision 0086). While enabled, both hidden-content categories are omitted from `/messages` fetches, the remembered R/T state renders grayed but stays clickable (clicking one flips it and turns compact off), and one compact stream separator — a full-viewport-width non-bubble row with per-category counts and a pixel trace capped at 25 slots (exactly 3 gray omitted middle squares when truncated) — renders above each visible text bubble (user or assistant), summarizing exactly the hidden content hidden since the previous visible text bubble (the "gap").
 
+### State Archive
+A single `.tar.gz` file, produced by `scripts/dump_state.py`, containing everything needed to re-create a Seamus installation's durable state: the two PostgreSQL dumps (`seamus` and `gitea`), the archived Gitea data volume, and the state manifest. Vault secrets, the workspace volume, model caches, OpenSandbox volumes, and `.env` are deliberately outside its scope. See [0098-state-dump-and-restore.md](../decisions/0098-state-dump-and-restore.md).
+
+### State Manifest
+The `manifest.json` member inside a state archive. It records the format name and version, creation time, compose project, Seamus clone state, discovered image versions, Gitea users/orgs/repositories with ref shas, the schema fingerprint, per-table row counts, selected `system_state` keys, per-member SHA-256 checksums, warnings, and the explicit list of excluded surfaces. It is both the archive's provenance record and the sole input to the destructive restore plan.
+
+### Restore Verification
+The post-restore comparison of a live installation against its state manifest: per-table row counts, `system_state` key values, Gitea users, organizations, repositories and their ref shas, and backend `/health`. Divergences are reported as hard failures (nonzero exit) rather than being silently tolerated; schema drift, a missing `.env`, and a Seamus commit mismatch remain warnings.
+
 ### Strengthen Visual Organization
 A UI refinement directive meaning: improve readability and component delineation in views where items or sections visually merge together, by introducing structured cards, subtle outlines/borders, section dividers, shaded headers, responsive grids, and clear spacing/badges—without overdoing visual noise. In the Seamus Web UI, styling must be implemented with semantic CSS classes in `ui/src/App.css` using the app's CSS custom properties (the UI does not use Tailwind CSS, so unbacked utility classes are ignored at runtime).
 
@@ -273,6 +282,30 @@ Token usage and USD cost attributed to one-shot non-agentic background daemons (
 
 ### Active vs. Total Agent Cost
 The two agent-level cost aggregates displayed in the navigation tree (`<slug> <active> (<total>)`) and Inspector: **active agent cost** sums spend over unarchived sessions only, whereas **total agent cost** sums spend across all existing sessions including archived ones (hard-deleted sessions cascade-remove their usage rows and are not accounted).
+
+### Session Health Supervisor
+The zero-LLM per-session runtime state machine (`SessionHealthSupervisor` in `src/seamus/harness/health.py`) that monitors transient provider errors, tool loops, stagnation, and empty terminal turns, scores session health, and executes or previews tiered recovery responders ([0099-session-health-and-recovery.md](../decisions/0099-session-health-and-recovery.md)).
+
+### Health Mode
+The three-way operating mode governing `SessionHealthConfig.mode`: `observe` (default — detect signals and record Trigger → Observed cards without altering prompts, tools, seeds, attempts, or pause state), `active` (run the automated tiered recovery ladder), or `off` (bypass both detection and UI telemetry).
+
+### LLM Health Judge (Tier N)
+The structured final-fallback LLM evaluator (`src/seamus/harness/health_judge.py`, `HealthJudgeConfig` under `AgentConfig.health.judge`, replacing legacy `daemons.autocontinue` per [0099-session-health-and-recovery.md](../decisions/0099-session-health-and-recovery.md)). Invoked only after \$0 deterministic classifiers/retries cannot resolve an unclassified runtime crash or stubborn pre-pause stall, emitting structured `HealthJudgeDecision` actions (`retry_clean_point`, `retry_with_reseed`, `inject_guidance`, `pause_consult`, `fail`) recorded as `HEALTH_INTERVENTION(llm_judge)` cards.
+
+### Stall Signal
+A typed diagnostic event (`HEALTH_SIGNAL`, `StallSignal`) emitted when a health detector or crash classifier trips across four families: F1 (`transient_provider_error`, `permanent_provider_error`, `ambiguous_execution_error`), F2 (`identical_tool_call`, `identical_tool_output`, `tool_error_cluster`), F3 (`same_mistake_signature`, `workspace_stagnation`), and F4 (`continue_needed`).
+
+### Health Intervention
+A typed recovery or observation record (`HEALTH_INTERVENTION`, `HealthIntervention`) paired by `signal_id` with a `StallSignal` (`EvidenceNote`, `ToolkitSwap`, `CleanPointReseed`, `AutoContinue`, `BackoffHold`, `PauseConsult`, or `LLMJudge`), surfaced in chat as a single Trigger → Fix `HealthEventCard`. Prompt/tool steering stays inside the active `Attempt`, while failure retries and seed increments (`BackoffHold`, `CleanPointReseed`, `LLMJudge` retry actions) explicitly fork a `RECOVERY` `Attempt`.
+
+### Health Score
+An exponential moving average (`0–100`) maintained by `SessionHealthSupervisor` that decays on health signals and recovers gradually on clean tool executions; serves as a UI display projection (`health_status`) while responders remain driven by typed signal triage.
+
+### Resample Seed & `resample_k`
+An unbounded deterministic SHA-256 hash-chained sampling seed (`derive_session_seed(session_id, resample_k) -> 31-bit non-negative int`) sent to compatible OpenAI/OpenRouter endpoints and incremented cleanly via `InferenceConfig.resample_k` whenever a `Clean-Point Reseed` occurs.
+
+### Clean-Point Reseed
+Combined recovery action (**R4-B + R5**) that cooperatively drains the active run (`RunControl.request_drain("health_reseed")`) and forks a `RECOVERY` `Attempt` via `HarnessStore.fork_attempt_async()` from the last clean bubble while incrementing `inference.resample_k` and seeding a carryover corrective note.
 
 ## Cross-References
 - [0001-project-initialization.md](../decisions/0001-project-initialization.md)
@@ -304,6 +337,8 @@ The two agent-level cost aggregates displayed in the navigation tree (`<slug> <a
 - [0071-paginated-chat-scroll-and-memory-limits.md](../decisions/0071-paginated-chat-scroll-and-memory-limits.md)
 - [0087-SUPERSEDED-session-attempt-layer.md](../decisions/0087-SUPERSEDED-session-attempt-layer.md)
 - [0097-llm-usage-and-cost-tracking.md](../decisions/0097-llm-usage-and-cost-tracking.md)
+- [0098-state-dump-and-restore.md](../decisions/0098-state-dump-and-restore.md)
+- [0099-session-health-and-recovery.md](../decisions/0099-session-health-and-recovery.md)
 - [artifacts.md](./artifacts.md)
 - [threads_modes_personas.md](./threads_modes_personas.md)
 - [architecture.md](./architecture.md)

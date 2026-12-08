@@ -1,0 +1,53 @@
+{
+  "instance_id": "session:demo-workspace-stagnation:agent",
+  "exported_at": "2026-12-08T00:00:00.000Z",
+  "strategy": "wait",
+  "responses": [
+    {
+      "text": null,
+      "reasoning": "Turn 1 without workspace diff.",
+      "tool_calls": [{ "name": "execute", "args": { "command": "echo 'checking 1'" } }]
+    },
+    {
+      "text": null,
+      "reasoning": "Turn 2 without workspace diff.",
+      "tool_calls": [{ "name": "execute", "args": { "command": "echo 'checking 2'" } }]
+    },
+    {
+      "text": null,
+      "reasoning": "Turn 3 without workspace diff.",
+      "tool_calls": [{ "name": "execute", "args": { "command": "echo 'checking 3'" } }]
+    },
+    {
+      "text": null,
+      "reasoning": "Turn 4 without workspace diff.",
+      "tool_calls": [{ "name": "execute", "args": { "command": "echo 'checking 4'" } }]
+    },
+    {
+      "text": null,
+      "reasoning": "Turn 5 without workspace diff.",
+      "tool_calls": [{ "name": "execute", "args": { "command": "echo 'checking 5'" } }]
+    },
+    {
+      "text": null,
+      "reasoning": "Turn 6 without workspace diff.",
+      "tool_calls": [{ "name": "execute", "args": { "command": "echo 'checking 6'" } }]
+    },
+    {
+      "text": null,
+      "reasoning": "Turn 7 without workspace diff.",
+      "tool_calls": [{ "name": "execute", "args": { "command": "echo 'checking 7'" } }]
+    },
+    {
+      "text": null,
+      "reasoning": "Turn 8 without workspace diff (triggers workspace_stagnation in chat/execute).",
+      "tool_calls": [{ "name": "execute", "args": { "command": "echo 'checking 8'" } }]
+    },
+    {
+      "text": "Concluded after workspace stagnation check.",
+      "reasoning": null,
+      "tool_calls": []
+    }
+  ]
+}
+

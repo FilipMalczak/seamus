@@ -1,0 +1,556 @@
+"""Unit tests for session health monitoring, recovery ladder, and seed plumbing."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any, cast
+from uuid import uuid4
+
+from langchain_core.messages import HumanMessage
+from langchain_core.runnables import RunnableConfig
+from langgraph.checkpoint.base import Checkpoint
+from pydantic import SecretStr
+
+from seamus.config.models import (
+    AgentConfig,
+    HealthJudgeConfig,
+    HealthMode,
+    InferenceFormat,
+    SessionHealthConfig,
+)
+from seamus.harness.health import (
+    ErrorDisposition,
+    HealthJudgeAction,
+    ResponderKind,
+    SessionHealthSupervisor,
+    SignalKind,
+    classify_provider_error,
+    classify_transient_provider_error,
+    derive_session_seed,
+    infer_tool_result_is_error,
+    is_seed_unsupported_error,
+)
+from seamus.harness.health_judge import parse_health_judge_decision
+from seamus.harness.messages import aggregate_events_to_chat_messages, paginate_chat_messages
+from seamus.harness.prompt import build_effective_system_prompt
+from seamus.harness.runner import ReasoningChatOpenAI
+from seamus.persistence.checkpointer import GitCheckpointSaver
+from seamus.persistence.events import NON_PERSISTED_EVENT_TYPES, STRUCTURAL_FLUSH_TYPES
+
+
+def test_derive_session_seed_is_deterministic_and_31bit() -> None:
+    sid = uuid4()
+    s0 = derive_session_seed(sid, 0)
+    s0_again = derive_session_seed(sid, 0)
+    s1 = derive_session_seed(sid, 1)
+    s2 = derive_session_seed(sid, 2)
+
+    assert s0 == s0_again
+    assert len({s0, s1, s2}) == 3
+    for val in (s0, s1, s2):
+        assert 0 <= val <= 0x7FFFFFFF
+
+
+def test_reasoning_chat_openai_injects_seed_only_when_enabled() -> None:
+    llm = ReasoningChatOpenAI(
+        model="openai/gpt-oss-120b",
+        api_key=SecretStr("sk-test"),
+        base_url="https://openrouter.ai/api/v1",
+    )
+    llm._provider_format = InferenceFormat.OPENROUTER
+    llm._seed_value = 123456
+    llm._seed_enabled = True
+
+    payload = llm._get_request_payload([HumanMessage(content="hi")])
+    assert payload["seed"] == 123456
+
+    llm._seed_enabled = False
+    payload_disabled = llm._get_request_payload([HumanMessage(content="hi")])
+    assert "seed" not in payload_disabled
+
+    llm._seed_enabled = True
+    llm._provider_format = InferenceFormat.OLLAMA
+    payload_ollama = llm._get_request_payload([HumanMessage(content="hi")])
+    assert "seed" not in payload_ollama
+
+
+def test_config_fingerprint_excludes_health_and_keeps_resample_k() -> None:
+    base = AgentConfig()
+    assert base.health.mode == HealthMode.OBSERVE
+    assert base.inference.resample_k == 0
+
+    toggled_health = base.copy_with_overrides(
+        AgentConfig(health=SessionHealthConfig(mode=HealthMode.ACTIVE))
+    )
+    assert toggled_health.health.mode == HealthMode.ACTIVE
+    assert base.execution_fingerprint() == toggled_health.execution_fingerprint()
+
+    reseeded = base.model_copy(deep=True)
+    reseeded.inference.resample_k = 1
+    assert base.execution_fingerprint() != reseeded.execution_fingerprint()
+
+    # Legacy daemons.autocontinue migrates into health.judge and is excluded from fingerprint
+    migrated = AgentConfig.model_validate(
+        {
+            "daemons": {
+                "autocontinue": {
+                    "enabled": True,
+                    "provider": {"format": "openrouter"},
+                    "model": "google/gemini-2.5-flash",
+                }
+            }
+        }
+    )
+    assert migrated.health.judge.enabled is True
+    assert migrated.health.judge.provider is not None
+    assert migrated.health.judge.provider.format == InferenceFormat.OPENROUTER
+    assert migrated.health.judge.model == "google/gemini-2.5-flash"
+    assert base.execution_fingerprint() == migrated.execution_fingerprint()
+
+
+def test_error_disposition_classification_and_seed_unsupported() -> None:
+    class RateLimitError(Exception):
+        status_code = 429
+
+    class BadRequestError(Exception):
+        status_code = 400
+
+    class AuthenticationError(Exception):
+        status_code = 401
+
+    class CustomProviderError(Exception):
+        pass
+
+    class SteerableQueueEmptyError(Exception):
+        pass
+
+    assert (
+        classify_provider_error(RateLimitError("Rate limit reached"))[0]
+        == ErrorDisposition.TRANSIENT
+    )
+    assert (
+        classify_provider_error(RateLimitError("Exceeded your current quota"))[0]
+        == ErrorDisposition.PERMANENT
+    )
+    assert (
+        classify_provider_error(AuthenticationError("Invalid token"))[0]
+        == ErrorDisposition.PERMANENT
+    )
+    assert (
+        classify_provider_error(SteerableQueueEmptyError("No queued responses"))[0]
+        == ErrorDisposition.PERMANENT
+    )
+    assert (
+        classify_provider_error(CustomProviderError("mystery glitch"))[0]
+        == ErrorDisposition.AMBIGUOUS
+    )
+    assert classify_transient_provider_error(RateLimitError("Rate limit reached"))[0] is True
+    assert (
+        classify_transient_provider_error(RateLimitError("Exceeded your current quota"))[0] is False
+    )
+    assert is_seed_unsupported_error(BadRequestError("Unknown parameter: 'seed'")) is True
+    assert is_seed_unsupported_error(BadRequestError("Invalid model")) is False
+
+
+def test_parse_health_judge_decision_structured_and_fallback() -> None:
+    d_reseed = parse_health_judge_decision(
+        '```json\n{"action": "retry_with_reseed", "reason": "bad", "delay_seconds": 2}\n```',
+        entry_point="crash",
+    )
+    assert d_reseed.action == HealthJudgeAction.RETRY_WITH_RESEED
+    assert d_reseed.delay_seconds == 2.0
+
+    # INJECT_GUIDANCE normalizes to RETRY_CLEAN_POINT on crash entry point
+    d_crash_inject = parse_health_judge_decision(
+        '{"action": "inject_guidance", "guidance_note": "check file first"}',
+        entry_point="crash",
+    )
+    assert d_crash_inject.action == HealthJudgeAction.RETRY_CLEAN_POINT
+    assert d_crash_inject.guidance_note == "check file first"
+
+    # FAIL normalizes to PAUSE_CONSULT on pre_pause_stall entry point
+    d_stall_fail = parse_health_judge_decision(
+        '{"action": "fail", "reason": "needs user"}',
+        entry_point="pre_pause_stall",
+    )
+    assert d_stall_fail.action == HealthJudgeAction.PAUSE_CONSULT
+
+    # Loose yes/no backward compatibility
+    assert (
+        parse_health_judge_decision("YES", entry_point="crash").action
+        == HealthJudgeAction.RETRY_CLEAN_POINT
+    )
+    assert parse_health_judge_decision("NO", entry_point="crash").action == HealthJudgeAction.FAIL
+
+
+def test_infer_tool_result_is_error() -> None:
+    assert infer_tool_result_is_error({"is_error": True}, "ok") is True
+    assert infer_tool_result_is_error({"status": "error"}, "ok") is True
+    assert infer_tool_result_is_error({}, "Error: path not found") is True
+    assert infer_tool_result_is_error({}, "boom\n[Command failed with exit code 1]") is True
+    assert infer_tool_result_is_error({}, "all good\n[Command succeeded with exit code 0]") is False
+
+
+def test_observe_mode_records_signal_without_mutating_guidance_or_bans() -> None:
+    sup = SessionHealthSupervisor(
+        session_id=uuid4(),
+        config=SessionHealthConfig(mode=HealthMode.OBSERVE, identical_call_threshold=3),
+    )
+    for i in range(3):
+        dec = sup.on_tool_call_completed(
+            tool_name="execute",
+            args={"command": "pwd"},
+            result_text="/workspace",
+            is_error=False,
+            workspace_sha="abc",
+            mode="chat",
+            phase=None,
+        )
+        if i < 2:
+            assert dec.events == []
+        else:
+            assert len(dec.events) == 2
+            assert dec.events[0]["type"] == "HEALTH_SIGNAL"
+            assert dec.events[0]["kind"] == SignalKind.IDENTICAL_TOOL_CALL.value
+            assert dec.events[1]["type"] == "HEALTH_INTERVENTION"
+            assert dec.events[1]["status"] == "observed_only"
+            assert sup.get_active_guidance_notes() == []
+            assert sup.temporary_disabled_tools == set()
+            assert dec.request_drain is None
+            assert sup.score < 100.0
+
+
+def test_pre_pause_stall_drains_to_judge_when_enabled() -> None:
+    sup = SessionHealthSupervisor(
+        session_id=uuid4(),
+        config=SessionHealthConfig(
+            mode=HealthMode.ACTIVE,
+            identical_call_threshold=3,
+            max_interventions_per_attempt=3,
+            max_reseed_forks_per_session=0,
+            judge=HealthJudgeConfig(enabled=True, max_judge_interventions_per_session=2),
+        ),
+    )
+    # 1..3 -> R2, 4+5 -> R6, 6+7 -> Stage 3 drain "judge"
+    for _ in range(6):
+        sup.on_tool_call_completed(
+            tool_name="read_file",
+            args={"file_path": "/workspace/missing.txt"},
+            result_text="Error: path not found",
+            is_error=True,
+            workspace_sha="abc",
+            mode="chat",
+            phase=None,
+        )
+    dec = sup.on_tool_call_completed(
+        tool_name="read_file",
+        args={"file_path": "/workspace/missing.txt"},
+        result_text="Error: path not found",
+        is_error=True,
+        workspace_sha="abc",
+        mode="chat",
+        phase=None,
+    )
+    assert dec.request_drain == "judge"
+    assert dec.stall_signal is not None
+    assert any(ev.get("type") == "HEALTH_SIGNAL" for ev in dec.events)
+
+
+def test_active_mode_ladder_escalation_and_recovery() -> None:
+    sup = SessionHealthSupervisor(
+        session_id=uuid4(),
+        config=SessionHealthConfig(
+            mode=HealthMode.ACTIVE,
+            identical_call_threshold=3,
+            max_interventions_per_attempt=4,
+            max_reseed_forks_per_session=1,
+            judge=HealthJudgeConfig(enabled=False),
+        ),
+    )
+    schemas: dict[str, Any] = {
+        "read_file": {
+            "properties": {"file_path": {}, "offset": {}, "limit": {}},
+        }
+    }
+
+    # Calls 1..3 -> R2 EvidenceNote
+    for _ in range(3):
+        d1 = sup.on_tool_call_completed(
+            tool_name="read_file",
+            args={"file_path": "/workspace/missing.txt"},
+            result_text="Error: path not found",
+            is_error=True,
+            workspace_sha="abc",
+            mode="chat",
+            phase=None,
+            available_tool_schemas=schemas,
+        )
+    assert d1.events[1]["responder"] == ResponderKind.EVIDENCE_NOTE.value
+    assert len(sup.get_active_guidance_notes()) == 1
+    assert "offset" in sup.get_active_guidance_notes()[0]
+
+    # Call 4 (cooldown), Call 5 -> R6 ToolkitSwap
+    sup.on_tool_call_completed(
+        tool_name="read_file",
+        args={"file_path": "/workspace/missing.txt"},
+        result_text="Error: path not found",
+        is_error=True,
+        workspace_sha="abc",
+        mode="chat",
+        phase=None,
+    )
+    d2 = sup.on_tool_call_completed(
+        tool_name="read_file",
+        args={"file_path": "/workspace/missing.txt"},
+        result_text="Error: path not found",
+        is_error=True,
+        workspace_sha="abc",
+        mode="chat",
+        phase=None,
+    )
+    assert d2.events[1]["responder"] == ResponderKind.TOOLKIT_SWAP.value
+    assert "read_file" in sup.temporary_disabled_tools
+
+    # Call 6 (cooldown), Call 7 -> R4-B + R5 CleanPointReseed drain
+    sup.on_tool_call_completed(
+        tool_name="read_file",
+        args={"file_path": "/workspace/missing.txt"},
+        result_text="Error: path not found",
+        is_error=True,
+        workspace_sha="abc",
+        mode="chat",
+        phase=None,
+    )
+    d3 = sup.on_tool_call_completed(
+        tool_name="read_file",
+        args={"file_path": "/workspace/missing.txt"},
+        result_text="Error: path not found",
+        is_error=True,
+        workspace_sha="abc",
+        mode="chat",
+        phase=None,
+    )
+    assert d3.events[1]["responder"] == ResponderKind.CLEAN_POINT_RESEED.value
+    assert d3.request_drain == "reseed"
+
+    # Simulate Attempt #2 reset with exhausted reseed forks -> escalates to R7 PauseConsult
+    sup.reset_for_new_attempt(
+        resample_k=1,
+        reseed_forks_this_session=1,
+        initial_guidance=d3.reseed_note,
+    )
+    assert sup.get_active_guidance_notes() == [d3.reseed_note]
+    # First non-error varied call clears reseed carryover
+    sup.on_tool_call_completed(
+        tool_name="ls",
+        args={"path": "/workspace"},
+        result_text="notes.md",
+        is_error=False,
+        workspace_sha="abc",
+        mode="chat",
+        phase=None,
+    )
+    assert sup.get_active_guidance_notes() == []
+
+
+def test_workspace_stagnation_suppressed_in_plan_discuss_and_make() -> None:
+    sup = SessionHealthSupervisor(
+        session_id=uuid4(),
+        config=SessionHealthConfig(
+            mode=HealthMode.ACTIVE,
+            loop_detection=False,
+            workspace_stagnation_turns=3,
+        ),
+    )
+    for i in range(4):
+        dec = sup.on_tool_call_completed(
+            tool_name="execute",
+            args={"command": f"echo {i}"},
+            result_text=f"{i}",
+            is_error=False,
+            workspace_sha="same-sha",
+            mode="plan",
+            phase="discuss",
+        )
+        assert dec.events == []
+
+    # Same in chat mode triggers WORKSPACE_STAGNATION
+    sup_chat = SessionHealthSupervisor(
+        session_id=uuid4(),
+        config=SessionHealthConfig(
+            mode=HealthMode.ACTIVE,
+            loop_detection=False,
+            workspace_stagnation_turns=3,
+        ),
+    )
+    last_dec = None
+    for i in range(3):
+        last_dec = sup_chat.on_tool_call_completed(
+            tool_name="execute",
+            args={"command": f"echo {i}"},
+            result_text=f"{i}",
+            is_error=False,
+            workspace_sha="same-sha",
+            mode="chat",
+            phase=None,
+        )
+    assert last_dec is not None and len(last_dec.events) == 2
+    assert last_dec.events[0]["kind"] == SignalKind.WORKSPACE_STAGNATION.value
+
+
+def test_empty_turn_autocontinue_and_exempt_tools() -> None:
+    sup = SessionHealthSupervisor(
+        session_id=uuid4(),
+        config=SessionHealthConfig(mode=HealthMode.ACTIVE, max_empty_continues=1),
+    )
+    # Exempt tool does not fire
+    exempt_dec = sup.on_run_finished(
+        had_error=False,
+        saw_text_since_last_non_text=False,
+        saw_artifact_since_last_non_text=False,
+        last_non_text_kind="tool_call",
+        last_tool_name="wait_for_click",
+        is_paused=False,
+        has_pending_transition=False,
+        has_pending_wait=False,
+    )
+    assert exempt_dec.events == []
+
+    # Non-exempt tool fires AUTO_CONTINUE once, then budget caps on 2nd
+    dec1 = sup.on_run_finished(
+        had_error=False,
+        saw_text_since_last_non_text=False,
+        saw_artifact_since_last_non_text=False,
+        last_non_text_kind="tool_call",
+        last_tool_name="execute",
+        is_paused=False,
+        has_pending_transition=False,
+        has_pending_wait=False,
+    )
+    assert dec1.auto_continue_message is not None
+    assert dec1.events[1]["status"] == "applied"
+
+    dec2 = sup.on_run_finished(
+        had_error=False,
+        saw_text_since_last_non_text=False,
+        saw_artifact_since_last_non_text=False,
+        last_non_text_kind="tool_call",
+        last_tool_name="execute",
+        is_paused=False,
+        has_pending_transition=False,
+        has_pending_wait=False,
+    )
+    assert dec2.auto_continue_message is None
+    assert dec2.events[1]["status"] == "skipped_budget"
+
+
+def test_prompt_renders_session_health_guidance_and_rehydration() -> None:
+    xml = build_effective_system_prompt(
+        include_dynamic_context=True,
+        session_health_guidance=["FACTS: loop detected. CONSTRAINT: vary args."],
+    )
+    assert "<session_health_guidance>" in xml
+    assert "FACTS: loop detected" in xml
+
+    assert "HEALTH_SIGNAL" in STRUCTURAL_FLUSH_TYPES
+    assert "HEALTH_INTERVENTION" in STRUCTURAL_FLUSH_TYPES
+    assert "HEALTH_UPDATED" in NON_PERSISTED_EVENT_TYPES
+
+    events: list[dict[str, Any]] = [
+        {"type": "USER_MESSAGE", "id": "u1", "content": "hi"},
+        {
+            "type": "HEALTH_SIGNAL",
+            "id": "hsig-s1",
+            "signal_id": "s1",
+            "family": "model_loop",
+            "kind": "identical_tool_call",
+            "severity": "warning",
+            "summary": "Repeated pwd 3x",
+            "evidence": {"tool_name": "execute", "count": 3},
+            "score": 85,
+            "mode": "active",
+            "timestamp": "2026-12-08T00:00:00Z",
+        },
+        {
+            "type": "HEALTH_INTERVENTION",
+            "id": "hint-i1",
+            "intervention_id": "i1",
+            "signal_id": "s1",
+            "responder": "evidence_note",
+            "status": "applied",
+            "summary": "Injected guidance",
+            "details": {"guidance_note": "FACTS: ..."},
+            "score": 85,
+            "mode": "active",
+            "timestamp": "2026-12-08T00:00:01Z",
+        },
+    ]
+
+    msgs = aggregate_events_to_chat_messages(events)
+    assert len(msgs) == 2
+    assert msgs[1].healthEvent is not None
+    assert msgs[1].healthEvent.signalId == "s1"
+    assert msgs[1].healthEvent.responder == "evidence_note"
+    assert msgs[1].healthEvent.interventionStatus == "applied"
+
+    # include_health=False filters health cards cleanly
+    page_hidden = paginate_chat_messages(msgs, include_health=False)
+    assert len(page_hidden.messages) == 1
+
+    # Rehydration restores score, intervention count, and ledger
+    sup = SessionHealthSupervisor(
+        session_id=uuid4(),
+        config=SessionHealthConfig(mode=HealthMode.ACTIVE),
+    )
+    sup.rehydrate_from_events(events, prior_reseed_count=1)
+    assert sup.score < 100.0
+    assert sup.interventions_this_attempt == 1
+    assert sup.reseed_forks_this_session == 1
+    assert len(sup.get_snapshot().incidents) == 2
+
+
+def test_rewind_plan_ignores_health_events() -> None:
+    saver = GitCheckpointSaver(agent_id=uuid4(), session_id=uuid4())
+    tid = uuid4().hex
+    cfg: RunnableConfig = {"configurable": {"thread_id": tid, "checkpoint_ns": ""}}
+    cp = cast(
+        Checkpoint,
+        {
+            "v": 1,
+            "id": "cp-1",
+            "ts": "2026-12-08T00:00:00Z",
+            "channel_values": {"messages": [HumanMessage(id="u1", content="hello")]},
+            "channel_versions": {"messages": 1},
+            "versions_seen": {},
+            "updated_channels": [],
+        },
+    )
+    saver.put(
+        cfg,
+        cp,
+        {"source": "loop", "step": 1},
+        {},
+    )
+    events = [
+        {"type": "USER_MESSAGE", "id": "u1", "content": "hello"},
+        {"type": "HEALTH_SIGNAL", "id": "hsig-1", "signal_id": "1", "summary": "loop"},
+        {"type": "HEALTH_INTERVENTION", "id": "hint-1", "signal_id": "1", "summary": "note"},
+    ]
+    selected, keep, _ = saver._compute_rewind_plan(tid, events)
+    assert selected == "cp-1"
+    assert "cp-1" in keep
+
+
+def test_steerable_showcase_queues_are_valid() -> None:
+    from seamus.harness.steerable import SteerableResponse
+
+    showcase_dir = Path("examples/steerable/session-health")
+    files = sorted(showcase_dir.glob("*.json"))
+    assert len(files) == 7
+    for path in files:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        assert isinstance(data.get("responses"), list) and len(data["responses"]) >= 3
+        for item in data["responses"]:
+            parsed = SteerableResponse.model_validate(item)
+            assert parsed is not None

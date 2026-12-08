@@ -19,6 +19,7 @@ export type InferenceConfig = {
   credential?: string | null;
   reasoning_effort?: ReasoningEffort;
   openrouter_session_tracking?: boolean;
+  resample_k?: number;
   steerable?: SteerableConfig;
 };
 
@@ -96,15 +97,44 @@ export type DaemonNamingConfig = {
   model?: string | null;
 };
 
-export type DaemonAutocontinueConfig = {
+export type HealthJudgeConfig = {
   enabled?: boolean;
   provider?: InferenceConfig | null;
   model?: string | null;
+  max_judge_interventions_per_session?: number;
+  invoke_on_ambiguous_error?: boolean;
+  invoke_before_pause?: boolean;
+};
+
+export type HealthMode = "active" | "observe" | "off";
+
+export type SessionHealthConfig = {
+  mode: HealthMode;
+  transient_backoff?: boolean;
+  auto_continue_empty_turn?: boolean;
+  loop_detection?: boolean;
+  stagnation_detection?: boolean;
+  allow_evidence_notes?: boolean;
+  allow_toolkit_swap?: boolean;
+  allow_clean_point_reseed?: boolean;
+  pause_on_exhausted?: boolean;
+  identical_call_threshold?: number;
+  identical_call_window?: number;
+  identical_output_threshold?: number;
+  tool_error_cluster_threshold?: number;
+  tool_error_cluster_window?: number;
+  same_mistake_threshold?: number;
+  workspace_stagnation_turns?: number;
+  max_empty_continues?: number;
+  max_transient_retries?: number;
+  backoff_base_seconds?: number;
+  max_interventions_per_attempt?: number;
+  max_reseed_forks_per_session?: number;
+  judge?: HealthJudgeConfig;
 };
 
 export type DaemonsConfig = {
   naming?: DaemonNamingConfig;
-  autocontinue?: DaemonAutocontinueConfig;
 };
 
 export type AgentConfig = {
@@ -122,6 +152,7 @@ export type AgentConfig = {
   sandbox_image?: string | null;
   toolchains?: { java: string; python: string; node: string } | null;
   daemons?: DaemonsConfig;
+  health?: SessionHealthConfig;
   rules_patterns?: string[];
   disabled_tools?: string[];
 };
@@ -397,6 +428,43 @@ export interface InferenceStoppedInfo {
   runId?: string | null;
 }
 
+export interface HealthEventInfo {
+  eventId: string;
+  signalId: string;
+  family: string;
+  signalKind: string;
+  severity: "info" | "warning" | "critical";
+  signalSummary: string;
+  evidence?: Record<string, unknown>;
+  responder?: string | null;
+  interventionStatus?: string | null;
+  fixSummary?: string | null;
+  fixDetails?: Record<string, unknown>;
+  score?: number | null;
+  mode?: HealthMode | string | null;
+}
+
+export interface HealthInspectInfo {
+  mode: HealthMode;
+  score: number;
+  status: "healthy" | "degraded" | "intervening" | "paused" | "observe" | "off";
+  resample_k: number;
+  effective_seed?: number | null;
+  seed_supported: boolean;
+  active_guidance_notes: string[];
+  temporary_disabled_tools: string[];
+  interventions_this_attempt: number;
+  max_interventions_per_attempt: number;
+  reseed_forks_this_session: number;
+  max_reseed_forks_per_session: number;
+  transient_retries_this_session?: number;
+  max_transient_retries?: number;
+  judge_interventions_this_session?: number;
+  max_judge_interventions_per_session?: number;
+  active_signals_count: number;
+  incidents: Array<Record<string, unknown>>;
+}
+
 export type HiddenContentPixelKind = "reasoning" | "tool";
 
 export type HiddenContentSummary = {
@@ -418,6 +486,7 @@ export type ChatMessage = {
   attemptTransition?: AttemptTransitionInfo | null;
   runError?: RunErrorInfo | null;
   inferenceStopped?: InferenceStoppedInfo | null;
+  healthEvent?: HealthEventInfo | null;
   /** Per-gap hidden-content summaries keyed by closing text-bubble id. */
   hiddenBefore?: Record<string, HiddenContentSummary> | null;
 };
@@ -819,7 +888,7 @@ export interface UsageUpdatedEvent {
   attempt_id?: string | null;
   thread_id?: string | null;
   role: "agent" | "daemon";
-  daemon_kind?: "naming" | "autocontinue" | null;
+  daemon_kind?: "naming" | "autocontinue" | "health_judge" | null;
   model: string;
   input_tokens: number;
   output_tokens: number;
@@ -857,6 +926,7 @@ export interface AgentInspectReport {
   steerable_models?: SteerableInspectInfo[];
   native_git_shadow_warning?: string | null;
   usage?: UsageInspectInfo | null;
+  health?: HealthInspectInfo | null;
 }
 
 export interface TerminalStreamRequest {

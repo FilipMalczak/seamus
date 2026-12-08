@@ -4,14 +4,17 @@ import {
   getConfigTemplate,
   getSystemInfo,
   getSystemSettings,
+  reseedSession,
   retrySessionAttempt,
   updateConfigTemplate,
+  updateSessionHealth,
   updateSystemSettings,
 } from "./api/client";
 import type {
   AgentConfig,
   AgentStatus,
   ArtifactInfo,
+  HealthMode,
   SystemInfoResponse,
   SystemSettings,
   UsageUpdatedEvent,
@@ -33,6 +36,7 @@ import "./App.css";
 const DEFAULT_SIDEBAR_RATIO = 1 / 3;
 const SHOW_REASONING_STORAGE_KEY = "seamus.chat.showReasoning";
 const SHOW_TOOL_CALLS_STORAGE_KEY = "seamus.chat.showToolCalls";
+const SHOW_HEALTH_STORAGE_KEY = "seamus.chat.showHealth";
 const COMPACT_MODE_STORAGE_KEY = "seamus.chat.compactMode";
 
 function readBooleanStorage(key: string, fallback: boolean): boolean {
@@ -85,6 +89,9 @@ export function App() {
   const [showToolCalls, setShowToolCalls] = useState<boolean>(() =>
     readBooleanStorage(SHOW_TOOL_CALLS_STORAGE_KEY, true)
   );
+  const [showHealth, setShowHealth] = useState<boolean>(() =>
+    readBooleanStorage(SHOW_HEALTH_STORAGE_KEY, true)
+  );
   const [compactMode, setCompactMode] = useState<boolean>(() =>
     readBooleanStorage(COMPACT_MODE_STORAGE_KEY, false)
   );
@@ -97,6 +104,11 @@ export function App() {
   const applyShowToolCalls = useCallback((next: boolean) => {
     writeBooleanStorage(SHOW_TOOL_CALLS_STORAGE_KEY, next);
     setShowToolCalls(next);
+  }, []);
+
+  const applyShowHealth = useCallback((next: boolean) => {
+    writeBooleanStorage(SHOW_HEALTH_STORAGE_KEY, next);
+    setShowHealth(next);
   }, []);
 
   const applyCompactMode = useCallback((next: boolean) => {
@@ -726,9 +738,11 @@ export function App() {
                 showReasoning={showReasoning}
                 showToolCalls={showToolCalls}
                 compact={compactMode}
+                showHealth={showHealth}
                 onToggleReasoning={applyShowReasoning}
                 onToggleTools={applyShowToolCalls}
                 onToggleCompact={applyCompactMode}
+                onToggleHealth={applyShowHealth}
               />
             </div>
           </div>
@@ -814,7 +828,33 @@ export function App() {
                 memoryBatchSize={systemSettings?.memory_batch_size}
                 showReasoning={showReasoning && !compactMode}
                 showToolCalls={showToolCalls && !compactMode}
+                showHealth={showHealth}
                 compactMode={compactMode}
+                sessionHealthConfig={activeSession?.config?.health ?? null}
+                onChangeHealthMode={async (nextMode: HealthMode) => {
+                  if (!selectedAgentId || !selectedSessionId) return;
+                  await updateSessionHealth(selectedAgentId, selectedSessionId, {
+                    mode: nextMode,
+                  });
+                  await refreshTree();
+                }}
+                onReseedSession={async () => {
+                  if (!selectedAgentId || !selectedSessionId) return;
+                  const attempt = await reseedSession(selectedAgentId, selectedSessionId);
+                  setSelectedAttemptId(null);
+                  if (selectedThreadId !== null) {
+                    const openThread =
+                      attempt.threads.find((t) => t.is_open) || attempt.threads[0];
+                    if (openThread) {
+                      selectThread(selectedAgentId, selectedSessionId, openThread.id);
+                    }
+                  }
+                  await refreshTree();
+                }}
+                onOpenHealthInspector={() => {
+                  setRequestedInspectorSubTab("health");
+                  setActiveMainTab("inspector");
+                }}
                 threadCostUsd={activeThreadCostUsd}
                 sessionCostUsd={activeSessionCostUsd}
                 onUsageUpdate={handleUsageUpdate}

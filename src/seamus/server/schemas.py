@@ -6,7 +6,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 
-from seamus.config.models import AgentConfig, OperationalMode
+from seamus.config.models import AgentConfig, HealthMode, OperationalMode, SessionHealthConfig
 from seamus.config.settings import SystemSettings
 from seamus.credentials.models import RunnabilityStatus
 from seamus.domain.entities import (
@@ -718,6 +718,39 @@ class AttemptTransitionInfoSchema(BaseModel):
     failureErrorType: str | None = None
 
 
+class HealthEventInfoSchema(BaseModel):
+    """Paired Trigger -> Fix health event metadata rendered inline in chat."""
+
+    eventId: str
+    signalId: str
+    family: str
+    signalKind: str
+    severity: Literal["info", "warning", "critical"] = "warning"
+    signalSummary: str
+    evidence: dict[str, Any] = Field(default_factory=dict)
+    responder: str | None = None
+    interventionStatus: str | None = None
+    fixSummary: str | None = None
+    fixDetails: dict[str, Any] = Field(default_factory=dict)
+    score: int | None = None
+    mode: str | None = None
+
+
+class SessionHealthUpdateRequest(BaseModel):
+    """Payload to update session health configuration or clear runtime overrides without forking."""
+
+    health: SessionHealthConfig | None = None
+    mode: HealthMode | None = None
+    lift_tool_ban: str | None = None
+    clear_guidance: bool = False
+
+
+class SessionReseedRequest(BaseModel):
+    """Optional reason for operator-initiated clean-point reseed retry."""
+
+    reason: str | None = None
+
+
 class ChatMessageResponse(BaseModel):
     """Single conversational turn or delimiter containing one or more visual bubbles."""
 
@@ -733,6 +766,7 @@ class ChatMessageResponse(BaseModel):
     attemptTransition: AttemptTransitionInfoSchema | None = None
     runError: RunErrorInfoSchema | None = None
     inferenceStopped: InferenceStoppedInfoSchema | None = None
+    healthEvent: HealthEventInfoSchema | None = None
     hiddenBefore: dict[str, HiddenContentSummarySchema] | None = None
 
 

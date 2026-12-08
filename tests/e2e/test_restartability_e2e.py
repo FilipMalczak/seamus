@@ -48,7 +48,7 @@ async def test_e2e_gitea_restart_hydration_and_branching_after_out_of_cash(
     agent_id = ctx["agent_id"]
     session_id = ctx["session_id"]
     session_obj = resolve_session(session_id)
-    session_obj.config.daemons.autocontinue.enabled = False
+    session_obj.config.health.judge.enabled = False
     expected_session_ids = sorted(str(sid) for sid in ctx["agent"].sessions)
 
     # Turn 1: reasoning + write_file tool call + assistant summary

@@ -28,8 +28,10 @@ Seamus is an open, self-hosted, deep agent execution harness and developer works
    - [13. Non-Agentic Daemons, Automated Naming & Autocontinue Recovery](#13-non-agentic-daemons-automated-naming--autocontinue-recovery)
    - [14. Steerable Model Provider & Inspector Queue Editor](#14-steerable-model-provider--inspector-queue-editor)
    - [15. LLM Usage & Cost Tracking](#15-llm-usage--cost-tracking)
+   - [16. Installation State Dump & Restore](#16-installation-state-dump--restore)
 3. [Every Goddamn Flag (Exhaustive Configuration & Reference Manual)](#every-goddamn-flag-exhaustive-configuration--reference-manual)
    - [CLI Flags & Scripts (`run.sh`)](#cli-flags--scripts-runsh)
+   - [State Archive Scripts (`scripts/dump_state.py`, `scripts/restore_state.py`)](#state-archive-scripts-scriptsdump_statepy-scriptsrestore_statepy)
    - [Complete Environment Variables Reference](#complete-environment-variables-reference)
    - [Agent & Inference Configuration Schema (`AgentConfig` & `InferenceConfig`)](#agent--inference-configuration-schema-agentconfig--inferenceconfig)
    - [System Settings Schema (`SystemSettings`)](#system-settings-schema-systemsettings)
@@ -323,7 +325,7 @@ Run agents completely offline without external cloud API dependencies or recurri
 - **Active Model Verification & Pre-Loading**: Dispatches healthchecks and pre-loads the model into memory (`POST /api/generate`) before agent execution starts.
 - **Automated Model Pulling**: When the target model is not present, automatically triggers Ollama's model pull API (`POST /api/pull` with `stream: False`) and retries the load, providing zero-configuration setup for local models.
 
-### 13. Non-Agentic Daemons, Automated Naming & Autocontinue Recovery
+### 13. Non-Agentic Daemons, Automated Naming & Health Judge Escalation
 
 Lightweight, non-agentic one-shot LLM utilities using plain `Instructions: ... Input: ... Output:` prefill prompts on fast, cheap, or local models:
 
@@ -332,12 +334,7 @@ Lightweight, non-agentic one-shot LLM utilities using plain `Instructions: ... I
 - **Geometric Stepback Scheduling**: Triggers daemon runs on full completed user/assistant exchanges at doubling intervals ($N = 2^k - 1$: $1, 3, 7, 15, \dots$), balancing fresh naming with low token consumption.
 - **Parallel Slug Model**: User-assigned custom names take precedence over daemon-generated slugs while auto-naming continues running in the background, providing instantaneous fallback if the user clears their custom slug.
 - **Defensive Preemptive Output Parsing**: Resiliently cleans markdown code fences, triple quotes, blockquotes, and conversational prefixes from small or local model outputs into valid slug strings.
-- **Autocontinue Daemon & In-Session Attempt Recovery**: When an agent session encounters an unhandled exception or provider failure in `_run_loop`, the autocontinue daemon evaluates (before terminal `FAILED` teardown) recent messages, failure details (exception class, message, formatted traceback), and per-session attempt/retry error history to decide whether to retry:
-  - **`yes` (`true`)**: Transient errors automatically locate the last fully successful bubble across session attempts and fork a `RECOVERY` `Attempt` inside the **same** `Session`, keeping the live OpenSandbox container and Sync PR intact while resuming execution in the background.
-  - **`no` (`false`)**: Permanent failures (exhausted credits, quota limits, offline network, 401 unauthorized) or persistent retry spirals allow `_run_loop` to proceed with `FAILED` teardown cleanly without wasteful retries.
-- **Smart Boolean Response Parsing**: The daemon output parser accepts standard truthy representations (`yes`, `true`, `True`, `1`, `retry`, `y`, `t`) and falsy representations (`no`, `false`, `False`, `0`, `stop`, empty/None), handling conversational and markdown variations robustly.
-- **Dedicated Steerable Daemon Instances**: Both `naming` and `autocontinue` daemons register independently addressable steerable model instances (`session:{id}:daemon:naming`, `session:{id}:daemon:autocontinue`), with invocation tracking (`invocations`) enabling fully deterministic verification of prompt payloads and multi-turn retry lifecycles.
-- **Config Modal Controls**: The Config modal provides full Form and Raw JSON configuration for autocontinue with status toggle, provider configuration, and model presets defaulting to `openai/gpt-oss-120b`.
+- **Tier-N LLM Health Judge (Unified Replacement for Legacy Autocontinue)**: Unhandled crash recovery and stubborn stall escalation are unified under `health.judge` (Section 17 below, [0099](./decisions/0099-session-health-and-recovery.md)), running only after \$0 deterministic classifiers and retries cannot decide — returning structured JSON actions (`retry_clean_point`, `retry_with_reseed`, `inject_guidance`, `pause_consult`, `fail`) surfaced as inline `HEALTH_SIGNAL` → `HEALTH_INTERVENTION` cards (`session:{id}:daemon:health_judge`). Legacy `daemons.autocontinue` configs migrate transparently into `health.judge`.
 
 ### 14. Steerable Model Provider & Inspector Queue Editor
 
@@ -349,7 +346,7 @@ Drive agents deterministically, without inference cost, by scripting the model r
 - **1-Click Error Fixtures in the Inspector**: Each instance card in the Agent Inspector offers quick fixture buttons (Network Timeout, Out of Cash / Quota Exceeded, Rate Limit, Auth Failure, Server Error) that immediately append the chosen failure to the active queue with a single click.
 - **Dual-Mode Composer**: The queue composer supports `Assistant Response` and `Simulated Error` modes. Error mode allows configuring the error class name (with datalist suggestions), HTTP status code, error message, and optional pre-failure reasoning.
 - **Configurable Empty-Queue Strategy**: `wait` (the default) blocks the model call until a response is queued, turning the Inspector into a live remote control for driving a session turn by turn; `error` fails the turn loudly and `repeat` returns a fixed default response. The strategy can be switched at runtime, per instance.
-- **Separate Agent & Daemon Cards**: Each steerable model is addressed by a session-scoped instance id (`session:{id}:agent`, `session:{id}:daemon:naming`, `session:{id}:daemon:autocontinue`), so the agent model and each daemon model are steered independently and shown as separate cards in the Inspector.
+- **Separate Agent & Daemon Cards**: Each steerable model is addressed by a session-scoped instance id (`session:{id}:agent`, `session:{id}:daemon:naming`, `session:{id}:daemon:health_judge`), so the agent model and each daemon/judge model are steered independently and shown as separate cards in the Inspector.
 - **Unknown-Tool Warnings**: A scripted call to a tool the model never had bound is still emitted exactly as written — so the failure is reproduced — but it is logged as a warning, which makes a typo in a scripted tool name visible instead of silent.
 - **Live Queue Editor in the Agent Inspector**: The `Steerable` sub-tab lists the queued responses in order with distinct visual styling for error items, and lets you append, remove, replace, or clear them, and change the empty-queue strategy at runtime.
 - **Multi-Tool-Call Composer**: One queued turn can request several tool calls at once. The composer accepts any number of tool-call rows (name plus JSON arguments, with known-tool suggestions and validation), and clears every field — including the tool-call rows — once the response is queued.
@@ -363,11 +360,54 @@ Full per-call token and USD spend observability across agents, sessions, attempt
 - **First-Class OpenRouter Provider (`openrouter`)**: Separates OpenRouter (`InferenceFormat.OPENROUTER`, the default format) from generic `openai`-compatible endpoints, auto-migrating legacy `openai` + `openrouter.ai` configs seamlessly without breaking execution fingerprints.
 - **UUID-Only Request Correlation**: Attaches `user` (`agent_id.hex`), `extra_body.metadata`, `extra_body.trace`, and toggleable `extra_body.session_id` (`inference.openrouter_session_tracking`, default `true`) strictly to `openrouter` requests—never to generic `openai` or `ollama` requests.
 - **Explicit Cost Provenance (`provider` / `estimated` / `unavailable`)**: Prefers provider-reported USD cost (`cost` / `cost_details.upstream_inference_cost`), falls back to cached OpenRouter `/models` catalog pricing (`PricingCatalog` persisted in SQL `system_state`, TTL configurable via `SEAMUS_OPENROUTER_PRICING_TTL_S`), and marks unpriced or non-OpenRouter models as `unavailable`.
-- **Daemon Attribution**: Naming and autocontinue daemon LLM calls are recorded under `role="daemon"` (`daemon_kind` in `naming` | `autocontinue`), included in session totals by default and surfaced separately in the Inspector.
+- **Daemon Attribution**: Naming daemon and Tier-N LLM Health Judge calls are recorded under `role="daemon"` (`daemon_kind` in `naming` | `health_judge` | legacy `autocontinue`), included in session totals by default and surfaced separately in the Inspector.
 - **Multi-Surface UI & Live Deltas**:
   - **Agent Inspector → Inference & Runtime**: `Usage & Cost` card with Thread, Attempt, Session, Daemons subtotal, Agent (active), Agent (incl. archived), and per-model breakdown, plus ephemeral `Include daemons` and `Include estimates` toggles.
   - **Chat Top Bar**: Best-effort `Thread / Session` cost chip immediately left of the `Chat | Plan` mode switcher, updated live via broadcast-only `USAGE_UPDATED` SSE deltas.
   - **Navigation Tree**: Agent nodes display `<agent-slug> <active-cost> (<all-sessions-cost>)`, session nodes display session cost (incl. daemons), and thread nodes display thread cost once usage exists — keeping archived session spend accounted in SQL and updating live via `USAGE_UPDATED`. Visibility across all tree node types (agent, session, thread) is governed by `SystemSettings.show_tree_costs` (default `true`).
+
+### 16. Installation State Dump & Restore
+
+Snapshot an entire installation into one portable archive, and put it back - including every agent repository and conversation:
+
+```bash
+python3 scripts/dump_state.py --output seamus-state.tar.gz
+python3 scripts/restore_state.py seamus-state.tar.gz --force
+```
+
+- **One-File Portability**: A single `.tar.gz` state archive carries both PostgreSQL dumps (`seamus` and `gitea`), the archived Gitea data volume, and a self-describing manifest.
+- **Self-Describing Manifest**: Records the archive format version and timestamp, compose project, Seamus clone state (commit, branch, tag, dirty files), discovered container image versions, Gitea users/orgs/repositories with ref SHAs, the Seamus schema fingerprint, per-table row counts, selected `system_state` keys, per-member SHA-256 checksums, and the explicit exclusion list.
+- **Minimal-Downtime Capture**: Only `backend` and running `sandbox-*` containers stop for the copy (`--stop-gitea` additionally quiesces Gitea); stopped services are restarted and health-checked unless `--no-restart` is given.
+- **Refuses Destructive Actions by Default**: A restore without `--force` unpacks and verifies the archive, prints exactly which databases and volumes would be replaced (and which survive), and exits `2` having changed nothing.
+- **Drop-and-Replace Semantics**: With `--force`, every object in the `public` schema of both databases is dropped (preserving `vault_kv_store`/`vault_ha_locks`) and replayed from the dumps, original object ownership is restored, and the Gitea volume contents are replaced.
+- **Post-Restore Verification**: Compares per-table row counts, `system_state` values, Gitea users/orgs/repositories and their ref SHAs, and backend `/health`, reporting each divergence as a hard failure with exit code `1`.
+- **Deliberate Exclusions**: Vault secrets (the `openbao` database and `openbao-auth` volume), `seamus-workspaces`, `ollama-data`, OpenSandbox volumes, and `.env` are never archived - the archive is state, not credentials or machine configuration.
+- **Stdlib-Only Operator Tooling**: Both scripts run under a plain `python3` (no FastAPI, Pydantic, or project dependencies), so they still work when the backend will not boot.
+- **Proven by the Container-Chaos Suite**: The `state-dump-restore-roundtrip` scenario dumps a live isolated stack, asserts the `--force` refusal, restores, and re-asserts sessions, message bubbles, conversation text, and Gitea refs.
+
+### 17. Session Health Monitoring & Stall Recovery
+
+Detect non-fatal agentic loops, stagnation, empty terminal stops, and transient provider failures early — with full operator visibility and opt-in autonomous recovery ([0099](./decisions/0099-session-health-and-recovery.md)):
+
+- **Default `observe` Mode (`observe` | `active` | `off`)**: Runs deterministic, zero-LLM stall detectors and emits Trigger → Fix timeline cards in `observe` mode by default without altering prompts, tools, seeds, attempts, or pause state until switched to `active` (or disabled via `off`).
+- **Four Stall Signal Families**:
+  - **F1 `infra_transient`**: `TRANSIENT_PROVIDER_ERROR` (HTTP 429 excluding quota exhaustion, 408/5xx, timeouts/network blips).
+  - **F2 `model_loop`**: `IDENTICAL_TOOL_CALL`, `IDENTICAL_TOOL_OUTPUT`, and `TOOL_ERROR_CLUSTER`.
+  - **F3 `progress_stagnation`**: `SAME_MISTAKE_SIGNATURE` and `WORKSPACE_STAGNATION` (suppressed automatically in `plan/discuss` and `plan/make`, and ignoring read-only inspection tools).
+  - **F4 `user_intent_stall`**: `CONTINUE_NEEDED` when `RUN_FINISHED` ends without assistant text after tool/reasoning activity (respecting exempt inquiry/transition tools).
+- **Tiered Recovery Ladder & Unified Defense-in-Depth (`active` mode)**:
+  - **R0 `BackoffHold` (Explicit `Attempt` Fork)**: Classifies model/runner crashes via `ErrorDisposition` (`transient` | `permanent` | `ambiguous`). `PERMANENT` failures (`401`/`403`/billing/quota exhaustion/`404`/`422`) fail fast at \$0 cost; `TRANSIENT` failures (`429`, `408`/`5xx`, timeouts) wait with jittered exponential backoff and explicitly fork a new `AttemptTrigger.RECOVERY` `Attempt` from the last clean bubble (`max_transient_retries`).
+  - **F4 `AutoContinue`**: Bounded synthetic continuation turn when an agent stops empty mid-task (`max_empty_continues`, stays in the current `Attempt`).
+  - **R2 `EvidenceNote`**: Deterministic `FACTS + CONSTRAINT + OPTIONS` corrective guidance injected via `DynamicSystemPromptMiddleware` (`<session_health_guidance>`), clearing automatically when subsequent tool behavior recovers (same `Attempt`).
+  - **R6 `ToolkitSwap`**: Attempt-scoped temporary tool ban overlay removing a looping non-exempt tool for clean steps or until lifted manually (same `Attempt`).
+  - **R4-B `CleanPointRetry` + R5 `ResampleKick`**: Cooperative drain and `RECOVERY` `Attempt` fork from the last clean bubble, incrementing `inference.resample_k` for a deterministic unbounded SHA-256 hash-chained `seed` (`derive_session_seed(session_id, resample_k)`, with one-time 400 fallback).
+  - **Tier-N `LLM_JUDGE` (`health.judge`)**: Final fallback invoked only on unclassified (`AMBIGUOUS`) or R0-exhausted crashes and on pre-pause stall exhaustion before `R7`. Emits structured actions (`retry_clean_point`, `retry_with_reseed`, `inject_guidance`, `pause_consult`, `fail`) surfaced directly in chat health cards and `AgentInspector`.
+  - **R7 `PauseConsult`**: Cooperative drain and session pause (`paused=true`) when budgets or judge options exhaust or in conservative planning phases.
+- **Non-Forking Live Controls & Web UI Visibility**:
+  - Top bar **Health** status pill (`0–100` EWMA score projection) with 1-click live `Observe only` / `Active` / `Off` switching (`PATCH /health`) that excludes `health` (including `health.judge`) from `execution_fingerprint()` (no `RECONFIGURE` attempt fork).
+  - Inline **Trigger → Fix** `HealthEventCard` messages in chat, filterable via the top-right `[H]` stream toggle (`showHealth` persisted in `localStorage` and `include_health` query parameter).
+  - **Config → Session Health & Recovery** collapsible settings section (`HealthSection`) managing static detectors/budgets plus the **Final-Fallback LLM Health Judge (Tier N)** (`enabled`, `model`, custom `provider`, `invoke_on_ambiguous_error`, `invoke_before_pause`, `max_judge_interventions_per_session`), alongside **Inspector → Health** (`score`, live mode buttons, seed/reseed controls, retry & judge budgets, active guidance/bans management, and incident ledger).
+  - Ready-to-import deterministic steerable showcase queues under `examples/steerable/session-health/` (`01` through `07`).
 
 ---
 
@@ -389,6 +429,26 @@ The `./run.sh` script is the primary entrypoint for managing the Seamus containe
 | *(None)* | - | - | **Default behavior.** Checks if services are running; if already healthy, immediately launches your browser; if not running or degraded, starts all containers via `docker compose up -d --build`, waits for health checks, provisions the default Gitea admin user, and opens the UI. |
 
 > **Test Suite Entrypoint (`./test.sh`)**: Run `./test.sh` with `--backend`, `--e2e`, `--ui`, `--static` (all backend and frontend static analysis: `ruff format --check`, `ruff check`, `mypy`, and the frontend TypeScript typecheck/production build), `--restart` (isolated full-stack Docker Compose container-chaos & restartability suite), `--benchmark` (sequential steerable-LLM system-overhead benchmarks emitting `.benchmarks/bench-*.json` with `hostname` and before/after load averages, with `--repeat N` for multi-sample runs), or `--all` across `--docker` / `--in-memory` and `--parallel true|false|N`. `--static` is the single entrypoint for static verification; CI invokes it rather than calling the analyzers directly. Aggregate benchmark reports into CSV (`min`, `max`, `avg`, `median`, `p90`, grouped by `(scenario, persistence_mode)`) via `uv run python scripts/benchmark_report.py .benchmarks/bench-*.json [--baseline benchmarks/baseline/*.json]`. The CI `benchmark` job runs 25x `--in-memory` and 3x `--docker` and uploads JSON + CSV reports as the `benchmark-reports` artifact.
+
+#### State Archive Scripts (`scripts/dump_state.py`, `scripts/restore_state.py`)
+
+
+Both scripts accept `--project-dir PATH` (Seamus checkout, default `.`) and repeatable `--compose-file PATH` (default `docker-compose.yml`; repeat to add overlays). They run with a plain interpreter and never read `.env` through Compose interpolation.
+
+
+| Flag | Script | Default | Description |
+| :--- | :--- | :---: | :--- |
+| `--project NAME` | both | Compose project | Docker Compose project name override. |
+| `--output PATH` | `dump_state.py` | `seamus-state-<project>-<timestamp>.tar.gz` | Destination archive path. |
+| `--stop-gitea` | `dump_state.py` | `false` | Also stop Gitea while copying, for a fully quiescent capture. |
+| `--no-restart` | both | `false` | Leave the services the run stopped stopped. |
+| `--helper-image IMAGE` | both | `postgres:16-alpine` | Container image used to tar/untar the Gitea volume. |
+| `--git-mismatch {warn,checkout}` | `restore_state.py` | `warn` | What to do when the Seamus clone is not at the archived commit: warn, or detach at that commit. |
+| `--force` | `restore_state.py` | `false` | Required to actually replace the databases and the Gitea volume. |
+
+
+Exit codes: `0` success, `2` refusal (`--force` missing, or an unreadable/tampered archive), `1` failure or post-restore verification hard failures.
+
 
 #### Script Environment Variable Overrides
 
@@ -510,6 +570,7 @@ class InferenceConfig(BaseModel):
     credential: str | None = None
     reasoning_effort: ReasoningEffort = ReasoningEffort.DEFAULT
     openrouter_session_tracking: bool = True
+    resample_k: int = 0
     steerable: SteerableConfig = Field(default_factory=SteerableConfig)
 
 
@@ -532,9 +593,17 @@ class DaemonAutocontinueConfig(BaseModel):
     model: str | None = "openai/gpt-oss-120b"
 
 
+class HealthJudgeConfig(BaseModel):
+    enabled: bool = True
+    provider: InferenceConfig | None = None
+    model: str | None = "openai/gpt-oss-120b"
+    max_judge_interventions_per_session: int = 3
+    invoke_on_ambiguous_error: bool = True
+    invoke_before_pause: bool = True
+
+
 class DaemonsConfig(BaseModel):
     naming: DaemonNamingConfig = Field(default_factory=DaemonNamingConfig)
-    autocontinue: DaemonAutocontinueConfig = Field(default_factory=DaemonAutocontinueConfig)
 
 
 class AgentConfig(BaseModel):
@@ -552,6 +621,7 @@ class AgentConfig(BaseModel):
     toolchains: ToolchainManifest | None = None
     disabled_tools: list[str] = Field(default_factory=list)
     daemons: DaemonsConfig = Field(default_factory=DaemonsConfig)
+    health: SessionHealthConfig = Field(default_factory=SessionHealthConfig)
 ```
 
 #### Field Details
@@ -570,9 +640,7 @@ class AgentConfig(BaseModel):
 - `daemons.naming.enabled`: Enables automated thread and session naming daemons (default: `true`).
 - `daemons.naming.provider`: Optional provider configuration for naming daemons; if unset, inherits the agent's main `inference` settings.
 - `daemons.naming.model`: Dedicated model identifier for naming daemons (default: `openai/gpt-oss-20b`), keeping naming costs and latency minimal.
-- `daemons.autocontinue.enabled`: Enables the autonomous failure evaluation and autocontinue daemon (default: `true`).
-- `daemons.autocontinue.provider`: Optional provider configuration for the autocontinue daemon; if unset, inherits the agent's main `inference` settings.
-- `daemons.autocontinue.model`: Dedicated model identifier for the autocontinue daemon (default: `openai/gpt-oss-120b`).
+- `health`: Session Health monitoring and recovery configuration (`SessionHealthConfig`: `mode` defaulting to `"observe"`, detector toggles/thresholds, retry/intervention/reseed budgets, `pause_on_exhausted`, and `health.judge` for the Tier-N LLM Health Judge final fallback replacing legacy `daemons.autocontinue`). Excluded from `execution_fingerprint()` so live mode/threshold/judge edits never fork `RECONFIGURE` attempts. Legacy `daemons.autocontinue` JSON fields auto-migrate into `health.judge` on load.
 - `model_name`: Provider model identifier (e.g. `anthropic/claude-3.5-sonnet`, `openai/gpt-4o`, `openai/gpt-oss-120b`, `llama3.2:3b`, `qwen3.8:latest`, `gemma4:e4b`). When targeting Ollama, Seamus actively verifies daemon health and loads the requested model into memory prior to execution.
 - `mode`: Initial operational mode for sessions (`chat` or `plan`).
 - `system_prompt`: Optional custom prompt instructions appended to the dynamic LMXML scaffold.
@@ -581,6 +649,7 @@ class AgentConfig(BaseModel):
 - `web_search`: Web search and page extraction implementation (`duckduckgo` [default] or `none`). Powered by DuckDuckGo with zero API keys or external credentials required.
 - `thread_message_overlap`: Number of prior thread messages retained when branching or switching modes (default: `5`).
 - `disabled_tools`: List of tool names disabled for the session via the Agent Inspector (filtered out on subsequent inference turns).
+- `inference.resample_k`: Attempt-scoped resample counter (`0` on initial attempt) incremented on clean-point recovery forks to derive deterministic hash-chained provider seeds via `derive_session_seed(session_id, resample_k)`.
 
 ---
 
@@ -712,9 +781,11 @@ The backend exposes a clean, typed REST API under prefix `/api/v-alpha/`:
 - `POST /api/v-alpha/agent/{agent_id}/session/{session_id}/attempts/retry`: Manually forks a new `RETRY` `Attempt` within the same session (optionally from `attempt_id`, `thread_id`, `target_id`, `position`), preserving sandbox/PR and reviving `FAILED` sessions if needed.
 - `GET /api/v-alpha/agent/{agent_id}/session/{session_id}/attempts/{attempt_id}`: Retrieves detailed `Attempt` metadata and constituent threads (addressed by UUID or 1-based index).
 - `GET /api/v-alpha/agents/{agent_id}/sessions/{session_id}/diff`: Returns live unified git diff of `data/` deliverables.
-- `GET /api/v-alpha/agents/{agent_id}/sessions/{session_id}/inspect`: Surfaces complete Agent Inspector runtime manifest (including `attempts` summaries and `head_attempt_id`).
+- `GET /api/v-alpha/agents/{agent_id}/sessions/{session_id}/inspect`: Surfaces complete Agent Inspector runtime manifest (including `attempts` summaries, `head_attempt_id`, and `health` runtime snapshot).
 - `PATCH /api/v-alpha/agents/{agent_id}/sessions/{session_id}/inspector/tools`: Enables or disables a specific tool for the session.
-- `GET /api/v-alpha/agents/{agent_id}/sessions/{session_id}/messages`: Returns paginated, aggregated chat bubbles (`limit`, `before`, `after`, `tail`, `around_id`, optional `attempt_id` defaulting to head Attempt).
+- `PATCH /api/v-alpha/agent/{agent_id}/session/{session_id}/health`: Live updates `health` mode/config, lifts temporary tool bans, or clears active health guidance without forking an `Attempt` (broadcasting `HEALTH_UPDATED`).
+- `POST /api/v-alpha/agent/{agent_id}/session/{session_id}/health/reseed`: Operator-triggered clean-point recovery fork incrementing `inference.resample_k` and carrying over context guidance (`AttemptTrigger.RECOVERY`).
+- `GET /api/v-alpha/agents/{agent_id}/sessions/{session_id}/messages`: Returns paginated, aggregated chat bubbles (`limit`, `before`, `after`, `tail`, `around_id`, `include_reasoning`, `include_tool_calls`, `include_health`, optional `attempt_id` defaulting to head Attempt).
 - `GET /api/v-alpha/agents/{agent_id}/sessions/{session_id}/stream`: Session-level SSE feed streaming unified events for the head Attempt (or historical read-only replay with `attempt_id`). Supports optional `replay=false` to omit historical events on reconnect.
 - `POST /api/v-alpha/agents/{agent_id}/sessions/{session_id}/terminal/stream`: Streams shell command execution inside the session's sandbox container via SSE.
 - `GET /api/v-alpha/agents/{agent_id}/sessions/{session_id}/terminal/info`: Returns active sandbox terminal status, operational directory, and configured idle timeout.

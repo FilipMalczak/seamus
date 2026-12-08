@@ -12,6 +12,7 @@ from seamus.domain.artifacts import SYNTHETIC_MESSAGE_INDICATOR
 from seamus.server.schemas import (
     AttemptTransitionInfoSchema,
     ChatMessageResponse,
+    HealthEventInfoSchema,
     HiddenContentSummarySchema,
     InferenceStoppedInfoSchema,
     MessagePartSchema,
@@ -128,6 +129,7 @@ def aggregate_events_to_chat_messages(
     saw_artifact_since_last_non_text = False
     had_error_in_run = False
     current_run_id: str | None = None
+    health_by_signal_id: dict[str, ChatMessageResponse] = {}
 
     for event in events:
         ev = _normalize_event_dict(event)
@@ -695,6 +697,92 @@ def aggregate_events_to_chat_messages(
                 )
             run_active = False
 
+        elif ev_type == "HEALTH_SIGNAL":
+            signal_id = str(
+                ev.get("signal_id") or ev.get("signalId") or ev.get("id") or f"sig-{len(messages)}"
+            )
+            ev_id = str(ev.get("id") or f"health-{signal_id}")
+            raw_sev = str(ev.get("severity") or "warning").lower()
+            sev: Literal["info", "warning", "critical"] = (
+                "critical"
+                if raw_sev == "critical"
+                else ("info" if raw_sev == "info" else "warning")
+            )
+            raw_score = ev.get("score")
+            raw_evidence = ev.get("evidence")
+            health_info = HealthEventInfoSchema(
+                eventId=ev_id,
+                signalId=signal_id,
+                family=str(ev.get("family") or "model_loop"),
+                signalKind=str(ev.get("kind") or "unknown"),
+                severity=sev,
+                signalSummary=str(ev.get("summary") or "Session health signal triggered."),
+                evidence=dict(raw_evidence) if isinstance(raw_evidence, Mapping) else {},
+                score=int(raw_score) if isinstance(raw_score, (int, float)) else None,
+                mode=str(ev.get("mode")) if ev.get("mode") is not None else None,
+            )
+            msg = ChatMessageResponse(
+                id=ev_id,
+                role="system",
+                text="",
+                timestamp=ev_time,
+                healthEvent=health_info,
+            )
+            health_by_signal_id[signal_id] = msg
+            messages.append(msg)
+
+        elif ev_type == "HEALTH_INTERVENTION":
+            signal_id = str(ev.get("signal_id") or ev.get("signalId") or "")
+            interv_id = str(ev.get("intervention_id") or ev.get("id") or f"int-{len(messages)}")
+            responder = str(ev.get("responder")) if ev.get("responder") is not None else None
+            int_status = str(ev.get("status")) if ev.get("status") is not None else None
+            fix_summary = str(ev.get("summary")) if ev.get("summary") is not None else None
+            raw_details = ev.get("details")
+            fix_details = dict(raw_details) if isinstance(raw_details, Mapping) else {}
+            raw_score = ev.get("score")
+            score_val = int(raw_score) if isinstance(raw_score, (int, float)) else None
+            mode_val = str(ev.get("mode")) if ev.get("mode") is not None else None
+
+            existing = health_by_signal_id.get(signal_id) if signal_id else None
+            if existing is not None and existing.healthEvent is not None:
+                merged_details = {**existing.healthEvent.fixDetails, **fix_details}
+                existing.healthEvent = existing.healthEvent.model_copy(
+                    update={
+                        "responder": responder or existing.healthEvent.responder,
+                        "interventionStatus": int_status or existing.healthEvent.interventionStatus,
+                        "fixSummary": fix_summary or existing.healthEvent.fixSummary,
+                        "fixDetails": merged_details,
+                        "score": score_val if score_val is not None else existing.healthEvent.score,
+                        "mode": mode_val or existing.healthEvent.mode,
+                    }
+                )
+                existing.timestamp = ev_time
+            else:
+                ev_id = str(ev.get("id") or f"health-int-{interv_id}")
+                msg = ChatMessageResponse(
+                    id=ev_id,
+                    role="system",
+                    text="",
+                    timestamp=ev_time,
+                    healthEvent=HealthEventInfoSchema(
+                        eventId=ev_id,
+                        signalId=signal_id or interv_id,
+                        family="infra_transient",
+                        signalKind="intervention",
+                        severity="info",
+                        signalSummary=fix_summary or "Health intervention recorded.",
+                        responder=responder,
+                        interventionStatus=int_status,
+                        fixSummary=fix_summary,
+                        fixDetails=fix_details,
+                        score=score_val,
+                        mode=mode_val,
+                    ),
+                )
+                if signal_id:
+                    health_by_signal_id[signal_id] = msg
+                messages.append(msg)
+
     return messages
 
 
@@ -712,6 +800,9 @@ def _extract_typed_bubbles(
             continue
         if msg.inferenceStopped:
             bubbles.append((msg.id, m_idx, "inference_stopped"))
+            continue
+        if msg.healthEvent:
+            bubbles.append((msg.id, m_idx, "health"))
             continue
         if msg.role == "user":
             bubbles.append((msg.id, m_idx, "user"))
@@ -743,10 +834,13 @@ def _is_bubble_included(
     *,
     include_reasoning: bool,
     include_tool_calls: bool,
+    include_health: bool = True,
 ) -> bool:
     if kind == "reasoning" and not include_reasoning:
         return False
     if kind == "tool_call" and not include_tool_calls:
+        return False
+    if kind == "health" and not include_health:
         return False
     return True
 
@@ -834,6 +928,7 @@ def extract_bubbles_from_messages(
     *,
     include_reasoning: bool = True,
     include_tool_calls: bool = True,
+    include_health: bool = True,
 ) -> list[tuple[str, int]]:
     """Extract ordered (bubble_id, message_index) tuples representing visual UI bubbles.
 
@@ -849,6 +944,7 @@ def extract_bubbles_from_messages(
             kind,
             include_reasoning=include_reasoning,
             include_tool_calls=include_tool_calls,
+            include_health=include_health,
         )
     ]
 
@@ -862,6 +958,7 @@ def paginate_chat_messages(
     tail: bool = False,
     include_reasoning: bool = True,
     include_tool_calls: bool = True,
+    include_health: bool = True,
 ) -> PaginatedMessagesResponse:
     """Slice chat messages based on bubble count, visibility filters, and cursor boundaries."""
     typed_bubbles = _extract_typed_bubbles(messages)
@@ -874,6 +971,7 @@ def paginate_chat_messages(
             kind,
             include_reasoning=include_reasoning,
             include_tool_calls=include_tool_calls,
+            include_health=include_health,
         ):
             filtered_bubbles.append((b_id, m_idx))
             included_so_far += 1
@@ -918,6 +1016,7 @@ def paginate_chat_messages(
                 typed_bubbles[full_idx][2],
                 include_reasoning=include_reasoning,
                 include_tool_calls=include_tool_calls,
+                include_health=include_health,
             )
             start_idx = prefix_included_count[full_idx] + (1 if cur_included else 0)
             end_idx = min(total_bubbles, start_idx + limit)
@@ -976,7 +1075,13 @@ def paginate_chat_messages(
 
     for m_idx in msg_indices:
         msg = messages[m_idx]
-        if msg.threadTransition or msg.attemptTransition or msg.runError or msg.inferenceStopped:
+        if (
+            msg.threadTransition
+            or msg.attemptTransition
+            or msg.runError
+            or msg.inferenceStopped
+            or msg.healthEvent
+        ):
             if msg.id in sliced_bubble_keys:
                 result_messages.append(msg)
             continue
@@ -1237,6 +1342,8 @@ def extract_branchable_bubbles(
             "RAW",
             "CUSTOM",
             "RUN_ERROR",
+            "HEALTH_SIGNAL",
+            "HEALTH_INTERVENTION",
         ):
             if curr is not None and curr.item_type in ("user_message", "system_event"):
                 _flush()

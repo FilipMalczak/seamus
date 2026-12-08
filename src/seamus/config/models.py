@@ -91,6 +91,7 @@ class InferenceConfig(BaseModel):
     credential: str | None = None
     reasoning_effort: ReasoningEffort = ReasoningEffort.DEFAULT
     openrouter_session_tracking: bool = True
+    resample_k: int = Field(default=0, ge=0)
     steerable: SteerableConfig = Field(default_factory=SteerableConfig)
 
     @model_validator(mode="before")
@@ -145,6 +146,67 @@ class InferenceConfig(BaseModel):
             and self.base_url.strip()
             and (not requires_cred or (self.credential and self.credential.strip()))
         )
+
+
+class HealthMode(StrEnum):
+    """Operational mode for session health monitoring and recovery."""
+
+    ACTIVE = "active"
+    OBSERVE = "observe"
+    OFF = "off"
+
+
+class HealthJudgeConfig(BaseModel):
+    """Configuration for the Tier-N LLM Health Judge final fallback."""
+
+    enabled: bool = True
+    provider: InferenceConfig | None = None
+    model: str | None = "openai/gpt-oss-120b"
+    max_judge_interventions_per_session: int = Field(default=3, ge=0)
+    invoke_on_ambiguous_error: bool = True
+    invoke_before_pause: bool = True
+
+    @model_validator(mode="after")
+    def _validate_model_if_enabled(self) -> Self:
+        if self.enabled and not (self.model and self.model.strip()):
+            msg = "health.judge.model must be specified when health.judge is enabled."
+            raise ValueError(msg)
+        return self
+
+    @model_validator(mode="after")
+    def _reject_secret_refs(self) -> Self:
+        if isinstance(self.model, str) and "${" in self.model:
+            raise ValueError(
+                "Secret/template expressions ('${') are not permitted in 'health.judge.model'."
+            )
+        return self
+
+
+class SessionHealthConfig(BaseModel):
+    """Configuration for session health tracking, stall detection, and recovery."""
+
+    mode: HealthMode = HealthMode.OBSERVE
+    transient_backoff: bool = True
+    auto_continue_empty_turn: bool = True
+    loop_detection: bool = True
+    stagnation_detection: bool = True
+    allow_evidence_notes: bool = True
+    allow_toolkit_swap: bool = True
+    allow_clean_point_reseed: bool = True
+    pause_on_exhausted: bool = True
+    identical_call_threshold: int = Field(default=3, ge=2)
+    identical_call_window: int = Field(default=10, ge=2)
+    identical_output_threshold: int = Field(default=3, ge=2)
+    tool_error_cluster_threshold: int = Field(default=4, ge=2)
+    tool_error_cluster_window: int = Field(default=6, ge=2)
+    same_mistake_threshold: int = Field(default=3, ge=2)
+    workspace_stagnation_turns: int = Field(default=8, ge=2)
+    max_empty_continues: int = Field(default=2, ge=0)
+    max_transient_retries: int = Field(default=2, ge=0)
+    backoff_base_seconds: float = Field(default=1.0, ge=0.0, le=30.0)
+    max_interventions_per_attempt: int = Field(default=4, ge=1)
+    max_reseed_forks_per_session: int = Field(default=3, ge=0)
+    judge: HealthJudgeConfig = Field(default_factory=HealthJudgeConfig)
 
 
 class ExternalRepositoryConfig(BaseModel):
@@ -221,36 +283,10 @@ class DaemonNamingConfig(BaseModel):
         return self
 
 
-class DaemonAutocontinueConfig(BaseModel):
-    """Configuration for autonomous session retry and continuation daemon."""
-
-    enabled: bool = True
-    provider: InferenceConfig | None = None
-    model: str | None = "openai/gpt-oss-120b"
-
-    @model_validator(mode="after")
-    def _validate_model_if_enabled(self) -> Self:
-        if self.enabled and not (self.model and self.model.strip()):
-            msg = (
-                "daemons.autocontinue.model must be specified when daemons.autocontinue is enabled."
-            )
-            raise ValueError(msg)
-        return self
-
-    @model_validator(mode="after")
-    def _reject_secret_refs(self) -> Self:
-        if isinstance(self.model, str) and "${" in self.model:
-            raise ValueError(
-                "Secret/template expressions ('${') are not permitted in 'daemons.naming.model'."
-            )
-        return self
-
-
 class DaemonsConfig(BaseModel):
-    """Configuration container for all agent daemon services."""
+    """Configuration container for background daemon services."""
 
     naming: DaemonNamingConfig = Field(default_factory=DaemonNamingConfig)
-    autocontinue: DaemonAutocontinueConfig = Field(default_factory=DaemonAutocontinueConfig)
 
 
 class ToolchainManifest(BaseModel):
@@ -297,8 +333,46 @@ class AgentConfig(BaseModel):
     sandbox_image: str | None = None
     toolchains: ToolchainManifest | None = None
     daemons: DaemonsConfig = Field(default_factory=DaemonsConfig)
+    health: SessionHealthConfig = Field(default_factory=SessionHealthConfig)
     rules_patterns: list[str] = Field(default_factory=lambda: ["AGENTS.md", ".seamus/rules/**"])
     disabled_tools: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _migrate_legacy_autocontinue(cls, data: Any) -> Any:
+        """Migrate legacy ``daemons.autocontinue`` into ``health.judge`` transparently."""
+        if not isinstance(data, Mapping):
+            return data
+        d = dict(data)
+        raw_daemons = d.get("daemons")
+        legacy_ac: dict[str, Any] | None = None
+        if isinstance(raw_daemons, Mapping) and "autocontinue" in raw_daemons:
+            daemons_copy = dict(raw_daemons)
+            ac_val = daemons_copy.pop("autocontinue")
+            d["daemons"] = daemons_copy
+            if isinstance(ac_val, Mapping):
+                legacy_ac = dict(ac_val)
+            elif hasattr(ac_val, "model_dump"):
+                legacy_ac = ac_val.model_dump()
+        if legacy_ac is not None:
+            raw_health = d.get("health")
+            health_copy = (
+                dict(raw_health)
+                if isinstance(raw_health, Mapping)
+                else (
+                    dict(raw_health.model_dump())
+                    if raw_health is not None and hasattr(raw_health, "model_dump")
+                    else {}
+                )
+            )
+            if "judge" not in health_copy:
+                migrated_judge: dict[str, Any] = {}
+                for key in ("enabled", "provider", "model"):
+                    if key in legacy_ac:
+                        migrated_judge[key] = legacy_ac[key]
+                health_copy["judge"] = migrated_judge
+                d["health"] = health_copy
+        return d
 
     @model_validator(mode="after")
     def _reject_secret_refs(self) -> Self:
@@ -361,6 +435,23 @@ class AgentConfig(BaseModel):
                 self.toolchains.model_copy(deep=True) if self.toolchains is not None else None
             )
 
+        if "health" in overrides.model_fields_set and isinstance(
+            overrides.health, SessionHealthConfig
+        ):
+            health_updates: dict[str, object] = {}
+            for hk in overrides.health.model_fields_set:
+                hval = getattr(overrides.health, hk)
+                if hk == "judge" and isinstance(hval, HealthJudgeConfig):
+                    health_updates[hk] = self.health.judge.model_copy(
+                        update={jk: getattr(hval, jk) for jk in hval.model_fields_set},
+                        deep=True,
+                    )
+                else:
+                    health_updates[hk] = hval
+            merged_health = self.health.model_copy(update=health_updates, deep=True)
+        else:
+            merged_health = self.health.model_copy(deep=True)
+
         return self.model_copy(
             update={
                 "inference": merged_inference,
@@ -419,6 +510,7 @@ class AgentConfig(BaseModel):
                     if "daemons" in overrides.model_fields_set
                     else self.daemons.model_copy(deep=True)
                 ),
+                "health": merged_health,
                 "rules_patterns": (
                     list(overrides.rules_patterns)
                     if "rules_patterns" in overrides.model_fields_set
@@ -436,11 +528,12 @@ class AgentConfig(BaseModel):
     def execution_fingerprint(self) -> dict[str, Any]:
         """Return deterministic dictionary of execution-affecting configuration fields.
 
-        Excludes operational `mode` (handled by thread transitions via INV-028) and
-        supervisory `daemons` settings so cosmetic/mode/daemon changes do not create
-        a new execution epoch.
+        Excludes operational `mode` (handled by thread transitions via INV-028),
+        supervisory `daemons`, and `health` settings so cosmetic/mode/daemon/health
+        changes do not create a new execution epoch.
         """
         data = self.model_dump(mode="json")
         data.pop("mode", None)
         data.pop("daemons", None)
+        data.pop("health", None)
         return data

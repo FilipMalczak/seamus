@@ -1,0 +1,33 @@
+{
+  "instance_id": "session:demo-transient-rate-limit:agent",
+  "exported_at": "2026-12-08T00:00:00.000Z",
+  "strategy": "wait",
+  "responses": [
+    {
+      "text": null,
+      "reasoning": null,
+      "tool_calls": [],
+      "error": {
+        "error_type": "RateLimitError",
+        "message": "Rate limit reached for requests. Please slow down your requests.",
+        "status_code": 429
+      }
+    },
+    {
+      "text": null,
+      "reasoning": null,
+      "tool_calls": [],
+      "error": {
+        "error_type": "RateLimitError",
+        "message": "Rate limit reached for requests. Please slow down your requests.",
+        "status_code": 429
+      }
+    },
+    {
+      "text": "Succeeded cleanly after transient 429 backoff retries.",
+      "reasoning": null,
+      "tool_calls": []
+    }
+  ]
+}
+

@@ -898,6 +898,8 @@ class GitCheckpointSaver(MemorySaver):
             ev_type = str(_ev_field(ev, "type", "event") or "").upper()
             if ev_type.startswith("EVENTTYPE."):
                 ev_type = ev_type[len("EVENTTYPE.") :]
+            if ev_type in ("HEALTH_SIGNAL", "HEALTH_INTERVENTION"):
+                continue
             role = str(_ev_field(ev, "role") or "").lower()
 
             for attr in (

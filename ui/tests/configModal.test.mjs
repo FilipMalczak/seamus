@@ -348,7 +348,7 @@ test("REQ-039: enabling the naming daemon without a model is rejected", async ()
   await unmount();
 });
 
-test("REQ-056: enabling the autocontinue daemon without a model is rejected", async () => {
+test("REQ-056: enabling the LLM health judge without a model is rejected", async () => {
   const { container, unmount, calls } = await renderConfig();
 
   await click(buttonByText(container, "Raw JSON"));
@@ -357,7 +357,7 @@ test("REQ-056: enabling the autocontinue daemon without a model is rejected", as
     textarea,
     JSON.stringify({
       ...makeConfig(),
-      daemons: { autocontinue: { enabled: true, model: "" } },
+      health: { mode: "observe", judge: { enabled: true, model: "" } },
     })
   );
 
@@ -365,7 +365,7 @@ test("REQ-056: enabling the autocontinue daemon without a model is rejected", as
   await settle();
 
   assert.equal(calls.saved.length, 0);
-  assert.match(container.querySelector(".alert-error").textContent, /Autocontinue daemon model/);
+  assert.match(container.querySelector(".alert-error").textContent, /Health judge model/);
 
   await unmount();
 });

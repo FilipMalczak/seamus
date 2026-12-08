@@ -1,18 +1,20 @@
 """End-to-end container chaos & restartability driver invoked by run_restart_suite.sh.
 
-Drives a live isolated Docker Compose stack across 6 failure/recovery scenarios:
+Drives a live isolated Docker Compose stack across 7 failure/recovery scenarios:
 1. Multi-turn real OpenSandbox + Vault + external 'master' repo + SIGKILL backend + branching.
 2. Mid-turn backend SIGKILL during active tool execution -> automatic startup recovery.
 3. Standalone OpenBao SIGKILL & restart (without openbao-init) -> self-unseal & secret rotation.
 4. Postgres + Gitea SIGKILL & restart + injected repository.is_empty=true DB corruption.
 5. OpenSandbox restart + forced deletion of active sandboxes -> transparent recreation.
 6. Full-stack shutdown + staggered out-of-order wakeup + frontend Nginx backend IP shift.
+7. State archive round-trip: `scripts/dump_state.py` then `scripts/restore_state.py --force`.
 """
 
 from __future__ import annotations
 
 import os
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -36,6 +38,8 @@ GITEA_URL = f"http://127.0.0.1:{_env('GITEA_PORT')}"
 OPENBAO_URL = f"http://127.0.0.1:{_env('OPENBAO_PORT')}"
 GITEA_AUTH = ("seamus", "seamus-password-123")
 
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
 COMPOSE_BASE = [
     "docker",
     "compose",
@@ -44,6 +48,13 @@ COMPOSE_BASE = [
     "-f",
     "docker-compose.yml",
     "-f",
+    "tests/restart/docker-compose.restart.yml",
+]
+
+COMPOSE_FILE_ARGS = [
+    "--compose-file",
+    "docker-compose.yml",
+    "--compose-file",
     "tests/restart/docker-compose.restart.yml",
 ]
 
@@ -62,6 +73,17 @@ def _report_start(name: str) -> None:
 
 def _report_pass(name: str) -> None:
     print(f"## JUNIT-PASS:{name}", flush=True)
+
+
+def _run_state_script(name: str, *args: str) -> subprocess.CompletedProcess[str]:
+    """Invoke one of the stdlib-only state archive CLIs from the repository root."""
+    return subprocess.run(
+        [sys.executable, str(REPO_ROOT / "scripts" / name), *args],
+        check=True,
+        cwd=str(REPO_ROOT),
+        text=True,
+        capture_output=True,
+    )
 
 
 def _compose(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
@@ -234,6 +256,7 @@ def main() -> None:
         "postgres-gitea-corruption-recovery",
         "opensandbox-crash-sandbox-recreation",
         "full-stack-staggered-recovery",
+        "state-dump-restore-roundtrip",
     ]
     for scenario in scenarios:
         _report_plan(scenario)
@@ -291,7 +314,9 @@ def main() -> None:
             "system_prompt": "Chaos test agent.",
             "daemons": {
                 "naming": {"enabled": False, "model": None},
-                "autocontinue": {"enabled": False, "model": None},
+            },
+            "health": {
+                "judge": {"enabled": False, "model": None},
             },
             "repositories": [
                 {
@@ -730,7 +755,120 @@ def main() -> None:
         for m in final_msgs["messages"]
     )
     _report_pass("full-stack-staggered-recovery")
-    _log("Verified zero data loss across all 6 container restart scenarios!")
+
+    # =========================================================================
+    # Scenario 7: Whole-installation state archive round-trip
+    # =========================================================================
+    _report_start("state-dump-restore-roundtrip")
+    _log("Scenario 7: Archiving the full installation, then restoring it with --force...")
+
+    def _org_repos() -> list[str]:
+        return sorted(
+            r["name"]
+            for r in httpx.get(
+                f"{GITEA_URL}/api/v1/orgs/agent-{agent_id.replace('-', '')}/repos",
+                auth=GITEA_AUTH,
+                timeout=10.0,
+            ).json()
+        )
+
+    def _session_messages() -> dict[str, Any]:
+        res = httpx.get(
+            f"{FRONTEND_URL}/api/v-alpha/agent/{agent_id}/session/{branched_id}/messages",
+            params={"limit": 50, "tail": True},
+            timeout=15.0,
+        )
+        assert res.status_code == 200, res.text
+        payload: dict[str, Any] = res.json()
+        return payload
+
+    agent_before = httpx.get(f"{FRONTEND_URL}/api/v-alpha/agent/{agent_id}", timeout=15.0).json()
+    sessions_before = sorted(s["id"] for s in agent_before["sessions"])
+    repos_before = _org_repos()
+    messages_before = _session_messages()
+    texts_before = sorted(
+        m.get("text") or "" for m in messages_before["messages"] if (m.get("text") or "").strip()
+    )
+    assert messages_before["total_bubbles"] >= 10
+    assert repos_before, "expected the agent organization to own at least one repository"
+
+    with tempfile.TemporaryDirectory() as state_tmp:
+        archive = Path(state_tmp) / "seamus-state.tar.gz"
+        dump_proc = _run_state_script(
+            "dump_state.py",
+            "--project",
+            PROJECT,
+            *COMPOSE_FILE_ARGS,
+            "--output",
+            str(archive),
+        )
+        assert archive.is_file(), f"dump_state.py produced no archive: {dump_proc.stdout}"
+        _log(f"Scenario 7: Wrote {archive.stat().st_size} bytes to {archive}.")
+
+        # A restore without --force must refuse before mutating anything.
+        refusal = subprocess.run(
+            [
+                sys.executable,
+                str(REPO_ROOT / "scripts" / "restore_state.py"),
+                str(archive),
+                "--project",
+                PROJECT,
+                *COMPOSE_FILE_ARGS,
+            ],
+            check=False,
+            cwd=str(REPO_ROOT),
+            text=True,
+            capture_output=True,
+        )
+        assert refusal.returncode == 2, f"--force refusal exited {refusal.returncode}"
+        assert "Re-run with --force" in refusal.stderr, refusal.stderr
+
+        _log("Scenario 7: Restoring the archive over the live installation...")
+        restore_proc = _run_state_script(
+            "restore_state.py",
+            str(archive),
+            "--force",
+            "--project",
+            PROJECT,
+            *COMPOSE_FILE_ARGS,
+        )
+        # The restart overlay has no .env, so the missing-.env warning is expected here.
+        _log(f"Scenario 7: restore stderr: {restore_proc.stderr.strip()}")
+
+    _wait_container_healthy("backend")
+    _wait_container_healthy("gitea")
+    _wait_http_ok(f"{FRONTEND_URL}/health")
+
+    # The backend hydrates restored agents in the background; wait for it before asserting.
+    deadline = time.monotonic() + 45.0
+    while time.monotonic() < deadline:
+        listed = httpx.get(f"{FRONTEND_URL}/api/v-alpha/agent", timeout=5.0)
+        if listed.status_code == 200 and any(a["id"] == agent_id for a in listed.json()):
+            break
+        time.sleep(0.5)
+    else:
+        raise AssertionError(f"Agent {agent_id} did not hydrate after the state restore")
+
+    _wait_session_quiescent(FRONTEND_URL, agent_id, branched_id)
+
+    agent_after = httpx.get(f"{FRONTEND_URL}/api/v-alpha/agent/{agent_id}", timeout=15.0).json()
+    assert sorted(s["id"] for s in agent_after["sessions"]) == sessions_before, (
+        f"Sessions changed across the state restore: {agent_after['sessions']}"
+    )
+    messages_after = _session_messages()
+    assert messages_after["total_bubbles"] == messages_before["total_bubbles"], (
+        f"Message bubble count changed across the state restore: "
+        f"{messages_after['total_bubbles']} != {messages_before['total_bubbles']}"
+    )
+    texts_after = sorted(
+        m.get("text") or "" for m in messages_after["messages"] if (m.get("text") or "").strip()
+    )
+    assert texts_after == texts_before, "Conversation text changed across the state restore"
+    assert "All 6 chaos scenarios survived with zero data loss!" in "".join(texts_after)
+    assert _org_repos() == repos_before, "Gitea repository refs did not survive the state restore"
+    _report_pass("state-dump-restore-roundtrip")
+
+    _log("Verified zero data loss across all 7 container restart scenarios!")
 
 
 if __name__ == "__main__":
