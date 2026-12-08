@@ -1,10 +1,15 @@
 """Unit tests for native LMXML task planning toolset and tree restructuring."""
 
+import asyncio
 from datetime import UTC, datetime
+from typing import Any
 from unittest.mock import MagicMock
 from uuid import uuid4
 
 import pytest
+from langchain.agents.middleware.types import ToolCallRequest
+from langchain_core.messages import AIMessage, ToolMessage
+from langgraph.prebuilt.tool_node import ToolNode
 
 from seamus.domain.entities import Thread, TodoItem
 from seamus.harness.todos import (
@@ -13,6 +18,7 @@ from seamus.harness.todos import (
     move_item,
     normalize_status,
     propagate_state_changes,
+    reconstruct_todos_at_slice,
     render_plan_text,
 )
 
@@ -292,3 +298,386 @@ def test_seamus_todo_middleware_tools() -> None:
     assert "Deleted todo item" in res
     assert "and 1 subtasks" in res
     assert len(thread.todos) == 0
+
+
+def test_create_todo_item_uses_max_position_with_gaps() -> None:
+    """Creating a todo when existing sibling positions have gaps avoids position collisions."""
+    t0 = datetime(2026, 11, 9, 10, 0, tzinfo=UTC)
+    thread = Thread(
+        todos=[
+            TodoItem(id="aa11", content="first", position=1, created_at=t0),
+            TodoItem(id="bb22", content="third", position=3, created_at=t0),
+        ]
+    )
+    middleware = SeamusTodoMiddleware(
+        get_thread=lambda: thread,
+        workspace_manager=MagicMock(),
+        agent_id=uuid4(),
+        session_id=uuid4(),
+    )
+
+    res = middleware.handle_create_todo_item(content="fourth")
+    assert "Created todo item" in res
+    assert [t.content for t in thread.todos] == ["first", "third", "fourth"]
+    assert [t.position for t in thread.todos] == [1, 3, 4]
+
+
+@pytest.mark.asyncio
+async def test_parallel_create_todo_calls_preserve_exact_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Parallel create_todo_item calls in a single ToolNode batch preserve [a, b, c, d, e]."""
+
+    async def _run_batch() -> None:
+        thread = Thread()
+        middleware = SeamusTodoMiddleware(
+            get_thread=lambda: thread,
+            workspace_manager=MagicMock(),
+            agent_id=uuid4(),
+            session_id=uuid4(),
+        )
+
+        # Inject a deterministic delay on the first tool call during persistence/callback
+        # to prove serialization prevents b..e from overtaking a.
+        create_tool = next(t for t in middleware.tools if t.name == "create_todo_item")
+        orig_apersist = middleware._apersist_and_notify
+        call_count = 0
+
+        async def _slow_first_persist(th: Thread) -> None:
+            nonlocal call_count
+            call_count += 1
+            if call_count == 1:
+                await asyncio.sleep(0.02)
+            await orig_apersist(th)
+
+        monkeypatch.setattr(middleware, "_apersist_and_notify", _slow_first_persist)
+
+        tool_node = ToolNode(
+            middleware.tools,
+            awrap_tool_call=middleware.awrap_tool_call,
+        )
+        tool_calls: list[dict[str, Any]] = [
+            {
+                "name": "create_todo_item",
+                "args": {"content": letter},
+                "id": f"call_{idx}",
+                "type": "tool_call",
+            }
+            for idx, letter in enumerate(["a", "b", "c", "d", "e"])
+        ]
+
+        # Simulate ToolNode._afunc concurrent dispatch via awrap_tool_call
+        async def _run_wrapped(tc: dict[str, Any]) -> ToolMessage:
+            req = ToolCallRequest(
+                tool_call=tc,  # type: ignore[arg-type]
+                tool=create_tool,
+                state={"messages": []},
+                runtime=MagicMock(),
+            )
+
+            async def _handler(r: ToolCallRequest) -> ToolMessage:
+                res = await create_tool.ainvoke(r.tool_call["args"])
+                return ToolMessage(content=str(res), tool_call_id=str(r.tool_call["id"]))
+
+            out = await middleware.awrap_tool_call(req, _handler)
+            assert isinstance(out, ToolMessage)
+            return out
+
+        outputs = await asyncio.gather(*(_run_wrapped(tc) for tc in tool_calls))
+        assert len(outputs) == 5
+        assert [t.content for t in thread.todos] == ["a", "b", "c", "d", "e"]
+        assert [t.position for t in thread.todos] == [1, 2, 3, 4, 5]
+        _ = tool_node  # ensure ToolNode accepts awrap_tool_call
+
+    for _ in range(5):
+        await _run_batch()
+
+
+@pytest.mark.asyncio
+async def test_out_of_order_arrival_still_executes_in_ai_message_order() -> None:
+    """Out-of-order Send('tools', [tc]) arrivals still execute in AIMessage.tool_calls order."""
+    thread = Thread()
+    middleware = SeamusTodoMiddleware(
+        get_thread=lambda: thread,
+        workspace_manager=MagicMock(),
+        agent_id=uuid4(),
+        session_id=uuid4(),
+    )
+    create_tool = next(t for t in middleware.tools if t.name == "create_todo_item")
+    tool_calls: list[dict[str, Any]] = [
+        {
+            "name": "create_todo_item",
+            "args": {"content": letter},
+            "id": f"call_{idx}",
+            "type": "tool_call",
+        }
+        for idx, letter in enumerate(["a", "b", "c", "d", "e"])
+    ]
+    ai_msg = AIMessage(content="", tool_calls=tool_calls)
+
+    # Intentionally arrive in reverse order: e, d, c, b arrive immediately; a is delayed 40ms
+    # before reaching awrap_tool_call.
+    pre_arrival_delays = {
+        "call_0": 0.04,
+        "call_1": 0.015,
+        "call_2": 0.01,
+        "call_3": 0.005,
+        "call_4": 0.0,
+    }
+
+    async def _run_delayed(tc: dict[str, Any]) -> ToolMessage:
+        await asyncio.sleep(pre_arrival_delays[str(tc["id"])])
+        req = ToolCallRequest(
+            tool_call=tc,  # type: ignore[arg-type]
+            tool=create_tool,
+            state={"messages": [ai_msg]},
+            runtime=MagicMock(),
+        )
+
+        async def _handler(r: ToolCallRequest) -> ToolMessage:
+            res = await create_tool.ainvoke(r.tool_call["args"])
+            return ToolMessage(content=str(res), tool_call_id=str(r.tool_call["id"]))
+
+        out = await middleware.awrap_tool_call(req, _handler)
+        assert isinstance(out, ToolMessage)
+        return out
+
+    outputs = await asyncio.gather(*(_run_delayed(tc) for tc in tool_calls))
+    assert len(outputs) == 5
+    assert [t.content for t in thread.todos] == ["a", "b", "c", "d", "e"]
+    assert [t.position for t in thread.todos] == [1, 2, 3, 4, 5]
+
+
+def test_reconstruct_todos_at_slice_rewinds_and_deep_copies() -> None:
+    """Reconstructing todos at a historical slice undoes later mutations and preserves IDs."""
+    t0 = datetime(2026, 11, 9, 10, 0, tzinfo=UTC)
+    events = [
+        {"type": "TEXT_MESSAGE_START", "message_id": "u1", "role": "user"},
+        {"type": "TEXT_MESSAGE_CONTENT", "message_id": "u1", "delta": "Plan"},
+        {"type": "TEXT_MESSAGE_END", "message_id": "u1"},
+        {"type": "TOOL_CALL_START", "tool_call_id": "tc1", "tool_call_name": "create_todo_item"},
+        {"type": "TOOL_CALL_ARGS", "tool_call_id": "tc1", "delta": '{"content": "Alpha"}'},
+        {"type": "TOOL_CALL_END", "tool_call_id": "tc1"},
+        {
+            "type": "TOOL_CALL_RESULT",
+            "tool_call_id": "tc1",
+            "content": "Created todo item (aa11) [TODO]: Alpha",
+            "timestamp": 1762682400000,
+        },
+        {"type": "TOOL_CALL_START", "tool_call_id": "tc2", "tool_call_name": "create_todo_item"},
+        {"type": "TOOL_CALL_ARGS", "tool_call_id": "tc2", "delta": '{"content": "Beta"}'},
+        {"type": "TOOL_CALL_END", "tool_call_id": "tc2"},
+        {
+            "type": "TOOL_CALL_RESULT",
+            "tool_call_id": "tc2",
+            "content": "Created todo item (bb22) [TODO]: Beta",
+            "timestamp": 1762682401000,
+        },
+        # Error result should be ignored during replay
+        {"type": "TOOL_CALL_START", "tool_call_id": "tc_err", "tool_call_name": "create_todo_item"},
+        {"type": "TOOL_CALL_ARGS", "tool_call_id": "tc_err", "delta": '{"content": "   "}'},
+        {
+            "type": "TOOL_CALL_RESULT",
+            "tool_call_id": "tc_err",
+            "content": "Error: content cannot be empty.",
+        },
+        {"type": "RUN_FINISHED"},
+        # Turn 2: edit Alpha to done, add Gamma, delete Beta
+        {"type": "TEXT_MESSAGE_START", "message_id": "u2", "role": "user"},
+        {"type": "TEXT_MESSAGE_CONTENT", "message_id": "u2", "delta": "Update"},
+        {"type": "TEXT_MESSAGE_END", "message_id": "u2"},
+        {"type": "TOOL_CALL_START", "tool_call_id": "tc3", "tool_call_name": "edit_todo_item"},
+        {
+            "type": "TOOL_CALL_ARGS",
+            "tool_call_id": "tc3",
+            "delta": '{"id": "aa11", "new_status": "done"}',
+        },
+        {"type": "TOOL_CALL_RESULT", "tool_call_id": "tc3", "content": "Updated todo item (aa11)."},
+        {"type": "TOOL_CALL_START", "tool_call_id": "tc4", "tool_call_name": "create_todo_item"},
+        {"type": "TOOL_CALL_ARGS", "tool_call_id": "tc4", "delta": '{"content": "Gamma"}'},
+        {
+            "type": "TOOL_CALL_RESULT",
+            "tool_call_id": "tc4",
+            "content": "Created todo item (cc33) [TODO]: Gamma",
+        },
+        {"type": "TOOL_CALL_START", "tool_call_id": "tc5", "tool_call_name": "delete_todo_item"},
+        {"type": "TOOL_CALL_ARGS", "tool_call_id": "tc5", "delta": '{"id": "bb22"}'},
+        {"type": "TOOL_CALL_RESULT", "tool_call_id": "tc5", "content": "Deleted todo item (bb22)."},
+        {"type": "RUN_FINISHED"},
+    ]
+
+    # End-of-thread state matches Turn 2 outcome: Alpha (done), Gamma (pending)
+    thread = Thread(
+        todos=[
+            TodoItem(id="aa11", content="Alpha", status="done", position=1, created_at=t0),
+            TodoItem(id="cc33", content="Gamma", status="pending", position=2, created_at=t0),
+        ],
+        events=events,
+    )
+
+    # 1. Tip slice -> deep copy
+    tip = reconstruct_todos_at_slice(thread, events, len(events))
+    assert [(t.id, t.content, t.status) for t in tip] == [
+        ("aa11", "Alpha", "done"),
+        ("cc33", "Gamma", "pending"),
+    ]
+    tip[0].content = "Mutated"
+    assert thread.todos[0].content == "Alpha"
+
+    # 2. Slice before any todo created -> empty list
+    before_todos = reconstruct_todos_at_slice(thread, events, 3)
+    assert before_todos == []
+
+    # 3. Slice at end of Turn 1 (index 15, right after RUN_FINISHED) -> Alpha & Beta both pending
+    turn1_todos = reconstruct_todos_at_slice(thread, events, 15)
+    assert [(t.id, t.content, t.status, t.position) for t in turn1_todos] == [
+        ("aa11", "Alpha", "pending", 1),
+        ("bb22", "Beta", "pending", 2),
+    ]
+
+    # 4. Slice after all todo ops (only trailing RUN_FINISHED in tail) -> deep copy without replay
+    no_tail_ops = reconstruct_todos_at_slice(thread, events, len(events) - 1)
+    assert [(t.id, t.content, t.status) for t in no_tail_ops] == [
+        ("aa11", "Alpha", "done"),
+        ("cc33", "Gamma", "pending"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_todo_tool_argument_aliases_and_replay() -> None:
+    """Todo schemas and replay accept common aliases (status/content/parent_id/position/todo_id)."""
+    from seamus.harness.todos import (
+        CreateTodoItemInput,
+        DeleteTodoItemInput,
+        EditTodoItemInput,
+    )
+
+    # 1. JSON schema preserves canonical field names only
+    assert list(EditTodoItemInput.model_json_schema()["properties"].keys()) == [
+        "id",
+        "new_content",
+        "new_status",
+        "new_parent",
+        "new_position",
+    ]
+
+    # 2. CreateTodoItemInput aliases, None status fallback, and int ID coercion
+    c1 = CreateTodoItemInput.model_validate(
+        {"text": "Task A", "state": "in-progress", "parent": 1234}
+    )
+    assert c1.content == "Task A"
+    assert c1.status == "in-progress"
+    assert c1.parent_id == "1234"
+    assert normalize_status("in-progress") == "wip"
+    assert normalize_status("in progress") == "wip"
+
+    c2 = CreateTodoItemInput.model_validate({"title": "Task B", "status": None})
+    assert c2.content == "Task B"
+    assert c2.status == "pending"
+
+    # 3. EditTodoItemInput aliases and canonical precedence
+    e1 = EditTodoItemInput.model_validate(
+        {
+            "todo_id": 1234,
+            "content": "Renamed",
+            "status": "done",
+            "parent_id": "abcd",
+            "position": 2,
+        }
+    )
+    assert e1.id == "1234"
+    assert e1.new_content == "Renamed"
+    assert e1.new_status == "done"
+    assert e1.new_parent == "abcd"
+    assert e1.new_position == 2
+
+    e2 = EditTodoItemInput.model_validate(
+        {
+            "id": "aa11",
+            "item_id": "bb22",
+            "new_status": "wip",
+            "status": "done",
+            "new_content": "Canonical",
+            "content": "Alias",
+        }
+    )
+    assert e2.id == "aa11"
+    assert e2.new_status == "wip"
+    assert e2.new_content == "Canonical"
+
+    d1 = DeleteTodoItemInput.model_validate({"item_id": 5678})
+    assert d1.id == "5678"
+
+    # 4. Sync invoke and async ainvoke on StructuredTool accept aliases
+    thread = Thread()
+    middleware = SeamusTodoMiddleware(
+        get_thread=lambda: thread,
+        workspace_manager=MagicMock(),
+        agent_id=uuid4(),
+        session_id=uuid4(),
+    )
+    create_tool = next(t for t in middleware.tools if t.name == "create_todo_item")
+    edit_tool = next(t for t in middleware.tools if t.name == "edit_todo_item")
+    delete_tool = next(t for t in middleware.tools if t.name == "delete_todo_item")
+
+    create_tool.invoke({"task": "Step 1", "state": "todo"})
+    create_tool.invoke({"task": "Step 2", "status": "done"})
+    id1, id2 = thread.todos[0].id, thread.todos[1].id
+
+    res_sync = edit_tool.invoke({"id": id1, "status": "done", "content": "Step 1 done"})
+    assert f"Updated todo item ({id1})" in res_sync
+    assert thread.todos[0].status == "done"
+    assert thread.todos[0].content == "Step 1 done"
+
+    res_async = await edit_tool.ainvoke(
+        {"todo_id": id2, "status": "wip", "parent": id1, "position": 1}
+    )
+    assert f"Updated todo item ({id2})" in res_async
+    assert thread.todos[1].status == "wip"
+    assert thread.todos[1].parent_id == id1
+    assert thread.todos[1].position == 1
+    # Rule 3: reopening closed child under DONE parent reverts parent to WIP
+    assert thread.todos[0].status == "wip"
+
+    res_del = await delete_tool.ainvoke({"item_id": id2})
+    assert f"Deleted todo item ({id2})" in res_del
+    assert len(thread.todos) == 1
+
+    # 5. Historical replay reconstructs alias-based TOOL_CALL_ARGS accurately
+    events = [
+        {"type": "TOOL_CALL_START", "tool_call_id": "tc1", "tool_call_name": "create_todo_item"},
+        {"type": "TOOL_CALL_ARGS", "tool_call_id": "tc1", "delta": '{"title": "Alpha"}'},
+        {
+            "type": "TOOL_CALL_RESULT",
+            "tool_call_id": "tc1",
+            "content": "Created todo item (aa11) [TODO]: Alpha",
+        },
+        {"type": "TOOL_CALL_START", "tool_call_id": "tc2", "tool_call_name": "edit_todo_item"},
+        {
+            "type": "TOOL_CALL_ARGS",
+            "tool_call_id": "tc2",
+            "delta": '{"id": "aa11", "status": "done", "content": "Alpha v2"}',
+        },
+        {
+            "type": "TOOL_CALL_RESULT",
+            "tool_call_id": "tc2",
+            "content": "Updated todo item (aa11).",
+        },
+        {"type": "RUN_FINISHED"},
+        {"type": "TOOL_CALL_START", "tool_call_id": "tc3", "tool_call_name": "create_todo_item"},
+        {"type": "TOOL_CALL_ARGS", "tool_call_id": "tc3", "delta": '{"content": "Later"}'},
+        {
+            "type": "TOOL_CALL_RESULT",
+            "tool_call_id": "tc3",
+            "content": "Created todo item (bb22) [TODO]: Later",
+        },
+    ]
+    replay_thread = Thread(
+        todos=[
+            TodoItem(id="aa11", content="Alpha v2", status="done", position=1),
+            TodoItem(id="bb22", content="Later", status="pending", position=2),
+        ],
+        events=events,
+    )
+    rewound = reconstruct_todos_at_slice(replay_thread, events, 7)
+    assert [(t.id, t.content, t.status) for t in rewound] == [("aa11", "Alpha v2", "done")]

@@ -2277,11 +2277,17 @@ class HarnessStore:
                 provenance=provenance,
                 lineage=inherited_lineage,
             )
+            from seamus.harness.todos import reconstruct_todos_at_slice
+
+            inherited_todos = reconstruct_todos_at_slice(
+                target_thread, resolved_source, branch_res.slice_index
+            )
             new_thread = Thread(
                 custom_name=None,
                 is_open=True,
                 status=branch_res.status,
                 events=sliced_events,
+                todos=inherited_todos,
                 base_commit_sha=branch_commit,
                 persisted_event_count=len(sliced_events),
                 events_loaded=True,
@@ -2644,6 +2650,11 @@ class HarnessStore:
 
         current_head_sha = get_local_head_sha(session_dir)
 
+        from seamus.harness.todos import reconstruct_todos_at_slice
+
+        inherited_todos = reconstruct_todos_at_slice(
+            target_thread, resolved_target_events, slice_index
+        )
         new_thread = Thread(
             custom_name=None,
             is_open=True,
@@ -2657,6 +2668,7 @@ class HarnessStore:
             mode=effective_mode,
             phase=effective_phase,
             active_skills=list(target_thread.active_skills),
+            todos=inherited_todos,
         )
         new_attempt = Attempt(
             session_id=session.id,
@@ -4264,6 +4276,7 @@ class HarnessStore:
                         )
                         if str(mid or "") == last_u.id or str(eid or "") == last_u.id:
                             last_u_end_idx = ev_i
+                    orig_local_len = len(thread.events)
                     trimmed_events = False
                     if last_u_end_idx is not None and last_u_end_idx + 1 < len(thread.events):
                         thread.events = list(thread.events[: last_u_end_idx + 1])
@@ -4277,6 +4290,13 @@ class HarnessStore:
                         trimmed_events = True
 
                     if trimmed_events:
+                        from seamus.harness.todos import reconstruct_todos_at_slice
+
+                        trimmed_count = orig_local_len - len(thread.events)
+                        new_slice_idx = max(0, len(resolved_events) - trimmed_count)
+                        thread.todos = reconstruct_todos_at_slice(
+                            thread, resolved_events, new_slice_idx
+                        )
                         thread.persisted_event_count = len(thread.events)
                         runner._sql_flushed_seq[thread.id] = len(thread.events)
                         try:
@@ -4296,6 +4316,11 @@ class HarnessStore:
                             async with sql_repo.db.transaction() as conn:
                                 await sql_repo.replace_thread_events(
                                     conn, thread_id=thread.id, events=rows
+                                )
+                                await sql_repo.update_thread_todos(
+                                    conn,
+                                    thread_id=thread.id,
+                                    todos_json=[t.model_dump(mode="json") for t in thread.todos],
                                 )
                         except Exception:
                             logger.debug("SQL trim replace failed on resume", exc_info=True)

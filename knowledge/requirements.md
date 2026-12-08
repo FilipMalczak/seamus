@@ -179,7 +179,7 @@ Requirements, rationale, provenance, and stable IDs.
 ### REQ-029: Task Planning, Progress Tracking, and Todo Middleware Integration
 - **Description**: The harness must support configurable task planning via `AgentConfig.todo_implementation` (`seamus` | `deepagents` | `none`, defaulting to `seamus`). Under `seamus`, `SeamusTodoMiddleware` provides discrete atomic tools (`create_todo_item`, `edit_todo_item`, `delete_todo_item`) operating on hierarchical tasks with stable 4-hex IDs, dynamic 1-based advisory paths, and deterministic auto-state propagation, embedding the active plan into the LMXML `<plan>` system prompt section. Under `deepagents`, `SeamusTodoListMiddleware` (`write_todos`) tracks tasks in `PlanningState` and appends `WRITE_TODOS_SYSTEM_PROMPT`. Under `none`, no todo tools are bound. The active todo task list and tool schemas must be exposed via the Agent Inspector backend and rendered in a dedicated UI tab.
 - **Rationale**: Equips autonomous agents with structured task decomposition and real-time state tracking, prevents context wandering on multi-step workflows, and provides operators with full visibility into the agent's internal progress.
-- **Provenance**: [0025-SUPERSEDED-todo-list-middleware.md](../decisions/0025-SUPERSEDED-todo-list-middleware.md), [0049-native-lmxml-todo-planning.md](../decisions/0049-native-lmxml-todo-planning.md).
+- **Provenance**: [0025-SUPERSEDED-todo-list-middleware.md](../decisions/0025-SUPERSEDED-todo-list-middleware.md), [0049-native-lmxml-todo-planning.md](../decisions/0049-native-lmxml-todo-planning.md), [0101-todo-preservation-and-ordering.md](../decisions/0101-todo-preservation-and-ordering.md).
 - **Linked Invariants**: [INV-033](./invariants.md#inv-033-configurable-todo-and-skills-middleware-and-system-prompt-composition).
 
 ### REQ-032: UI URL State Synchronization, Live Refresh, and Verbose Error Diagnostics
@@ -479,4 +479,5 @@ Requirements, rationale, provenance, and stable IDs.
 - [0097-llm-usage-and-cost-tracking.md](../decisions/0097-llm-usage-and-cost-tracking.md)
 - [0098-state-dump-and-restore.md](../decisions/0098-state-dump-and-restore.md)
 - [0099-session-health-and-recovery.md](../decisions/0099-session-health-and-recovery.md)
+- [0101-todo-preservation-and-ordering.md](../decisions/0101-todo-preservation-and-ordering.md)
 - [persistence.md](./persistence.md)

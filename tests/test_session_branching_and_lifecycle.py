@@ -1289,3 +1289,206 @@ def test_branch_after_plain_text_bot_message_does_not_leak_later_turn_tools() ->
     assert res_a2 is not None
     assert res_a2.should_resume is True
     assert res_a2.status == AgentStatus.AWAITING_LLM
+
+
+@pytest.mark.asyncio
+async def test_todos_preserved_across_branch_retry_reconfigure_and_recovery() -> None:
+    """TODOs survive session branching and attempt forks (RETRY, MANUAL, RECONFIGURE, RECOVERY)."""
+    from sqlalchemy import select
+
+    from seamus.domain.entities import AttemptTrigger, TodoItem
+    from seamus.persistence.db.repository import SqlPersistenceRepository
+    from seamus.persistence.db.tables import threads_table
+
+    store = HarnessStore()
+    reset_harness_store(store)
+    reset_runner_registry(RunnerRegistry())
+
+    config = make_complete_config()
+    agent = store.create_agent(config=config, name="todo-preserve-agent")
+    session = store.create_session(str(agent.id), name="todo-preserve-session")
+    t1 = session.get_open_thread()
+    assert t1 is not None
+
+    # Turn 1 creates todo Alpha (id aa11)
+    t1.append_event(TextMessageStartEvent(message_id="u1", role="user"))
+    t1.append_event(TextMessageContentEvent(message_id="u1", delta="Start"))
+    t1.append_event(TextMessageEndEvent(message_id="u1"))
+    t1.append_event({"type": "RUN_STARTED"})
+    t1.append_event(
+        {"type": "TOOL_CALL_START", "tool_call_id": "tc1", "tool_call_name": "create_todo_item"}
+    )
+    t1.append_event(
+        {"type": "TOOL_CALL_ARGS", "tool_call_id": "tc1", "delta": '{"content": "Alpha"}'}
+    )
+    t1.append_event({"type": "TOOL_CALL_END", "tool_call_id": "tc1"})
+    t1.append_event(
+        {
+            "type": "TOOL_CALL_RESULT",
+            "tool_call_id": "tc1",
+            "content": "Created todo item (aa11) [TODO]: Alpha",
+        }
+    )
+    t1.append_event(TextMessageStartEvent(message_id="a1", role="assistant"))
+    t1.append_event(TextMessageContentEvent(message_id="a1", delta="Created Alpha."))
+    t1.append_event(TextMessageEndEvent(message_id="a1"))
+    t1.append_event({"type": "STEP_FINISHED", "step_name": "model"})
+    t1.append_event({"type": "RUN_FINISHED"})
+
+    # Turn 2 edits Alpha -> done and creates Beta (id bb22)
+    t1.append_event(TextMessageStartEvent(message_id="u2", role="user"))
+    t1.append_event(TextMessageContentEvent(message_id="u2", delta="Next"))
+    t1.append_event(TextMessageEndEvent(message_id="u2"))
+    t1.append_event({"type": "RUN_STARTED"})
+    t1.append_event(
+        {"type": "TOOL_CALL_START", "tool_call_id": "tc2", "tool_call_name": "edit_todo_item"}
+    )
+    t1.append_event(
+        {
+            "type": "TOOL_CALL_ARGS",
+            "tool_call_id": "tc2",
+            "delta": '{"id": "aa11", "new_status": "done"}',
+        }
+    )
+    t1.append_event(
+        {"type": "TOOL_CALL_RESULT", "tool_call_id": "tc2", "content": "Updated todo item (aa11)."}
+    )
+    t1.append_event(
+        {"type": "TOOL_CALL_START", "tool_call_id": "tc3", "tool_call_name": "create_todo_item"}
+    )
+    t1.append_event(
+        {"type": "TOOL_CALL_ARGS", "tool_call_id": "tc3", "delta": '{"content": "Beta"}'}
+    )
+    t1.append_event(
+        {
+            "type": "TOOL_CALL_RESULT",
+            "tool_call_id": "tc3",
+            "content": "Created todo item (bb22) [TODO]: Beta",
+        }
+    )
+    t1.append_event(TextMessageStartEvent(message_id="a2", role="assistant"))
+    t1.append_event(TextMessageContentEvent(message_id="a2", delta="Updated Alpha, added Beta."))
+    t1.append_event(TextMessageEndEvent(message_id="a2"))
+    t1.append_event({"type": "STEP_FINISHED", "step_name": "model"})
+    t1.append_event({"type": "RUN_FINISHED"})
+
+    t1.todos = [
+        TodoItem(id="aa11", content="Alpha", status="done", position=1),
+        TodoItem(id="bb22", content="Beta", status="pending", position=2),
+    ]
+
+    # 1. Branch at tip (after a2) -> preserves both todos with deep copy isolation
+    branched_tip = store.branch_session(
+        str(agent.id),
+        str(session.id),
+        target_id="a2",
+        position="after",
+        name="branch-tip",
+    )
+    bt_thread = branched_tip.get_open_thread()
+    assert [(t.id, t.content, t.status) for t in bt_thread.todos] == [
+        ("aa11", "Alpha", "done"),
+        ("bb22", "Beta", "pending"),
+    ]
+    bt_thread.todos[0].content = "Mutated in branch"
+    assert t1.todos[0].content == "Alpha"
+
+    # 2. Historical branch after a1 -> rewinds Turn 2 mutations (only Alpha as pending)
+    branched_hist = store.branch_session(
+        str(agent.id),
+        str(session.id),
+        target_id="a1",
+        position="after",
+        name="branch-hist",
+    )
+    bh_thread = branched_hist.get_open_thread()
+    assert [(t.id, t.content, t.status) for t in bh_thread.todos] == [
+        ("aa11", "Alpha", "pending"),
+    ]
+
+    # 3. RECONFIGURE via update_session_async -> preserves tip todos and persists to SQL
+    reconf_cfg = config.model_copy(deep=True)
+    reconf_cfg.model_name = "anthropic/claude-sonnet-4"
+    await store.update_session_async(str(agent.id), str(session.id), reconf_cfg, session.name)
+    reconf_thread = session.get_open_thread()
+    assert [(t.id, t.content, t.status) for t in reconf_thread.todos] == [
+        ("aa11", "Alpha", "done"),
+        ("bb22", "Beta", "pending"),
+    ]
+
+    # 4. Sync tip RETRY attempt fork (without target_id) -> preserves todos
+    att_tip_retry = store.fork_attempt(
+        str(agent.id),
+        str(session.id),
+        trigger=AttemptTrigger.RETRY,
+        trigger_reason="Tip retry fork",
+        auto_resume=False,
+    )
+    tip_retry_thread = att_tip_retry.get_open_thread(allow_create=False)
+    assert tip_retry_thread is not None
+    assert [(t.id, t.content, t.status) for t in tip_retry_thread.todos] == [
+        ("aa11", "Alpha", "done"),
+        ("bb22", "Beta", "pending"),
+    ]
+
+    # 5. RETRY attempt fork (async) -> preserves todos & persists to SQL threads_table.todos_json
+    att_retry = await store.fork_attempt_async(
+        str(agent.id),
+        str(session.id),
+        trigger=AttemptTrigger.RETRY,
+        trigger_reason="Retry after failure",
+        target_id="a2",
+        position="after",
+        auto_resume=False,
+    )
+    retry_thread = att_retry.get_open_thread(allow_create=False)
+    assert retry_thread is not None
+    assert [(t.id, t.content, t.status) for t in retry_thread.todos] == [
+        ("aa11", "Alpha", "done"),
+        ("bb22", "Beta", "pending"),
+    ]
+
+    repo = SqlPersistenceRepository()
+    async with repo.db.connection() as conn:
+        row = (
+            await conn.execute(
+                select(threads_table.c.todos_json).where(threads_table.c.id == retry_thread.id)
+            )
+        ).first()
+    assert row is not None
+    assert [(td["id"], td["content"], td["status"]) for td in row._mapping["todos_json"]] == [
+        ("aa11", "Alpha", "done"),
+        ("bb22", "Beta", "pending"),
+    ]
+
+    # 6. Historical RETRY attempt fork before Turn 2 (after a1) -> rewinds to Alpha pending
+    att_hist_retry = await store.fork_attempt_async(
+        str(agent.id),
+        str(session.id),
+        trigger=AttemptTrigger.RETRY,
+        trigger_reason="Retry from Turn 1",
+        target_id="a1",
+        position="after",
+        auto_resume=False,
+    )
+    hist_retry_thread = att_hist_retry.get_open_thread(allow_create=False)
+    assert hist_retry_thread is not None
+    assert [(t.id, t.content, t.status) for t in hist_retry_thread.todos] == [
+        ("aa11", "Alpha", "pending"),
+    ]
+
+    # 7. RECOVERY attempt fork -> preserves todos from source attempt
+    att_recovery = await store.fork_attempt_async(
+        str(agent.id),
+        str(session.id),
+        trigger=AttemptTrigger.RECOVERY,
+        trigger_reason="Health recovery",
+        target_id="a1",
+        position="after",
+        auto_resume=False,
+    )
+    rec_thread = att_recovery.get_open_thread(allow_create=False)
+    assert rec_thread is not None
+    assert [(t.id, t.content, t.status) for t in rec_thread.todos] == [
+        ("aa11", "Alpha", "pending"),
+    ]

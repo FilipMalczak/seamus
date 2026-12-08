@@ -5059,6 +5059,11 @@ class SessionAgentRunner:
                     thread_id=thread.id,
                     status=thread.status.value,
                 )
+                await _fin_repo.update_thread_todos(
+                    _conn,
+                    thread_id=thread.id,
+                    todos_json=[t.model_dump(mode="json") for t in thread.todos],
+                )
                 await _fin_repo.upsert_attempt(
                     _conn,
                     attempt_id=owner_att.id,

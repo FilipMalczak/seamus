@@ -391,3 +391,198 @@ async def test_web_search_tool_is_bound_to_the_agent(
     tools = instances[0]["known_tools"]
     assert "web_search" in tools
     assert "fetch_web_page" in tools
+
+
+@pytest.mark.asyncio
+async def test_parallel_create_todo_items_preserve_exact_order(
+    client: httpx.AsyncClient,
+    make_session: Any,
+    queue_agent_turn: Any,
+    resolve_session: Any,
+) -> None:
+    """Five parallel create_todo_item calls preserve a..e order in memory, plan, and SQL."""
+    from sqlalchemy import select
+
+    from seamus.harness.todos import render_plan_text
+    from seamus.persistence.db.repository import SqlPersistenceRepository
+    from seamus.persistence.db.tables import threads_table
+
+    ctx = make_session("todo-parallel-order", mode="chat")
+    letters = ["a", "b", "c", "d", "e"]
+
+    session = await _run_tool_turn(
+        client,
+        ctx,
+        queue_agent_turn,
+        resolve_session,
+        [SteerableToolCall(name="create_todo_item", args={"content": x}) for x in letters],
+    )
+
+    thread = session.get_open_thread()
+    assert thread is not None
+    assert [t.content for t in thread.todos] == letters
+    assert [t.position for t in thread.todos] == [1, 2, 3, 4, 5]
+
+    plan_text = render_plan_text(thread.todos)
+    assert plan_text is not None
+    rendered_contents = [line.split("] ", 1)[1] for line in plan_text.splitlines()]
+    assert rendered_contents == letters
+
+    repo = SqlPersistenceRepository()
+    async with repo.db.connection() as conn:
+        row = (
+            await conn.execute(
+                select(threads_table.c.todos_json).where(threads_table.c.id == thread.id)
+            )
+        ).first()
+    assert row is not None
+    assert [t["content"] for t in row._mapping["todos_json"]] == letters
+    assert [t["position"] for t in row._mapping["todos_json"]] == [1, 2, 3, 4, 5]
+
+
+@pytest.mark.asyncio
+async def test_todos_preserved_across_http_branch_and_retry_attempt(
+    client: httpx.AsyncClient,
+    make_session: Any,
+    queue_agent_turn: Any,
+    resolve_session: Any,
+) -> None:
+    """TODOs created in a turn survive HTTP session branching and retry attempt forks."""
+    from sqlalchemy import select
+
+    from seamus.persistence.db.repository import SqlPersistenceRepository
+    from seamus.persistence.db.tables import threads_table
+
+    ctx = make_session("todo-branch-retry", mode="chat")
+    session = await _run_tool_turn(
+        client,
+        ctx,
+        queue_agent_turn,
+        resolve_session,
+        [
+            SteerableToolCall(name="create_todo_item", args={"content": "First step"}),
+            SteerableToolCall(name="create_todo_item", args={"content": "Second step"}),
+        ],
+        text="Planned two steps.",
+    )
+
+    msg_res = await client.get(
+        f"/api/v-alpha/agent/{ctx['agent_id']}/session/{ctx['session_id']}/messages"
+    )
+    assert msg_res.status_code == 200
+    messages = msg_res.json()["messages"]
+    last_bot = next(m for m in reversed(messages) if m["role"] == "assistant")
+
+    # 1. Branch session via HTTP
+    branch_res = await client.post(
+        f"/api/v-alpha/agent/{ctx['agent_id']}/session/{ctx['session_id']}/branch",
+        json={
+            "target_id": last_bot["id"],
+            "position": "after",
+            "item_type": "bot_message",
+            "name": "todo-branch-child",
+        },
+    )
+    assert branch_res.status_code == 201
+    child_session_id = branch_res.json()["id"]
+    child_session = resolve_session(child_session_id)
+    child_thread = child_session.get_open_thread()
+    assert [t.content for t in child_thread.todos] == ["First step", "Second step"]
+
+    child_inspect = await client.get(
+        f"/api/v-alpha/agent/{ctx['agent_id']}/session/{child_session_id}/inspect"
+    )
+    assert child_inspect.status_code == 200
+    assert [t["content"] for t in child_inspect.json()["todos"]] == ["First step", "Second step"]
+
+    # 2. Retry attempt via HTTP
+    retry_res = await client.post(
+        f"/api/v-alpha/agent/{ctx['agent_id']}/session/{ctx['session_id']}/attempts/retry",
+        json={
+            "target_id": last_bot["id"],
+            "position": "after",
+            "item_type": "bot_message",
+            "reason": "Retry preserving todos",
+        },
+    )
+    assert retry_res.status_code == 201
+    parent_session = resolve_session(ctx["session_id"])
+    retry_thread = parent_session.get_open_thread()
+    assert [t.content for t in retry_thread.todos] == ["First step", "Second step"]
+
+    retry_inspect = await client.get(
+        f"/api/v-alpha/agent/{ctx['agent_id']}/session/{ctx['session_id']}/inspect"
+    )
+    assert retry_inspect.status_code == 200
+    assert [t["content"] for t in retry_inspect.json()["todos"]] == ["First step", "Second step"]
+
+    repo = SqlPersistenceRepository()
+    async with repo.db.connection() as conn:
+        for tid in (child_thread.id, retry_thread.id):
+            row = (
+                await conn.execute(
+                    select(threads_table.c.todos_json).where(threads_table.c.id == tid)
+                )
+            ).first()
+            assert row is not None
+            assert [t["content"] for t in row._mapping["todos_json"]] == [
+                "First step",
+                "Second step",
+            ]
+    _ = session
+
+
+@pytest.mark.asyncio
+async def test_edit_todo_item_accepts_status_and_content_aliases(
+    client: httpx.AsyncClient,
+    make_session: Any,
+    queue_agent_turn: Any,
+    resolve_session: Any,
+) -> None:
+    """edit_todo_item accepts status/content aliases end-to-end and persists to SQL."""
+    from sqlalchemy import select
+
+    from seamus.persistence.db.repository import SqlPersistenceRepository
+    from seamus.persistence.db.tables import threads_table
+
+    ctx = make_session("todo-edit-alias", mode="chat")
+    session = await _run_tool_turn(
+        client,
+        ctx,
+        queue_agent_turn,
+        resolve_session,
+        [SteerableToolCall(name="create_todo_item", args={"content": "Initial task"})],
+    )
+    thread = session.get_open_thread()
+    assert thread is not None
+    todo_id = thread.todos[0].id
+
+    session = await _run_tool_turn(
+        client,
+        ctx,
+        queue_agent_turn,
+        resolve_session,
+        [
+            SteerableToolCall(
+                name="edit_todo_item",
+                args={"id": todo_id, "status": "done", "content": "Updated via alias"},
+            )
+        ],
+    )
+    thread = session.get_open_thread()
+    assert thread is not None
+    assert thread.todos[0].status == "done"
+    assert thread.todos[0].content == "Updated via alias"
+
+    repo = SqlPersistenceRepository()
+    async with repo.db.connection() as conn:
+        row = (
+            await conn.execute(
+                select(threads_table.c.todos_json).where(threads_table.c.id == thread.id)
+            )
+        ).first()
+    assert row is not None
+    persisted = row._mapping["todos_json"]
+    assert len(persisted) == 1
+    assert persisted[0]["status"] == "done"
+    assert persisted[0]["content"] == "Updated via alias"
