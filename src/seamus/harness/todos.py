@@ -737,9 +737,7 @@ class EditTodoItemInput(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def _normalize_aliases(cls, data: Any) -> Any:
-        return _normalize_alias_fields(
-            data, _EDIT_TODO_ALIASES, str_id_fields=("id", "new_parent")
-        )
+        return _normalize_alias_fields(data, _EDIT_TODO_ALIASES, str_id_fields=("id", "new_parent"))
 
 
 class DeleteTodoItemInput(BaseModel):
