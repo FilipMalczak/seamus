@@ -8,7 +8,12 @@ import {
   testCredential,
   upsertCredential,
 } from "../api/client";
-import type { CredentialItem, CredentialLeafInput, CredentialType } from "../api/types";
+import type {
+  CredentialItem,
+  CredentialLeafInput,
+  CredentialStatus,
+  CredentialType,
+} from "../api/types";
 
 interface LeafEditorState {
   mode: "secret" | "literal";
@@ -16,6 +21,21 @@ interface LeafEditorState {
   secretField: string;
   literalValue: string;
 }
+
+const STATUS_LABELS: Record<CredentialStatus, string> = {
+  ok: "OK",
+  missing_credential: "Missing credential",
+  archived_credential: "Archived credential",
+  type_mismatch: "Type mismatch",
+  missing_secret: "Missing secret",
+  unreachable_vault: "Unreachable vault",
+};
+
+const TYPE_LABELS: Record<CredentialType, string> = {
+  api_token: "API token",
+  login_password: "Login + password",
+  ssh_key: "SSH key",
+};
 
 const emptyLeaf = (defaultPath = "/api-key/inference/openrouter"): LeafEditorState => ({
   mode: "secret",
@@ -48,11 +68,13 @@ function LeafEditor({
   multiline?: boolean;
 }) {
   return (
-    <div className="p-2.5 rounded border border-zinc-800 bg-zinc-900/40 space-y-2">
-      <div className="flex items-center justify-between">
-        <span className="text-xs font-medium text-zinc-200">{label}</span>
-        <div className="flex items-center gap-3 text-xs text-zinc-300">
-          <label className="flex items-center gap-1 cursor-pointer">
+    <div className="credentials-leaf-editor" data-testid="credentials-leaf-editor">
+      <div className="credentials-leaf-header">
+        <span className="credentials-leaf-header-label">{label}</span>
+        <div className="credentials-mode-toggle" role="group" aria-label={`${label} source`}>
+          <label
+            className={`credentials-mode-option${state.mode === "secret" ? " is-active" : ""}`}
+          >
             <input
               type="radio"
               checked={state.mode === "secret"}
@@ -60,7 +82,9 @@ function LeafEditor({
             />
             OpenBao Secret
           </label>
-          <label className="flex items-center gap-1 cursor-pointer">
+          <label
+            className={`credentials-mode-option${state.mode === "literal" ? " is-active" : ""}`}
+          >
             <input
               type="radio"
               checked={state.mode === "literal"}
@@ -72,17 +96,17 @@ function LeafEditor({
       </div>
 
       {state.mode === "secret" ? (
-        <div className="flex gap-2">
+        <div className="credentials-leaf-inputs">
           <input
             type="text"
-            className="config-input flex-1"
+            className="config-input credentials-leaf-path"
             placeholder="/path/to/secret"
             value={state.secretPath}
             onChange={(e) => onChange({ ...state, secretPath: e.target.value })}
           />
           <input
             type="text"
-            className="config-input w-28"
+            className="config-input credentials-leaf-field"
             placeholder="value"
             value={state.secretField}
             onChange={(e) => onChange({ ...state, secretField: e.target.value })}
@@ -90,7 +114,7 @@ function LeafEditor({
         </div>
       ) : multiline ? (
         <textarea
-          className="config-input w-full font-mono text-xs min-h-[72px]"
+          className="config-input credentials-leaf-literal"
           placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
           value={state.literalValue}
           onChange={(e) => onChange({ ...state, literalValue: e.target.value })}
@@ -98,11 +122,94 @@ function LeafEditor({
       ) : (
         <input
           type="password"
-          className="config-input w-full"
+          className="config-input"
           placeholder="Enter literal value"
           value={state.literalValue}
           onChange={(e) => onChange({ ...state, literalValue: e.target.value })}
         />
+      )}
+    </div>
+  );
+}
+
+function CredentialRow({
+  item,
+  onTest,
+  onEdit,
+  onArchive,
+}: {
+  item: CredentialItem;
+  onTest: (id: string) => void;
+  onEdit: (item: CredentialItem) => void;
+  onArchive: (id: string) => void;
+}) {
+  const statusLabel = STATUS_LABELS[item.status] ?? item.status;
+  return (
+    <div
+      className={`credentials-item${item.archived ? " is-archived" : ""}`}
+      data-testid="credential-item"
+      data-credential-id={item.id}
+    >
+      <div className="credentials-item-main">
+        <div className="credentials-item-head">
+          <span className="credentials-id" data-testid="credential-id">
+            {item.id}
+          </span>
+          <span className="credentials-badge is-type" title={item.type}>
+            {TYPE_LABELS[item.type] ?? item.type}
+          </span>
+          {item.status === "ok" ? (
+            <span className="credentials-badge is-ok">
+              <CheckCircle2 /> {statusLabel}
+            </span>
+          ) : (
+            <span className="credentials-badge is-warn" title={item.status_reason ?? statusLabel}>
+              <ShieldAlert /> {statusLabel}
+            </span>
+          )}
+          {item.archived && <span className="credentials-badge is-archived">Archived</span>}
+          <span className="credentials-usage">used by {item.used_by_count}</span>
+        </div>
+        {item.description && <div className="credentials-item-desc">{item.description}</div>}
+        <div className="credentials-leaf-list">
+          {Object.entries(item.leaves).map(([k, leaf]) => (
+            <span key={k} className="credentials-leaf">
+              <span className="credentials-leaf-key">{k}</span>
+              {"$secret" in leaf
+                ? `secret(${leaf.$secret.path}#${leaf.$secret.field})`
+                : "literal(***)"}
+            </span>
+          ))}
+        </div>
+      </div>
+      {!item.archived && (
+        <div className="credentials-item-actions">
+          <button
+            type="button"
+            className="btn-secondary credentials-action"
+            onClick={() => onTest(item.id)}
+            data-testid="credential-test"
+          >
+            Test
+          </button>
+          <button
+            type="button"
+            className="btn-secondary credentials-action"
+            onClick={() => onEdit(item)}
+            data-testid="credential-edit"
+          >
+            Edit
+          </button>
+          <button
+            type="button"
+            className="btn-secondary credentials-action is-danger"
+            onClick={() => onArchive(item.id)}
+            title="Archive credential"
+            aria-label={`Archive credential ${item.id}`}
+          >
+            <Archive />
+          </button>
+        </div>
       )}
     </div>
   );
@@ -300,22 +407,25 @@ export function CredentialsTab() {
     }
   };
 
+  const activeCredentials = credentials.filter((item) => !item.archived);
+  const archivedCredentials = credentials.filter((item) => item.archived);
+
   return (
-    <div className="space-y-4">
-      <div className="flex items-center justify-between">
-        <div>
-          <h4 className="text-sm font-semibold text-zinc-100 flex items-center gap-1.5">
-            <KeyRound className="size-4 text-sky-400" />
+    <div className="credentials-tab" data-testid="credentials-tab">
+      <div className="credentials-header">
+        <div className="credentials-title-group">
+          <h4 className="credentials-title">
+            <KeyRound />
             Typed Credentials
           </h4>
-          <p className="text-xs text-zinc-400">
+          <p className="credentials-subtitle">
             Credentials map typed auth definitions (<code>api_token</code>,{" "}
             <code>login_password</code>, <code>ssh_key</code>) to OpenBao secrets or literals.
             Credential IDs are immutable once created.
           </p>
         </div>
-        <div className="flex items-center gap-2">
-          <label className="text-xs text-zinc-400 flex items-center gap-1 cursor-pointer">
+        <div className="credentials-toolbar">
+          <label className="credentials-archived-toggle">
             <input
               type="checkbox"
               checked={includeArchived}
@@ -325,232 +435,214 @@ export function CredentialsTab() {
           </label>
           <button
             type="button"
-            className="btn-secondary text-xs px-2 py-1"
+            className="btn-secondary credentials-refresh"
             onClick={() => void load()}
           >
-            <RefreshCw className={`size-3.5 inline mr-1 ${loading ? "animate-spin" : ""}`} />
+            <RefreshCw className={loading ? "is-spinning" : undefined} />
             Refresh
           </button>
         </div>
       </div>
 
-      {error && (
-        <div className="p-2 rounded bg-rose-950/60 border border-rose-800 text-xs text-rose-300">
-          {error}
-        </div>
-      )}
-      {success && (
-        <div className="p-2 rounded bg-emerald-950/60 border border-emerald-800 text-xs text-emerald-300">
-          {success}
-        </div>
-      )}
-
-      {/* Existing credentials list */}
-      <div className="space-y-2">
-        {credentials.length === 0 ? (
-          <div className="text-xs text-zinc-500 py-3 text-center border border-dashed border-zinc-800 rounded">
-            No credentials configured yet.
-          </div>
-        ) : (
-          credentials.map((item) => (
-            <div
-              key={item.id}
-              className="p-2.5 rounded border border-zinc-800 bg-zinc-900/50 flex items-start justify-between gap-3"
-            >
-              <div className="space-y-1 min-w-0">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span className="font-mono text-xs font-semibold text-zinc-100">{item.id}</span>
-                  <span className="text-[11px] px-1.5 py-0.5 rounded bg-zinc-800 text-sky-300 font-mono">
-                    {item.type}
-                  </span>
-                  {item.status === "ok" ? (
-                    <span className="text-[11px] px-1.5 py-0.5 rounded bg-emerald-950 text-emerald-300 flex items-center gap-1">
-                      <CheckCircle2 className="size-3" /> ok
-                    </span>
-                  ) : (
-                    <span
-                      className="text-[11px] px-1.5 py-0.5 rounded bg-amber-950 text-amber-300 flex items-center gap-1"
-                      title={item.status_reason ?? undefined}
-                    >
-                      <ShieldAlert className="size-3" /> {item.status}
-                    </span>
-                  )}
-                  <span className="text-[11px] text-zinc-400">
-                    used by {item.used_by_count}
-                  </span>
-                  {item.archived && (
-                    <span className="text-[11px] px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-400">
-                      archived
-                    </span>
-                  )}
-                </div>
-                {item.description && (
-                  <div className="text-xs text-zinc-400">{item.description}</div>
-                )}
-                <div className="flex flex-wrap gap-2 text-[11px] text-zinc-400 font-mono">
-                  {Object.entries(item.leaves).map(([k, leaf]) => (
-                    <span key={k} className="bg-zinc-950/60 px-1.5 py-0.5 rounded border border-zinc-800/80">
-                      {k}:{" "}
-                      {"$secret" in leaf
-                        ? `secret(${leaf.$secret.path}#${leaf.$secret.field})`
-                        : "literal(***)"}
-                    </span>
-                  ))}
-                </div>
-              </div>
-              {!item.archived && (
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <button
-                    type="button"
-                    className="btn-secondary text-xs px-2 py-1"
-                    onClick={() => void handleTest(item.id)}
-                  >
-                    Test
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-secondary text-xs px-2 py-1"
-                    onClick={() => handleEdit(item)}
-                  >
-                    Edit
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-secondary text-xs px-2 py-1 text-rose-300"
-                    onClick={() => void handleArchive(item.id)}
-                    title="Archive credential"
-                  >
-                    <Archive className="size-3.5" />
-                  </button>
-                </div>
-              )}
+      {(error || success) && (
+        <div className="credentials-alerts">
+          {error && (
+            <div className="alert-error" data-testid="credentials-error">
+              {error}
             </div>
-          ))
-        )}
-      </div>
-
-      {/* Create / Edit form */}
-      <div className="p-3 rounded border border-zinc-800 bg-zinc-900/30 space-y-3">
-        <div className="flex items-center justify-between">
-          <span className="text-xs font-semibold text-zinc-200 flex items-center gap-1">
-            <Plus className="size-3.5" />
-            {editingId ? `Edit Credential "${editingId}"` : "Create Credential"}
-          </span>
-          {editingId && (
-            <button type="button" className="config-clear-btn" onClick={resetForm}>
-              Cancel Edit
-            </button>
+          )}
+          {success && (
+            <div className="alert-success" data-testid="credentials-success">
+              {success}
+            </div>
           )}
         </div>
+      )}
 
-        <div className="grid grid-cols-2 gap-2">
-          <div>
-            <label className="config-label">Credential ID (immutable slug)</label>
-            <input
-              type="text"
-              className="config-input"
-              placeholder="openrouter"
-              value={credId}
-              disabled={Boolean(editingId)}
-              onChange={(e) => setCredId(e.target.value)}
-            />
+      <section className="credentials-card">
+        <header className="credentials-card-header">
+          <div className="credentials-card-title">Known credentials</div>
+          <div className="credentials-card-subtitle">
+            {credentials.length === 0
+              ? "No credentials configured"
+              : `${activeCredentials.length} active${
+                  archivedCredentials.length > 0
+                    ? `, ${archivedCredentials.length} archived`
+                    : ""
+                }`}
           </div>
-          <div>
-            <label className="config-label">Type</label>
-            <select
-              className="config-select"
-              value={credType}
-              onChange={(e) => setCredType(e.target.value as CredentialType)}
-            >
-              <option value="api_token">api_token (API / Bearer Token)</option>
-              <option value="login_password">login_password (Username + Password)</option>
-              <option value="ssh_key">ssh_key (SSH Private Key)</option>
-            </select>
+        </header>
+        <div className="credentials-card-body">
+          {credentials.length === 0 ? (
+            <div className="credentials-empty" data-testid="credentials-empty">
+              No credentials configured yet.
+            </div>
+          ) : (
+            <>
+              {activeCredentials.length > 0 && (
+                <div className="credentials-list">
+                  {activeCredentials.map((item) => (
+                    <CredentialRow
+                      key={item.id}
+                      item={item}
+                      onTest={(id) => void handleTest(id)}
+                      onEdit={handleEdit}
+                      onArchive={(id) => void handleArchive(id)}
+                    />
+                  ))}
+                </div>
+              )}
+              {archivedCredentials.length > 0 && (
+                <div className="credentials-list-group">
+                  <div className="credentials-list-group-title">Archived</div>
+                  <div className="credentials-list">
+                    {archivedCredentials.map((item) => (
+                      <CredentialRow
+                        key={item.id}
+                        item={item}
+                        onTest={(id) => void handleTest(id)}
+                        onEdit={handleEdit}
+                        onArchive={(id) => void handleArchive(id)}
+                      />
+                    ))}
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      </section>
+
+      <section className="credentials-card">
+        <header className="credentials-card-header">
+          <div className="credentials-card-title">
+            <Plus />
+            {editingId ? `Edit credential "${editingId}"` : "Create credential"}
           </div>
-        </div>
+          {editingId && (
+            <button type="button" className="config-clear-btn" onClick={resetForm}>
+              Cancel edit
+            </button>
+          )}
+        </header>
+        <div className="credentials-card-body credentials-form">
+          <div className="credentials-section">
+            <div className="credentials-section-title">Identity</div>
+            <div className="credentials-field-grid">
+              <div className="credentials-field">
+                <label className="config-label">Credential ID (immutable slug)</label>
+                <input
+                  type="text"
+                  className="config-input"
+                  placeholder="openrouter"
+                  value={credId}
+                  disabled={Boolean(editingId)}
+                  onChange={(e) => setCredId(e.target.value)}
+                />
+              </div>
+              <div className="credentials-field">
+                <label className="config-label">Type</label>
+                <select
+                  className="config-select"
+                  value={credType}
+                  onChange={(e) => setCredType(e.target.value as CredentialType)}
+                  data-testid="credential-type"
+                >
+                  <option value="api_token">api_token (API / Bearer Token)</option>
+                  <option value="login_password">login_password (Username + Password)</option>
+                  <option value="ssh_key">ssh_key (SSH Private Key)</option>
+                </select>
+              </div>
+            </div>
+            <div className="credentials-field">
+              <label className="config-label">Description (optional)</label>
+              <input
+                type="text"
+                className="config-input"
+                placeholder="e.g. OpenRouter production key"
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+              />
+            </div>
+          </div>
 
-        <div>
-          <label className="config-label">Description (optional)</label>
-          <input
-            type="text"
-            className="config-input"
-            placeholder="e.g. OpenRouter production key"
-            value={description}
-            onChange={(e) => setDescription(e.target.value)}
-          />
-        </div>
+          <div className="credentials-section">
+            <div className="credentials-section-title">Leaves</div>
 
-        {credType === "api_token" && (
-          <div className="space-y-2">
-            <LeafEditor label="Token" state={tokenLeaf} onChange={setTokenLeaf} />
-            {tokenLeaf.mode === "secret" && (
-              <div className="space-y-1.5">
-                <label className="text-xs text-zinc-400 flex items-center gap-1.5 cursor-pointer">
+            {credType === "api_token" && (
+              <div className="credentials-section-body">
+                <LeafEditor label="Token" state={tokenLeaf} onChange={setTokenLeaf} />
+                {tokenLeaf.mode === "secret" && (
+                  <div className="credentials-inline-secret">
+                    <label className="credentials-inline-check">
+                      <input
+                        type="checkbox"
+                        checked={showInlineSecret}
+                        onChange={(e) => setShowInlineSecret(e.target.checked)}
+                      />
+                      Also write/create this secret in OpenBao now
+                    </label>
+                    {showInlineSecret && (
+                      <input
+                        type="password"
+                        className="config-input"
+                        placeholder="Secret value to store in OpenBao at the path above"
+                        value={inlineSecretValue}
+                        onChange={(e) => setInlineSecretValue(e.target.value)}
+                      />
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {credType === "login_password" && (
+              <div className="credentials-section-body">
+                <LeafEditor label="Username" state={usernameLeaf} onChange={setUsernameLeaf} />
+                <LeafEditor label="Password" state={passwordLeaf} onChange={setPasswordLeaf} />
+              </div>
+            )}
+
+            {credType === "ssh_key" && (
+              <div className="credentials-section-body">
+                <LeafEditor
+                  label="Private Key"
+                  state={privateKeyLeaf}
+                  onChange={setPrivateKeyLeaf}
+                  multiline
+                />
+                <label className="credentials-inline-check">
                   <input
                     type="checkbox"
-                    checked={showInlineSecret}
-                    onChange={(e) => setShowInlineSecret(e.target.checked)}
+                    checked={usePassphrase}
+                    onChange={(e) => setUsePassphrase(e.target.checked)}
                   />
-                  Also write/create this secret in OpenBao now
+                  Key has a passphrase
                 </label>
-                {showInlineSecret && (
-                  <input
-                    type="password"
-                    className="config-input"
-                    placeholder="Secret value to store in OpenBao at the path above"
-                    value={inlineSecretValue}
-                    onChange={(e) => setInlineSecretValue(e.target.value)}
+                {usePassphrase && (
+                  <LeafEditor
+                    label="Passphrase"
+                    state={passphraseLeaf}
+                    onChange={setPassphraseLeaf}
                   />
                 )}
               </div>
             )}
           </div>
-        )}
 
-        {credType === "login_password" && (
-          <div className="space-y-2">
-            <LeafEditor label="Username" state={usernameLeaf} onChange={setUsernameLeaf} />
-            <LeafEditor label="Password" state={passwordLeaf} onChange={setPasswordLeaf} />
+          <div className="credentials-form-actions">
+            <button
+              type="button"
+              className="btn-primary credentials-save"
+              disabled={saving}
+              onClick={() => void handleSave()}
+              data-testid="credential-save"
+            >
+              {saving ? "Saving..." : editingId ? "Update Credential" : "Create Credential"}
+            </button>
           </div>
-        )}
-
-        {credType === "ssh_key" && (
-          <div className="space-y-2">
-            <LeafEditor
-              label="Private Key"
-              state={privateKeyLeaf}
-              onChange={setPrivateKeyLeaf}
-              multiline
-            />
-            <label className="text-xs text-zinc-400 flex items-center gap-1.5 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={usePassphrase}
-                onChange={(e) => setUsePassphrase(e.target.checked)}
-              />
-              Key has a passphrase
-            </label>
-            {usePassphrase && (
-              <LeafEditor
-                label="Passphrase"
-                state={passphraseLeaf}
-                onChange={setPassphraseLeaf}
-              />
-            )}
-          </div>
-        )}
-
-        <div className="flex justify-end">
-          <button
-            type="button"
-            className="btn-primary text-xs px-3 py-1.5"
-            disabled={saving}
-            onClick={() => void handleSave()}
-          >
-            {saving ? "Saving..." : editingId ? "Update Credential" : "Create Credential"}
-          </button>
         </div>
-      </div>
+      </section>
     </div>
   );
 }

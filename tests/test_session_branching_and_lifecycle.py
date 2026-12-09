@@ -898,11 +898,16 @@ async def test_kill_session_while_awaiting_click_cancels_pending_future(
 ) -> None:
     """E-009: Killing a session with an active wait_for_click task cancels it and cleans up."""
     import asyncio
+    import contextlib
+
+    import httpx
 
     from seamus.harness.artifacts import ArtifactBuilder
     from seamus.persistence import GitWorkspaceManager, reset_workspace_manager
+    from seamus.persistence.config import get_persistence_settings
 
     monkeypatch.setenv("SEAMUS_PERSISTENCE_ENABLED", "false")
+    get_persistence_settings.cache_clear()
     ws_mgr = GitWorkspaceManager()
     ws_mgr.workspace_root = tmp_path
     reset_workspace_manager(ws_mgr)
@@ -934,18 +939,32 @@ async def test_kill_session_while_awaiting_click_cancels_pending_future(
 
     wait_task: asyncio.Task[None] = asyncio.create_task(_run_wait())
     runner._active_task = wait_task
-    await asyncio.sleep(0.05)
-    assert (art_uuid, None) in runner._pending_clicks
+    try:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 5.0
+        while (art_uuid, None) not in runner._pending_clicks:
+            assert not wait_task.done(), "wait_task finished before registering pending click"
+            assert loop.time() < deadline, "Timed out waiting for pending click registration"
+            await asyncio.sleep(0.01)
 
-    app = create_app()
-    client = TestClient(app)
-    res = client.post(f"/api/v-alpha/agent/{agent.id}/session/{session.id}/kill")
-    assert res.status_code == 200
-    assert res.json()["status"] == SessionStatus.KILLED.value
+        app = create_app()
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://test",
+        ) as client:
+            res = await client.post(f"/api/v-alpha/agent/{agent.id}/session/{session.id}/kill")
+        assert res.status_code == 200
+        assert res.json()["status"] == SessionStatus.KILLED.value
 
-    await asyncio.sleep(0.05)
-    assert wait_task.cancelled() or wait_task.done()
-    assert runner._pending_clicks == {}
+        done, _ = await asyncio.wait({wait_task}, timeout=5.0)
+        assert wait_task in done, f"wait_task did not finish after kill: {wait_task!r}"
+        assert wait_task.cancelled()
+        assert runner._pending_clicks == {}
+    finally:
+        if not wait_task.done():
+            wait_task.cancel()
+            with contextlib.suppress(BaseException):
+                await wait_task
 
 
 def test_branch_from_unknown_target_and_isolated_runtime_state() -> None:
