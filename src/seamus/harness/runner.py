@@ -2898,6 +2898,22 @@ class SessionAgentRunner:
             self._active_task is None or self._active_task.done()
         )
 
+    @staticmethod
+    def _cancel_future_threadsafe(fut: asyncio.Future[Any]) -> None:
+        """Cancel an asyncio Future/Task safely from its owning loop or another thread."""
+        if fut.done():
+            return
+        try:
+            running_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            running_loop = None
+        fut_loop = fut.get_loop()
+        if running_loop is fut_loop:
+            fut.cancel()
+        elif not fut_loop.is_closed():
+            with contextlib.suppress(RuntimeError):
+                fut_loop.call_soon_threadsafe(fut.cancel)
+
     def kill(self) -> None:
         """Manually terminate the runner task and transition session to KILLED."""
         self._current_run_control = None
@@ -2905,10 +2921,14 @@ class SessionAgentRunner:
         self._pending_pause_naming_threads.clear()
         self._pending_pause_session_naming = False
         self._pending_pause_health_triage = None
-        was_running = self._active_task is not None and not self._active_task.done()
+        active_task = self._active_task
+        was_running = active_task is not None and not active_task.done()
         self.health_supervisor.paused_by_health = False
-        if self._active_task is not None and not self._active_task.done():
-            self._active_task.cancel()
+        if active_task is not None and not active_task.done():
+            self._cancel_future_threadsafe(active_task)
+        for pending_fut in list(self._pending_clicks.values()):
+            if not pending_fut.done():
+                self._cancel_future_threadsafe(pending_fut)
         if self._sandbox_backend is not None:
             self._sandbox_backend.destroy()
 
