@@ -487,4 +487,5 @@ Requirements, rationale, provenance, and stable IDs.
 - [0098-state-dump-and-restore.md](../decisions/0098-state-dump-and-restore.md)
 - [0099-session-health-and-recovery.md](../decisions/0099-session-health-and-recovery.md)
 - [0101-todo-preservation-and-ordering.md](../decisions/0101-todo-preservation-and-ordering.md)
+- [0102-agent-supervision-middleware.md](../decisions/0102-agent-supervision-middleware.md)
 - [persistence.md](./persistence.md)

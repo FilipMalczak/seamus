@@ -40,6 +40,13 @@ Introduce a standalone, reusable supervision framework in `src/seamus/harness/su
    - `supervision_results` is shared across all `SupervisionMiddleware` instances operating on the same LangGraph Thread and isolated across Threads.
    - Per-middleware schedule state (`initialized`, `countdown`, `inference_count`, `last_schedule_was_zero`) is persisted in `supervision_schedules` keyed by `middleware.name`, keeping each middleware's countdown independent of `supervision_results` while ensuring deterministic resumption across turns and process restarts.
 
+6. **Plan-Mode Supervision Wiring (`src/seamus/harness/plan_supervision.py`)**:
+   - Keep framework (`supervision.py`) and application (`plan_supervision.py`) concerns separate.
+   - Define dedicated supervisor types `PlanDiscussSupervisor` and `PlanMakeSupervisor` (with `PlanMakeSupervisor` adapting plan-target guidance for `artifacts_implementation=seamus` vs. `none`), both emitting phase-adapted consolidation directives (*write down findings in `/workspace`, update `/workspace/open_questions.md`, work through the next open question until none remain*) and skipping cleanly when a phase transition is pending.
+   - Share a fixed-interval `PlanPhaseScheduler` driven by `AgentConfig.plan_supervision_interval: int | None = Field(default=10, ge=1)` (omitting inference `0`, active only in `plan/discuss` and `plan/make`, inert in `plan/execute` and `chat`, excluded from `execution_fingerprint()`, and exposed in `HarnessBehaviorSection.tsx`).
+   - Wire both as `SupervisionMiddleware` instances (`PlanDiscussSupervision`, `PlanMakeSupervision`) in `SessionAgentRunner._build_agent()`.
+   - Keep directives injected into LLM inference messages unprefixed plain text, applying `SYNTHETIC_MESSAGE_INDICATOR` strictly on UI transport (`SessionAgentRunner._emit_supervision_directive` for live SSE/SQL events and `reconstruct_agui_events_from_messages` in `src/seamus/persistence/checkpointer.py` with deduplication against live events).
+
 ## Deferred Scope
 
 Deliberately out of scope for this MVP and recorded under `## Deferred` in [../knowledge/backlog.md](../knowledge/backlog.md):
@@ -49,12 +56,13 @@ Deliberately out of scope for this MVP and recorded under `## Deferred` in [../k
 - Named, hierarchical, or cross-Thread supervision histories and filtering.
 - Unifying `SessionHealthSupervisor` into a broader runtime-control mechanism (existing health subsystem preserved as-is).
 - Reflective agent capabilities (live introspection and self-modification).
+- Dedicated supervisor message prefix for UI transport (analogous to `SYNTHETIC_MESSAGE_INDICATOR`) so supervision checkpoints can render with distinct supervisor styling while remaining unprefixed for inference.
 
 ## Consequences
 
 - Any DeepAgent can adopt periodic supervision by passing `SupervisionMiddleware(supervisor=..., scheduler=...)` in `middleware=[...]` without changing caller invocation patterns.
 - Deterministic supervisors and schedulers behave identically across multi-turn conversations and process restarts.
-- Wiring concrete supervisors into `SessionAgentRunner` (e.g. for `plan/discuss`) can build directly on this tested framework without refactoring core mechanics.
+- `plan/discuss` and `plan/make` threads automatically receive periodic consolidation checkpoints (every 10 inferences by default, configurable or disableable per agent/session without forking an `Attempt`), while `plan/execute` and `chat` remain unaffected.
 
 ## Cross-References
 - [../knowledge/abstractions.md](../knowledge/abstractions.md)

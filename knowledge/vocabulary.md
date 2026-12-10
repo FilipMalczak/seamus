@@ -351,6 +351,7 @@ The two independent fields of `SupervisionResult`: `directive` (`str | None`) is
 - [0097-llm-usage-and-cost-tracking.md](../decisions/0097-llm-usage-and-cost-tracking.md)
 - [0098-state-dump-and-restore.md](../decisions/0098-state-dump-and-restore.md)
 - [0099-session-health-and-recovery.md](../decisions/0099-session-health-and-recovery.md)
+- [0102-agent-supervision-middleware.md](../decisions/0102-agent-supervision-middleware.md)
 - [artifacts.md](./artifacts.md)
 - [threads_modes_personas.md](./threads_modes_personas.md)
 - [architecture.md](./architecture.md)

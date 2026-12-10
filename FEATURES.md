@@ -197,6 +197,7 @@ stateDiagram-v2
   1. **Discuss (`plan/discuss`)**: The agent reads the codebase, gathers requirements, interviews the user via blocking questionnaires (`make_questionnaire`) or non-blocking forms (`make_form`), and records self-sufficient notes in `/workspace`. Code modification is strictly forbidden. When ready, the agent calls `plan()` to advance to Make.
   2. **Make (`plan/make`)**: The agent synthesizes Discuss notes into the session's Markdown Plan artifact via `make_plan` (or saves `/workspace/plan.md` and presents it in chat when `artifacts_implementation="none"`). The user reviews the rendered plan in a dedicated UI tab, adds section-level comments, and clicks **Proceed** (or approves in chat for `start_executing()`) to authorize execution.
   3. **Execute (`plan/execute`)**: With the plan approved, the agent implements and verifies the deliverables surgically.
+  - *Periodic Plan Supervision*: Both `plan/discuss` and `plan/make` (not `plan/execute`) run phase-specific supervision checkpoints every `plan_supervision_interval` inferences (default `10`, inference `0` omitted) via `SupervisionMiddleware`, prompting the agent to persist findings in `/workspace`, maintain its open questions file, and work through remaining open questions until none remain.
 - **Escape Hatch (`discard()`)**: The user or agent can abort the plan workflow at any time, cleaning up active plan artifacts.
 
 ### 5. Adaptive UI (A2UI v1.0) & Dynamic Artifacts
