@@ -615,6 +615,7 @@ class AgentConfig(BaseModel):
     skills_implementation: SkillsImplementation = SkillsImplementation.SEAMUS
     web_search: WebSearchImplementation = WebSearchImplementation.DUCKDUCKGO
     thread_message_overlap: int = 5
+    plan_supervision_interval: int | None = 30
     repositories: list[ExternalRepositoryConfig] = Field(default_factory=list)
     rules_patterns: list[str] = Field(default_factory=lambda: ["AGENTS.md", ".seamus/rules/**"])
     sandbox_image: str | None = None
@@ -648,6 +649,7 @@ class AgentConfig(BaseModel):
 - `skills_implementation`: Skills discovery and disclosure implementation (`seamus` [default], `deepagents`, or `none`).
 - `web_search`: Web search and page extraction implementation (`duckduckgo` [default] or `none`). Powered by DuckDuckGo with zero API keys or external credentials required.
 - `thread_message_overlap`: Number of prior thread messages retained when branching or switching modes (default: `5`).
+- `plan_supervision_interval`: Periodic supervision checkpoint cadence (in completed main-agent inferences, omitting inference `0`) shared by `plan/discuss` and `plan/make` phases via `SupervisionMiddleware` (`PlanDiscussSupervisor` / `PlanMakeSupervisor`); set to `null` to disable (default: `30`, excluded from `execution_fingerprint()`). `plan/execute` and `chat` are not supervised by this schedule.
 - `disabled_tools`: List of tool names disabled for the session via the Agent Inspector (filtered out on subsequent inference turns).
 - `inference.resample_k`: Attempt-scoped resample counter (`0` on initial attempt) incremented on clean-point recovery forks to derive deterministic hash-chained provider seeds via `derive_session_seed(session_id, resample_k)`.
 

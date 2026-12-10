@@ -12,6 +12,11 @@ from seamus.harness.inspector import (
     WorkspaceInspectInfo,
     build_agent_inspect_report,
 )
+from seamus.harness.plan_supervision import (
+    PlanDiscussSupervisor,
+    PlanMakeSupervisor,
+    PlanPhaseScheduler,
+)
 from seamus.harness.prompt import (
     DEFAULT_RULES_PATTERNS,
     DiscoveredContextItem,
@@ -67,6 +72,9 @@ __all__ = [
     "InferenceInspectInfo",
     "MessageHistoryItem",
     "OperatingEnvironment",
+    "PlanDiscussSupervisor",
+    "PlanMakeSupervisor",
+    "PlanPhaseScheduler",
     "PromptInspectInfo",
     "RunnerRegistry",
     "SandboxSettings",

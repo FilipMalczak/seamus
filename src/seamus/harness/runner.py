@@ -116,6 +116,12 @@ from seamus.harness.health_judge import (
     find_last_successful_bubble_across_attempts,
     invoke_health_judge,
 )
+from seamus.harness.plan_supervision import (
+    PlanDiscussSupervisor,
+    PlanMakeSupervisor,
+    PlanPhaseScheduler,
+    format_supervision_directive_for_transport,
+)
 from seamus.harness.prompt import (
     ActiveSkillPromptItem,
     AvailableSkillPromptItem,
@@ -141,6 +147,7 @@ from seamus.harness.steerable import (
     daemon_instance_id,
     get_steerable_registry,
 )
+from seamus.harness.supervision import SupervisionMiddleware
 from seamus.harness.todos import (
     SeamusTodoMiddleware,
     render_plan_text,
@@ -1298,7 +1305,37 @@ class SessionAgentRunner:
             on_seed_unsupported=lambda _reason: self._sync_llm_health_params(),
             on_tool_completed=self._handle_health_tool_completed,
         )
-        runner_middleware: list[Any] = [dynamic_prompt_middleware, health_middleware]
+        plan_discuss_supervision = SupervisionMiddleware(
+            name="PlanDiscussSupervision",
+            supervisor=PlanDiscussSupervisor(
+                is_transition_pending=lambda: self._pending_phase_transition is not None,
+                on_directive=self._emit_supervision_directive,
+            ),
+            scheduler=PlanPhaseScheduler(
+                target_phase=PlanPhase.DISCUSS,
+                get_thread=lambda: self.session.get_open_thread(),
+                get_interval=lambda: self.session.config.plan_supervision_interval,
+            ),
+        )
+        plan_make_supervision = SupervisionMiddleware(
+            name="PlanMakeSupervision",
+            supervisor=PlanMakeSupervisor(
+                get_artifacts_implementation=lambda: self.session.config.artifacts_implementation,
+                is_transition_pending=lambda: self._pending_phase_transition is not None,
+                on_directive=self._emit_supervision_directive,
+            ),
+            scheduler=PlanPhaseScheduler(
+                target_phase=PlanPhase.MAKE,
+                get_thread=lambda: self.session.get_open_thread(),
+                get_interval=lambda: self.session.config.plan_supervision_interval,
+            ),
+        )
+        runner_middleware: list[Any] = [
+            dynamic_prompt_middleware,
+            health_middleware,
+            plan_discuss_supervision,
+            plan_make_supervision,
+        ]
         if self.session.config.todo_implementation == TodoImplementation.DEEPAGENTS:
             runner_middleware.append(SeamusTodoListMiddleware())
         elif self.session.config.todo_implementation == TodoImplementation.SEAMUS:
@@ -1686,6 +1723,35 @@ class SessionAgentRunner:
         for ev in events:
             await self.broadcaster.broadcast(ev)
         await self._broadcast_health_updated(thread)
+
+    async def _emit_supervision_directive(self, directive: str) -> None:
+        """Transport a supervision directive to the UI with the synthetic indicator prefix."""
+        thread = self.session.get_open_thread()
+        if thread is None:
+            return
+        msg_id = str(uuid4())
+        transport_text = format_supervision_directive_for_transport(directive)
+        events: list[dict[str, Any]] = [
+            {
+                "type": EventType.TEXT_MESSAGE_START.value,
+                "message_id": msg_id,
+                "role": "user",
+            },
+            {
+                "type": EventType.TEXT_MESSAGE_CONTENT.value,
+                "message_id": msg_id,
+                "delta": transport_text,
+            },
+            {
+                "type": EventType.TEXT_MESSAGE_END.value,
+                "message_id": msg_id,
+            },
+        ]
+        for ev in events:
+            thread.append_event(ev)
+        await self._flush_unpersisted_events_to_sql(thread)
+        for ev in events:
+            await self.broadcaster.broadcast(ev)
 
     def _compute_workspace_digest(self) -> str | None:
         """Compute a fast stat digest of the session workspace without touching Git."""
