@@ -28,6 +28,7 @@ Persistent record of work intentionally left outstanding across the project, mai
   3. UI visualization: design how delegated subagent runs, parallel executions, and returns are rendered in the SPA (e.g., collapsible child execution cards within the chat bubble or dedicated sub-threads).
 - **Rationale**: Delegation to specialized subagents is central to autonomous harness scaling; clear execution boundaries and user visibility must be established before enabling subagents.
 - **Provenance**: `src/seamus/harness/runner.py`, `deepagents.middleware.subagents`, [abstractions.md](./abstractions.md).
+> See https://chatgpt.com/share/6b1a98d3-f240-83eb-b665-5351cee0f92f
 
 
 
@@ -557,6 +558,11 @@ Persistent record of work intentionally left outstanding across the project, mai
 
 - "fetch" button in git details tab, to refresh the upstream
 
+
+-limit FS-related tool exposure (agents tend to do `execute(grep | ...)` and often do `execute(X)` instead of calling X tool, like `write_file`; also, `write/edit` is misleading)
+
+- more health signals, this time more about unbounded exploration
+
 - avatars: each agent gets an avatar that we use in org logo and in the UI; we set bot avatar for Seamus and user (static) and generate per-agent avatar (https://pypi.org/project/python-avatars/, https://github.com/multiavatar/multiavatar-python); one we introduce teams, GIT users, etc (its high in the backlog), each should have avatar too [MID; seems silly, but will make gitea/Seamus UI mapping WAY easier]
 - replace GIT subprocess with some fast rust impl
 
@@ -572,3 +578,5 @@ Way ahead:
 - integrate with backlog.md or smth like that (in parallel to todo stack? as a separate todo impl?)
 - add multimodality support
 - add decision models support
+
+ - agent execution graph - higher-level DAG runner where agents, claws and daemons are some of the graph nodes; should replace the reflection loops, continuation daemons, etc
