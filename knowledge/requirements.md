@@ -412,6 +412,13 @@ Requirements, rationale, provenance, and stable IDs.
 - **Linked Invariants**: [INV-081](./invariants.md#inv-081-session-health-observe-only-isolation-synchronous-tool-evaluation-fingerprint-exclusion--rewind-safety).
 
 
+### REQ-067: Reusable DeepAgents Supervision Middleware & Plan-Mode Supervision
+- **Description**: Provide a reusable `SupervisionMiddleware` and supporting abstractions (`Supervisor`, `SupervisionContext`, `SupervisionResult`, `Scheduler`, `ScheduleContext`) in `src/seamus/harness/supervision.py` that make periodic external supervision an intrinsic part of any DeepAgent's execution while keeping callers interacting with an ordinary DeepAgent. Both `Supervisor` and `Scheduler` must be callable protocols supporting synchronous and asynchronous implementations (offloading sync callables to one-shot threads in async contexts and resolving async callables via `asyncio.run` in sync contexts). The middleware must own the scheduling countdown, invoke the `Scheduler` only initially before the first main-agent inference and after each completed supervision (accepting `0`, positive `int`, or `None`; rejecting negative/non-int values and consecutive `0`s), count only main-agent inferences, pass incremental non-directive message windows (including tool interactions) to the supervisor, persist Thread-scoped `previous_results` and per-middleware schedule state through LangGraph checkpointing, never inject directives between an assistant tool-call message and its tool results, and re-enter the model when a directive is injected on an otherwise-final response. On top of this framework, `SessionAgentRunner` must wire dedicated `PlanDiscussSupervisor` and `PlanMakeSupervisor` instances (not `plan/execute`) sharing a configurable `AgentConfig.plan_supervision_interval` (default `10`, inference `0` omitted, excluded from `execution_fingerprint()`), injecting unprefixed phase-adapted consolidation directives for inference while prefixing them with `SYNTHETIC_MESSAGE_INDICATOR` strictly on UI transport.
+- **Rationale**: Enables mode- and phase-specific supervision strategies (e.g. periodically consolidating findings and open questions during `plan/discuss` and `plan/make`) without coupling supervision orchestration to external runner loops or duplicating scheduling boilerplate.
+- **Provenance**: [0102-agent-supervision-middleware.md](../decisions/0102-agent-supervision-middleware.md), `src/seamus/harness/supervision.py`, `src/seamus/harness/plan_supervision.py`, `src/seamus/harness/runner.py`, `src/seamus/config/models.py`, `tests/test_supervision.py`, `tests/test_plan_supervision.py`.
+- **Linked Invariants**: [INV-082](./invariants.md#inv-082-supervision-tool-call-safety-directive-exclusion-thread-scoped-persistence--schedule-discipline).
+
+
 ## Cross-References
 - [backlog.md](./backlog.md)
 - [invariants.md](./invariants.md)
@@ -480,4 +487,5 @@ Requirements, rationale, provenance, and stable IDs.
 - [0098-state-dump-and-restore.md](../decisions/0098-state-dump-and-restore.md)
 - [0099-session-health-and-recovery.md](../decisions/0099-session-health-and-recovery.md)
 - [0101-todo-preservation-and-ordering.md](../decisions/0101-todo-preservation-and-ordering.md)
+- [0102-agent-supervision-middleware.md](../decisions/0102-agent-supervision-middleware.md)
 - [persistence.md](./persistence.md)

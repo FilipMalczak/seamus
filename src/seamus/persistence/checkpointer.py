@@ -496,6 +496,21 @@ def reconstruct_agui_events_from_messages(
         text = _extract_text_content(content_raw)
 
         if role == "human":
+            add_kwargs = (
+                msg.get("additional_kwargs")
+                if isinstance(msg, Mapping)
+                else getattr(msg, "additional_kwargs", None)
+            )
+            if (
+                isinstance(add_kwargs, Mapping)
+                and bool(add_kwargs.get("supervision_directive"))
+                and text
+            ):
+                from seamus.domain.artifacts import SYNTHETIC_MESSAGE_INDICATOR
+
+                if not text.startswith(SYNTHETIC_MESSAGE_INDICATOR):
+                    text = f"{SYNTHETIC_MESSAGE_INDICATOR} {text}"
+
             msg_id = str(msg_id_raw or f"recon-user-{idx}")
             already_seen = msg_id in seen_msg_ids
             if not already_seen and text.strip() and text.strip() in unmatched_user_texts:

@@ -329,6 +329,7 @@ class AgentConfig(BaseModel):
     web_search: WebSearchImplementation = WebSearchImplementation.DUCKDUCKGO
     artifacts_implementation: ArtifactsImplementation = ArtifactsImplementation.SEAMUS
     thread_message_overlap: int = 5
+    plan_supervision_interval: int | None = Field(default=10, ge=1)
     repositories: list[ExternalRepositoryConfig] = Field(default_factory=list)
     sandbox_image: str | None = None
     toolchains: ToolchainManifest | None = None
@@ -494,6 +495,11 @@ class AgentConfig(BaseModel):
                     if "thread_message_overlap" in overrides.model_fields_set
                     else self.thread_message_overlap
                 ),
+                "plan_supervision_interval": (
+                    overrides.plan_supervision_interval
+                    if "plan_supervision_interval" in overrides.model_fields_set
+                    else self.plan_supervision_interval
+                ),
                 "repositories": (
                     [r.model_copy(deep=True) for r in overrides.repositories]
                     if "repositories" in overrides.model_fields_set
@@ -529,11 +535,13 @@ class AgentConfig(BaseModel):
         """Return deterministic dictionary of execution-affecting configuration fields.
 
         Excludes operational `mode` (handled by thread transitions via INV-028),
-        supervisory `daemons`, and `health` settings so cosmetic/mode/daemon/health
-        changes do not create a new execution epoch.
+        supervisory `daemons`, `health`, and `plan_supervision_interval` settings so
+        cosmetic/mode/daemon/health/supervision cadence changes do not create a new
+        execution epoch.
         """
         data = self.model_dump(mode="json")
         data.pop("mode", None)
         data.pop("daemons", None)
         data.pop("health", None)
+        data.pop("plan_supervision_interval", None)
         return data

@@ -307,6 +307,18 @@ An unbounded deterministic SHA-256 hash-chained sampling seed (`derive_session_s
 ### Clean-Point Reseed
 Combined recovery action (**R4-B + R5**) that cooperatively drains the active run (`RunControl.request_drain("health_reseed")`) and forks a `RECOVERY` `Attempt` via `HarnessStore.fork_attempt_async()` from the last clean bubble while incrementing `inference.resample_k` and seeding a carryover corrective note.
 
+### Agent Supervision Middleware
+The reusable DeepAgents middleware (`SupervisionMiddleware` in `src/seamus/harness/supervision.py`) that embeds periodic external supervision directly into a DeepAgent's LangGraph execution loop, owning schedule countdowns, incremental message windowing, Thread-scoped history persistence, and safe directive injection ([0102-agent-supervision-middleware.md](../decisions/0102-agent-supervision-middleware.md)).
+
+### Supervisor
+A sync or async callable conforming to the `Supervisor` protocol (`(SupervisionContext) -> SupervisionResult | Awaitable[SupervisionResult]`) that evaluates an incremental window of main-agent messages and prior supervision history to produce an optional `directive` and/or opaque `record`.
+
+### Scheduler
+A sync or async callable conforming to the `Scheduler` protocol (`(ScheduleContext) -> int | None | Awaitable[int | None]`) invoked initially before the first main-agent inference and after each completed supervision to decide how many main-agent inferences should elapse before the next supervision (`0` for immediate, positive `N`, or `None` to disable; consecutive `0`s without an intervening inference raise `ValueError`).
+
+### Supervision Directive & Record
+The two independent fields of `SupervisionResult`: `directive` (`str | None`) is an optional instruction injected into the agent's conversation as a tagged `HumanMessage` (never surfaced in subsequent `SupervisionContext.messages`, only in `previous_results`), while `record` (`Any`) is opaque supervisor-owned data persisted in LangGraph Thread state for subsequent supervisors and schedulers.
+
 ## Cross-References
 - [0001-project-initialization.md](../decisions/0001-project-initialization.md)
 - [0002-SUPERSEDED-harness-server-mvp.md](../decisions/0002-SUPERSEDED-harness-server-mvp.md)
@@ -339,6 +351,7 @@ Combined recovery action (**R4-B + R5**) that cooperatively drains the active ru
 - [0097-llm-usage-and-cost-tracking.md](../decisions/0097-llm-usage-and-cost-tracking.md)
 - [0098-state-dump-and-restore.md](../decisions/0098-state-dump-and-restore.md)
 - [0099-session-health-and-recovery.md](../decisions/0099-session-health-and-recovery.md)
+- [0102-agent-supervision-middleware.md](../decisions/0102-agent-supervision-middleware.md)
 - [artifacts.md](./artifacts.md)
 - [threads_modes_personas.md](./threads_modes_personas.md)
 - [architecture.md](./architecture.md)

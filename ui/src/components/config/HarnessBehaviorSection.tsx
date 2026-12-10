@@ -29,6 +29,12 @@ export function HarnessBehaviorSection({
     draft.artifacts_implementation ?? initialConfig.artifacts_implementation ?? "seamus";
   const currentOverlap =
     draft.thread_message_overlap ?? initialConfig.thread_message_overlap ?? 5;
+  const currentPlanSupervisionInterval =
+    draft.plan_supervision_interval !== undefined
+      ? draft.plan_supervision_interval
+      : initialConfig.plan_supervision_interval !== undefined
+        ? initialConfig.plan_supervision_interval
+        : 10;
   const currentSystemPrompt =
     draft.system_prompt !== undefined
       ? draft.system_prompt
@@ -151,6 +157,30 @@ export function HarnessBehaviorSection({
               const parsed = parseInt(e.target.value, 10);
               updateDraft((d) => {
                 d.thread_message_overlap = Number.isNaN(parsed) ? 0 : Math.max(0, parsed);
+              });
+            }}
+          />
+        </div>
+
+        <div className="config-field">
+          <label className="config-label">Plan Supervision Interval (inferences)</label>
+          <input
+            type="number"
+            min={1}
+            className="config-input"
+            placeholder="Disabled (blank)"
+            value={currentPlanSupervisionInterval ?? ""}
+            onChange={(e) => {
+              const raw = e.target.value.trim();
+              if (raw === "") {
+                updateDraft((d) => {
+                  d.plan_supervision_interval = null;
+                });
+                return;
+              }
+              const parsed = parseInt(raw, 10);
+              updateDraft((d) => {
+                d.plan_supervision_interval = Number.isNaN(parsed) ? null : Math.max(1, parsed);
               });
             }}
           />

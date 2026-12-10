@@ -148,6 +148,7 @@ export type AgentConfig = {
   web_search?: WebSearchImplementation;
   artifacts_implementation?: ArtifactsImplementation;
   thread_message_overlap?: number;
+  plan_supervision_interval?: number | null;
   repositories?: ExternalRepositoryConfig[];
   sandbox_image?: string | null;
   toolchains?: { java: string; python: string; node: string } | null;
