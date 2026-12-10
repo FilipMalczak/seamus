@@ -316,6 +316,42 @@ Persistent record of work intentionally left outstanding across the project, mai
 - **Revisit Trigger**: When production transcripts show models oscillating across trivially varying parameters (such as offset sweeps or minor query tweaks) that evade exact canonical hashing.
 - **Provenance**: [0099-session-health-and-recovery.md](../decisions/0099-session-health-and-recovery.md), `src/seamus/harness/health.py`.
 
+### Generalized Agent Runtime Control, Execution Graph & Policy/Trigger Systems
+- **Description**: Evolve agent supervision into a generalized Agent Runtime Control / Agent Flow / Execution Graph framework featuring configurable loop topology and a visual flow editor; generalized policy and trigger systems (event-, state-, sequence-, time-, predictive-, and externally-triggered execution, building on **Daemon Manifest Normalization, Generic Event Filters, and Custom Selection Strategies** above); multiple concurrent policies with intervention arbitration and conflict resolution; intervention lifetimes, generalized flow-control operations, reentrancy protection, activation limits, and cooldowns; and execution graph versioning, provenance, and deterministic replay.
+- **Why Deferred**: Deliberately scoped the initial supervision capability to a minimal, reusable `SupervisionMiddleware` with inference-countdown scheduling to validate supervision ergonomics before investing in generalized runtime-control infrastructure.
+- **Revisit Trigger**: When multiple concurrent control policies, non-inference triggers, or customizable agent loop topologies become recurring requirements across modes and phases.
+- **Provenance**: [0102-agent-supervision-middleware.md](../decisions/0102-agent-supervision-middleware.md), `src/seamus/harness/supervision.py`.
+
+### Generalized Supervision Context Management
+- **Description**: Extend supervision beyond appending text directives to support generalized context management operations: context injection, transformation, compaction, pruning, reset, and reconstruction (complementing **R3 `HistoryPrune` & R4-A In-Place Checkpoint Replay** above).
+- **Why Deferred**: Directive injection via tagged `HumanMessage`s satisfies the supervision MVP without introducing invasive checkpoint/message-history mutation or risking tool-call balance invariants ([INV-078](./invariants.md#inv-078-exact-inference-history-preservation-non-duplicated-overlap-seeding--rewind-non-truncation), [INV-082](./invariants.md#inv-082-supervision-tool-call-safety-directive-exclusion-thread-scoped-persistence--schedule-discipline)).
+- **Revisit Trigger**: When long-horizon supervised runs require supervisors to compact, prune, or reconstruct working context rather than only steer with directives.
+- **Provenance**: [0102-agent-supervision-middleware.md](../decisions/0102-agent-supervision-middleware.md), `src/seamus/harness/supervision.py`.
+
+### Multi-Supervisor Orchestration, Supervisory Workflows & Detached Execution
+- **Description**: Support more sophisticated scheduling strategies, coordinated multi-supervisor execution, multi-step supervisory workflows and subflows, daemon execution spans, and detached auxiliary execution alongside the main agent loop.
+- **Why Deferred**: A single `Supervisor` + `Scheduler` pair per middleware instance keeps execution semantics deterministic, synchronous with the agent loop, and easy to reason about in v1.
+- **Revisit Trigger**: When supervision tasks require multi-step tool-using subflows or asynchronous background execution decoupled from main-agent supersteps.
+- **Provenance**: [0102-agent-supervision-middleware.md](../decisions/0102-agent-supervision-middleware.md), `src/seamus/harness/supervision.py`.
+
+### Named, Hierarchical & Cross-Thread Supervision Histories
+- **Description**: Expand supervision result storage beyond LangGraph Thread scope to support named, hierarchical, or global supervision histories, cross-Thread sharing, and history filtering.
+- **Why Deferred**: Thread-scoped shared history in LangGraph state is simple, automatically checkpointed, and matches Seamus's Thread lifecycle boundaries for the initial implementation.
+- **Revisit Trigger**: When supervision findings need to carry across Thread rollovers (e.g. `plan/discuss` -> `plan/make`) or be partitioned into independent named channels.
+- **Provenance**: [0102-agent-supervision-middleware.md](../decisions/0102-agent-supervision-middleware.md), `src/seamus/harness/supervision.py`.
+
+### Unifying `SessionHealthSupervisor` Into Generalized Runtime Control
+- **Description**: Generalize `SessionHealthSupervisor` and integrate it into a broader runtime-control / supervision architecture rather than maintaining separate health and supervision middleware mechanisms.
+- **Why Deferred**: `SessionHealthSupervisor` ([0099-session-health-and-recovery.md](../decisions/0099-session-health-and-recovery.md)) is already deployed and tightly coupled to session recovery ladders, Attempt forking, and UI health cards; preserving it unchanged avoids unnecessary churn while supervision matures.
+- **Revisit Trigger**: When a generalized runtime-control layer can cleanly express both periodic supervision and synchronous health/recovery responders without regressing health observability or recovery semantics.
+- **Provenance**: [0099-session-health-and-recovery.md](../decisions/0099-session-health-and-recovery.md), [0102-agent-supervision-middleware.md](../decisions/0102-agent-supervision-middleware.md), `src/seamus/harness/health.py`, `src/seamus/harness/supervision.py`.
+
+### Reflective Agent Capabilities (Live Introspection & Self-Modification)
+- **Description**: Enable more advanced reflective agent capabilities including live introspection of execution state/policies and controlled self-modification of supervision or runtime configuration.
+- **Why Deferred**: Deliberately out of scope for the initial external-supervision MVP, which keeps supervision authority cleanly external to the supervised agent.
+- **Revisit Trigger**: When autonomous long-horizon workflows require agents to inspect or adapt their own supervision schedules or runtime policies under explicit guardrails.
+- **Provenance**: [0102-agent-supervision-middleware.md](../decisions/0102-agent-supervision-middleware.md), `src/seamus/harness/supervision.py`.
+
 
 ## Technical debt
 

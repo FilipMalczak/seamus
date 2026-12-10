@@ -45,6 +45,14 @@ from seamus.harness.store import (
     get_harness_store,
     reset_harness_store,
 )
+from seamus.harness.supervision import (
+    ScheduleContext,
+    Scheduler,
+    SupervisionContext,
+    SupervisionMiddleware,
+    SupervisionResult,
+    Supervisor,
+)
 
 __all__ = [
     "AgentInspectReport",
@@ -62,11 +70,17 @@ __all__ = [
     "PromptInspectInfo",
     "RunnerRegistry",
     "SandboxSettings",
+    "ScheduleContext",
+    "Scheduler",
     "SeamusOpenSandboxBackend",
     "SessionAgentRunner",
     "SessionBusyError",
     "SlugConflictError",
     "SubAgentInspectInfo",
+    "SupervisionContext",
+    "SupervisionMiddleware",
+    "SupervisionResult",
+    "Supervisor",
     "SystemPromptDocument",
     "ToolInspectInfo",
     "WorkspaceInspectInfo",

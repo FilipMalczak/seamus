@@ -109,6 +109,9 @@ Seamus is a deep agent harness engineered for full developer ownership, inspecti
 21. **Session Health & Recovery Subsystem (`seamus.harness.health`, `seamus.harness.health_judge`)**:
     - Location: `src/seamus/harness/health.py`, `src/seamus/harness/health_judge.py`, `src/seamus/harness/runner.py`, `src/seamus/harness/prompt.py`, `src/seamus/harness/messages.py`, `ui/src/components/ChatArea.tsx`, `ui/src/components/AgentInspector.tsx`, `ui/src/components/config/HealthSection.tsx`
     - Responsibility: Unified defense-in-depth session health supervision (`SessionHealthSupervisor`, `SessionHealthMiddleware`) and Tier-N LLM Health Judge (`invoke_health_judge`, replacing legacy `daemons.autocontinue`). Evaluates synchronous tool completions (`awrap_tool_call` -> `_handle_health_tool_completed` + `_compute_workspace_digest`) before the next `DynamicSystemPromptMiddleware` step, one-time HTTP 400 `seed` fallback (`awrap_model_call`), empty terminal completions (`on_run_finished` -> `AUTO_CONTINUE`), and crash triage (`_handle_health_crash_triage()`: `PERMANENT` \$0 fast-fail, `TRANSIENT` jittered backoff + explicit `RECOVERY` `Attempt` fork, and `AMBIGUOUS` / R0-exhausted crashes or pre-pause stalls -> Tier-N `LLM_JUDGE` structured actions `retry_clean_point`, `retry_with_reseed`, `inject_guidance`, `pause_consult`, `fail`). Persists `HEALTH_SIGNAL` / `HEALTH_INTERVENTION` structural events in `thread_events` (rehydrated on restart via `rehydrate_from_events()`, skipped by `_compute_rewind_plan()` and `extract_branchable_bubbles()`) and broadcasts live `HEALTH_UPDATED` snapshots. `messages.py` pairs signal+intervention events into inline Trigger → Fix `HealthEventCard` items gated by `include_health` (`[H]` UI toggle), while `PATCH /health` updates mode/judge/thresholds live without forking `Attempt`s (`execution_fingerprint()` excludes `"health"`).
+22. **Agent Supervision Middleware (`seamus.harness.supervision`)**:
+    - Location: `src/seamus/harness/supervision.py`
+    - Responsibility: Reusable DeepAgents `AgentMiddleware` (`SupervisionMiddleware`) and callable protocols (`Supervisor`, `Scheduler`) embedding periodic, Thread-scoped external supervision directly into DeepAgent execution graphs. Owns checkpoint-persisted countdowns and `inference_count`, incremental non-directive message windowing, tool-call-safe directive injection, final-response model re-entry (`jump_to="model"`), and sync/async execution bridging without requiring special caller loops.
 
 ## Cross-References
 - [0001-project-initialization.md](../decisions/0001-project-initialization.md)
@@ -171,6 +174,7 @@ Seamus is a deep agent harness engineered for full developer ownership, inspecti
 - [0097-llm-usage-and-cost-tracking.md](../decisions/0097-llm-usage-and-cost-tracking.md)
 - [0098-state-dump-and-restore.md](../decisions/0098-state-dump-and-restore.md)
 - [0099-session-health-and-recovery.md](../decisions/0099-session-health-and-recovery.md)
+- [0102-agent-supervision-middleware.md](../decisions/0102-agent-supervision-middleware.md)
 - [artifacts.md](./artifacts.md)
 - [inference_history.md](./inference_history.md)
 - [threads_modes_personas.md](./threads_modes_personas.md)
