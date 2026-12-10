@@ -329,7 +329,7 @@ class AgentConfig(BaseModel):
     web_search: WebSearchImplementation = WebSearchImplementation.DUCKDUCKGO
     artifacts_implementation: ArtifactsImplementation = ArtifactsImplementation.SEAMUS
     thread_message_overlap: int = 5
-    plan_supervision_interval: int | None = Field(default=30, ge=1)
+    plan_supervision_interval: int | None = Field(default=10, ge=1)
     repositories: list[ExternalRepositoryConfig] = Field(default_factory=list)
     sandbox_image: str | None = None
     toolchains: ToolchainManifest | None = None

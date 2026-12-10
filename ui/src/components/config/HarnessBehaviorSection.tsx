@@ -34,7 +34,7 @@ export function HarnessBehaviorSection({
       ? draft.plan_supervision_interval
       : initialConfig.plan_supervision_interval !== undefined
         ? initialConfig.plan_supervision_interval
-        : 30;
+        : 10;
   const currentSystemPrompt =
     draft.system_prompt !== undefined
       ? draft.system_prompt

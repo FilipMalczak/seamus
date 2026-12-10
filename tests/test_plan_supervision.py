@@ -76,7 +76,7 @@ def _thread_config(thread_id: str | None = None) -> RunnableConfig:
 
 def test_agent_config_plan_supervision_interval_defaults_validation_and_fingerprint() -> None:
     base = AgentConfig()
-    assert base.plan_supervision_interval == 30
+    assert base.plan_supervision_interval == 10
 
     disabled = AgentConfig(plan_supervision_interval=None)
     assert disabled.plan_supervision_interval is None
@@ -92,7 +92,7 @@ def test_agent_config_plan_supervision_interval_defaults_validation_and_fingerpr
 
     # copy_with_overrides preserves base unless explicitly overridden (including to None).
     inherited = base.copy_with_overrides(AgentConfig(model_name="other/model"))
-    assert inherited.plan_supervision_interval == 30
+    assert inherited.plan_supervision_interval == 10
     overridden = base.copy_with_overrides(AgentConfig(plan_supervision_interval=12))
     assert overridden.plan_supervision_interval == 12
     cleared = base.copy_with_overrides(AgentConfig(plan_supervision_interval=None))
