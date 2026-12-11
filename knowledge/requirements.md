@@ -419,6 +419,13 @@ Requirements, rationale, provenance, and stable IDs.
 - **Linked Invariants**: [INV-082](./invariants.md#inv-082-supervision-tool-call-safety-directive-exclusion-thread-scoped-persistence--schedule-discipline).
 
 
+### REQ-068: Subagent Run Visibility, Nested Transcript Cards & Configurable Removal
+- **Description**: DeepAgents `task`-delegated subagent runs must be visible end-to-end. The harness must attribute delegated runs through the AG-UI adapter (`subagent_visibility="attributed"` when `AgentConfig.subagents == "deepagents"`, `"hidden"` when `"none"`) so `SUBAGENT_STARTED` / `SUBAGENT_FINISHED` / `SUBAGENT_ERROR` events and every lane event carry `subagent_run_id` (plus `parent_tool_call_id` on start) through live SSE, persisted events, and REST replay. Aggregation must nest each run inside its parent `task` `ToolCallRecordSchema.subagent` (`SubagentRunSchema` with status `wip` | `done` | `error`, name, description, parent ids, lane `parts`, `result`, and `error`) instead of flattening lane traffic into the parent bubble, must tolerate interleaved parallel lanes (creating the parent record on `SUBAGENT_STARTED` and updating it in place when the real `TOOL_CALL_START` arrives), and must correlate terminals strictly by `subagent_run_id`. The UI must render a nested subagent card inside the `task` tool card (header with status badge, description, lane text, child tool calls, collapsed reasoning, result or error) governed by a dedicated `showSubagents` stream toggle that is independent of `showReasoning` / `showToolCalls` and never participates in bubble extraction or compact-gap accounting, and must show a single nesting level. `AgentConfig.subagents` (`deepagents` [default] | `none`) must genuinely remove the `task` tool when `none` while leaving harness tools intact, remain inside `execution_fingerprint()`, and be editable in the config modal and inspectable in the Agent Inspector.
+- **Rationale**: Delegation is central to autonomous scaling, but invisible delegation is unauditable; a missing off-switch also denies users a way to keep tool surfaces minimal. Nesting the run inside the existing tool record preserves every pagination, compact-mode, and branching invariant at zero cost.
+- **Provenance**: [0103-subagent-visibility.md](../decisions/0103-subagent-visibility.md), `src/seamus/harness/runner.py`, `src/seamus/harness/messages.py`, `src/seamus/harness/inspector.py`, `src/seamus/persistence/events.py`, `src/seamus/persistence/checkpointer.py`, `src/seamus/server/schemas.py`, `src/seamus/config/models.py`, `ui/src/hooks/useThreadStream.ts`, `ui/src/components/ToolCallItem.tsx`, `tests/test_message_aggregation.py`, `tests/e2e/test_harness_tools.py`.
+- **Linked Invariants**: [INV-083](./invariants.md#inv-083-subagent-lane-isolation-nested-card-single-bubble-and-structural-flush-discipline).
+
+
 ## Cross-References
 - [backlog.md](./backlog.md)
 - [invariants.md](./invariants.md)
@@ -488,4 +495,5 @@ Requirements, rationale, provenance, and stable IDs.
 - [0099-session-health-and-recovery.md](../decisions/0099-session-health-and-recovery.md)
 - [0101-todo-preservation-and-ordering.md](../decisions/0101-todo-preservation-and-ordering.md)
 - [0102-agent-supervision-middleware.md](../decisions/0102-agent-supervision-middleware.md)
+- [0103-subagent-visibility.md](../decisions/0103-subagent-visibility.md)
 - [persistence.md](./persistence.md)

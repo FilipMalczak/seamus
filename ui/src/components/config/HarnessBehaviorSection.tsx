@@ -2,6 +2,7 @@ import type {
   AgentConfig,
   ArtifactsImplementation,
   SkillsImplementation,
+  SubagentsImplementation,
   TodoImplementation,
   WebSearchImplementation,
 } from "../../api/types";
@@ -27,6 +28,8 @@ export function HarnessBehaviorSection({
     draft.web_search ?? initialConfig.web_search ?? "duckduckgo";
   const currentArtifactsImpl: ArtifactsImplementation =
     draft.artifacts_implementation ?? initialConfig.artifacts_implementation ?? "seamus";
+  const currentSubagents: SubagentsImplementation =
+    draft.subagents ?? initialConfig.subagents ?? "deepagents";
   const currentOverlap =
     draft.thread_message_overlap ?? initialConfig.thread_message_overlap ?? 5;
   const currentPlanSupervisionInterval =
@@ -128,6 +131,24 @@ export function HarnessBehaviorSection({
           </select>
         </div>
 
+        <div className="config-field">
+          <label className="config-label">Subagents</label>
+          <select
+            className="config-select"
+            value={currentSubagents}
+            onChange={(e) =>
+              updateDraft((d) => {
+                d.subagents = e.target.value;
+              })
+            }
+          >
+            <option value="deepagents">deepagents (task tool with general-purpose agent)</option>
+            <option value="none">none (Disabled)</option>
+          </select>
+        </div>
+      </div>
+
+      <div className="config-form-row">
         <div className="config-field">
           <label className="config-label">Web Search</label>
           <select

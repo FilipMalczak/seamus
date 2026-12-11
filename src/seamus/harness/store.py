@@ -1575,6 +1575,8 @@ class HarnessStore:
                     sev_type = _norm_ev_type(sev)
                     if not sev_type:
                         continue
+                    if ev_attr(sev, "subagent_run_id") or ev_attr(sev, "subagentRunId"):
+                        continue
                     if sev_type.startswith("TOOL_CALL"):
                         has_tools_following = True
                         break

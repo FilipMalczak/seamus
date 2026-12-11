@@ -18,6 +18,8 @@ from ag_ui.core import (
     RunErrorEvent,
     RunFinishedEvent,
     RunStartedEvent,
+    StepFinishedEvent,
+    SubagentErrorEvent,
     TextMessageContentEvent,
     TextMessageEndEvent,
     TextMessageStartEvent,
@@ -332,11 +334,30 @@ def sanitize_dangling_stream_events(events: Sequence[Any]) -> tuple[list[Any], b
     open_text_id: str | None = None
     open_reasoning_id: str | None = None
     open_tool_id: str | None = None
+    open_subagent_ids: list[str] = []
+    open_lane_steps: dict[tuple[str, str], None] = {}
 
     for ev in cleaned:
         ev_type = str(_ev_field(ev, "type", "event") or "").upper()
         if ev_type.startswith("EVENTTYPE."):
             ev_type = ev_type[len("EVENTTYPE.") :]
+
+        lane_id = str(_ev_field(ev, "subagent_run_id", "subagentRunId") or "")
+        if lane_id:
+            if ev_type == "SUBAGENT_STARTED" and lane_id not in open_subagent_ids:
+                open_subagent_ids.append(lane_id)
+            elif ev_type in ("SUBAGENT_FINISHED", "SUBAGENT_ERROR", "RUN_FINISHED", "RUN_ERROR"):
+                if lane_id in open_subagent_ids:
+                    open_subagent_ids.remove(lane_id)
+            elif ev_type == "STEP_STARTED":
+                step_name = str(_ev_field(ev, "step_name", "stepName") or "")
+                if step_name:
+                    open_lane_steps[(lane_id, step_name)] = None
+            elif ev_type == "STEP_FINISHED":
+                step_name = str(_ev_field(ev, "step_name", "stepName") or "")
+                open_lane_steps.pop((lane_id, step_name), None)
+            # Lane-scoped text/reasoning/tool streams are closed by their run terminal.
+            continue
 
         if ev_type == "TEXT_MESSAGE_START":
             open_text_id = str(_ev_field(ev, "message_id", "messageId") or "")
@@ -377,6 +398,24 @@ def sanitize_dangling_stream_events(events: Sequence[Any]) -> tuple[list[Any], b
             )
         )
         changed = True
+    for lane_id, step_name in open_lane_steps:
+        cleaned.append(
+            StepFinishedEvent(
+                type=EventType.STEP_FINISHED,
+                subagent_run_id=lane_id,
+                step_name=step_name,
+            )
+        )
+        changed = True
+    for lane_id in open_subagent_ids:
+        cleaned.append(
+            SubagentErrorEvent(
+                type=EventType.SUBAGENT_ERROR,
+                subagent_run_id=lane_id,
+                message="Subagent run interrupted",
+            )
+        )
+        changed = True
     return cleaned, changed
 
 
@@ -408,6 +447,7 @@ def reconstruct_agui_events_from_messages(
         ev_type = str(_ev_field(ev, "type", "event") or "").upper()
         if ev_type.startswith("EVENTTYPE."):
             ev_type = ev_type[len("EVENTTYPE.") :]
+        lane_subagent_id = _ev_field(ev, "subagent_run_id", "subagentRunId")
         role = str(_ev_field(ev, "role") or "").lower()
 
         for id_attr in ("id", "message_id", "messageId", "parent_message_id", "parentMessageId"):
@@ -439,11 +479,11 @@ def reconstruct_agui_events_from_messages(
             seen_user_texts.append("".join(active_user_buf).strip())
             active_user_id = None
             active_user_buf = []
-        elif ev_type == "TOOL_CALL_START":
+        elif ev_type == "TOOL_CALL_START" and not lane_subagent_id:
             tc_id = _ev_field(ev, "tool_call_id", "toolCallId")
             if tc_id:
                 seen_tool_starts.add(str(tc_id))
-        elif ev_type == "TOOL_CALL_RESULT":
+        elif ev_type == "TOOL_CALL_RESULT" and not lane_subagent_id:
             tc_id = _ev_field(ev, "tool_call_id", "toolCallId")
             if tc_id:
                 seen_tool_results.add(str(tc_id))
@@ -913,6 +953,9 @@ class GitCheckpointSaver(MemorySaver):
             if ev_type.startswith("EVENTTYPE."):
                 ev_type = ev_type[len("EVENTTYPE.") :]
             if ev_type in ("HEALTH_SIGNAL", "HEALTH_INTERVENTION"):
+                continue
+            if _ev_field(ev, "subagent_run_id", "subagentRunId"):
+                # Lane events must not complete the parent's `task` call or seed rewind state.
                 continue
             role = str(_ev_field(ev, "role") or "").lower()
 

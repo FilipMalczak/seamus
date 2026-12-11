@@ -1,14 +1,16 @@
-import { Brain, HeartPulse, MoreHorizontal, Wrench } from "lucide-react";
+import { Bot, Brain, HeartPulse, MoreHorizontal, Wrench } from "lucide-react";
 
 interface ChatStreamTogglesProps {
   showReasoning: boolean;
   showToolCalls: boolean;
   compact: boolean;
   showHealth?: boolean;
+  showSubagents?: boolean;
   onToggleReasoning: (next: boolean) => void;
   onToggleTools: (next: boolean) => void;
   onToggleCompact: (next: boolean) => void;
   onToggleHealth?: (next: boolean) => void;
+  onToggleSubagents?: (next: boolean) => void;
 }
 
 export function ChatStreamToggles({
@@ -16,10 +18,12 @@ export function ChatStreamToggles({
   showToolCalls,
   compact,
   showHealth = true,
+  showSubagents = true,
   onToggleReasoning,
   onToggleTools,
   onToggleCompact,
   onToggleHealth,
+  onToggleSubagents,
 }: ChatStreamTogglesProps) {
   const handleToggleReasoning = () => {
     onToggleReasoning(!showReasoning);
@@ -88,6 +92,24 @@ export function ChatStreamToggles({
       >
         <Wrench className="size-3.5" />
       </button>
+      {onToggleSubagents && (
+        <button
+          type="button"
+          className={`chat-stream-toggle toggle-subagents ${showSubagents ? "active" : "inactive"}`}
+          onClick={() => onToggleSubagents(!showSubagents)}
+          aria-pressed={showSubagents}
+          aria-label={
+            showSubagents ? "Hide subagent work inside task cards" : "Show subagent work inside task cards"
+          }
+          title={
+            showSubagents
+              ? "Subagent runs visible inside task cards (click to hide)"
+              : "Subagent runs hidden inside task cards (click to show)"
+          }
+        >
+          <Bot className="size-3.5" />
+        </button>
+      )}
       {onToggleHealth && (
         <button
           type="button"

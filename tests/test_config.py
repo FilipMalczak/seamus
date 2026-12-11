@@ -1,6 +1,7 @@
 """Unit tests for configuration models and template store."""
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -571,3 +572,41 @@ def test_agent_config_execution_fingerprint_sensitivity() -> None:
     assert (
         base.model_copy(update={"disabled_tools": ["execute"]}).execution_fingerprint() != base_fp
     )
+
+
+def test_copy_with_overrides_carries_subagents() -> None:
+    from seamus.config.models import AgentConfig, SubagentsImplementation
+
+    base = AgentConfig()
+    assert base.subagents == SubagentsImplementation.DEEPAGENTS
+    overridden = base.copy_with_overrides(AgentConfig(subagents=SubagentsImplementation.NONE))
+    assert overridden.subagents == SubagentsImplementation.NONE
+    assert overridden.execution_fingerprint()["subagents"] == "none"
+    assert overridden.execution_fingerprint() != base.execution_fingerprint()
+
+
+def test_no_subagent_middleware_removes_task_tool() -> None:
+    from deepagents import create_deep_agent
+    from langchain_core.language_models.fake_chat_models import FakeListChatModel
+
+    from seamus.harness.runner import NoSubAgentMiddleware
+
+    def _tool_names(middleware: list[Any]) -> set[str]:
+        graph = create_deep_agent(
+            model=FakeListChatModel(responses=["ok"]),
+            tools=[],
+            middleware=middleware,
+        )
+        tools_node = graph.nodes.get("tools")
+        bound = getattr(tools_node, "bound", None)
+        tools_dict = (
+            getattr(bound, "tools_by_name", None) or getattr(bound, "_tools_by_name", None) or {}
+        )
+        return set(tools_dict.keys())
+
+    with_task = _tool_names([])
+    without_task = _tool_names([NoSubAgentMiddleware()])
+    assert "task" in with_task
+    assert "task" not in without_task
+    # Harness tools provided by the DeepAgents stack are untouched.
+    assert {"write_file", "read_file"} <= without_task

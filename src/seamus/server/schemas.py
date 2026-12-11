@@ -656,6 +656,20 @@ class SteerableStrategyRequest(BaseModel):
     wait_timeout: float | None = Field(default=None, gt=0)
 
 
+class SubagentRunSchema(BaseModel):
+    """Attributed subagent run nested inside its parent ``task`` tool call."""
+
+    subagentRunId: str
+    name: str
+    description: str | None = None
+    parentToolCallId: str | None = None
+    parentMessageId: str | None = None
+    status: Literal["wip", "done", "error"] = "wip"
+    result: str | None = None
+    error: str | None = None
+    parts: list["MessagePartSchema"] = Field(default_factory=list)
+
+
 class ToolCallRecordSchema(BaseModel):
     """Normalized tool call record matching UI expectations."""
 
@@ -667,6 +681,7 @@ class ToolCallRecordSchema(BaseModel):
     result: Any | None = None
     timestamp: str | None = None
     groupId: str | None = None
+    subagent: SubagentRunSchema | None = None
 
 
 class MessagePartSchema(BaseModel):
@@ -679,6 +694,11 @@ class MessagePartSchema(BaseModel):
     timestamp: str | None = None
     toolCall: ToolCallRecordSchema | None = None
     artifact: dict[str, Any] | None = None
+
+
+SubagentRunSchema.model_rebuild()
+ToolCallRecordSchema.model_rebuild()
+MessagePartSchema.model_rebuild()
 
 
 class HiddenContentSummarySchema(BaseModel):

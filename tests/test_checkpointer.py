@@ -172,3 +172,44 @@ def test_extract_readable_messages() -> None:
     assert extracted[0]["content"] == "Hello"
     assert extracted[1]["role"] == "ai"
     assert extracted[1]["tool_calls"][0]["name"] == "bash"
+
+
+def test_sanitize_closes_dangling_subagent_and_lane_step() -> None:
+    from seamus.persistence.checkpointer import sanitize_dangling_stream_events
+
+    events = [
+        {"type": "RUN_STARTED", "run_id": "r"},
+        {
+            "type": "SUBAGENT_STARTED",
+            "subagent_run_id": "sub-1",
+            "name": "general-purpose",
+            "parent_tool_call_id": "task-1",
+        },
+        {"type": "STEP_STARTED", "step_name": "agent", "subagent_run_id": "sub-1"},
+    ]
+    cleaned, changed = sanitize_dangling_stream_events(events)
+    assert changed is True
+    types = [getattr(ev, "type", None) for ev in cleaned[3:]]
+    type_names = [getattr(t, "value", t) for t in types]
+    assert type_names == ["STEP_FINISHED", "SUBAGENT_ERROR"]
+    assert str(cleaned[3].subagent_run_id) == "sub-1"
+    assert str(cleaned[4].subagent_run_id) == "sub-1"
+    assert cleaned[4].message == "Subagent run interrupted"
+
+
+def test_sanitize_ignores_completed_subagent() -> None:
+    from seamus.persistence.checkpointer import sanitize_dangling_stream_events
+
+    events = [
+        {"type": "RUN_STARTED", "run_id": "r"},
+        {
+            "type": "SUBAGENT_STARTED",
+            "subagent_run_id": "sub-1",
+            "name": "general-purpose",
+            "parent_tool_call_id": "task-1",
+        },
+        {"type": "SUBAGENT_FINISHED", "subagent_run_id": "sub-1", "result": "ok"},
+    ]
+    cleaned, changed = sanitize_dangling_stream_events(events)
+    assert changed is False
+    assert len(cleaned) == len(events)

@@ -37,6 +37,7 @@ const DEFAULT_SIDEBAR_RATIO = 1 / 3;
 const SHOW_REASONING_STORAGE_KEY = "seamus.chat.showReasoning";
 const SHOW_TOOL_CALLS_STORAGE_KEY = "seamus.chat.showToolCalls";
 const SHOW_HEALTH_STORAGE_KEY = "seamus.chat.showHealth";
+const SHOW_SUBAGENTS_STORAGE_KEY = "seamus.chat.showSubagents";
 const COMPACT_MODE_STORAGE_KEY = "seamus.chat.compactMode";
 
 function readBooleanStorage(key: string, fallback: boolean): boolean {
@@ -92,6 +93,9 @@ export function App() {
   const [showHealth, setShowHealth] = useState<boolean>(() =>
     readBooleanStorage(SHOW_HEALTH_STORAGE_KEY, true)
   );
+  const [showSubagents, setShowSubagents] = useState<boolean>(() =>
+    readBooleanStorage(SHOW_SUBAGENTS_STORAGE_KEY, true)
+  );
   const [compactMode, setCompactMode] = useState<boolean>(() =>
     readBooleanStorage(COMPACT_MODE_STORAGE_KEY, false)
   );
@@ -109,6 +113,11 @@ export function App() {
   const applyShowHealth = useCallback((next: boolean) => {
     writeBooleanStorage(SHOW_HEALTH_STORAGE_KEY, next);
     setShowHealth(next);
+  }, []);
+
+  const applyShowSubagents = useCallback((next: boolean) => {
+    writeBooleanStorage(SHOW_SUBAGENTS_STORAGE_KEY, next);
+    setShowSubagents(next);
   }, []);
 
   const applyCompactMode = useCallback((next: boolean) => {
@@ -739,10 +748,12 @@ export function App() {
                 showToolCalls={showToolCalls}
                 compact={compactMode}
                 showHealth={showHealth}
+                showSubagents={showSubagents}
                 onToggleReasoning={applyShowReasoning}
                 onToggleTools={applyShowToolCalls}
                 onToggleCompact={applyCompactMode}
                 onToggleHealth={applyShowHealth}
+                onToggleSubagents={applyShowSubagents}
               />
             </div>
           </div>
@@ -828,6 +839,7 @@ export function App() {
                 memoryBatchSize={systemSettings?.memory_batch_size}
                 showReasoning={showReasoning && !compactMode}
                 showToolCalls={showToolCalls && !compactMode}
+                showSubagents={showSubagents}
                 showHealth={showHealth}
                 compactMode={compactMode}
                 sessionHealthConfig={activeSession?.config?.health ?? null}

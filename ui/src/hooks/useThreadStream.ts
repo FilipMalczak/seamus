@@ -19,6 +19,7 @@ import type {
   HealthInspectInfo,
   HiddenContentSummary,
   MessagePart,
+  SubagentRun,
   ToolCallRecord,
   UsageUpdatedEvent,
 } from "../api/types";
@@ -40,6 +41,181 @@ function findLastIndex<T>(arr: T[], predicate: (val: T) => boolean): number {
     if (predicate(arr[i])) return i;
   }
   return -1;
+}
+
+
+function eventLane(event: any): string | null {
+  if (!event) return null;
+  const raw = event.subagentRunId ?? event.subagent_run_id;
+  if (raw == null) return null;
+  const lane = String(raw).trim();
+  return lane || null;
+}
+
+function partMatchesCall(part: MessagePart, callId: string): boolean {
+  if (part.type !== "tool_call") return false;
+  if (part.toolCall.id === callId) return true;
+  const sub = part.toolCall.subagent;
+  return Boolean(
+    sub && sub.parts.some((sp) => sp.type === "tool_call" && sp.toolCall.id === callId)
+  );
+}
+
+function messageHasCall(m: ChatMessage, callId: string): boolean {
+  if ((m.toolCalls || []).some((c) => c.id === callId)) return true;
+  return (m.parts || []).some((p) => partMatchesCall(p, callId));
+}
+
+function updateLaneRun(
+  messages: ChatMessage[],
+  runId: string,
+  updater: (run: SubagentRun) => SubagentRun
+): ChatMessage[] {
+  let changed = false;
+  const next = messages.map((m) => {
+    if (!m.parts) return m;
+    let partsChanged = false;
+    const parts = m.parts.map((p) => {
+      if (p.type !== "tool_call") return p;
+      const sub = p.toolCall.subagent;
+      if (!sub || sub.subagentRunId !== runId) return p;
+      partsChanged = true;
+      return { ...p, toolCall: { ...p.toolCall, subagent: updater(sub) } };
+    });
+    if (!partsChanged) return m;
+    changed = true;
+    return { ...m, parts };
+  });
+  return changed ? next : messages;
+}
+
+function appendLanePart(
+  messages: ChatMessage[],
+  runId: string,
+  part: MessagePart
+): ChatMessage[] {
+  return updateLaneRun(messages, runId, (run) => ({ ...run, parts: [...run.parts, part] }));
+}
+
+function appendLaneText(
+  messages: ChatMessage[],
+  runId: string,
+  delta: string,
+  timestamp: string,
+  kind: "text" | "reasoning"
+): ChatMessage[] {
+  return updateLaneRun(messages, runId, (run) => {
+    const parts = [...run.parts];
+    const last = parts[parts.length - 1];
+    if (last && last.type === kind) {
+      parts[parts.length - 1] = { ...last, content: last.content + delta, timestamp } as MessagePart;
+      return { ...run, parts };
+    }
+    const newPart: MessagePart =
+      kind === "text"
+        ? { type: "text", id: `subagent-text-${parts.length}`, content: delta, timestamp }
+        : {
+            type: "reasoning",
+            id: `subagent-reasoning-${parts.length}`,
+            content: delta,
+            isStreaming: true,
+            timestamp,
+          };
+    return { ...run, parts: [...parts, newPart] };
+  });
+}
+
+function closeLaneStreaming(
+  messages: ChatMessage[],
+  runId: string,
+  kind: "text" | "reasoning"
+): ChatMessage[] {
+  return updateLaneRun(messages, runId, (run) => {
+    const parts = [...run.parts];
+    for (let i = parts.length - 1; i >= 0; i--) {
+      const p = parts[i];
+      if (p.type === kind) {
+        parts[i] = { ...p, isStreaming: false } as MessagePart;
+        break;
+      }
+    }
+    return { ...run, parts };
+  });
+}
+
+function closeAllLaneRuns(
+  messages: ChatMessage[],
+  isError: boolean,
+  errorMessage?: string
+): ChatMessage[] {
+  return messages.map((m) => {
+    if (!m.parts) return m;
+    let changed = false;
+    const parts = m.parts.map((p) => {
+      if (p.type !== "tool_call" || !p.toolCall.subagent) return p;
+      const sub = p.toolCall.subagent;
+      if (sub.status !== "wip") return p;
+      changed = true;
+      return {
+        ...p,
+        toolCall: {
+          ...p.toolCall,
+          subagent: {
+            ...sub,
+            status: isError ? ("error" as const) : ("done" as const),
+            error: isError ? errorMessage ?? null : sub.error,
+            parts: sub.parts.map((sp) =>
+              sp.type === "text" || sp.type === "reasoning"
+                ? { ...sp, isStreaming: false }
+                : sp
+            ),
+          },
+        },
+      };
+    });
+    return changed ? { ...m, parts } : m;
+  });
+}
+
+function mapToolRecord(
+  messages: ChatMessage[],
+  callId: string,
+  updater: (call: ToolCallRecord) => ToolCallRecord
+): ChatMessage[] {
+  if (!callId) return messages;
+  let changed = false;
+  const next = messages.map((m) => {
+    if (!messageHasCall(m, callId)) return m;
+    changed = true;
+    const toolCalls = (m.toolCalls || []).map((c) => (c.id === callId ? updater(c) : c));
+    const parts = (m.parts || []).map((p) => {
+      if (p.type !== "tool_call") return p;
+      if (p.toolCall.id === callId) {
+        return { ...p, toolCall: updater(p.toolCall) };
+      }
+      const sub = p.toolCall.subagent;
+      if (!sub) return p;
+      if (!sub.parts.some((sp) => sp.type === "tool_call" && sp.toolCall.id === callId)) {
+        return p;
+      }
+      return {
+        ...p,
+        toolCall: {
+          ...p.toolCall,
+          subagent: {
+            ...sub,
+            parts: sub.parts.map((sp) =>
+              sp.type === "tool_call" && sp.toolCall.id === callId
+                ? { ...sp, toolCall: updater(sp.toolCall) }
+                : sp
+            ),
+          },
+        },
+      };
+    });
+    return { ...m, toolCalls, parts };
+  });
+  return changed ? next : messages;
 }
 
 function getEventTimestamp(event?: any): string {
@@ -534,7 +710,133 @@ export function useThreadStream(
     const onEventHandler = (event: any) => {
       const type = event.type || event.event;
       if (type === "STEP_STARTED") {
-        activeToolGroupId = null;
+        if (!eventLane(event)) activeToolGroupId = null;
+      }
+
+      if (type === "SUBAGENT_STARTED") {
+        const runId = event.subagentRunId || event.subagent_run_id || "";
+        const parentCallId =
+          event.parentToolCallId || event.parent_tool_call_id || runId;
+        const runName = event.name || "subagent";
+        const runDescription = event.description ?? null;
+        const runTime = getEventTimestamp(event);
+        if (runId) {
+          setMessages((prev) => {
+            const alreadyPresent = prev.some(
+              (m) =>
+                Boolean(m.toolCalls?.some((c) => c.subagent?.subagentRunId === runId)) ||
+                Boolean(
+                  (m.parts || []).some(
+                    (p) =>
+                      p.type === "tool_call" && p.toolCall.subagent?.subagentRunId === runId
+                  )
+                )
+            );
+            if (alreadyPresent) return prev;
+
+            const newRun: SubagentRun = {
+              subagentRunId: runId,
+              name: runName,
+              description: runDescription,
+              parentToolCallId: parentCallId,
+              parentMessageId: event.parentMessageId || event.parent_message_id || null,
+              status: "wip",
+              result: null,
+              error: null,
+              parts: [],
+            };
+
+            // Lane start may precede the parent's TOOL_CALL_START: pre-create the `task` record.
+            const existingIdx = findLastIndex(prev, (m) =>
+              Boolean(
+                m.toolCalls?.some((c) => c.id === parentCallId) ||
+                  (m.parts || []).some(
+                    (p) => p.type === "tool_call" && p.toolCall.id === parentCallId
+                  )
+              )
+            );
+            if (existingIdx >= 0) {
+              const target = prev[existingIdx];
+              const copy = [...prev];
+              copy[existingIdx] = {
+                ...target,
+                toolCalls: (target.toolCalls || []).map((c) =>
+                  c.id === parentCallId ? { ...c, subagent: newRun } : c
+                ),
+                parts: (target.parts || []).map((p) =>
+                  p.type === "tool_call" && p.toolCall.id === parentCallId
+                    ? { ...p, toolCall: { ...p.toolCall, subagent: newRun } }
+                    : p
+                ),
+              };
+              return copy;
+            }
+
+            const parentCall: ToolCallRecord = {
+              id: parentCallId,
+              name: "task",
+              status: "pending",
+              rawArgs: "",
+              args: {},
+              timestamp: runTime,
+              groupId: activeToolGroupId || parentCallId,
+              subagent: newRun,
+            };
+            const parentPart: MessagePart = {
+              type: "tool_call",
+              id: parentCallId,
+              toolCall: parentCall,
+              timestamp: runTime,
+            };
+            const last = prev[prev.length - 1];
+            if (last && last.role === "assistant") {
+              return [
+                ...prev.slice(0, -1),
+                {
+                  ...last,
+                  isReasoning: false,
+                  toolCalls: [...(last.toolCalls || []), parentCall],
+                  parts: [...stopStreamingReasoningParts(last.parts, runTime), parentPart],
+                },
+              ];
+            }
+            return [
+              ...prev,
+              {
+                id: `asst-${Date.now()}`,
+                role: "assistant",
+                text: "",
+                toolCalls: [parentCall],
+                parts: [parentPart],
+                timestamp: runTime,
+              },
+            ];
+          });
+        }
+      } else if (type === "SUBAGENT_FINISHED" || type === "SUBAGENT_ERROR") {
+        const runId = event.subagentRunId || event.subagent_run_id || "";
+        if (runId) {
+          const isError = type === "SUBAGENT_ERROR";
+          const runResult = isError
+            ? null
+            : typeof event.result === "string"
+              ? event.result
+              : event.result != null
+                ? JSON.stringify(event.result)
+                : null;
+          const runError = isError ? event.message || "Subagent run failed." : null;
+          setMessages((prev) =>
+            updateLaneRun(prev, runId, (run) => ({
+              ...run,
+              status: isError ? "error" : "done",
+              result: runResult,
+              error: runError,
+              parts: run.parts.map((p) =>
+                p.type === "text" || p.type === "reasoning" ? { ...p, isStreaming: false } : p
+              ),
+            }))
+          );
+        }
       }
 
         if (type === "ARTIFACT_CREATED") {
@@ -856,6 +1158,7 @@ export function useThreadStream(
           const stopRunId = currentRunIdRef.current;
           const stopLastKind = lastNonTextKindRef.current;
           runActiveRef.current = false;
+          setMessages((prev) => closeAllLaneRuns(prev, false));
           statusRef.current = "AWAITING_USER";
           setStatus("AWAITING_USER");
           flushPendingArtifacts();
@@ -903,7 +1206,7 @@ export function useThreadStream(
           const errTime = getEventTimestamp(event);
           const errId = event.id || `run-error-live-${Date.now()}`;
           setMessages((prev) => {
-            const updated = prev.map((m) => {
+            const updated = closeAllLaneRuns(prev, true, errMsg).map((m) => {
               if (m.role !== "assistant") return m;
               const stoppedParts = stopStreamingReasoningParts(m.parts);
               const updatedCalls = (m.toolCalls || []).map((c) =>
@@ -965,10 +1268,33 @@ export function useThreadStream(
             ];
           });
         } else if (type === "TOOL_CALL_START") {
+          const lane = eventLane(event);
+          const laneEventTime = getEventTimestamp(event);
+          const laneCallId = event.tool_call_id || event.toolCallId || "tool-call";
+          const laneCallName = event.tool_call_name || event.toolCallName || "tool";
+          if (lane) {
+            setMessages((prev) =>
+              appendLanePart(prev, lane, {
+                type: "tool_call",
+                id: laneCallId,
+                toolCall: {
+                  id: laneCallId,
+                  name: laneCallName,
+                  status: "pending",
+                  rawArgs: "",
+                  args: {},
+                  timestamp: laneEventTime,
+                  groupId: laneCallId,
+                },
+                timestamp: laneEventTime,
+              })
+            );
+            return;
+          }
           setStatus("EXECUTING_TOOL");
-          const eventTime = getEventTimestamp(event);
-          const callId = event.tool_call_id || event.toolCallId || "tool-call";
-          const callName = event.tool_call_name || event.toolCallName || "tool";
+          const eventTime = laneEventTime;
+          const callId = laneCallId;
+          const callName = laneCallName;
           sawTextInRunRef.current = false;
           lastNonTextKindRef.current = "tool_call";
           lastToolNameRef.current = callName;
@@ -1071,6 +1397,41 @@ export function useThreadStream(
           type === "TOOL_CALL_ARGS" ||
           type === "TOOL_CALL_CHUNK"
         ) {
+          const lane = eventLane(event);
+          if (lane) {
+            const laneTime = getEventTimestamp(event);
+            const laneCallId = event.tool_call_id || event.toolCallId || "tool-call";
+            const laneDelta =
+              event.delta || (typeof event.args === "string" ? event.args : "") || "";
+            const laneExplicit =
+              typeof event.args === "object" && event.args !== null ? event.args : null;
+            setMessages((prev) =>
+              mapToolRecord(prev, laneCallId, (call) => {
+                const rawArgs = (call.rawArgs || "") + laneDelta;
+                let parsedArgs = call.args;
+                if (laneExplicit) {
+                  parsedArgs = {
+                    ...(typeof parsedArgs === "object" && parsedArgs !== null ? parsedArgs : {}),
+                    ...laneExplicit,
+                  };
+                } else if (rawArgs) {
+                  try {
+                    parsedArgs = JSON.parse(rawArgs);
+                  } catch {
+                    // Partial JSON chunk, keep accumulating
+                  }
+                }
+                return {
+                  ...call,
+                  rawArgs,
+                  args: parsedArgs,
+                  status: call.status === "done" ? "done" : "wip",
+                  timestamp: laneTime,
+                };
+              })
+            );
+            return;
+          }
           setStatus("EXECUTING_TOOL");
           const eventTime = getEventTimestamp(event);
           const callId = event.tool_call_id || event.toolCallId || "tool-call";
@@ -1176,6 +1537,32 @@ export function useThreadStream(
             return copy;
           });
         } else if (type === "TOOL_CALL_END") {
+          const lane = eventLane(event);
+          if (lane) {
+            const laneTime = getEventTimestamp(event);
+            const laneCallId = event.tool_call_id || event.toolCallId;
+            if (laneCallId) {
+              setMessages((prev) =>
+                mapToolRecord(prev, laneCallId, (call) => {
+                  let parsed = call.args;
+                  if ((!parsed || Object.keys(parsed).length === 0) && call.rawArgs) {
+                    try {
+                      parsed = JSON.parse(call.rawArgs);
+                    } catch {
+                      // Not valid JSON
+                    }
+                  }
+                  return {
+                    ...call,
+                    args: parsed,
+                    status: call.status === "done" ? "done" : "wip",
+                    timestamp: laneTime,
+                  };
+                })
+              );
+            }
+            return;
+          }
           setStatus("EXECUTING_TOOL");
           const eventTime = getEventTimestamp(event);
           const callId = event.tool_call_id || event.toolCallId;
@@ -1231,6 +1618,26 @@ export function useThreadStream(
             return copy;
           });
         } else if (type === "TOOL_CALL_RESULT") {
+          const lane = eventLane(event);
+          if (lane) {
+            const laneTime = getEventTimestamp(event);
+            const laneCallId = event.tool_call_id || event.toolCallId;
+            const laneResult = event.content ?? event.result ?? event.output;
+            const laneIsError = Boolean(
+              event.is_error || event.isError || event.status === "error"
+            );
+            if (laneCallId) {
+              setMessages((prev) =>
+                mapToolRecord(prev, laneCallId, (call) => ({
+                  ...call,
+                  result: laneResult,
+                  status: laneIsError ? "error" : "done",
+                  timestamp: laneTime,
+                }))
+              );
+            }
+            return;
+          }
           activeToolGroupId = null;
           sawTextInRunRef.current = false;
           lastNonTextKindRef.current = "tool_call";
@@ -1293,6 +1700,21 @@ export function useThreadStream(
           type === "REASONING_START" ||
           type === "REASONING_MESSAGE_START"
         ) {
+          const lane = eventLane(event);
+          if (lane) {
+            const laneTime = getEventTimestamp(event);
+            const laneMsgId = event.message_id || event.messageId || `reasoning-${Date.now()}`;
+            setMessages((prev) =>
+              appendLanePart(prev, lane, {
+                type: "reasoning",
+                id: laneMsgId,
+                content: "",
+                isStreaming: true,
+                timestamp: laneTime,
+              })
+            );
+            return;
+          }
           activeToolGroupId = null;
           setStatus("AWAITING_LLM");
           const eventTime = getEventTimestamp(event);
@@ -1343,6 +1765,16 @@ export function useThreadStream(
           type === "REASONING_MESSAGE_CONTENT" ||
           type === "REASONING_MESSAGE_CHUNK"
         ) {
+          const lane = eventLane(event);
+          const laneDelta = event.delta || event.content || event.text || "";
+          if (lane) {
+            if (!laneDelta) return;
+            const laneTime = getEventTimestamp(event);
+            setMessages((prev) =>
+              appendLaneText(prev, lane, laneDelta, laneTime, "reasoning")
+            );
+            return;
+          }
           setStatus("AWAITING_LLM");
           const eventTime = getEventTimestamp(event);
           const msgId = event.message_id || event.messageId;
@@ -1416,6 +1848,11 @@ export function useThreadStream(
           type === "REASONING_MESSAGE_END" ||
           type === "REASONING_END"
         ) {
+          const lane = eventLane(event);
+          if (lane) {
+            setMessages((prev) => closeLaneStreaming(prev, lane, "reasoning"));
+            return;
+          }
           const eventTime = getEventTimestamp(event);
           setMessages((prev) => {
             const last = prev[prev.length - 1];
@@ -1432,6 +1869,20 @@ export function useThreadStream(
             return prev;
           });
         } else if (type === "TEXT_MESSAGE_START") {
+          const lane = eventLane(event);
+          if (lane) {
+            const laneTime = getEventTimestamp(event);
+            const laneMsgId = event.message_id || event.messageId || `msg-${Date.now()}`;
+            setMessages((prev) =>
+              appendLanePart(prev, lane, {
+                type: "text",
+                id: laneMsgId,
+                content: "",
+                timestamp: laneTime,
+              })
+            );
+            return;
+          }
           activeToolGroupId = null;
           const eventTime = getEventTimestamp(event);
           const msgId = event.message_id || event.messageId || `msg-${Date.now()}`;
@@ -1486,6 +1937,14 @@ export function useThreadStream(
           type === "TEXT_MESSAGE_CHUNK" ||
           type === "TEXT_MESSAGE_CONTENT"
         ) {
+          const lane = eventLane(event);
+          const laneText = event.delta || event.content || event.text || "";
+          if (lane) {
+            if (!laneText) return;
+            const laneTime = getEventTimestamp(event);
+            setMessages((prev) => appendLaneText(prev, lane, laneText, laneTime, "text"));
+            return;
+          }
           const eventTime = getEventTimestamp(event);
           const msgId = event.message_id || event.messageId;
           const delta = event.delta || event.content || event.text || "";
@@ -1584,6 +2043,11 @@ export function useThreadStream(
             }
           });
         } else if (type === "TEXT_MESSAGE_END") {
+          const lane = eventLane(event);
+          if (lane) {
+            setMessages((prev) => closeLaneStreaming(prev, lane, "text"));
+            return;
+          }
           const eventTime = getEventTimestamp(event);
           setMessages((prev) => {
             const last = prev[prev.length - 1];

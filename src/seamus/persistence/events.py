@@ -41,6 +41,11 @@ STRUCTURAL_FLUSH_TYPES: frozenset[str] = frozenset(
         "TOOL_CALL_START",
         "TOOL_CALL_END",
         "TOOL_CALL_RESULT",
+        "STEP_STARTED",
+        "STEP_FINISHED",
+        "SUBAGENT_STARTED",
+        "SUBAGENT_FINISHED",
+        "SUBAGENT_ERROR",
         "ARTIFACT_CREATED",
         "ARTIFACT_UPDATED",
         "ARTIFACT_CLICKED",
@@ -116,22 +121,35 @@ def serialize_event_for_storage(event: Any) -> tuple[str, dict[str, Any]]:
     return ev_type, payload
 
 
+def subagent_run_id_of(event: Any) -> str:
+    """Return the attributed subagent run id of an event, or an empty string."""
+    for attr in ("subagent_run_id", "subagentRunId"):
+        val = getattr(event, attr, None)
+        if val is None and isinstance(event, Mapping):
+            val = event.get(attr)
+        if val:
+            return str(val)
+    return ""
+
+
 def _event_target_id(event: Any, kind: str) -> str:
     """Return the correlation identifier for coalescable delta events."""
+    lane = subagent_run_id_of(event)
+    prefix = f"{lane}:" if lane else ""
     if kind == "tool_args":
         for attr in ("tool_call_id", "toolCallId"):
             val = getattr(event, attr, None)
             if val is None and isinstance(event, Mapping):
                 val = event.get(attr)
             if val:
-                return str(val)
+                return prefix + str(val)
         return ""
     for attr in ("message_id", "messageId"):
         val = getattr(event, attr, None)
         if val is None and isinstance(event, Mapping):
             val = event.get(attr)
         if val:
-            return str(val)
+            return prefix + str(val)
     return ""
 
 

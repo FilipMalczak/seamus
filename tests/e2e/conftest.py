@@ -193,6 +193,7 @@ def make_session(steerable_store: HarnessStore) -> Any:
         skills_implementation: str | None = None,
         artifacts_implementation: str | None = None,
         web_search: str | None = None,
+        subagents: str | None = None,
     ) -> dict[str, Any]:
         # Only the fields the caller actually overrides are passed, so the
         # model defaults apply to everything else.
@@ -207,6 +208,8 @@ def make_session(steerable_store: HarnessStore) -> Any:
             overrides["artifacts_implementation"] = artifacts_implementation
         if web_search is not None:
             overrides["web_search"] = web_search
+        if subagents is not None:
+            overrides["subagents"] = subagents
 
         config = AgentConfig(
             inference=InferenceConfig(

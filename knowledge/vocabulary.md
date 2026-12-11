@@ -319,6 +319,12 @@ A sync or async callable conforming to the `Scheduler` protocol (`(ScheduleConte
 ### Supervision Directive & Record
 The two independent fields of `SupervisionResult`: `directive` (`str | None`) is an optional instruction injected into the agent's conversation as a tagged `HumanMessage` (never surfaced in subsequent `SupervisionContext.messages`, only in `previous_results`), while `record` (`Any`) is opaque supervisor-owned data persisted in LangGraph Thread state for subsequent supervisors and schedulers.
 
+### Subagent Lane
+The subset of a session's AG-UI event stream attributable to one delegated subagent run, identified by `subagent_run_id` / `subagentRunId`. Lane events (`SUBAGENT_STARTED` / `SUBAGENT_FINISHED` / `SUBAGENT_ERROR` plus every `TEXT_MESSAGE_*`, `REASONING_*`, `TOOL_CALL_*`, and `STEP_*` event carrying the id) interleave with parent events in the same single stream, so consumers must classify lane traffic before any last-message fallback. It is distinct from the parent transcript, which is the lane-free event sequence that yields chat bubbles ([0103-subagent-visibility.md](../decisions/0103-subagent-visibility.md)).
+
+### Subagent Card
+The nested transcript block rendered inside a parent `task` tool card for one delegated run, driven entirely by `ToolCallRecord.subagent` (`SubagentRunSchema`: name, description, status `wip` | `done` | `error`, lane parts, `result`, `error`). The card is presentation only: the parent `task` card stays exactly one bubble and one hidden `tool` pixel, and the card is gated by the `showSubagents` stream toggle — never by bubble extraction or compact-gap accounting ([0103-subagent-visibility.md](../decisions/0103-subagent-visibility.md)).
+
 ## Cross-References
 - [0001-project-initialization.md](../decisions/0001-project-initialization.md)
 - [0002-SUPERSEDED-harness-server-mvp.md](../decisions/0002-SUPERSEDED-harness-server-mvp.md)
@@ -352,6 +358,7 @@ The two independent fields of `SupervisionResult`: `directive` (`str | None`) is
 - [0098-state-dump-and-restore.md](../decisions/0098-state-dump-and-restore.md)
 - [0099-session-health-and-recovery.md](../decisions/0099-session-health-and-recovery.md)
 - [0102-agent-supervision-middleware.md](../decisions/0102-agent-supervision-middleware.md)
+- [0103-subagent-visibility.md](../decisions/0103-subagent-visibility.md)
 - [artifacts.md](./artifacts.md)
 - [threads_modes_personas.md](./threads_modes_personas.md)
 - [architecture.md](./architecture.md)

@@ -40,6 +40,12 @@ Project-specific implementation, tooling, and development conventions not fully 
 - All production and `./knowledge/` modifications staged prior to review.
 - In agent repositories, commits are strictly partitioned by prefix: `config:` for agent/session configuration updates on `agent/config/**`, `checkpoint:` for automated checkpoint workspace commits on `data/` and `agent/state/**`, and `state:` for turn-completion thread event updates.
 
+## Event & Stream Handling Conventions
+- Every AG-UI consumer (backend aggregation, coalescing, persistence, checkpoint rewind, and the `useThreadStream` reducer) must classify an event's subagent lane (`subagent_run_id` / `subagentRunId`) **before** any last-message or `message_id` fallback. Lane traffic is appended to its `ToolCallRecord.subagent.parts` and must never reach parent text, `activeToolGroupId`, `sawTextInRun`, naming, or exchange accounting ([0103-subagent-visibility.md](../decisions/0103-subagent-visibility.md), [INV-083](./invariants.md#inv-083-subagent-lane-isolation-attribution-fidelity-and-persistence-neutrality)).
+- Read wire casing defensively: live SSE is camelCase (`EventEncoder`), REST `/messages` and persisted events are snake_case, so consumers accept both spellings. Treat `SUBAGENT_FINISHED.result` and `SUBAGENT_ERROR.message` as the only terminal payload fields, and correlate terminals by lane id alone — `SUBAGENT_FINISHED` / `SUBAGENT_ERROR` carry no `parent_tool_call_id`.
+- Never derive subagent history from `MESSAGES_SNAPSHOT`; Seamus sends no message echo, so snapshots drop subagent messages after the first turn. The persisted event log is the single source of truth.
+- Toggles that only affect presentation (`showSubagents`, `showReasoning`, `showToolCalls`) gate rendering inside components. They must never be passed into `extractBubblesFromMessages`, `_extract_typed_bubbles`, or `computeCompactGaps`, so bubble counts and hidden-content pixel traces stay invariant.
+
 ## Testing Conventions
 - Pytest test files named `test_*.py` located under `tests/`.
 - Test observable behaviors and edge cases rather than private implementation details.
@@ -88,6 +94,7 @@ Project-specific implementation, tooling, and development conventions not fully 
 - [0084-unified-static-checks.md](../decisions/0084-unified-static-checks.md)
 - [0091-sandbox-toolchain-images.md](../decisions/0091-sandbox-toolchain-images.md)
 - [0098-state-dump-and-restore.md](../decisions/0098-state-dump-and-restore.md)
+- [0103-subagent-visibility.md](../decisions/0103-subagent-visibility.md)
 - [artifacts.md](./artifacts.md)
 - [abstractions.md](./abstractions.md)
 - [backlog.md](./backlog.md)

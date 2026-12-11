@@ -230,3 +230,58 @@ async def test_session_stream_f3_replays_only_head_attempt_and_supports_attempt_
     ]
     assert any(e.get("type") == "RUN_ERROR" for e in hist_events)
     assert any(e.get("type") == "USER_MESSAGE" for e in hist_events)
+
+
+def test_session_stream_replays_subagent_lane_events(client: TestClient) -> None:
+    """Persisted ``SUBAGENT_*`` and lane events are replayed verbatim to the UI."""
+    store = get_harness_store()
+    cfg = AgentConfig(
+        inference=InferenceConfig(
+            format=InferenceFormat.OPENAI,
+            base_url="https://openrouter.ai/api/v1",
+            credential="test-api-key",
+        ),
+        model_name="openai/gpt-oss-120b",
+    )
+    agent = store.create_agent(config=cfg, name="subagent-stream-agent")
+    session = store.create_session(str(agent.id), name="subagent-stream-session")
+    t1 = session.get_open_thread()
+    t1.append_event({"type": "USER_MESSAGE", "content": "Scan the repo"})
+    t1.append_event({"type": "TOOL_CALL_START", "tool_call_id": "task-1", "tool_call_name": "task"})
+    t1.append_event(
+        {
+            "type": "SUBAGENT_STARTED",
+            "subagent_run_id": "sub-1",
+            "parent_tool_call_id": "task-1",
+            "name": "general-purpose",
+        }
+    )
+    t1.append_event(
+        {
+            "type": "TEXT_MESSAGE_CONTENT",
+            "message_id": "lane-t",
+            "delta": "Looking",
+            "subagent_run_id": "sub-1",
+        }
+    )
+    t1.append_event(
+        {"type": "SUBAGENT_FINISHED", "subagent_run_id": "sub-1", "result": "found a.py"}
+    )
+
+    response = client.get(
+        f"/api/v-alpha/agent/{agent.id}/session/{session.id}/stream?follow=false",
+        headers={"Accept": "text/event-stream"},
+    )
+    assert response.status_code == 200
+    events = [
+        json.loads(line[6:])
+        for line in response.text.split("\n")
+        if line.strip().startswith("data: ")
+    ]
+    types = [e.get("type") for e in events]
+    assert "USER_MESSAGE" in types
+    assert types.count("SUBAGENT_STARTED") == 1
+    assert types.count("SUBAGENT_FINISHED") == 1
+    started = next(e for e in events if e.get("type") == "SUBAGENT_STARTED")
+    assert started["subagent_run_id"] == "sub-1"
+    assert started["parent_tool_call_id"] == "task-1"

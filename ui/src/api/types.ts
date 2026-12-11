@@ -82,6 +82,8 @@ export type WebSearchImplementation = "none" | "duckduckgo";
 
 export type ArtifactsImplementation = "none" | "seamus";
 
+export type SubagentsImplementation = "none" | "deepagents";
+
 export type OperationalMode = "chat" | "plan";
 
 export type ExternalRepositoryConfig = {
@@ -147,6 +149,7 @@ export type AgentConfig = {
   skills_implementation?: SkillsImplementation;
   web_search?: WebSearchImplementation;
   artifacts_implementation?: ArtifactsImplementation;
+  subagents?: SubagentsImplementation;
   thread_message_overlap?: number;
   plan_supervision_interval?: number | null;
   repositories?: ExternalRepositoryConfig[];
@@ -323,6 +326,20 @@ export type AgentDetail = {
 
 export type ToolCallStatus = "pending" | "wip" | "paused" | "done" | "error";
 
+export type SubagentRunStatus = "wip" | "done" | "error";
+
+export interface SubagentRun {
+  subagentRunId: string;
+  name: string;
+  description?: string | null;
+  parentToolCallId?: string | null;
+  parentMessageId?: string | null;
+  status: SubagentRunStatus;
+  result?: string | null;
+  error?: string | null;
+  parts: MessagePart[];
+}
+
 export type ToolCallRecord = {
   id: string;
   name: string;
@@ -332,6 +349,7 @@ export type ToolCallRecord = {
   result?: unknown;
   timestamp?: string;
   groupId?: string;
+  subagent?: SubagentRun | null;
 };
 
 export const SYNTHETIC_MESSAGE_INDICATOR = "<SYNTHETIC MESSAGE INDICATOR>";

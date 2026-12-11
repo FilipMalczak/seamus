@@ -586,3 +586,97 @@ async def test_edit_todo_item_accepts_status_and_content_aliases(
     assert len(persisted) == 1
     assert persisted[0]["status"] == "done"
     assert persisted[0]["content"] == "Updated via alias"
+
+
+@pytest.mark.asyncio
+async def test_task_delegation_emits_attributed_subagent_events(
+    client: httpx.AsyncClient,
+    make_session: Any,
+    queue_agent_turn: Any,
+    resolve_session: Any,
+) -> None:
+    """A ``task`` call streams a correlated SUBAGENT_STARTED / lane work / SUBAGENT_FINISHED."""
+    from seamus.harness.messages import aggregate_events_to_chat_messages
+
+    ctx = make_session("subagent-lane", mode="chat")
+    queue_agent_turn(
+        ctx["session_id"],
+        tool_calls=[
+            SteerableToolCall(
+                name="task",
+                args={"description": "scan workspace", "subagent_type": "general-purpose"},
+            )
+        ],
+    )
+    queue_agent_turn(ctx["session_id"], text="los subagent found nothing.")
+    queue_agent_turn(ctx["session_id"], text="All done.")
+
+    await client.post(
+        f"/api/v-alpha/agent/{ctx['agent_id']}/session/{ctx['session_id']}/input",
+        json={"message": "Delegate the scan."},
+    )
+    session = resolve_session(ctx["session_id"])
+    runner = get_runner_registry().get_runner(session)
+    await _drain(runner)
+
+    thread = session.get_open_thread()
+    assert thread is not None
+    types = [_event_type(ev) for ev in thread.events]
+
+    started = next(i for i, t in enumerate(types) if t == "SUBAGENT_STARTED")
+    finished = next(i for i, t in enumerate(types) if t == "SUBAGENT_FINISHED")
+    assert started < finished
+    assert types.count("SUBAGENT_STARTED") == 1
+    assert types.count("SUBAGENT_FINISHED") == 1
+
+    start_event = thread.events[started]
+    start_run_id = getattr(start_event, "subagent_run_id", None)
+    assert start_run_id
+    assert getattr(start_event, "parent_tool_call_id", None)
+    assert getattr(start_event, "name", None) == "general-purpose"
+
+    # Lane-scoped text is attributed, so it never doubles the parent's own output.
+    lane_texts = [
+        ev
+        for ev in thread.events
+        if _event_type(ev) == "TEXT_MESSAGE_CONTENT"
+        and getattr(ev, "subagent_run_id", None) == str(start_run_id)
+    ]
+    assert lane_texts, "the subagent's streamed text is attributed to its lane"
+
+    messages = aggregate_events_to_chat_messages(thread.events)
+    task_calls = [tc for m in messages for tc in (m.toolCalls or []) if tc.name == "task"]
+    assert len(task_calls) == 1
+    run = task_calls[0].subagent
+    assert run is not None
+    assert run.subagentRunId == str(start_run_id)
+    assert run.status == "done"
+    assert all("subagent found nothing" not in (m.text or "") for m in messages)
+
+
+@pytest.mark.asyncio
+async def test_subagents_disabled_removes_task_tool(
+    client: httpx.AsyncClient,
+    make_session: Any,
+    queue_agent_turn: Any,
+    resolve_session: Any,
+) -> None:
+    """`subagents: none` drops the ``task`` tool from the bound tool surface."""
+    ctx = make_session("subagent-off", mode="chat", subagents="none")
+
+    await _run_tool_turn(
+        client,
+        ctx,
+        queue_agent_turn,
+        resolve_session,
+        [SteerableToolCall(name="write_file", args={"file_path": "/workspace/x", "content": "x"})],
+    )
+
+    res = await client.get(
+        f"/api/v-alpha/agent/{ctx['agent_id']}/session/{ctx['session_id']}/steerable"
+    )
+    assert res.status_code == 200
+    instances = res.json()
+    bound = next(i for i in instances if i["instance_id"].endswith(":agent"))
+    assert "task" not in bound["known_tools"]
+    assert "write_file" in bound["known_tools"]

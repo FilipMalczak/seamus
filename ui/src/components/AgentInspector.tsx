@@ -429,6 +429,25 @@ export function AgentInspector({
               <Globe className="size-3.5 text-emerald-400" />
               <span className="meta-text">Web Search: {report.web_search || "duckduckgo"}</span>
             </span>
+
+            <span className="meta-sep">&bull;</span>
+
+            <span
+              className="meta-item"
+              title={
+                report.subagents && report.subagents.length > 0
+                  ? `Subagents: ${report.subagents.map((s) => s.name).join(", ")}`
+                  : "Subagents: none"
+              }
+            >
+              <Bot className="size-3.5 text-emerald-400" />
+              <span className="meta-text">
+                Subagents:{" "}
+                {report.subagents && report.subagents.length > 0
+                  ? report.subagents.map((s) => s.name).join(", ")
+                  : "none"}
+              </span>
+            </span>
           </div>
         </div>
 
