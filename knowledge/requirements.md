@@ -438,6 +438,13 @@ Requirements, rationale, provenance, and stable IDs.
 - **Rationale**: Losing typed prompts on navigation wastes expensive operator attention on long autonomous runs, and a tree that re-expands on every reload defeats the navigation affordance for projects with many agents and sessions. Both are browser-local presentation state, so they must not extend the API, checkpoint, or session-repository surface.
 - **Provenance**: [0107-composer-drafts-and-tree-expansion-persistence.md](../decisions/0107-composer-drafts-and-tree-expansion-persistence.md), `ui/src/utils/composerDraft.ts`, `ui/src/utils/treeExpansion.ts`, `ui/src/components/ChatArea.tsx`, `ui/src/components/Sidebar.tsx`, `ui/tests/composerDrafts.test.mjs`, `ui/tests/sidebar.test.mjs`.
 - **Linked Invariants**: [INV-085](./invariants.md#inv-085-draft-space-scoping-single-write-path-clearing--idempotent-expansion-persistence).
+### REQ-071: GIT Details Commit-All
+- **Description**: Each mounted repository card in the **GIT details** tab must expose a commit-message field and a **Commit all** action that stages every uncommitted change in that repository's sandbox working copy and creates a single commit on the current branch via `POST /{session_identifier}/repositories/{repo_id}/commit`. `ExternalRepositoryManager.commit_all()` must run under `get_repo_lock()`, use `git add -A -- .` plus `git commit -m`, operate independently of `PersistenceSettings.enabled`, leave author identity to the working copy's configured identity (falling back to `Seamus Agent <agent@seamus.local>` only when absent), and never reset, restore, stash, or push. Empty/whitespace messages, a clean working tree, and unresolved merge conflicts must be rejected with HTTP 400 regardless of UI state, and a successful response must report `{status, repo_id, output}` so the UI can refresh `git-details`.
+- **Rationale**: Closes the divergence that the **Changes** tab reports but the UI cannot resolve, letting the user conclude an agent turn without dropping into a terminal and hand-running Git against the RPC shim.
+- **Provenance**: [0109-commit-all-in-git-details.md](../decisions/0109-commit-all-in-git-details.md), `src/seamus/persistence/external_repo.py`, `src/seamus/server/routes/sessions.py`, `ui/src/api/client.ts`, `ui/src/components/GitDetailsView.tsx`, `tests/test_git_shim_and_push.py`, `ui/tests/gitDetailsView.test.mjs`.
+- **Linked Invariants**: [INV-086](./invariants.md#inv-086-commit-all-staging-scope-non-destructiveness-and-backend-authority).
+
+
 
 
 ## Cross-References

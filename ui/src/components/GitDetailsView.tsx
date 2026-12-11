@@ -10,12 +10,14 @@ import {
   ExternalLink,
   FolderGit2,
   GitBranch,
+  GitCommitHorizontal,
   KeyRound,
   Loader2,
   Minus,
   RefreshCw,
 } from "lucide-react";
 import {
+  commitMountedRepoAll,
   getSessionGitDetails,
   fetchMountedRepoUpstream,
   pullMountedRepoFromGitea,
@@ -112,6 +114,7 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [fetchingAll, setFetchingAll] = useState<boolean>(false);
   const [actionMsg, setActionMsg] = useState<Record<string, { ok: boolean; text: string }>>({});
+  const [commitMessages, setCommitMessages] = useState<Record<string, string>>({});
   const [showInternal, setShowInternal] = useState<Record<string, boolean>>({});
   const [showMatrixInternal, setShowMatrixInternal] = useState<Record<string, boolean>>({});
   const [collapsedRepos, setCollapsedRepos] = useState<Record<string, boolean>>({});
@@ -263,6 +266,35 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
     }
   };
 
+  const handleCommitAll = async (repo: MountedRepoGitDetails) => {
+    if (!agentId || !sessionId) return;
+    const key = `${repo.attachment_id}:commit`;
+    setBusyKey(key);
+    setActionMsg((prev) => {
+      const next = { ...prev };
+      delete next[repo.attachment_id];
+      return next;
+    });
+    try {
+      const res = await commitMountedRepoAll(agentId, sessionId, repo.attachment_id, {
+        message: (commitMessages[repo.attachment_id] ?? "").trim(),
+      });
+      setCommitMessages((prev) => ({ ...prev, [repo.attachment_id]: "" }));
+      setActionMsg((prev) => ({
+        ...prev,
+        [repo.attachment_id]: { ok: true, text: res.output || "Committed changes." },
+      }));
+      await loadDetails();
+    } catch (err: any) {
+      setActionMsg((prev) => ({
+        ...prev,
+        [repo.attachment_id]: { ok: false, text: err?.message || "Commit failed." },
+      }));
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
   const handleFetchAll = async () => {
     if (!agentId || !sessionId) return;
     setFetchingAll(true);
@@ -367,6 +399,11 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
           const displayedGiteaBranches = isInternalShown
             ? repo.gitea_branches
             : userGiteaBranches;
+          const commitEnabled =
+            Boolean((commitMessages[repo.attachment_id] ?? "").trim()) &&
+            repo.has_uncommitted_changes &&
+            busyKey === null &&
+            !loading;
 
           return (
             <section key={repo.attachment_id} className="git-repo-card">
@@ -576,6 +613,55 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
                     {msg.text}
                   </div>
                 )}
+
+                <div className="git-commit-panel">
+                  <div className="git-commit-row">
+                    <GitCommitHorizontal className="git-icon-sm" />
+                    <input
+                      type="text"
+                      className="git-commit-input"
+                      aria-label={`Commit message for ${repo.mount_name}`}
+                      placeholder={
+                        repo.has_uncommitted_changes
+                          ? "Commit message"
+                          : "No uncommitted changes"
+                      }
+                      value={commitMessages[repo.attachment_id] ?? ""}
+                      disabled={!repo.has_uncommitted_changes || busyKey !== null || loading}
+                      onChange={(e) =>
+                        setCommitMessages((prev) => ({
+                          ...prev,
+                          [repo.attachment_id]: e.target.value,
+                        }))
+                      }
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          if (commitEnabled) void handleCommitAll(repo);
+                        }
+                      }}
+                    />
+                    <button
+                      type="button"
+                      className="git-commit-btn"
+                      disabled={!commitEnabled}
+                      title={`Commit all uncommitted changes on '${repo.current_branch}' (does not push)`}
+                      onClick={() => void handleCommitAll(repo)}
+                    >
+                      {busyKey === `${repo.attachment_id}:commit` ? (
+                        <Loader2 className="git-icon-sm animate-spin" />
+                      ) : (
+                        <GitCommitHorizontal className="git-icon-sm" />
+                      )}
+                      <span>Commit all</span>
+                    </button>
+                  </div>
+                  <div className="git-commit-hint">
+                    {repo.has_uncommitted_changes
+                      ? `Stages and commits all ${repo.uncommitted_files_count} uncommitted change(s) on ${repo.current_branch}. Does not push.`
+                      : "Working copy is clean; nothing to commit."}
+                  </div>
+                </div>
 
                 {/* Branches & Ahead/Behind */}
                 <div className="git-branches-grid">

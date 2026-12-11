@@ -492,6 +492,19 @@ Properties and rules that must always hold across the repository.
 - **Justification**: [REQ-070](./requirements.md#req-070-per-entity-composer-drafts--persisted-navigation-tree-expansion), [0107-composer-drafts-and-tree-expansion-persistence.md](../decisions/0107-composer-drafts-and-tree-expansion-persistence.md), [INV-072](./invariants.md#inv-072-composer-height-plan-bounds-and-graceful-degradation).
 - **Enforcement**: `ui/src/utils/composerDraft.ts` (`composerDraftKey`, `COMPOSER_DRAFT_TTL_MS`, `readComposerDraft`, `writeComposerDraft`, `pruneExpiredDrafts`), `ui/src/utils/treeExpansion.ts`, `ui/src/components/ChatArea.tsx` (mount sweep, mirror effect, `storage` listener), `ui/src/components/Sidebar.tsx`, `ui/tests/composerDrafts.test.mjs`, and `ui/tests/sidebar.test.mjs`.
 
+
+### INV-086: Commit-All Staging Scope, Non-Destructiveness, and Backend Authority
+- **Statement**:
+  1. **Locked, Local-Only Execution**: `ExternalRepositoryManager.commit_all()` must perform every Git invocation inside `with get_repo_lock(working_copy)`, must target the host-side working copy for the named mount only, and must not depend on `PersistenceSettings.enabled`, credentials, or any remote.
+  2. **Whole-Working-Copy Staging**: Staging must be `git add -A -- .` followed by a single `git commit -m <message>` on the current branch; the operation must never reset, restore, stash, checkout, rebase, or push.
+  3. **Backend-Authoritative Rejection**: An empty or whitespace-only message, a working tree with nothing staged after `add -A`, and a non-empty `git ls-files -u` must each raise `ValueError` mapped to HTTP 400, independent of what the UI allows.
+  4. **Identity Preservation**: Author identity must come from the working copy's configured `user.name`/`user.email`; the `Seamus Agent <agent@seamus.local>` fallback may only be written when either key is absent.
+  5. **Checkpoint Orthogonality**: Commit-all may only touch the real index, never the alternate checkpoint index under `.seamus_indexes/`, so checkpoint snapshots and deduplication remain unaffected.
+- **Rationale**: The action mutates the user's repository on their behalf; scoping it to one locked working copy, keeping it non-destructive, and refusing ambiguous states prevents partial commits, accidental conflict commits, and races with checkpointing or matrix sync.
+- **Justification**: [REQ-071](./requirements.md#req-071-git-details-commit-all), [0109-commit-all-in-git-details.md](../decisions/0109-commit-all-in-git-details.md).
+- **Enforcement**: `ExternalRepositoryManager.commit_all()` / `_ensure_commit_identity()` (`src/seamus/persistence/external_repo.py`), `POST /{session_identifier}/repositories/{repo_id}/commit` (`src/seamus/server/routes/sessions.py`), `tests/test_git_shim_and_push.py`, and `ui/tests/gitDetailsView.test.mjs`.
+
+
 ## Cross-References
 - [backlog.md](./backlog.md)
 - [requirements.md](./requirements.md)

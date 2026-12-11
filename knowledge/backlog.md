@@ -370,6 +370,31 @@ Persistent record of work intentionally left outstanding across the project, mai
 - **Provenance**: [0103-subagent-visibility.md](../decisions/0103-subagent-visibility.md), `src/seamus/harness/inspector.py`, `deepagents.middleware.subagents`.
 
 
+### Commit Message Generation Daemon
+- **Description**: Run a daemon that watches each mounted working copy for uncommitted changes and proposes commit messages (for agent turns or for the user), so committing does not require the user to author the message by hand.
+- **Why Deferred**: [0109-commit-all-in-git-details.md](../decisions/0109-commit-all-in-git-details.md) ships the manual message field first, so the commit path, author identity, and diff surface are validated before automating how the message is worded. Message generation needs its own model call, trigger policy, and failure handling.
+- **Revisit Trigger**: When manual commit messages become the main friction point, or when the agent tool below exists and needs a proposal source.
+- **Provenance**: [0109-commit-all-in-git-details.md](../decisions/0109-commit-all-in-git-details.md), `src/seamus/persistence/external_repo.py`. Related: **Agent Tool to Propose a Commit Message** below.
+
+### Agent Tool to Propose a Commit Message
+- **Description**: Give the agent a tool that proposes a commit message and ends its turn with a statement such as "I finished working, changes are ready, click commit if you agree", leaving the human in control of whether the commit happens.
+- **Why Deferred**: The tool depends on the human-in-the-loop commit surface from [0109-commit-all-in-git-details.md](../decisions/0109-commit-all-in-git-details.md) plus a durable way to surface the proposal (and prefill it) in the GIT details panel. It is deliberately separate from the message-generation daemon: this is agent-initiated and turn-scoped, the daemon is ambient.
+- **Revisit Trigger**: When the manual commit surface exists and agents are expected to hand off finished work explicitly rather than leaving the user to inspect `git status`.
+- **Provenance**: [0109-commit-all-in-git-details.md](../decisions/0109-commit-all-in-git-details.md), `ui/src/components/GitDetailsView.tsx`. Related: **Commit Message Generation Daemon** above.
+
+### File Selection Tree for Committing & Reverting Individual Changes
+- **Description**: Replace the all-or-nothing commit control with a tree of changed paths, each with a checkbox, so the user can stage/commit a subset and revert selected changes individually.
+- **Why Deferred**: [0109-commit-all-in-git-details.md](../decisions/0109-commit-all-in-git-details.md) deliberately implements the simplest semantic (`git add -A` plus a commit over the whole mounted repository). Partial staging needs a per-path diff surface, index manipulation that will not collide with checkpoint snapshots, and safeguards for destructive revert actions.
+- **Revisit Trigger**: When users routinely need to commit one logical change out of a working copy that also contains unrelated or unfinished edits.
+- **Provenance**: [0109-commit-all-in-git-details.md](../decisions/0109-commit-all-in-git-details.md), `src/seamus/persistence/external_repo.py`, `ui/src/components/GitDetailsView.tsx`.
+
+### Embedded File Browser & Editor Beside the Terminal
+- **Description**: Let the user browse and edit workspace files in a panel next to the terminal, or integrate a file browser/editor into the terminal surface, instead of relying on the agent or external tooling to inspect and change files.
+- **Why Deferred**: Orthogonal to the Git commit flow and a large standalone UI surface (tree, editor, save/conflict semantics, large-file and binary handling). [0109-commit-all-in-git-details.md](../decisions/0109-commit-all-in-git-details.md) only needed a commit surface, not a general editing surface.
+- **Revisit Trigger**: When review work is blocked by having no way to read or amend files that the agent changed without asking the agent to do it.
+- **Provenance**: [0044-interactive-web-terminal.md](../decisions/0044-interactive-web-terminal.md), `ui/src/components/`.
+
+
 ## Technical debt
 
 ### Simplify Synthetic 3-Level Telemetry Span Hierarchy
