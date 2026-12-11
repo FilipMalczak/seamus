@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test, { after, before, beforeEach } from "node:test";
 
-import { click, renderComponent, setupClientDom } from "./helpers/clientDom.mjs";
+import { click, renderComponent, setupClientDom, type } from "./helpers/clientDom.mjs";
 import { cleanupModules, loadModule } from "./helpers/loadModule.mjs";
 
 let cleanupDom;
@@ -582,6 +582,167 @@ test("BranchSyncMatrix switches Push to Force push and sends force=true when bot
     branch: "rebased-branch",
     force: false,
   });
+
+  await unmount();
+});
+
+
+function repoPayload(overrides = {}) {
+  return {
+    attachment_id: "att-1",
+    mount_name: "seamus",
+    mount_path: "/projects/seamus",
+    url: "https://github.com/FilipMalczak/seamus",
+    configured_branch: "master",
+    current_branch: "master",
+    branch_changed: false,
+    base_commit: "1111111",
+    head_commit: "2222222",
+    has_uncommitted_changes: false,
+    uncommitted_files_count: 0,
+    has_credential: true,
+    credential_id: "github-seamus",
+    upstream_fetch_error: null,
+    gitea_enabled: true,
+    gitea_repo_url: "http://localhost:3001/agent-1/project-seamus-fork",
+    gitea_mirror_url: "http://localhost:3001/mirrors/project-seamus",
+    sandbox_branches: [],
+    gitea_branches: [],
+    branch_matrix: [],
+    ...overrides,
+  };
+}
+
+
+test("GitDetailsView commits all uncommitted changes from the repo card", async () => {
+  const calls = [];
+  let dirty = true;
+  globalThis.fetch = async (url, init) => {
+    const body = init?.body;
+    calls.push({ url: String(url), method: init?.method || "GET", body });
+    if (String(url).endsWith("/git-details")) {
+      return new Response(
+        JSON.stringify({
+          agent_id: AGENT_ID,
+          session_id: SESSION_ID,
+          repositories: [
+            repoPayload({
+              has_uncommitted_changes: dirty,
+              uncommitted_files_count: dirty ? 2 : 0,
+            }),
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }
+    if (String(url).includes("/commit")) {
+      const parsed = JSON.parse(body);
+      if (!parsed.message.trim()) {
+        return new Response(JSON.stringify({ detail: "Commit message cannot be empty." }), {
+          status: 400,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      dirty = false;
+      return new Response(
+        JSON.stringify({
+          status: "committed",
+          repo_id: "att-1",
+          output: "Committed 2 files: abc1234 commit all from ui",
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }
+    return new Response(JSON.stringify({}), { status: 200 });
+  };
+
+  const { container, unmount } = await renderComponent(
+    React.createElement(GitDetailsView, { agentId: AGENT_ID, sessionId: SESSION_ID })
+  );
+  await waitFor(() => container.querySelector(".git-commit-panel"));
+
+  const input = container.querySelector(".git-commit-input");
+  const commitBtn = container.querySelector("button.git-commit-btn");
+  assert.ok(input);
+  assert.ok(commitBtn);
+  assert.equal(input.disabled, false);
+  assert.equal(commitBtn.disabled, true);
+  assert.match(container.textContent, /Stages and commits all 2 uncommitted change/);
+
+  await type(input, "commit all from ui");
+  assert.equal(commitBtn.disabled, false);
+
+  const detailFetchesBefore = calls.filter(
+    (c) => c.method === "GET" && c.url.endsWith("/git-details")
+  ).length;
+  await click(commitBtn);
+  await waitFor(() => /Committed 2 files/.test(container.textContent || ""));
+
+  const commitCall = calls.find(
+    (c) => c.method === "POST" && c.url.includes("/repositories/att-1/commit")
+  );
+  assert.ok(commitCall);
+  assert.equal(JSON.parse(commitCall.body).message, "commit all from ui");
+  assert.ok(container.querySelector(".git-action-msg.ok"));
+  assert.match(container.querySelector(".git-action-msg.ok").textContent, /Committed 2 files/);
+  assert.equal(container.querySelector(".git-commit-input").value, "");
+  assert.ok(
+    await waitFor(
+      () =>
+        calls.filter((c) => c.method === "GET" && c.url.endsWith("/git-details")).length >
+        detailFetchesBefore
+    )
+  );
+
+  // A clean working copy disables the control and explains why.
+  await waitFor(() => container.querySelector(".git-commit-input").disabled === true);
+  assert.equal(container.querySelector("button.git-commit-btn").disabled, true);
+  assert.match(container.textContent, /Working copy is clean; nothing to commit/);
+
+  await unmount();
+});
+
+
+test("GitDetailsView keeps commit-all disabled and surfaces backend errors", async () => {
+  globalThis.fetch = async (url, init) => {
+    if (String(url).endsWith("/git-details")) {
+      return new Response(
+        JSON.stringify({
+          agent_id: AGENT_ID,
+          session_id: SESSION_ID,
+          repositories: [repoPayload({ has_uncommitted_changes: true, uncommitted_files_count: 1 })],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }
+    if (String(url).includes("/commit")) {
+      return new Response(
+        JSON.stringify({ detail: "Resolve merge conflicts before committing (unmerged paths: 1)." }),
+        { status: 400, headers: { "Content-Type": "application/json" } }
+      );
+    }
+    return new Response(JSON.stringify({}), { status: 200 });
+  };
+
+  const { container, unmount } = await renderComponent(
+    React.createElement(GitDetailsView, { agentId: AGENT_ID, sessionId: SESSION_ID })
+  );
+  await waitFor(() => container.querySelector(".git-commit-input"));
+
+  const input = container.querySelector(".git-commit-input");
+  const commitBtn = container.querySelector("button.git-commit-btn");
+
+  // Whitespace alone never enables the action, even with a dirty working copy.
+  await type(input, "   ");
+  assert.equal(commitBtn.disabled, true);
+
+  await type(input, "attempted commit");
+  assert.equal(commitBtn.disabled, false);
+  await click(commitBtn);
+  await waitFor(() => container.querySelector(".git-action-msg.err"));
+  assert.match(container.querySelector(".git-action-msg.err").textContent, /Resolve merge conflicts/);
+  // The message survives a failure so the user can retry after resolving.
+  assert.equal(container.querySelector(".git-commit-input").value, "attempted commit");
 
   await unmount();
 });

@@ -1099,3 +1099,93 @@ def test_git_details_upstream_fetch_counts_and_route(tmp_path: Path) -> None:
         failed_fetch = client.post(f"{base_url}/repositories/repo-1/fetch")
     assert failed_fetch.status_code == 502
     assert "Upstream Git fetch failed" in failed_fetch.json()["detail"]
+
+
+def _git_text(cwd: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", *args], cwd=cwd, check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+def test_commit_all_stages_commits_and_reports_errors(tmp_path: Path) -> None:
+    """Commit-all stages every change, refreshes details, and rejects unsafe requests."""
+    agent, session, ext_mgr, working_copy, _ = _setup_dirty_pull_env(tmp_path)
+    client = TestClient(create_app())
+    base_url = f"/api/v-alpha/agent/{agent.id}/session/{session.id}"
+
+    # Modified tracked file, untracked file, and a deleted tracked file.
+    (working_copy / "README.md").write_text("base\nlocal\n", encoding="utf-8")
+    (working_copy / "scratch.txt").write_text("untracked\n", encoding="utf-8")
+    (working_copy / "NOTES.md").unlink()
+
+    resp = client.post(
+        f"{base_url}/repositories/repo-1/commit",
+        json={"message": "commit all from ui"},
+    )
+    assert resp.status_code == 200, resp.text
+    payload = resp.json()
+    assert payload["status"] == "committed"
+    assert payload["repo_id"] == "repo-1"
+    assert payload["output"].startswith("Committed 3 files:")
+    assert "commit all from ui" in payload["output"]
+
+    assert _git_text(working_copy, "status", "--porcelain") == ""
+    assert _git_text(working_copy, "log", "-1", "--format=%s") == "commit all from ui"
+    changed = _git_text(working_copy, "show", "--name-only", "--format=")
+    assert set(changed.splitlines()) == {"README.md", "NOTES.md", "scratch.txt"}
+
+    details = client.get(f"{base_url}/git-details")
+    assert details.status_code == 200
+    repo_info = details.json()["repositories"][0]
+    assert repo_info["has_uncommitted_changes"] is False
+    assert repo_info["uncommitted_files_count"] == 0
+
+    empty = client.post(f"{base_url}/repositories/repo-1/commit", json={"message": "   "})
+    assert empty.status_code == 400
+    assert "Commit message cannot be empty" in empty.json()["detail"]
+
+    clean = client.post(
+        f"{base_url}/repositories/repo-1/commit", json={"message": "nothing staged"}
+    )
+    assert clean.status_code == 400
+    assert "No uncommitted changes to commit" in clean.json()["detail"]
+
+    missing = client.post(f"{base_url}/repositories/nope/commit", json={"message": "x"})
+    assert missing.status_code == 404
+
+    # Author fallback applies only when the working copy has no identity configured.
+    subprocess.run(["git", "config", "--unset", "user.name"], cwd=working_copy, check=False)
+    subprocess.run(["git", "config", "--unset", "user.email"], cwd=working_copy, check=False)
+    (working_copy / "README.md").write_text("base\nlocal\nfallback\n", encoding="utf-8")
+    fallback = client.post(
+        f"{base_url}/repositories/repo-1/commit", json={"message": "fallback identity"}
+    )
+    assert fallback.status_code == 200, fallback.text
+    assert _git_text(working_copy, "log", "-1", "--format=%an <%ae>") == (
+        "Seamus Agent <agent@seamus.local>"
+    )
+
+    # Unresolved merge conflicts must be rejected instead of committed.
+    subprocess.run(["git", "checkout", "-b", "conflict-side"], cwd=working_copy, check=True)
+    (working_copy / "README.md").write_text("side\n", encoding="utf-8")
+    subprocess.run(["git", "add", "-A"], cwd=working_copy, check=True)
+    subprocess.run(["git", "commit", "-m", "side edit"], cwd=working_copy, check=True)
+    subprocess.run(["git", "checkout", "main"], cwd=working_copy, check=True)
+    (working_copy / "README.md").write_text("main\n", encoding="utf-8")
+    subprocess.run(["git", "add", "-A"], cwd=working_copy, check=True)
+    subprocess.run(["git", "commit", "-m", "main edit"], cwd=working_copy, check=True)
+    merge = subprocess.run(
+        ["git", "merge", "conflict-side"],
+        cwd=working_copy,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert merge.returncode != 0
+    assert _git_text(working_copy, "ls-files", "-u") != ""
+
+    conflicted = client.post(
+        f"{base_url}/repositories/repo-1/commit", json={"message": "merge commit"}
+    )
+    assert conflicted.status_code == 400
+    assert "Resolve merge conflicts" in conflicted.json()["detail"]

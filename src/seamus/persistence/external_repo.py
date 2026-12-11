@@ -302,6 +302,17 @@ class ExternalRepositoryManager:
         self._run_git(repo_dir, ["config", "user.email", "agent@seamus.local"])
         self._run_git(repo_dir, ["config", "safe.directory", "*"])
 
+    def _ensure_commit_identity(self, repo_dir: Path) -> None:
+        """Apply the harness author fallback only when no identity is configured."""
+        has_identity = True
+        for key in ("user.name", "user.email"):
+            res = self._run_git(repo_dir, ["config", key], check=False)
+            if res.returncode != 0 or not res.stdout.strip():
+                has_identity = False
+                break
+        if not has_identity:
+            self._configure_git_identity(repo_dir)
+
     @staticmethod
     def get_mirror_repo_name(url: str) -> str:
         """Return standardized Gitea repository name for an upstream mirror in mirrors org."""
@@ -900,6 +911,56 @@ class ExternalRepositoryManager:
                 "+refs/heads/*:refs/remotes/seamus_upstream/*",
             )
         return f"Fetched upstream refs for '{mount_name}'."
+
+    def commit_all(
+        self,
+        agent_id: UUID,
+        session_id: UUID,
+        mount_name: str,
+        message: str,
+    ) -> str:
+        """Stage and commit every uncommitted change in the sandbox working copy."""
+        clean = message.strip()
+        if not clean:
+            raise ValueError("Commit message cannot be empty.")
+
+        working_copy = self.get_working_copy_path(agent_id, session_id, mount_name)
+        if not (working_copy / ".git").exists():
+            raise ValueError(f"Working copy for '{mount_name}' does not exist.")
+
+        from seamus.persistence.git_lock import get_repo_lock
+
+        with get_repo_lock(working_copy):
+            unmerged = self._run_git(
+                working_copy, ["ls-files", "-u"], check=False
+            ).stdout.splitlines()
+            conflict_paths = {line.split("\t", 1)[1] for line in unmerged if "\t" in line}
+            if conflict_paths:
+                raise ValueError(
+                    "Resolve merge conflicts before committing "
+                    f"(unmerged paths: {len(conflict_paths)})."
+                )
+
+            self._ensure_commit_identity(working_copy)
+
+            self._run_git(working_copy, ["add", "-A", "--", "."])
+
+            status_res = self._run_git(working_copy, ["status", "--porcelain"], check=False)
+            staged = [
+                line
+                for line in status_res.stdout.splitlines()
+                if len(line) > 1 and line[0] not in (" ", "?")
+            ]
+            if not staged:
+                raise ValueError("No uncommitted changes to commit.")
+
+            self._run_git(working_copy, ["commit", "-m", clean])
+
+            short_sha = self._run_git(working_copy, ["rev-parse", "--short", "HEAD"]).stdout.strip()
+            subject = self._run_git(working_copy, ["log", "-1", "--format=%s"]).stdout.strip()
+
+        count = len(staged)
+        return f"Committed {count} file{'s' if count != 1 else ''}: {short_sha} {subject}"
 
     @staticmethod
     def _validate_branch_name(branch: str) -> str:

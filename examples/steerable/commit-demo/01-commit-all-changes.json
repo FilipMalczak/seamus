@@ -1,0 +1,45 @@
+{
+  "instance_id": "session:demo-commit-all:agent",
+  "exported_at": "2026-12-11T00:00:00.000Z",
+  "strategy": "wait",
+  "responses": [
+    {
+      "text": null,
+      "reasoning": "Checking the existing example layout before adding anything to it.",
+      "tool_calls": [
+        { "name": "ls", "args": { "path": "/projects/seamus/examples/steerable" } }
+      ]
+    },
+    {
+      "text": null,
+      "reasoning": "Writing a change log for the demo run so there is something concrete to review.",
+      "tool_calls": [
+        {
+          "name": "write_file",
+          "args": {
+            "file_path": "/projects/seamus/examples/steerable/commit-demo/demo-output/change-notes.md",
+            "content": "# Commit-All Demo Change Notes\n\nWritten by the steerable queue in `01-commit-all-changes.json`.\n\nThis file exists so the mounted `seamus` repository has uncommitted work:\n\n- `demo-output/change-notes.md` (this file) is a new, untracked path.\n- `demo-output/extra-note.md` is a second new path, so the GIT details panel\n  reports more than one changed file.\n\nNothing here is production code. Delete `demo-output/` instead of committing it\nif you only wanted to see the dirty state.\n"
+          }
+        }
+      ]
+    },
+    {
+      "text": null,
+      "reasoning": "Adding a second untracked file so the commit covers more than one path.",
+      "tool_calls": [
+        {
+          "name": "write_file",
+          "args": {
+            "file_path": "/projects/seamus/examples/steerable/commit-demo/demo-output/extra-note.md",
+            "content": "# Extra Note\n\nA second throwaway file written by the same demo queue.\n"
+          }
+        }
+      ]
+    },
+    {
+      "text": "Done working. I wrote two new files under `examples/steerable/commit-demo/demo-output/` and deliberately did **not** commit them, so the working copy is now dirty.\n\nTo commit them through the UI: open the **GIT details** tab, find the `seamus` repository card, type a message in the **Commit all** field (for example `docs: add commit-all demo output`), and click **Commit all**. The panel stages and commits every uncommitted change on the current branch and does not push.\n\nIf you would rather not keep these files, delete the `demo-output/` directory instead and the working copy returns to clean.",
+      "reasoning": null,
+      "tool_calls": []
+    }
+  ]
+}

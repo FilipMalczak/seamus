@@ -1108,6 +1108,24 @@ export async function fetchMountedRepoUpstream(
   return handleResponse(res);
 }
 
+export async function commitMountedRepoAll(
+  agentId: string,
+  sessionId: string,
+  repoId: string,
+  payload: { message: string }
+): Promise<{ status: string; repo_id: string; output: string }> {
+  const res = await fetch(
+    `${BASE_URL}/agent/${encodeURIComponent(agentId)}/session/${encodeURIComponent(sessionId)}/repositories/${encodeURIComponent(repoId)}/commit`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }
+  );
+  return handleResponse(res);
+}
+
+
 export async function pushMountedRepoToGitea(
   agentId: string,
   sessionId: string,

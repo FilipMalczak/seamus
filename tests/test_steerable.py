@@ -615,3 +615,33 @@ def test_subagent_showcase_queues_are_valid() -> None:
             for call in resp.tool_calls:
                 if call.name == "task":
                     assert call.args["subagent_type"] == "general-purpose"
+
+
+def test_commit_demo_showcase_queue_mutates_without_committing() -> None:
+    """The commit-all demo queue writes files and deliberately never commits."""
+    import json
+    from pathlib import Path
+
+    showcase_dir = Path("examples/steerable/commit-demo")
+    files = sorted(showcase_dir.glob("*.json"))
+    assert len(files) == 1
+    data = json.loads(files[0].read_text(encoding="utf-8"))
+    responses = [SteerableResponse.model_validate(item) for item in data["responses"]]
+
+    mutating = [
+        call
+        for resp in responses
+        for call in resp.tool_calls
+        if call.name in ("write_file", "edit_file", "delete")
+    ]
+    assert len(mutating) >= 2, "the demo must leave more than one changed path"
+    for call in mutating:
+        path = call.args["file_path"]
+        assert path.startswith("/projects/seamus/examples/steerable/commit-demo/"), (
+            f"{path} must stay inside the demo directory"
+        )
+
+    # The queue must never shell out to git: committing is the UI's job, not the queue's.
+    tool_names = {call.name for resp in responses for call in resp.tool_calls}
+    assert "execute" not in tool_names
+    assert not any("git" in json.dumps(call.args) for resp in responses for call in resp.tool_calls)

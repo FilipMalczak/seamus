@@ -7551,6 +7551,76 @@ a.changes-pr-badge:hover {
   color: #fca5a5;
 }
 
+
+.git-commit-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding: 0.6rem 0.75rem;
+  border-radius: 0.45rem;
+  border: 1px solid rgba(51, 65, 85, 0.65);
+  background: rgba(15, 23, 42, 0.55);
+}
+
+
+.git-commit-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  color: var(--text-muted);
+}
+
+
+.git-commit-input {
+  flex: 1 1 16rem;
+  min-width: 0;
+  background: var(--bg-tertiary);
+  border: 1px solid rgba(51, 65, 85, 0.9);
+  border-radius: 0.35rem;
+  padding: 0.3rem 0.55rem;
+  font-size: 0.78rem;
+  color: var(--text-primary);
+}
+
+
+.git-commit-input:focus {
+  outline: none;
+  border-color: var(--accent-primary);
+}
+
+
+.git-commit-input:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+
+.git-commit-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.28rem 0.65rem;
+  border-radius: 4px;
+  border: 1px solid rgba(56, 189, 248, 0.5);
+  background: rgba(14, 165, 233, 0.16);
+  color: var(--accent-primary);
+  font-size: 0.72rem;
+  cursor: pointer;
+}
+
+
+.git-commit-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+
+.git-commit-hint {
+  font-size: 0.71rem;
+  color: var(--text-muted);
+}
+
 .git-branches-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
