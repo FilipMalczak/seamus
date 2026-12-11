@@ -446,6 +446,12 @@ Requirements, rationale, provenance, and stable IDs.
 
 
 
+### REQ-072: Session Transcript Export as PR-Pasteable Markdown
+- **Description**: The web UI must be able to export the whole Session as one Markdown document suitable for pasting into a pull-request description. Rendering is server-side (`GET /agent/{agent}/session/{session}/transcript`, `text/markdown`) because the browser retains only a bounded bubble window. The document covers the Session's **merged** timeline: each Attempt's render re-emits the events it inherited, so the child timeline is spliced into its parent at bubble granularity and duplicates are removed — a rewind renders as `A11 A12 [A13] A21 A22 A23` with the shared prefix appearing exactly once. Discarded content is preserved in a collapsed `<details>` block (one-line italic summary when `include_rewound=false`), session-branch origins are marked at their anchor bubble, and attempt/thread boundaries render as horizontal-rule separators. List order is authoritative: nothing is ever re-sorted by timestamp. Content includes user messages, synthetic events, supervisory directives, assistant text (with the `Assistant:` label emitted once per run), thread/attempt markers, optional reasoning, tool-call names, artifact references, run errors, inference-stopped markers, health events, timestamps, and `N reasoning sections, M tool calls` hidden-gap summaries matching the UI's wording. Length limiting keeps the head and appends an explicit `_[… elided N characters]_` marker; nothing is silently dropped. An optional header reports session name, attempt index/count, model, provider format, tokens (input/output plus cached and reasoning), cost with provenance (provider/estimated/mixed/unavailable), thread count, status, and start/last-activity times. Three presets (`showcase`, `audit`, `minimal`) plus explicit per-flag overrides are supported. Export is UI-only — no CLI, no repository output, no automatic PR attachment — and performs no redaction; the operator reviews the text before pasting. Tracebacks are never included.
+- **Rationale**: Dogfooded PRs need a faithful, readable account of what the agent did; hand-writing it wastes operator attention and drifts from the actual run. Merging Attempts is mandatory for truthfulness (concatenation duplicates the conversation), and server-side rendering is mandatory for completeness (client state is pruned).
+- **Provenance**: [0111-session-transcript-export.md](../decisions/0111-session-transcript-export.md), `src/seamus/export/transcript.py`, `src/seamus/harness/messages.py` (`extract_typed_bubbles`, `compute_hidden_before_map`), `src/seamus/server/routes/sessions.py`, `ui/src/api/client.ts` (`getSessionTranscript`), `ui/src/components/TranscriptExportModal.tsx`, `ui/src/utils/clipboard.ts`, `tests/test_transcript_export.py`, `ui/tests/transcriptExportModal.test.mjs`.
+- **Linked Invariants**: [INV-087](./invariants.md#inv-087-transcript-derivation-from-the-authoritative-event-stream).
+
 
 ## Cross-References
 - [backlog.md](./backlog.md)
@@ -520,4 +526,5 @@ Requirements, rationale, provenance, and stable IDs.
 - [0104-supervisory-message-marker-and-health-directives.md](../decisions/0104-supervisory-message-marker-and-health-directives.md)
 - [0105-plan-execute-supervision-and-health.md](../decisions/0105-plan-execute-supervision-and-health.md)
 - [0107-composer-drafts-and-tree-expansion-persistence.md](../decisions/0107-composer-drafts-and-tree-expansion-persistence.md)
+- [0111-session-transcript-export.md](../decisions/0111-session-transcript-export.md)
 - [persistence.md](./persistence.md)
