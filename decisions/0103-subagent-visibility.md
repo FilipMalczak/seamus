@@ -135,6 +135,15 @@ Recorded in [../knowledge/backlog.md](../knowledge/backlog.md):
   prompt/rules/todo/skills/mode/health injection into subagents (scope boundary: adapter-only).
 - Subagent sandbox/workspace isolation strategy and nested-delegation depth.
 
+## Showcase Queues
+
+`examples/steerable/subagents/` ships deterministic `steerable` queues demonstrating delegation
+end-to-end: single delegation with a nested card, sequential child tool calls, parallel lanes, and
+a failing subagent. The README records two behaviours that are properties of the runtime rather
+than of the examples: parallel lanes share one scripted queue, so which lane consumes which
+response is not deterministic, and a failure inside a subagent aborts the parent turn with
+`RUN_ERROR` (no in-turn recovery).
+
 ## Consequences
 
 - Delegated work is auditable end-to-end: live SSE, persisted events, REST `/messages` replay, and

@@ -410,7 +410,7 @@ Detect non-fatal agentic loops, stagnation, empty terminal stops, and transient 
   - Top bar **Health** status pill (`0–100` EWMA score projection) with 1-click live `Observe only` / `Active` / `Off` switching (`PATCH /health`) that excludes `health` (including `health.judge`) from `execution_fingerprint()` (no `RECONFIGURE` attempt fork).
   - Inline **Trigger → Fix** `HealthEventCard` messages in chat, filterable via the top-right `[H]` stream toggle (`showHealth` persisted in `localStorage` and `include_health` query parameter).
   - **Config → Session Health & Recovery** collapsible settings section (`HealthSection`) managing static detectors/budgets plus the **Final-Fallback LLM Health Judge (Tier N)** (`enabled`, `model`, custom `provider`, `invoke_on_ambiguous_error`, `invoke_before_pause`, `max_judge_interventions_per_session`), alongside **Inspector → Health** (`score`, live mode buttons, seed/reseed controls, retry & judge budgets, active guidance/bans management, and incident ledger).
-  - Ready-to-import deterministic steerable showcase queues under `examples/steerable/session-health/` (`01` through `07`).
+  - Ready-to-import deterministic steerable showcase queues under `examples/steerable/session-health/` (`01` through `07`), plus subagent delegation queues under `examples/steerable/subagents/` (`01` through `04`: single delegation, sequential child tool calls, parallel lanes, and a subagent error).
 
 ---
 

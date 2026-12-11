@@ -594,3 +594,24 @@ def test_steerable_api_roundtrip_with_error(client: TestClient) -> None:
     assert data["responses"][0]["error"]["error_type"] == "APITimeoutError"
     assert data["responses"][0]["error"]["status_code"] == 408
     assert data["responses"][0]["reasoning"] == "About to fail"
+
+
+def test_subagent_showcase_queues_are_valid() -> None:
+    """Every subagent showcase queue parses and delegates through `task`."""
+    import json
+    from pathlib import Path
+
+    showcase_dir = Path("examples/steerable/subagents")
+    files = sorted(showcase_dir.glob("*.json"))
+    assert len(files) == 4
+    for path in files:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        assert isinstance(data.get("responses"), list) and len(data["responses"]) >= 2
+        responses = [SteerableResponse.model_validate(item) for item in data["responses"]]
+        assert any(call.name == "task" for resp in responses for call in resp.tool_calls), (
+            f"{path.name} must exercise the `task` tool"
+        )
+        for resp in responses:
+            for call in resp.tool_calls:
+                if call.name == "task":
+                    assert call.args["subagent_type"] == "general-purpose"

@@ -1,0 +1,78 @@
+{
+  "instance_id": "session:demo-child-tool-calls:agent",
+  "exported_at": "2026-12-11T00:00:00.000Z",
+  "strategy": "wait",
+  "responses": [
+    {
+      "text": null,
+      "reasoning": "Seeding two candidate files for the delegated sweep.",
+      "tool_calls": [
+        {
+          "name": "write_file",
+          "args": {
+            "file_path": "/workspace/notes/a.md",
+            "content": "# Alpha\n\nRetention policy is 30 days.\n"
+          }
+        },
+        {
+          "name": "write_file",
+          "args": {
+            "file_path": "/workspace/notes/b.md",
+            "content": "# Bravo\n\nRetention policy is 90 days.\n"
+          }
+        }
+      ]
+    },
+    {
+      "text": null,
+      "reasoning": "Delegating the cross-file comparison.",
+      "tool_calls": [
+        {
+          "name": "task",
+          "args": {
+            "description": "Search /workspace/notes for the retention policy and tell me whether the two files disagree.",
+            "subagent_type": "general-purpose"
+          }
+        }
+      ]
+    },
+    {
+      "text": null,
+      "reasoning": "Searching for the retention lines first.",
+      "tool_calls": [
+        { "name": "grep", "args": { "pattern": "Retention policy", "path": "/workspace/notes" } }
+      ]
+    },
+    {
+      "text": null,
+      "reasoning": "Confirming both files exist before quoting them.",
+      "tool_calls": [
+        { "name": "glob", "args": { "pattern": "*.md", "path": "/workspace/notes" } }
+      ]
+    },
+    {
+      "text": null,
+      "reasoning": "Opening alpha to quote the exact line.",
+      "tool_calls": [
+        { "name": "read_file", "args": { "file_path": "/workspace/notes/a.md" } }
+      ]
+    },
+    {
+      "text": null,
+      "reasoning": "Opening bravo for the comparison.",
+      "tool_calls": [
+        { "name": "read_file", "args": { "file_path": "/workspace/notes/b.md" } }
+      ]
+    },
+    {
+      "text": "Yes, they disagree: a.md says 30 days, b.md says 90 days.",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": "The two notes conflict on retention: `notes/a.md` specifies **30 days** while `notes/b.md` specifies **90 days**.",
+      "reasoning": null,
+      "tool_calls": []
+    }
+  ]
+}

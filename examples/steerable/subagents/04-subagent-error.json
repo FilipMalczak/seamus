@@ -1,0 +1,30 @@
+{
+  "instance_id": "session:demo-subagent-error:agent",
+  "exported_at": "2026-12-11T00:00:00.000Z",
+  "strategy": "wait",
+  "responses": [
+    {
+      "text": null,
+      "reasoning": "Delegating the audit.",
+      "tool_calls": [
+        {
+          "name": "task",
+          "args": {
+            "description": "Audit the workspace and report every TODO you find.",
+            "subagent_type": "general-purpose"
+          }
+        }
+      ]
+    },
+    {
+      "error": {
+        "error_type": "RuntimeError",
+        "message": "Subagent sandbox exited unexpectedly while scanning /workspace.",
+        "status_code": null
+      },
+      "text": null,
+      "reasoning": "Starting the audit.",
+      "tool_calls": []
+    }
+  ]
+}
