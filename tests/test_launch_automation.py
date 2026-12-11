@@ -12,6 +12,7 @@ the deployment, not the behaviour of a running stack.
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import subprocess
@@ -501,10 +502,147 @@ def test_ci_workflow_runs_static_verification_checks() -> None:
     assert "npm run build" in script
 
 
+def test_ci_workflow_gates_duplicate_push_runs() -> None:
+    """REQ-028: a push covered by an open pull request must not run a second pipeline."""
+    with CI_PATH.open(encoding="utf-8") as handle:
+        workflow = yaml.safe_load(handle)
+
+    # PyYAML resolves the `on:` key to the boolean True.
+    triggers = workflow.get("on") or workflow.get(True)
+    assert "push" in triggers
+    assert "pull_request" in triggers
+
+    assert workflow["permissions"]["pull-requests"] == "read"
+
+    gate = workflow["jobs"]["gate"]
+    assert gate["outputs"]["should_run"] == "${{ steps.resolve.outputs.should_run }}"
+    assert gate["permissions"]["pull-requests"] == "read"
+    (step,) = gate["steps"]
+    assert step["id"] == "resolve"
+    assert "gh pr list" in step["run"]
+
+    gated = {
+        "static",
+        "frontend",
+        "test-docker",
+        "test-in-memory",
+        "test-e2e",
+        "test-restart",
+    }
+    assert set(workflow["jobs"]) == gated | {"gate"}
+    for name in sorted(gated):
+        job = workflow["jobs"][name]
+        needs = job["needs"]
+        needs = [needs] if isinstance(needs, str) else needs
+        assert "gate" in needs, f"{name} does not depend on the gate job"
+        assert "needs.gate.outputs.should_run" in job["if"], f"{name} ignores the gate decision"
+
+
+def _ci_gate_script() -> str:
+    """The decision script run by the CI `gate` job."""
+    with CI_PATH.open(encoding="utf-8") as handle:
+        workflow = yaml.safe_load(handle)
+    (step,) = workflow["jobs"]["gate"]["steps"]
+    script = step["run"]
+    assert isinstance(script, str)
+    return script
+
+
+def _run_ci_gate(
+    tmp_path: Path,
+    *,
+    event_name: str,
+    branch: str,
+    open_pull_requests: int,
+    default_branch: str = "master",
+    gh_exit_code: int = 0,
+) -> tuple[int, dict[str, str], list[str]]:
+    """Run the gate script against a stub `gh`, returning its exit code, outputs, and gh args."""
+    args_log = tmp_path / "gh-args.log"
+    args_log.unlink(missing_ok=True)
+    stub_gh = tmp_path / "gh"
+    stub_gh.write_text(
+        "#!/bin/sh\n"
+        'printf "%s\\n" "$@" >> "$STUB_GH_ARGS"\n'
+        'printf "%s\\n" "$STUB_GH_COUNT"\n'
+        'exit "$STUB_GH_EXIT"\n',
+        encoding="utf-8",
+    )
+    stub_gh.chmod(0o755)
+
+    output_path = tmp_path / "github-output"
+    output_path.write_text("", encoding="utf-8")
+
+    env = os.environ.copy()
+    env.update(
+        {
+            "PATH": f"{tmp_path}:{env['PATH']}",
+            "GITHUB_OUTPUT": str(output_path),
+            "EVENT_NAME": event_name,
+            "BRANCH": branch,
+            "DEFAULT_BRANCH": default_branch,
+            "REPOSITORY": "example/seamus",
+            "STUB_GH_ARGS": str(args_log),
+            "STUB_GH_COUNT": str(open_pull_requests),
+            "STUB_GH_EXIT": str(gh_exit_code),
+        }
+    )
+
+    result = subprocess.run(
+        ["/bin/sh", "-c", _ci_gate_script()],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+        env=env,
+    )
+
+    outputs = {}
+    for line in output_path.read_text(encoding="utf-8").splitlines():
+        key, _, value = line.partition("=")
+        outputs[key] = value
+
+    gh_args = args_log.read_text(encoding="utf-8").split() if args_log.exists() else []
+
+    assert result.returncode == 0
+    return result.returncode, outputs, gh_args
+
+
+def test_ci_gate_script_skips_pushes_covered_by_an_open_pull_request(tmp_path: Path) -> None:
+    """REQ-028: the gate keeps push runs without a pull request and skips covered ones."""
+    _, outputs, gh_args = _run_ci_gate(
+        tmp_path, event_name="push", branch="feature-x", open_pull_requests=0
+    )
+    assert outputs["should_run"] == "true"
+    assert "--head" in gh_args
+    assert "feature-x" in gh_args
+
+    _, outputs, _ = _run_ci_gate(
+        tmp_path, event_name="push", branch="feature-x", open_pull_requests=2
+    )
+    assert outputs["should_run"] == "false"
+
+    _, outputs, gh_args = _run_ci_gate(
+        tmp_path, event_name="pull_request", branch="feature-x", open_pull_requests=2
+    )
+    assert outputs["should_run"] == "true"
+    assert gh_args == []
+
+    _, outputs, _ = _run_ci_gate(tmp_path, event_name="push", branch="master", open_pull_requests=1)
+    assert outputs["should_run"] == "true"
+
+    _, outputs, _ = _run_ci_gate(
+        tmp_path,
+        event_name="push",
+        branch="feature-x",
+        open_pull_requests=0,
+        gh_exit_code=1,
+    )
+    assert outputs["should_run"] == "true"
+
+
 def test_test_sh_static_fails_when_a_linter_fails(tmp_path: Path) -> None:
     """test.sh --static must propagate a failing linter's exit code."""
-    import os
-
     fake_uv = tmp_path / "uv"
     fake_uv.write_text(
         '#!/bin/sh\nif [ "$1" = "run" ] && [ "$2" = "ruff" ] && [ "$3" = "check" ]; then\n'
