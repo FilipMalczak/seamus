@@ -1,4 +1,4 @@
-import { useState, type KeyboardEvent } from "react";
+import { useEffect, useState, type KeyboardEvent } from "react";
 import {
   AlertCircle,
   AlertTriangle,
@@ -26,6 +26,14 @@ import { getAgent, getSession } from "../api/client";
 import type { AgentConfig, AgentStatus, SystemInfoResponse } from "../api/types";
 import type { FullAgentNode } from "../hooks/useAgentsTree";
 import { formatCost } from "../utils/formatCost";
+import {
+  TREE_EXPANDED_AGENTS_KEY,
+  TREE_EXPANDED_SESSIONS_KEY,
+  readExpansionMap,
+  writeExpansionMap,
+  toggleExpansion,
+  type ExpansionMap,
+} from "../utils/treeExpansion";
 
 interface SidebarProps {
   style?: React.CSSProperties;
@@ -85,8 +93,12 @@ export function Sidebar({
   onArchiveSession,
   onDeleteSession,
 }: SidebarProps) {
-  const [expandedAgents, setExpandedAgents] = useState<Record<string, boolean>>({});
-  const [expandedSessions, setExpandedSessions] = useState<Record<string, boolean>>({});
+  const [expandedAgents, setExpandedAgents] = useState<ExpansionMap>(() =>
+    readExpansionMap(TREE_EXPANDED_AGENTS_KEY)
+  );
+  const [expandedSessions, setExpandedSessions] = useState<ExpansionMap>(() =>
+    readExpansionMap(TREE_EXPANDED_SESSIONS_KEY)
+  );
 
   // Inline editing state
   const [editingKey, setEditingKey] = useState<string | null>(null);
@@ -178,18 +190,20 @@ export function Sidebar({
     });
   };
 
+  useEffect(() => {
+    writeExpansionMap(TREE_EXPANDED_AGENTS_KEY, expandedAgents);
+  }, [expandedAgents]);
+
+  useEffect(() => {
+    writeExpansionMap(TREE_EXPANDED_SESSIONS_KEY, expandedSessions);
+  }, [expandedSessions]);
+
   const toggleAgent = (agentId: string) => {
-    setExpandedAgents((prev) => ({
-      ...prev,
-      [agentId]: prev[agentId] === undefined ? false : !prev[agentId],
-    }));
+    setExpandedAgents((prev) => toggleExpansion(prev, agentId));
   };
 
   const toggleSession = (sessionId: string) => {
-    setExpandedSessions((prev) => ({
-      ...prev,
-      [sessionId]: prev[sessionId] === undefined ? false : !prev[sessionId],
-    }));
+    setExpandedSessions((prev) => toggleExpansion(prev, sessionId));
   };
 
   const handleCreateAgent = async () => {

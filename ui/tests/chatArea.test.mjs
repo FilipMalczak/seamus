@@ -235,6 +235,9 @@ after(async () => {
 });
 
 beforeEach(() => {
+  // jsdom storage is shared across tests in this file; composer drafts are
+  // persisted in localStorage, so state would otherwise leak between cases.
+  localStorage.clear();
   globalThis.alert = () => {};
 });
 

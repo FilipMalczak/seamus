@@ -25,6 +25,7 @@ import { cleanupModules, loadModule } from "./helpers/loadModule.mjs";
 let cleanupDom;
 let React;
 let Sidebar;
+let treeExpansion;
 
 const CONFIG = {
   inference: { format: "steerable", base_url: "https://example.test", model_name: "m" },
@@ -136,6 +137,7 @@ before(async () => {
   cleanupDom = setupClientDom();
   React = (await import("react")).default;
   ({ Sidebar } = await loadModule("components/Sidebar.tsx"));
+  treeExpansion = await loadModule("utils/treeExpansion.ts");
 });
 
 after(async () => {
@@ -144,6 +146,10 @@ after(async () => {
 });
 
 beforeEach(() => {
+  // jsdom storage is process-shared across tests in this file, so persisted
+  // tree expansion would otherwise leak between cases.
+  localStorage.clear();
+  sessionStorage.clear();
   // The tree must never open a browser modal prompt. Any call is a failure.
   globalThis.window.prompt = () => {
     throw new Error("Sidebar must not call window.prompt()");
@@ -563,4 +569,134 @@ test("Sidebar displays blue paused status badge for active paused sessions", asy
   assert.ok(badge.querySelector("svg"), "expected Pause icon inside badge");
 
   await unmount();
+});
+
+const SESSION_B_ID = "66666666-6666-4666-8666-666666666666";
+
+/** Query the agent-level expand toggle. */
+function agentExpandButton(container) {
+  return container.querySelector(".tree-agent-node .tree-expand-btn");
+}
+
+/**
+ * The node wrapper holding both the session row and its thread rows.
+ *
+ * Addressed by position because a named session renders its name rather than
+ * its id, and the tree preserves `sessionsMap` insertion order.
+ */
+function sessionGroup(container, index) {
+  return Array.from(container.querySelectorAll(".tree-session-group"))[index];
+}
+
+/** Query the session-level expand toggle for the session at `index`. */
+function sessionExpandButton(container, index) {
+  return sessionGroup(container, index)?.querySelector(".tree-expand-btn") ?? null;
+}
+
+test("REQ-070: a collapsed agent stays collapsed after a remount", async () => {
+  const first = await renderSidebar();
+  assert.ok(first.container.querySelector(".tree-session-node"));
+
+  await click(agentExpandButton(first.container));
+  assert.equal(first.container.querySelector(".tree-session-node"), null);
+  assert.equal(agentExpandButton(first.container).getAttribute("title"), "Expand");
+
+  await first.unmount();
+
+  const second = await renderSidebar();
+  assert.equal(
+    second.container.querySelector(".tree-session-node"),
+    null,
+    "expected the collapsed agent to stay collapsed after a reload"
+  );
+  assert.equal(agentExpandButton(second.container).getAttribute("title"), "Expand");
+
+  await second.unmount();
+});
+
+test("REQ-070: a collapsed session stays collapsed after a remount", async () => {
+  const first = await renderSidebar();
+  assert.ok(first.container.querySelector(".tree-thread-node"));
+
+  await click(sessionExpandButton(first.container, 0));
+  assert.equal(first.container.querySelector(".tree-thread-node"), null);
+
+  await first.unmount();
+
+  const second = await renderSidebar();
+  assert.equal(
+    second.container.querySelector(".tree-thread-node"),
+    null,
+    "expected the collapsed session to stay collapsed after a reload"
+  );
+
+  await second.unmount();
+});
+
+test("REQ-070: session expansion state is isolated per session id", async () => {
+  const agents = [
+    agent({
+      sessionsMap: {
+        [SESSION_ID]: session(),
+        [SESSION_B_ID]: session({ id: SESSION_B_ID, name: "session-b" }),
+      },
+    }),
+  ];
+
+  const { container, unmount } = await renderSidebar({ agents });
+
+  await click(sessionExpandButton(container, 0));
+
+  assert.equal(
+    sessionGroup(container, 0).querySelectorAll(".tree-thread-node").length,
+    0
+  );
+  assert.ok(
+    sessionGroup(container, 1).querySelectorAll(".tree-thread-node").length > 0,
+    "collapsing one session must not collapse another"
+  );
+
+  await unmount();
+});
+
+test("REQ-070: agents and sessions absent from stored state render expanded", async () => {
+  localStorage.setItem(
+    treeExpansion.TREE_EXPANDED_AGENTS_KEY,
+    JSON.stringify({ "some-other-agent": false })
+  );
+  localStorage.setItem(
+    treeExpansion.TREE_EXPANDED_SESSIONS_KEY,
+    JSON.stringify({ "some-other-session": false })
+  );
+
+  const { container, unmount } = await renderSidebar();
+
+  assert.ok(container.querySelector(".tree-session-node"));
+  assert.ok(container.querySelector(".tree-thread-node"));
+
+  await unmount();
+});
+
+test("REQ-070: corrupt stored expansion JSON is ignored", async () => {
+  localStorage.setItem(treeExpansion.TREE_EXPANDED_AGENTS_KEY, "not-json");
+  localStorage.setItem(treeExpansion.TREE_EXPANDED_SESSIONS_KEY, "[1,2,3]");
+
+  const { container, unmount } = await renderSidebar();
+
+  assert.ok(container.querySelector(".tree-session-node"));
+  assert.ok(container.querySelector(".tree-thread-node"));
+  assert.equal(agentExpandButton(container).getAttribute("title"), "Collapse");
+
+  await unmount();
+});
+
+test("toggleExpansion returns a new map and defaults absent ids to expanded", () => {
+  const empty = {};
+  const collapsed = treeExpansion.toggleExpansion(empty, AGENT_ID);
+
+  assert.deepEqual(empty, {}, "the input map must not be mutated");
+  assert.deepEqual(collapsed, { [AGENT_ID]: false });
+  assert.deepEqual(treeExpansion.toggleExpansion(collapsed, AGENT_ID), {
+    [AGENT_ID]: true,
+  });
 });

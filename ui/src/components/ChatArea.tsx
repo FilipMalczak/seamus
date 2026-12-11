@@ -38,6 +38,12 @@ import {
   type UsageUpdatedEvent,
 } from "../api/types";
 import { formatCost } from "../utils/formatCost";
+import {
+  composerDraftKey,
+  pruneExpiredDrafts,
+  readComposerDraft,
+  writeComposerDraft,
+} from "../utils/composerDraft";
 import { useThreadStream } from "../hooks/useThreadStream";
 import { useInteractionNotifications } from "../hooks/useInteractionNotifications";
 import { useAutoGrowTextarea } from "../hooks/useAutoGrowTextarea";
@@ -174,7 +180,21 @@ export function ChatArea({
   sessionCostUsd = null,
   onUsageUpdate,
 }: ChatAreaProps) {
-  const [inputText, setInputText] = useState<string>("");
+  const draftKey = composerDraftKey({
+    sessionId,
+    threadId: thread?.id ?? null,
+    threadIsOpen: thread?.is_open ?? false,
+    isSessionView,
+  });
+  const [inputText, setInputText] = useState<string>(() => readComposerDraft(draftKey));
+  const draftKeyRef = useRef<string | null>(draftKey);
+  // Swapping the draft during render (React's adjust-state-on-prop-change
+  // pattern) keeps the single ChatArea mount intact, unlike a `key` remount
+  // which would discard scroll and stream state.
+  if (draftKeyRef.current !== draftKey) {
+    draftKeyRef.current = draftKey;
+    setInputText(readComposerDraft(draftKey));
+  }
   const [composerExpanded, setComposerExpanded] = useState<boolean>(false);
   const viewportRef = useRef<HTMLDivElement>(null);
   const viewportEndRef = useRef<HTMLDivElement>(null);
@@ -675,6 +695,31 @@ export function ChatArea({
     prevLastMessageContentRef.current = "";
     scrollToBottom("auto");
   }, [agentId, sessionId, thread?.id, scrollToBottom]);
+
+  // Expired drafts are swept once per page load; App mounts the only ChatArea.
+  useEffect(() => {
+    pruneExpiredDrafts();
+  }, []);
+
+  // Mirrors the composer into per-entity browser storage. Sending clears the
+  // field (removing the entry); a failed send restores the text, which writes
+  // it back.
+  useEffect(() => {
+    writeComposerDraft(draftKey, inputText);
+  }, [draftKey, inputText]);
+
+  // Another tab editing the same draft space wins. Storage events never fire in
+  // the originating tab, and adopting text makes the mirror write a no-op, so
+  // the TTL is not extended by remote edits.
+  useEffect(() => {
+    if (!draftKey) return;
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== null && event.key !== draftKey) return;
+      setInputText(readComposerDraft(draftKey));
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, [draftKey]);
 
   // Auto-focus the message composer whenever active thread changes, opens, or finishes processing
   useEffect(() => {

@@ -86,7 +86,11 @@ The operational state of a thread's agent:
 - `ERROR`: Terminated due to an unhandled failure.
 
 ### Navigation Tree
-The frontend hierarchical sidebar component displaying Agents, their child Sessions (with `N att` attempt-count badges when `attempt_count > 1`), and constituent Threads of the head `Attempt` with lifecycle and operational status indicators.
+The frontend hierarchical sidebar component displaying Agents, their child Sessions (with `N att` attempt-count badges when `attempt_count > 1`), and constituent Threads of the head `Attempt` with lifecycle and operational status indicators. Its agent/session expand/collapse shape persists in browser `localStorage` ([0107-composer-drafts-and-tree-expansion-persistence.md](../decisions/0107-composer-drafts-and-tree-expansion-persistence.md)).
+
+
+### Composer Draft & Draft Space
+A **Composer Draft** is the unsent text currently held by the `ChatArea` message composer, retained per entity in browser `localStorage` and never transmitted to the backend unless the user sends it. A draft is stored as `{ text, expiresAt }` and expires 72h after its last text edit; viewing or restoring a draft does not extend that lifetime, and expired drafts are ignored and swept. A **Draft Space** is the identity a draft is keyed against: the session view and that session's open thread share one space (`session:<sessionId>`), while a closed thread viewed on its own has its own space (`thread:<threadId>`). Navigation swaps drafts between spaces; a successful send clears the space, a failed send keeps it. Tabs showing the same draft space share edits live, last write wins. See [0107-composer-drafts-and-tree-expansion-persistence.md](../decisions/0107-composer-drafts-and-tree-expansion-persistence.md) and [INV-085](./invariants.md#inv-085-draft-space-scoping-single-write-path-clearing--idempotent-expansion-persistence).
 
 ### JSON Config Editor
 An in-browser modal interface for inspecting and updating raw JSON configurations for the singleton ConfigTemplate, Agents, and Sessions with client-side syntax validation. Editing execution-relevant fields (`execution_fingerprint()`) on a non-empty or `FAILED` session automatically forks a `RECONFIGURE` `Attempt`.

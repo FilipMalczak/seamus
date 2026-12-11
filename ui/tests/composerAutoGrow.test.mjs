@@ -16,7 +16,7 @@
  */
 
 import assert from "node:assert/strict";
-import test, { after, before } from "node:test";
+import test, { after, before, beforeEach } from "node:test";
 
 import { click, renderComponent, setupClientDom, type } from "./helpers/clientDom.mjs";
 import { cleanupModules, loadModule } from "./helpers/loadModule.mjs";
@@ -151,6 +151,11 @@ before(async () => {
 after(async () => {
   await cleanupModules();
   cleanupDom?.cleanup();
+});
+
+beforeEach(() => {
+  // Composer drafts are persisted in jsdom's shared localStorage.
+  localStorage.clear();
 });
 
 // ---------------------------------------------------------------------------
