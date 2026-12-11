@@ -19,7 +19,8 @@ interface BranchSyncMatrixProps {
   onSync: (
     edge: GitDetailsMatrixEdge,
     direction: GitDetailsMatrixDirection,
-    branch: string
+    branch: string,
+    force?: boolean
   ) => void;
 }
 
@@ -170,6 +171,11 @@ export function BranchSyncMatrix({
                   }
 
                   const status: GitDetailsMatrixEdgeStatus = row[edge.key];
+                  const isForcePush =
+                    status.ahead !== null &&
+                    status.behind !== null &&
+                    status.ahead > 0 &&
+                    status.behind > 0;
                   const pushKey = `${attachmentId}:matrix:${edge.key}:push:${row.branch}`;
                   const pullKey = `${attachmentId}:matrix:${edge.key}:pull:${row.branch}`;
                   const isPushing = busyKey === pushKey;
@@ -180,12 +186,16 @@ export function BranchSyncMatrix({
                       <div className="git-matrix-cell">
                         <button
                           type="button"
-                          className="git-matrix-action-btn git-matrix-push-btn"
+                          className={`git-matrix-action-btn git-matrix-push-btn${
+                            isForcePush ? " git-matrix-force-push-btn" : ""
+                          }`}
                           disabled={!status.can_push || busyKey !== null}
-                          onClick={() => onSync(edge.key, "push", row.branch)}
+                          onClick={() => onSync(edge.key, "push", row.branch, isForcePush)}
                           title={
                             status.can_push
-                              ? `Push '${row.branch}' from ${edge.rightLabel} to ${edge.leftLabel}`
+                              ? isForcePush
+                                ? `Force push '${row.branch}' from ${edge.rightLabel} to ${edge.leftLabel} (--force)`
+                                : `Push '${row.branch}' from ${edge.rightLabel} to ${edge.leftLabel}`
                               : `Push from ${edge.rightLabel} to ${edge.leftLabel} unavailable`
                           }
                         >
@@ -194,7 +204,7 @@ export function BranchSyncMatrix({
                           ) : (
                             <ArrowUpLeft className="git-icon-xs" />
                           )}
-                          <span>Push</span>
+                          <span>{isForcePush ? "Force push" : "Push"}</span>
                         </button>
 
                         <div className="git-matrix-status">

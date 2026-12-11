@@ -245,7 +245,7 @@ test("GitDetailsView renders remotes, sandbox & Gitea branches, ahead/behind, an
 
   const matrixShowInternalBtn = container.querySelector(".git-matrix-card .git-internal-toggle-btn");
   assert.ok(matrixShowInternalBtn);
-  click(matrixShowInternalBtn);
+  await click(matrixShowInternalBtn);
   await settle();
   const internalMatrixRow = container.querySelector(".git-matrix-row-internal");
   assert.ok(internalMatrixRow);
@@ -261,7 +261,7 @@ test("GitDetailsView renders remotes, sandbox & Gitea branches, ahead/behind, an
     'button[title="Push \'0077-ui-green-accent-color-scheme\' from Sandbox to Fork"]'
   );
   assert.ok(matrixPushBtn);
-  click(matrixPushBtn);
+  await click(matrixPushBtn);
   await settle();
   assert.ok(calls.some((c) => c.url.includes("/matrix/sync") && c.method === "POST"));
 
@@ -269,10 +269,10 @@ test("GitDetailsView renders remotes, sandbox & Gitea branches, ahead/behind, an
     'button[aria-label="Collapse seamus repo/branch matrix"]'
   );
   assert.ok(matrixToggleBtn);
-  click(matrixToggleBtn);
+  await click(matrixToggleBtn);
   await settle();
   assert.equal(container.querySelector(".git-matrix-table"), null);
-  click(
+  await click(
     container.querySelector('button[aria-label="Expand seamus repo/branch matrix"]')
   );
   await settle();
@@ -283,10 +283,10 @@ test("GitDetailsView renders remotes, sandbox & Gitea branches, ahead/behind, an
     'button[aria-label="Collapse seamus repository details"]'
   );
   assert.ok(repoToggleBtn);
-  click(repoToggleBtn);
+  await click(repoToggleBtn);
   await settle();
   assert.equal(container.querySelector(".git-repo-card-body"), null);
-  click(
+  await click(
     container.querySelector('button[aria-label="Expand seamus repository details"]')
   );
   await settle();
@@ -296,9 +296,124 @@ test("GitDetailsView renders remotes, sandbox & Gitea branches, ahead/behind, an
     b.textContent?.includes("Push 0077-ui-green-accent-color-scheme → Gitea")
   );
   assert.ok(pushBtn);
-  click(pushBtn);
+  await click(pushBtn);
   await settle();
   assert.ok(calls.some((c) => c.url.includes("/gitea/push") && c.method === "POST"));
+
+  await unmount();
+});
+
+test("BranchSyncMatrix switches Push to Force push and sends force=true when both ahead and behind > 0", async () => {
+  const syncPayloads = [];
+  globalThis.fetch = async (url, init) => {
+    if (String(url).endsWith("/git-details")) {
+      return new Response(
+        JSON.stringify({
+          agent_id: AGENT_ID,
+          session_id: SESSION_ID,
+          repositories: [
+            {
+              attachment_id: "att-fp",
+              mount_name: "seamus",
+              mount_path: "/projects/seamus",
+              url: "https://github.com/FilipMalczak/seamus",
+              configured_branch: "master",
+              current_branch: "rebased-branch",
+              branch_changed: true,
+              base_commit: "1111111",
+              head_commit: "2222222",
+              has_uncommitted_changes: false,
+              uncommitted_files_count: 0,
+              has_credential: true,
+              credential_id: "github-seamus",
+              gitea_enabled: true,
+              sandbox_branches: [],
+              gitea_branches: [],
+              branch_matrix: [
+                {
+                  branch: "rebased-branch",
+                  is_initial: false,
+                  is_current: true,
+                  is_internal: false,
+                  in_upstream: true,
+                  in_mirror: true,
+                  in_fork: true,
+                  in_sandbox: true,
+                  upstream_mirror: { ahead: 0, behind: 2, can_push: true, can_pull: true },
+                  mirror_fork: { ahead: 3, behind: 0, can_push: true, can_pull: true },
+                  fork_sandbox: { ahead: 2, behind: 1, can_push: true, can_pull: true },
+                },
+              ],
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }
+    if (String(url).includes("/matrix/sync")) {
+      syncPayloads.push(JSON.parse(String(init?.body || "{}")));
+      return new Response(
+        JSON.stringify({
+          status: "synced",
+          repo_id: "att-fp",
+          edge: "fork_sandbox",
+          direction: "push",
+          branch: "rebased-branch",
+          output: "Force pushed.",
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }
+    return new Response(JSON.stringify({}), { status: 200 });
+  };
+
+  const { container, unmount } = await renderComponent(
+    React.createElement(GitDetailsView, { agentId: AGENT_ID, sessionId: SESSION_ID })
+  );
+  await settle();
+
+  // Diverged cell (2 ahead, 1 behind) -> "Force push" with force class and (--force) title
+  const forcePushBtn = container.querySelector(
+    'button[title="Force push \'rebased-branch\' from Sandbox to Fork (--force)"]'
+  );
+  assert.ok(forcePushBtn);
+  assert.equal(forcePushBtn.textContent?.trim(), "Force push");
+  assert.equal(forcePushBtn.classList.contains("git-matrix-force-push-btn"), true);
+
+  // Non-diverged cells (0 ahead / 2 behind, and 3 ahead / 0 behind) -> regular "Push"
+  const normalPushBtn = container.querySelector(
+    'button[title="Push \'rebased-branch\' from Fork to Mirror"]'
+  );
+  assert.ok(normalPushBtn);
+  assert.equal(normalPushBtn.textContent?.trim(), "Push");
+  assert.equal(normalPushBtn.classList.contains("git-matrix-force-push-btn"), false);
+
+  const behindOnlyPushBtn = container.querySelector(
+    'button[title="Push \'rebased-branch\' from Mirror to Upstream"]'
+  );
+  assert.ok(behindOnlyPushBtn);
+  assert.equal(behindOnlyPushBtn.textContent?.trim(), "Push");
+  assert.equal(behindOnlyPushBtn.classList.contains("git-matrix-force-push-btn"), false);
+
+  // Clicking Force push sends force: true
+  await click(forcePushBtn);
+  await settle();
+  assert.deepEqual(syncPayloads[0], {
+    edge: "fork_sandbox",
+    direction: "push",
+    branch: "rebased-branch",
+    force: true,
+  });
+
+  // Clicking normal Push sends force: false
+  await click(normalPushBtn);
+  await settle();
+  assert.deepEqual(syncPayloads[1], {
+    edge: "mirror_fork",
+    direction: "push",
+    branch: "rebased-branch",
+    force: false,
+  });
 
   await unmount();
 });

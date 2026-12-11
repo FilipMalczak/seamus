@@ -1589,6 +1589,7 @@ async def sync_mounted_repo_matrix_edge(
     edge = str(payload.get("edge") or "")
     direction = str(payload.get("direction") or "")
     branch = str(payload.get("branch") or "")
+    force = bool(payload.get("force", False))
     mounts = calculate_mount_paths(session.config.repositories)
     mount_name = mounts[repo_id]
     ext_mgr = get_external_repo_manager()
@@ -1603,6 +1604,7 @@ async def sync_mounted_repo_matrix_edge(
             edge=edge,
             direction=direction,
             branch=branch,
+            force=force,
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc

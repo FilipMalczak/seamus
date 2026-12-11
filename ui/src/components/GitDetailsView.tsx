@@ -174,7 +174,8 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
     repo: MountedRepoGitDetails,
     edge: GitDetailsMatrixEdge,
     direction: GitDetailsMatrixDirection,
-    branch: string
+    branch: string,
+    force = false
   ) => {
     if (!agentId || !sessionId) return;
     const key = `${repo.attachment_id}:matrix:${edge}:${direction}:${branch}`;
@@ -189,6 +190,7 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
         edge,
         direction,
         branch,
+        force,
       });
       setActionMsg((prev) => ({
         ...prev,
@@ -739,8 +741,8 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
                         showInternal={isMatrixInternalShown}
                         busyKey={busyKey}
                         attachmentId={repo.attachment_id}
-                        onSync={(edge, direction, branch) =>
-                          void handleMatrixSync(repo, edge, direction, branch)
+                        onSync={(edge, direction, branch, force) =>
+                          void handleMatrixSync(repo, edge, direction, branch, force)
                         }
                       />
                     </>

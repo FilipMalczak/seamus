@@ -906,6 +906,7 @@ class ExternalRepositoryManager:
         branches: list[str] | None = None,
         push_all: bool = False,
         push_tags: bool = False,
+        force: bool = False,
     ) -> str:
         """Push selected sandbox branches (or --all / --tags) to the Gitea session fork."""
         if not self.settings.enabled:
@@ -914,7 +915,10 @@ class ExternalRepositoryManager:
         if not (working_copy / ".git").exists():
             raise ValueError(f"Working copy for '{mount_name}' does not exist.")
 
-        push_args: list[str] = ["push", "origin"]
+        push_args: list[str] = ["push"]
+        if force:
+            push_args.append("--force")
+        push_args.append("origin")
         if push_all:
             push_args.append("--all")
         elif branches:
@@ -1135,6 +1139,7 @@ class ExternalRepositoryManager:
         edge: str,
         direction: str,
         branch: str,
+        force: bool = False,
     ) -> str:
         """Execute a directional push or pull for a single branch on one matrix edge."""
         clean_b = self._validate_branch_name(branch)
@@ -1151,7 +1156,9 @@ class ExternalRepositoryManager:
 
         if edge == "fork_sandbox":
             if direction == "push":
-                return self.push_to_gitea(agent_id, session_id, mount_name, branches=[clean_b])
+                return self.push_to_gitea(
+                    agent_id, session_id, mount_name, branches=[clean_b], force=force
+                )
             return self.pull_from_gitea(agent_id, session_id, mount_name, branch=clean_b)
 
         if not self.settings.enabled:
@@ -1181,9 +1188,15 @@ class ExternalRepositoryManager:
                             [self.settings.gitea_admin_password],
                         )
                         raise RuntimeError(msg or f"Branch '{clean_b}' not found on Fork.")
+                    push_args = ["push"]
+                    if force:
+                        push_args.append("--force")
+                    push_args.extend(
+                        [mirror_url, f"refs/remotes/origin/{clean_b}:refs/heads/{clean_b}"]
+                    )
                     push_proc = self._run_git_with_gitea_auth(
                         working_copy,
-                        ["push", mirror_url, f"refs/remotes/origin/{clean_b}:refs/heads/{clean_b}"],
+                        push_args,
                         check=False,
                     )
                     output = "\n".join(
@@ -1252,13 +1265,18 @@ class ExternalRepositoryManager:
                         [self.settings.gitea_admin_password],
                     )
                     raise RuntimeError(msg or f"Branch '{clean_b}' not found on Mirror.")
-                return self._run_git_with_credential(
-                    working_copy,
+                push_args = ["push"]
+                if force:
+                    push_args.append("--force")
+                push_args.extend(
                     [
-                        "push",
                         repo_config.url,
                         f"refs/remotes/seamus_mirror/{clean_b}:refs/heads/{clean_b}",
-                    ],
+                    ]
+                )
+                return self._run_git_with_credential(
+                    working_copy,
+                    push_args,
                     repo_config.credential,
                 )
 
