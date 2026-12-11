@@ -353,3 +353,249 @@ async def test_plan_discuss_and_make_supervised_while_execute_and_chat_unsupervi
 
     # Exactly two directives transported: one in discuss, one in make — both prefixed.
     assert transported == [expected_discuss, expected_make]
+
+
+# ---------------------------------------------------------------------------
+# 0105: Dynamic Plan/Execute Supervision Tests
+# ---------------------------------------------------------------------------
+
+
+def test_plan_execute_supervision_config_validation_and_fingerprint() -> None:
+    """PlanExecuteSupervisionConfig validates model/secrets, overrides, and fingerprint."""
+    from seamus.config.models import PlanExecuteSupervisionConfig
+
+    default_cfg = AgentConfig()
+    assert default_cfg.plan_execute_supervision.enabled is True
+    assert default_cfg.plan_execute_supervision.model == "openai/gpt-oss-120b"
+    assert default_cfg.plan_execute_supervision.interval is None
+
+    with pytest.raises(ValidationError):
+        PlanExecuteSupervisionConfig(enabled=True, model="")
+
+    with pytest.raises(ValidationError):
+        PlanExecuteSupervisionConfig(enabled=True, model="${secret('/api/key')}")
+
+    with pytest.raises(ValidationError):
+        PlanExecuteSupervisionConfig(interval=0)
+
+    # Disabled config allows empty/None model.
+    disabled = PlanExecuteSupervisionConfig(enabled=False, model=None)
+    assert disabled.enabled is False
+
+    # Excluded from execution_fingerprint so tuning supervision does not fork an Attempt.
+    alt_cfg = AgentConfig(
+        plan_execute_supervision=PlanExecuteSupervisionConfig(
+            enabled=False, model=None, interval=20
+        )
+    )
+    assert default_cfg.execution_fingerprint() == alt_cfg.execution_fingerprint()
+
+    # copy_with_overrides merges nested fields cleanly.
+    merged = default_cfg.copy_with_overrides(
+        AgentConfig(
+            plan_execute_supervision=PlanExecuteSupervisionConfig(interval=6),
+        )
+    )
+    assert merged.plan_execute_supervision.interval == 6
+    assert merged.plan_execute_supervision.enabled is True
+
+
+def test_plan_execute_scheduler_gating_and_adaptive_cadence() -> None:
+    """PlanExecuteScheduler gates strictly to plan/execute and adapts cadence by assessment."""
+    from seamus.config.models import PlanExecuteSupervisionConfig
+    from seamus.harness.plan_supervision import PlanExecuteScheduler
+    from seamus.harness.supervision import SupervisionResult
+
+    thread = Thread(mode=ModeName.PLAN.value, phase=PlanPhase.EXECUTE.value)
+    base_interval: int | None = 10
+    exec_cfg = PlanExecuteSupervisionConfig(enabled=True, model="openai/gpt-oss-120b")
+
+    scheduler = PlanExecuteScheduler(
+        get_thread=lambda: thread,
+        get_base_interval=lambda: base_interval,
+        get_execute_config=lambda: exec_cfg,
+    )
+
+    # Initial schedule uses base interval.
+    assert scheduler(ScheduleContext(inference_count=0, previous_results=())) == 10
+
+    # on_track backs off up to 15.
+    on_track_res = SupervisionResult(
+        directive=None, record={"phase": "execute", "assessment": "on_track"}
+    )
+    assert scheduler(ScheduleContext(inference_count=10, previous_results=(on_track_res,))) == 15
+
+    # thrashing / drifting / scope_creep tighten cadence to base // 2 (min 4).
+    for bad in ("thrashing", "drifting", "scope_creep"):
+        bad_res = SupervisionResult(
+            directive="fix it", record={"phase": "execute", "assessment": bad}
+        )
+        assert scheduler(ScheduleContext(inference_count=10, previous_results=(bad_res,))) == 5
+
+    # ready_to_finish checks again quickly (4).
+    ready_res = SupervisionResult(
+        directive="wrap up", record={"phase": "execute", "assessment": "ready_to_finish"}
+    )
+    assert scheduler(ScheduleContext(inference_count=10, previous_results=(ready_res,))) == 4
+
+    # Disabled config or other phases return None.
+    exec_cfg = PlanExecuteSupervisionConfig(enabled=False, model=None)
+    assert scheduler(ScheduleContext(inference_count=0, previous_results=())) is None
+
+    exec_cfg = PlanExecuteSupervisionConfig(enabled=True, model="openai/gpt-oss-120b", interval=6)
+    assert scheduler(ScheduleContext(inference_count=0, previous_results=())) == 6
+
+    thread = Thread(mode=ModeName.PLAN.value, phase=PlanPhase.DISCUSS.value)
+    assert scheduler(ScheduleContext(inference_count=0, previous_results=())) is None
+
+
+def test_is_plan_supervision_active_execute_phase() -> None:
+    """is_plan_supervision_active enables supervisory prompt in plan/execute when configured."""
+    from seamus.config.models import PlanExecuteSupervisionConfig
+
+    exec_thread = Thread(mode=ModeName.PLAN.value, phase=PlanPhase.EXECUTE.value)
+    enabled_cfg = PlanExecuteSupervisionConfig(enabled=True, model="openai/gpt-oss-120b")
+    disabled_cfg = PlanExecuteSupervisionConfig(enabled=False, model=None)
+
+    assert is_plan_supervision_active(exec_thread, 10) is False
+    assert is_plan_supervision_active(exec_thread, 10, enabled_cfg) is True
+    assert is_plan_supervision_active(exec_thread, None, enabled_cfg) is False
+    assert (
+        is_plan_supervision_active(
+            exec_thread,
+            None,
+            PlanExecuteSupervisionConfig(enabled=True, model="openai/gpt-oss-120b", interval=8),
+        )
+        is True
+    )
+    assert is_plan_supervision_active(exec_thread, 10, disabled_cfg) is False
+
+
+@pytest.mark.asyncio
+async def test_plan_execute_supervisor_silent_on_track_and_intervenes_on_thrashing() -> None:
+    """PlanExecuteSupervisor stays silent on_track, intervenes on thrashing, degrades safely."""
+    import json
+    from typing import Any
+
+    from seamus.harness.plan_supervision import PlanExecuteSupervisor
+
+    emitted: list[str] = []
+    recorded: list[dict[str, Any]] = []
+    seen_payloads: list[str] = []
+    responses: list[str | Exception] = [
+        json.dumps(
+            {
+                "assessment": "on_track",
+                "plan_progress": {
+                    "completed": ["Backend route"],
+                    "in_progress": ["UI component"],
+                    "remaining": ["Tests"],
+                },
+                "issue_summary": "",
+                "directive": "This should be suppressed because assessment is on_track.",
+            }
+        ),
+        json.dumps(
+            {
+                "assessment": "thrashing",
+                "plan_progress": {
+                    "completed": ["Backend route"],
+                    "in_progress": ["UI tests"],
+                    "remaining": ["Docs"],
+                },
+                "issue_summary": "Repeated inline python scripts on failing test.",
+                "directive": (
+                    "Stop writing temp debug files; use edit_file and verify the plan assertion."
+                ),
+            }
+        ),
+        RuntimeError("transient daemon failure"),
+    ]
+
+    async def fake_invoke(_instructions: str, payload: str) -> str:
+        seen_payloads.append(payload)
+        nxt = responses.pop(0)
+        if isinstance(nxt, Exception):
+            raise nxt
+        return nxt
+
+    async def on_directive(text: str) -> None:
+        emitted.append(text)
+
+    supervisor = PlanExecuteSupervisor(
+        get_plan_text=lambda: (
+            "/workspace/plan.md",
+            "## Proposed Changes\n- Update GitDetailsView",
+        ),
+        get_repo_snapshot=lambda: (
+            "Repo `/projects/seamus` (branch: `0105-test`):\n  M ui/src/GitDetailsView.tsx"
+        ),
+        get_todos_snapshot=lambda: "- [DONE] (a1b2) Backend\n- [WIP] (c3d4) UI tests",
+        invoke_llm=fake_invoke,
+        on_directive=on_directive,
+        on_record=lambda rec: recorded.append(rec),
+    )
+
+    # 1. on_track -> silent (directive=None), plan_progress persisted in record.
+    ctx1 = SupervisionContext(
+        messages=(HumanMessage(content="Proceed"),),
+        previous_results=(),
+        inference_count=10,
+    )
+    res1 = await supervisor(ctx1)
+    assert res1.directive is None
+    assert res1.record["assessment"] == "on_track"
+    assert res1.record["plan_progress"]["completed"] == ["Backend route"]
+    assert emitted == []
+    assert "Update GitDetailsView" in seen_payloads[0]
+    assert "0105-test" in seen_payloads[0]
+
+    # 2. thrashing -> emits formatted directive and passes prior checkpoint in payload.
+    ctx2 = SupervisionContext(
+        messages=(HumanMessage(content="still debugging"),),
+        previous_results=(res1,),
+        inference_count=20,
+    )
+    res2 = await supervisor(ctx2)
+    assert res2.directive is not None
+    assert res2.directive.startswith("**Supervision checkpoint (Plan / Execute):**\n")
+    assert "temp debug files" in res2.directive
+    assert len(emitted) == 1
+    assert '"completed": ["Backend route"]' in seen_payloads[1]
+
+    # 3. Daemon exception -> gracefully degrades to directive=None without raising.
+    ctx3 = SupervisionContext(
+        messages=(),
+        previous_results=(res1, res2),
+        inference_count=25,
+    )
+    res3 = await supervisor(ctx3)
+    assert res3.directive is None
+    assert res3.record["assessment"] == "on_track"
+    assert "transient daemon failure" in res3.record["error"]
+    assert len(recorded) == 3
+
+
+@pytest.mark.asyncio
+async def test_plan_execute_supervisor_skips_when_transition_pending() -> None:
+    """PlanExecuteSupervisor skips without invoking LLM when a phase transition is pending."""
+    from seamus.harness.plan_supervision import PlanExecuteSupervisor
+
+    called = False
+
+    async def fake_invoke(_instructions: str, _payload: str) -> str:
+        nonlocal called
+        called = True
+        return "{}"
+
+    supervisor = PlanExecuteSupervisor(
+        get_plan_text=lambda: (None, None),
+        get_repo_snapshot=lambda: "",
+        get_todos_snapshot=lambda: "",
+        invoke_llm=fake_invoke,
+        is_transition_pending=lambda: True,
+    )
+    res = await supervisor(SupervisionContext(messages=(), previous_results=(), inference_count=5))
+    assert res.directive is None
+    assert res.record["skipped"] == "pending_phase_transition"
+    assert called is False

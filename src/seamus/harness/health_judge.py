@@ -10,6 +10,11 @@ from typing import TYPE_CHECKING, Any, Literal
 from seamus.domain.artifacts import SUPERVISORY_MESSAGE_INDICATOR, SYNTHETIC_MESSAGE_INDICATOR
 from seamus.harness.daemons.engine import flush_runner_usage, invoke_daemon
 from seamus.harness.daemons.formatter import format_thread_history
+from seamus.harness.execution_context import (
+    collect_repo_git_snapshot,
+    format_todos_snapshot,
+    read_active_plan_text,
+)
 from seamus.harness.health import (
     ErrorDisposition,
     HealthJudgeAction,
@@ -47,6 +52,9 @@ HEALTH_JUDGE_INSTRUCTIONS = (
     "- 'fail': ('crash' only) Fail the session when unrecoverable (auth, credits, invalid config, "
     "or repeated failed attempts).\n\n"
     "Requirements:\n"
+    "- Ground every directive in the Execution Ground Truth (active plan, git status/diff, todos, "
+    "and prior supervision progress) — never invent file paths or tell the agent to delete/reset "
+    "already-completed work.\n"
     "- Output ONLY the JSON object. Clamp delay_seconds between 0 and 15."
 )
 
@@ -435,8 +443,32 @@ def format_health_judge_payload(
 
     lineage = runner.session.lineage or []
     prov = runner.session.provenance
+
+    plan_label, plan_text = read_active_plan_text(
+        agent_id=runner.session.agent_id,
+        session_id=runner.session.id,
+        active_plan_id=runner.session.active_plan_id,
+        artifacts_implementation=runner.session.config.artifacts_implementation,
+        max_chars=3000,
+    )
+    repo_snapshot = collect_repo_git_snapshot(
+        agent_id=runner.session.agent_id,
+        session_id=runner.session.id,
+        repositories=runner.session.config.repositories,
+        max_lines=25,
+    )
+    todos_snapshot = format_todos_snapshot(thread, max_items=25)
+    latest_exec_record = getattr(runner, "_last_execute_supervision_record", None)
+    exec_sup_text = (
+        json.dumps(latest_exec_record, default=str)[:1200]
+        if isinstance(latest_exec_record, dict) and latest_exec_record
+        else "(none)"
+    )
+    plan_block = f"Source: {plan_label}\n{plan_text}" if plan_label and plan_text else "(none)"
+
     return (
         f"Entry Point: {entry_point}\n"
+        f"Mode/Phase: {thread.mode}/{thread.phase or 'none'}\n"
         f"Budgets & State:\n"
         f"- Score: {snap.score}, Resample k: {snap.resample_k}, "
         f"Reseed forks: {snap.reseed_forks_this_session}/{snap.max_reseed_forks_per_session}\n"
@@ -450,6 +482,11 @@ def format_health_judge_payload(
         f"Parent session: {prov.parent_session_id if prov else 'none'}\n"
         f"- Prior attempts:\n{attempts_summary}\n"
         f"- Recent health incidents:\n{incidents_text}\n\n"
+        f"Execution Ground Truth:\n"
+        f"Repository State:\n{repo_snapshot}\n\n"
+        f"Todos:\n{todos_snapshot}\n\n"
+        f"Latest Execute Supervision Record:\n{exec_sup_text}\n\n"
+        f"Active Plan Excerpt:\n{plan_block}\n\n"
         f"{trigger_block}\n\n"
         f"Recent Conversation Messages:\n{history_text}"
     )

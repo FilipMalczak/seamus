@@ -135,6 +135,13 @@ export type SessionHealthConfig = {
   judge?: HealthJudgeConfig;
 };
 
+export type PlanExecuteSupervisionConfig = {
+  enabled?: boolean;
+  provider?: InferenceConfig | null;
+  model?: string | null;
+  interval?: number | null;
+};
+
 export type DaemonsConfig = {
   naming?: DaemonNamingConfig;
 };
@@ -152,6 +159,7 @@ export type AgentConfig = {
   subagents?: SubagentsImplementation;
   thread_message_overlap?: number;
   plan_supervision_interval?: number | null;
+  plan_execute_supervision?: PlanExecuteSupervisionConfig;
   repositories?: ExternalRepositoryConfig[];
   sandbox_image?: string | null;
   toolchains?: { java: string; python: string; node: string } | null;

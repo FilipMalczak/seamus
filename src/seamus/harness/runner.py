@@ -104,6 +104,12 @@ from seamus.harness.artifacts import (
     seed_default_artifacts,
     validate_a2ui_surface,
 )
+from seamus.harness.execution_context import (
+    collect_repo_git_snapshot,
+    format_ground_truth_summary,
+    format_todos_snapshot,
+    read_active_plan_text,
+)
 from seamus.harness.health import (
     ErrorDisposition,
     HealthActionDecision,
@@ -120,6 +126,8 @@ from seamus.harness.health_judge import (
 )
 from seamus.harness.plan_supervision import (
     PlanDiscussSupervisor,
+    PlanExecuteScheduler,
+    PlanExecuteSupervisor,
     PlanMakeSupervisor,
     PlanPhaseScheduler,
     format_supervisory_directive,
@@ -1035,6 +1043,7 @@ class SessionAgentRunner:
         self._last_sql_flush_monotonic: dict[UUID, float] = {}
         self._buffered_delta_bytes: dict[UUID, int] = {}
         self._current_workspace_sha: str | None = None
+        self._last_execute_supervision_record: dict[str, Any] | None = None
         reseed_count = len(
             {
                 att.config.inference.resample_k
@@ -1345,11 +1354,43 @@ class SessionAgentRunner:
             ),
             directive_formatter=format_supervisory_directive,
         )
+        plan_execute_supervision = SupervisionMiddleware(
+            name="PlanExecuteSupervision",
+            supervisor=PlanExecuteSupervisor(
+                get_plan_text=lambda: read_active_plan_text(
+                    agent_id=self.session.agent_id,
+                    session_id=self.session.id,
+                    active_plan_id=self.session.active_plan_id,
+                    artifacts_implementation=self.session.config.artifacts_implementation,
+                ),
+                get_repo_snapshot=lambda: collect_repo_git_snapshot(
+                    agent_id=self.session.agent_id,
+                    session_id=self.session.id,
+                    repositories=self.session.config.repositories,
+                ),
+                get_todos_snapshot=lambda: format_todos_snapshot(self.session.get_open_thread()),
+                invoke_llm=self._invoke_plan_execute_supervisor,
+                is_transition_pending=lambda: self._pending_phase_transition is not None,
+                is_enabled=lambda: bool(
+                    self.session.config.plan_execute_supervision.enabled
+                    and self.session.config.plan_execute_supervision.model
+                ),
+                on_directive=self._emit_supervision_directive,
+                on_record=self._record_execute_supervision,
+            ),
+            scheduler=PlanExecuteScheduler(
+                get_thread=lambda: self.session.get_open_thread(),
+                get_base_interval=lambda: self.session.config.plan_supervision_interval,
+                get_execute_config=lambda: self.session.config.plan_execute_supervision,
+            ),
+            directive_formatter=format_supervisory_directive,
+        )
         runner_middleware: list[Any] = [
             dynamic_prompt_middleware,
             health_middleware,
             plan_discuss_supervision,
             plan_make_supervision,
+            plan_execute_supervision,
         ]
         if self.session.config.todo_implementation == TodoImplementation.DEEPAGENTS:
             runner_middleware.append(SeamusTodoListMiddleware())
@@ -1550,6 +1591,57 @@ class SessionAgentRunner:
                     "daemon",
                     provider.steerable,
                 )
+        exec_sup_cfg = resolved_config.plan_execute_supervision
+        if exec_sup_cfg.enabled:
+            provider = exec_sup_cfg.provider or resolved_config.inference
+            if provider.format == InferenceFormat.STEERABLE:
+                get_steerable_registry().get_or_create(
+                    daemon_instance_id(self.session.id, "plan_execute_supervisor"),
+                    "daemon",
+                    provider.steerable,
+                )
+
+    def _record_execute_supervision(self, record: dict[str, Any]) -> None:
+        self._last_execute_supervision_record = dict(record)
+
+    async def _invoke_plan_execute_supervisor(self, instructions: str, payload: str) -> str:
+        """Invoke the LLM backing ``PlanExecuteSupervisor`` via the shared daemon engine."""
+        from seamus.harness.daemons.engine import flush_runner_usage, invoke_daemon
+
+        cfg = self.session.config.plan_execute_supervision
+        if not cfg.enabled or not cfg.model:
+            return ""
+        provider = cfg.provider or self.session.config.inference
+        thread = (
+            self.session.get_open_thread()
+            if (self.session.is_active or self.session.threads)
+            else None
+        )
+        thread_id = thread.id if thread is not None else None
+        steerable_id = daemon_instance_id(self.session.id, daemon="plan_execute_supervisor")
+        try:
+            res = await invoke_daemon(
+                provider=provider,
+                model=cfg.model,
+                instructions=instructions,
+                input_payload=payload,
+                fallback_credential_id=self.session.config.inference.credential,
+                steerable_instance_id=steerable_id,
+                raw=True,
+                usage_sink=self.make_daemon_usage_sink(
+                    daemon_kind="plan_execute_supervisor",
+                    thread_id=thread_id,
+                ),
+                openrouter_context=self.build_openrouter_context(
+                    role="daemon",
+                    daemon_kind="plan_execute_supervisor",
+                    thread_id=thread_id,
+                    provider=provider,
+                ),
+            )
+            return res or ""
+        finally:
+            await flush_runner_usage(self)
 
     def _get_active_plan_title(self) -> str | None:
         """Return the display title of the session's active plan if one exists."""
@@ -1782,25 +1874,77 @@ class SessionAgentRunner:
             await self.broadcaster.broadcast(ev)
 
     def _compute_workspace_digest(self) -> str | None:
-        """Compute a fast stat digest of the session workspace without touching Git."""
+        """Compute a fast stat digest across ``/workspace`` and mounted ``/projects/<name>``."""
+        skip_dirs = frozenset(
+            {
+                ".git",
+                "node_modules",
+                ".venv",
+                "__pycache__",
+                ".mypy_cache",
+                ".pytest_cache",
+                ".ruff_cache",
+                "dist",
+                "build",
+            }
+        )
+        roots: list[tuple[str, Path]] = []
         ws_dir = get_workspace_manager().get_session_data_dir(
             self.session.agent_id, self.session.id
         )
-        if not ws_dir.exists():
+        if ws_dir.exists():
+            roots.append(("workspace", ws_dir))
+
+        projects_dir = get_external_repo_manager().get_session_projects_dir(
+            self.session.agent_id, self.session.id
+        )
+        if projects_dir.exists():
+            try:
+                for child in sorted(projects_dir.iterdir(), key=lambda p: p.name):
+                    if child.is_dir():
+                        roots.append((f"projects/{child.name}", child))
+            except OSError:
+                pass
+
+        if not roots:
             return self._current_workspace_sha
+
         hasher = hashlib.blake2b(digest_size=16)
         entries: list[tuple[str, int, int]] = []
-        for root, dirs, files in os.walk(ws_dir):
-            dirs[:] = sorted(d for d in dirs if d != ".git")
-            rel_root = os.path.relpath(root, ws_dir)
-            for fname in sorted(files):
-                fpath = os.path.join(root, fname)
-                rel_path = fname if rel_root == "." else f"{rel_root}/{fname}"
+        for prefix, root_dir in roots:
+            # Track lightweight Git metadata so staging/committing/branching counts as progress.
+            git_dir = root_dir / ".git"
+            if git_dir.is_dir():
+                for meta_name in ("HEAD", "index", "MERGE_HEAD", "REBASE_HEAD"):
+                    meta_path = git_dir / meta_name
+                    try:
+                        st = os.stat(meta_path, follow_symlinks=False)
+                        entries.append((f"{prefix}/.git/{meta_name}", st.st_mtime_ns, st.st_size))
+                    except OSError:
+                        continue
                 try:
-                    st = os.stat(fpath, follow_symlinks=False)
+                    head_raw = (
+                        (git_dir / "HEAD").read_text(encoding="utf-8", errors="replace").strip()
+                    )
+                    if head_raw.startswith("ref: "):
+                        ref_path = git_dir / head_raw[5:].strip()
+                        st = os.stat(ref_path, follow_symlinks=False)
+                        entries.append((f"{prefix}/.git/HEAD_REF", st.st_mtime_ns, st.st_size))
                 except OSError:
-                    continue
-                entries.append((rel_path, st.st_mtime_ns, st.st_size))
+                    pass
+
+            for cur_root, dirs, files in os.walk(root_dir):
+                dirs[:] = sorted(d for d in dirs if d not in skip_dirs)
+                rel_root = os.path.relpath(cur_root, root_dir)
+                for fname in sorted(files):
+                    fpath = os.path.join(cur_root, fname)
+                    rel_path = fname if rel_root == "." else f"{rel_root}/{fname}"
+                    try:
+                        st = os.stat(fpath, follow_symlinks=False)
+                    except OSError:
+                        continue
+                    entries.append((f"{prefix}/{rel_path}", st.st_mtime_ns, st.st_size))
+
         entries.sort()
         for rel_path, mtime_ns, size in entries:
             hasher.update(f"{rel_path}:{mtime_ns}:{size}\n".encode("utf-8", errors="replace"))
@@ -1822,7 +1966,9 @@ class SessionAgentRunner:
         if not (self.session.is_active or self.session.threads):
             return
         thread = self.session.get_open_thread()
-        workspace_sha = self._current_workspace_sha
+        # Pass None for read-only tools so SessionHealthSupervisor never compares a 40-char
+        # Git commit SHA against a 32-char blake2b workspace digest.
+        workspace_sha: str | None = None
         if (
             self.health_supervisor.config.stagnation_detection
             and tool_name not in READ_ONLY_INSPECTION_TOOLS
@@ -1847,8 +1993,11 @@ class SessionAgentRunner:
 
     def _resolve_clean_reseed_target(self, thread: Thread) -> tuple[str, str, str] | None:
         """Locate the cleanest cut point ``(attempt_id, target_id, item_type)`` for a reseed."""
+        from seamus.harness.health import READ_ONLY_INSPECTION_TOOLS
+
         resolved = self.session.resolve_thread_events(thread.id)
         last_user_id: str | None = None
+        last_user_idx: int = -1
         for idx, ev in enumerate(resolved):
             ev_type = normalize_event_type_name(ev)
             role = str(
@@ -1889,6 +2038,32 @@ class SessionAgentRunner:
                             is_synth = True
                     if not is_synth:
                         last_user_id = str(mid)
+                        last_user_idx = idx
+
+        # In plan/execute, once mutating tool calls have already occurred after the last user
+        # turn (e.g. initial "Proceed"), rewinding all the way back to that user message wipes
+        # conversation memory while leaving mutated files on disk. Prefer the latest clean bubble.
+        if (
+            last_user_id
+            and thread.mode == ModeName.PLAN.value
+            and thread.phase == PlanPhase.EXECUTE.value
+        ):
+            has_post_user_mutations = False
+            for ev in resolved[last_user_idx + 1 :]:
+                if normalize_event_type_name(ev) == "TOOL_CALL_START":
+                    tname = str(
+                        getattr(ev, "tool_call_name", None)
+                        or (ev.get("tool_call_name") if isinstance(ev, Mapping) else "")
+                        or ""
+                    )
+                    if tname and tname not in READ_ONLY_INSPECTION_TOOLS:
+                        has_post_user_mutations = True
+                        break
+            if has_post_user_mutations:
+                bubble = find_last_successful_bubble(thread, session=self.session)
+                if bubble is not None:
+                    return str(self.session.head_attempt_id), bubble[0], bubble[1]
+
         if last_user_id:
             return str(self.session.head_attempt_id), last_user_id, "user_message"
 
@@ -2452,6 +2627,7 @@ class SessionAgentRunner:
         return self.session.config.health.mode == HealthMode.ACTIVE or is_plan_supervision_active(
             thread,
             self.session.config.plan_supervision_interval,
+            execute_supervision_config=self.session.config.plan_execute_supervision,
         )
 
     def get_discovered_skills(self, thread: Thread | None = None) -> list[DiscoveredSkill]:
@@ -4927,8 +5103,20 @@ class SessionAgentRunner:
                                     next_k = self.session.config.inference.resample_k + 1
                                     reseed_cfg = self.session.config.model_copy(deep=True)
                                     reseed_cfg.inference.resample_k = next_k
+                                    base_reseed_note = (
+                                        pending_health_drain.reseed_note or ""
+                                    ).strip()
+                                    ground_truth = await asyncio.to_thread(
+                                        format_ground_truth_summary,
+                                        agent_id=self.session.agent_id,
+                                        session_id=self.session.id,
+                                        repositories=self.session.config.repositories,
+                                        thread=thread,
+                                    )
                                     self._pending_reseed_carryover_note = (
-                                        pending_health_drain.reseed_note
+                                        f"{base_reseed_note}\n\n{ground_truth}".strip()
+                                        if base_reseed_note
+                                        else ground_truth
                                     )
                                     try:
                                         from seamus.harness.store import get_harness_store

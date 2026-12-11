@@ -14,6 +14,8 @@ from seamus.harness.inspector import (
 )
 from seamus.harness.plan_supervision import (
     PlanDiscussSupervisor,
+    PlanExecuteScheduler,
+    PlanExecuteSupervisor,
     PlanMakeSupervisor,
     PlanPhaseScheduler,
 )
@@ -73,6 +75,8 @@ __all__ = [
     "MessageHistoryItem",
     "OperatingEnvironment",
     "PlanDiscussSupervisor",
+    "PlanExecuteScheduler",
+    "PlanExecuteSupervisor",
     "PlanMakeSupervisor",
     "PlanPhaseScheduler",
     "PromptInspectInfo",

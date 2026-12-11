@@ -46,6 +46,10 @@ READ_ONLY_INSPECTION_TOOLS: frozenset[str] = frozenset(
     }
 )
 
+# Successful mutating file tools return boilerplate confirmations (e.g. "Successfully
+# replaced 1 instance(s)...") that look identical across distinct edits to the same file.
+MUTATING_FILE_TOOLS: frozenset[str] = frozenset({"edit_file", "write_file", "delete"})
+
 # Mode/artifact/planning control tools should never be temporarily banned by R6.
 EXEMPT_FROM_TOOL_BAN: frozenset[str] = frozenset(
     {
@@ -939,9 +943,14 @@ class SessionHealthSupervisor:
 
             # 2. Identical consecutive tool outputs
             recent_outs = list(self._tool_history)[-self.config.identical_output_threshold :]
+            distinct_successful_file_edits = (
+                all(not r.is_error and r.tool_name in MUTATING_FILE_TOOLS for r in recent_outs)
+                and len({(r.tool_name, r.args_hash) for r in recent_outs}) > 1
+            )
             if (
                 len(recent_outs) >= self.config.identical_output_threshold
                 and output_excerpt
+                and not distinct_successful_file_edits
                 and all(r.output_hash == output_hash for r in recent_outs)
             ):
                 stall_key = f"identical_output:{output_hash}"

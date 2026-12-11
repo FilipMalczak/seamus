@@ -467,6 +467,16 @@ Properties and rules that must always hold across the repository.
 - **Justification**: [REQ-068](./requirements.md#req-068-subagent-run-visibility-nested-transcript-cards--configurable-removal), [0103-subagent-visibility.md](../decisions/0103-subagent-visibility.md).
 - **Enforcement**: `aggregate_events_to_chat_messages()` / `extract_branchable_bubbles()` (`src/seamus/harness/messages.py`), `SessionAgentRunner` per-event lane guards and `NoSubAgentMiddleware` (`src/seamus/harness/runner.py`), `sanitize_dangling_stream_events()` / `GitCheckpointSaver._compute_rewind_plan()` / `reconstruct_agui_events_from_messages()` (`src/seamus/persistence/checkpointer.py`), `STRUCTURAL_FLUSH_TYPES` (`src/seamus/persistence/events.py`), `AgentConfig` (`src/seamus/config/models.py`), `ui/src/hooks/useThreadStream.ts`, `ui/src/components/ToolCallItem.tsx`, `tests/test_message_aggregation.py`, `tests/test_checkpointer.py`, `tests/test_config.py`, and `tests/e2e/test_harness_tools.py`.
 
+### INV-084: Mounted-Repo Digest Coverage, Non-Destructive Execute Reseed & Grounded Supervisory Directives
+- **Statement**:
+  1. **Multi-Root Digest & Format Consistency**: `SessionAgentRunner._compute_workspace_digest()` must cover both `/workspace` and all mounted external repositories under `/projects/<name>` (including lightweight Git head/index metadata while skipping heavy ephemeral directories), and `_handle_health_tool_completed()` must pass `workspace_sha=None` for `READ_ONLY_INSPECTION_TOOLS` so `SessionHealthSupervisor` never compares a Git commit SHA against a blake2b workspace digest.
+  2. **Mutating File-Edit Loop Safety**: Consecutive non-error `MUTATING_FILE_TOOLS` (`edit_file`, `write_file`, `delete`) with distinct `(tool_name, args_hash)` pairs must never trip `IDENTICAL_TOOL_OUTPUT`.
+  3. **Non-Destructive Execute Reseed**: In `plan/execute`, once mutating tool calls have occurred after the last user message, `_resolve_clean_reseed_target()` must cut at `find_last_successful_bubble()` rather than rewinding to the initial user turn, and reseed carryover directives must include a ground-truth repo and todo snapshot.
+  4. **Grounded Execute Supervision & Health Triage**: `PlanExecuteSupervisor` and `HealthJudge` must receive the active plan, bounded repo Git snapshot, and todos; `PlanExecuteSupervisor` must emit `directive=None` whenever `assessment == "on_track"`, degrade safely to `directive=None` on daemon errors, and remain excluded from `execution_fingerprint()`.
+- **Rationale**: Prevents false-positive stagnation/loop cascades on mounted repositories, preserves working memory across execute recovery reseeds, and ensures automated directives never contradict on-disk progress or the approved plan.
+- **Justification**: [REQ-069](./requirements.md#req-069-dynamic-plan-execute-supervision--grounded-session-health-recovery), [0105-plan-execute-supervision-and-health.md](../decisions/0105-plan-execute-supervision-and-health.md).
+- **Enforcement**: `src/seamus/harness/execution_context.py`, `src/seamus/harness/plan_supervision.py`, `src/seamus/harness/health.py`, `src/seamus/harness/health_judge.py`, `src/seamus/harness/runner.py`, `src/seamus/config/models.py`, `tests/test_plan_supervision.py`, and `tests/test_session_health.py`.
+
 ## Cross-References
 - [backlog.md](./backlog.md)
 - [requirements.md](./requirements.md)
@@ -539,4 +549,6 @@ Properties and rules that must always hold across the repository.
 - [0099-session-health-and-recovery.md](../decisions/0099-session-health-and-recovery.md)
 - [0102-agent-supervision-middleware.md](../decisions/0102-agent-supervision-middleware.md)
 - [0103-subagent-visibility.md](../decisions/0103-subagent-visibility.md)
+- [0104-supervisory-message-marker-and-health-directives.md](../decisions/0104-supervisory-message-marker-and-health-directives.md)
+- [0105-plan-execute-supervision-and-health.md](../decisions/0105-plan-execute-supervision-and-health.md)
 - [persistence.md](./persistence.md)
