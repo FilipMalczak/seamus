@@ -68,9 +68,9 @@ Requirements, rationale, provenance, and stable IDs.
 - **Linked Invariants**: [INV-007](./invariants.md#inv-007-scoped-resource-deletion-invariant).
 
 ### REQ-011: Inline Tree Node Renaming and Session Node Status Visibility
-- **Description**: The navigation tree must support inline name editing for agents, sessions, and threads without browser modal prompts. Initiating an edit must convert the label into an editable text field and change the edit button into a tick-box-only `<Check />` accept button. In addition, Session nodes must display a small status icon reflecting the operational state (`AWAITING_USER`, `AWAITING_LLM`, `EXECUTING_TOOL`, `ERROR`) of the session's active open thread.
-- **Rationale**: Eliminates modal interruptions, provides seamless in-place editing, and surfaces session-level execution status directly in the navigation tree.
-- **Provenance**: [0004-inline-tree-editing-session-status.md](../decisions/0004-inline-tree-editing-session-status.md).
+- **Description**: The navigation tree must support inline name editing for agents, sessions, and threads without browser modal prompts. Initiating an edit must convert the label into an editable text field and change the edit button into a tick-box-only `<Check />` accept button. In addition, Session nodes must display a small status icon reflecting the operational state (`AWAITING_USER`, `AWAITING_LLM`, `EXECUTING_TOOL`, `ERROR`) of the session's active open thread. Thread nodes whose open thread is `AWAITING_USER` must render their `OPEN` pill label with bold weight, while running (`AWAITING_LLM`, `EXECUTING_TOOL`), error, and closed threads keep the normal weight.
+- **Rationale**: Eliminates modal interruptions, provides seamless in-place editing, and surfaces session-level execution status directly in the navigation tree; bolding the awaiting-user thread pill makes "needs my input" distinguishable from "still running" at a glance.
+- **Provenance**: [0004-inline-tree-editing-session-status.md](../decisions/0004-inline-tree-editing-session-status.md), [0108-awaiting-thread-open-pill-emphasis.md](../decisions/0108-awaiting-thread-open-pill-emphasis.md).
 - **Linked Invariants**: [INV-010](./invariants.md#inv-010-entity-display-name-fallback), [INV-013](./invariants.md#inv-013-inline-tree-editing--session-status-invariant).
 
 ### REQ-012: Logfire Tracing with Agent, Session, and Thread Hierarchical Spans

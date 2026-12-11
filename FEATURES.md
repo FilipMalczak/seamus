@@ -248,6 +248,7 @@ No more API keys leaked in git commits or environment logs:
 
 A desktop-grade React 19 single-page application built with Vite and TypeScript:
 
+- **Awaiting-Interaction Emphasis in the Navigation Tree**: Open thread nodes whose status is `AWAITING_USER` render their green `OPEN` pill with a bold label, while running (`AWAITING_LLM`, `EXECUTING_TOOL`), error, and closed nodes keep the normal weight. See [0108](./decisions/0108-awaiting-thread-open-pill-emphasis.md).
 - **1:2 Ergonomic Layout Resizer**: Split layout defaulting to 1:2 (`33.33%` navigation tree / `66.67%` main panel). Features boundary clamping, double-click instant 1:2 reset, and persistent local storage sizing.
 - **URL State Synchronization**: Active agent, session, thread, and workspace tab are synchronized with browser URL query parameters (`?agent=...&session=...&thread=...&tab=...`), enabling browser back/forward history navigation and shareable deep links.
 - **Real-Time SSE Streaming & Inline Diagnostics**: Live AG-UI event streaming with token-by-token text generation, expandable reasoning blocks, lifecycle state badges, persisted inline `RUN_ERROR` diagnostic cards (error type badge, message, copy-to-clipboard, expandable traceback) rendered directly in the conversation timeline across reloads, and an inline `InferenceStoppedSeparator` marker whenever a run terminates without a trailing text response (such as an empty provider stop after tool calls).

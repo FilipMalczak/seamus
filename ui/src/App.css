@@ -621,6 +621,10 @@ body {
   color: #34d399;
 }
 
+.badge-open-awaiting {
+  font-weight: 700;
+}
+
 .badge-closed {
   background: rgba(100, 116, 139, 0.2);
   color: var(--text-muted);
