@@ -3,6 +3,7 @@ import test from "node:test";
 
 const BUBBLE_SEQUENCE_THRESHOLD = 5;
 const SYNTHETIC_MESSAGE_INDICATOR = "<SYNTHETIC MESSAGE INDICATOR>";
+const SUPERVISORY_MESSAGE_INDICATOR = "<SUPERVISORY MESSAGE INDICATOR>";
 
 function extractBubblesFromMessages(messages) {
   const bubbles = [];
@@ -14,10 +15,11 @@ function extractBubblesFromMessages(messages) {
       continue;
     }
 
-    const isSynthetic = Boolean(
-      msg.text?.startsWith(SYNTHETIC_MESSAGE_INDICATOR)
+    const isSyntheticOrSupervisory = Boolean(
+      msg.text?.startsWith(SYNTHETIC_MESSAGE_INDICATOR) ||
+        msg.text?.startsWith(SUPERVISORY_MESSAGE_INDICATOR)
     );
-    if (isSynthetic) {
+    if (isSyntheticOrSupervisory) {
       bubbles.push({ key: `synthetic-${mIdx}`, role: "boundary" });
       continue;
     }
@@ -253,6 +255,21 @@ test("computeBubbleSequenceIndices - synthetic event breaks streak", () => {
     { id: "m2", role: "assistant", text: "turn 2" },
     { id: "m3", role: "assistant", text: "turn 3" },
     { id: "m4", role: "assistant", text: `${SYNTHETIC_MESSAGE_INDICATOR} User unblocked` },
+    { id: "m5", role: "assistant", text: "turn 4" },
+    { id: "m6", role: "assistant", text: "turn 5" },
+    { id: "m7", role: "assistant", text: "turn 6" },
+  ];
+
+  const result = computeBubbleSequenceIndices(messages, 5);
+  assert.equal(result.size, 0);
+});
+
+test("computeBubbleSequenceIndices - supervisory directive breaks streak", () => {
+  const messages = [
+    { id: "m1", role: "assistant", text: "turn 1" },
+    { id: "m2", role: "assistant", text: "turn 2" },
+    { id: "m3", role: "assistant", text: "turn 3" },
+    { id: "m4", role: "user", text: `${SUPERVISORY_MESSAGE_INDICATOR}\n**Session health directive:**\nAdjust approach.` },
     { id: "m5", role: "assistant", text: "turn 4" },
     { id: "m6", role: "assistant", text: "turn 5" },
     { id: "m7", role: "assistant", text: "turn 6" },

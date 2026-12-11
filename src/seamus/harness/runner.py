@@ -65,6 +65,7 @@ from seamus.credentials import (
     get_credential_store,
 )
 from seamus.domain.artifacts import (
+    SUPERVISORY_MESSAGE_INDICATOR,
     SYNTHETIC_MESSAGE_INDICATOR,
     ArtifactManifest,
     ClickResult,
@@ -120,7 +121,8 @@ from seamus.harness.plan_supervision import (
     PlanDiscussSupervisor,
     PlanMakeSupervisor,
     PlanPhaseScheduler,
-    format_supervision_directive_for_transport,
+    format_supervisory_directive,
+    is_plan_supervision_active,
 )
 from seamus.harness.prompt import (
     ActiveSkillPromptItem,
@@ -1267,6 +1269,7 @@ class SessionAgentRunner:
             mounted_projects=self._mounted_project_paths(),
             todo_implementation=self.session.config.todo_implementation,
             thread_message_overlap=self.session.config.thread_message_overlap,
+            include_supervisory_messages=self._should_include_supervisory_prompt(open_thread),
         )
         effective_prompt = self.build_effective_system_prompt()
 
@@ -1304,6 +1307,7 @@ class SessionAgentRunner:
             is_aborting=lambda: bool(self.session.paused or not self.session.is_active),
             on_seed_unsupported=lambda _reason: self._sync_llm_health_params(),
             on_tool_completed=self._handle_health_tool_completed,
+            on_directive=self._emit_supervision_directive,
         )
         plan_discuss_supervision = SupervisionMiddleware(
             name="PlanDiscussSupervision",
@@ -1316,6 +1320,7 @@ class SessionAgentRunner:
                 get_thread=lambda: self.session.get_open_thread(),
                 get_interval=lambda: self.session.config.plan_supervision_interval,
             ),
+            directive_formatter=format_supervisory_directive,
         )
         plan_make_supervision = SupervisionMiddleware(
             name="PlanMakeSupervision",
@@ -1329,6 +1334,7 @@ class SessionAgentRunner:
                 get_thread=lambda: self.session.get_open_thread(),
                 get_interval=lambda: self.session.config.plan_supervision_interval,
             ),
+            directive_formatter=format_supervisory_directive,
         )
         runner_middleware: list[Any] = [
             dynamic_prompt_middleware,
@@ -1724,13 +1730,17 @@ class SessionAgentRunner:
             await self.broadcaster.broadcast(ev)
         await self._broadcast_health_updated(thread)
 
-    async def _emit_supervision_directive(self, directive: str) -> None:
-        """Transport a supervision directive to the UI with the synthetic indicator prefix."""
+    async def _emit_supervision_directive(
+        self,
+        directive: str,
+        message_id: str | None = None,
+    ) -> None:
+        """Transport a supervision directive to the UI with the supervisory indicator prefix."""
         thread = self.session.get_open_thread()
         if thread is None:
             return
-        msg_id = str(uuid4())
-        transport_text = format_supervision_directive_for_transport(directive)
+        msg_id = message_id or str(uuid4())
+        transport_text = format_supervisory_directive(directive)
         events: list[dict[str, Any]] = [
             {
                 "type": EventType.TEXT_MESSAGE_START.value,
@@ -1840,8 +1850,12 @@ class SessionAgentRunner:
                     or (ev.get("content") or ev.get("text") if isinstance(ev, Mapping) else "")
                     or ""
                 )
-                if mid and SYNTHETIC_MESSAGE_INDICATOR not in delta_or_text:
-                    # Also check next content event for synthetic indicator
+                if (
+                    mid
+                    and SYNTHETIC_MESSAGE_INDICATOR not in delta_or_text
+                    and SUPERVISORY_MESSAGE_INDICATOR not in delta_or_text
+                ):
+                    # Also check next content event for synthetic or supervisory indicator
                     is_synth = False
                     if idx + 1 < len(resolved):
                         nxt = resolved[idx + 1]
@@ -1850,7 +1864,10 @@ class SessionAgentRunner:
                             or (nxt.get("delta") if isinstance(nxt, Mapping) else "")
                             or ""
                         )
-                        if SYNTHETIC_MESSAGE_INDICATOR in nxt_delta:
+                        if (
+                            SYNTHETIC_MESSAGE_INDICATOR in nxt_delta
+                            or SUPERVISORY_MESSAGE_INDICATOR in nxt_delta
+                        ):
                             is_synth = True
                     if not is_synth:
                         last_user_id = str(mid)
@@ -2409,7 +2426,14 @@ class SessionAgentRunner:
             mounted_projects=self._mounted_project_paths(),
             todo_implementation=self.session.config.todo_implementation,
             thread_message_overlap=self.session.config.thread_message_overlap,
-            session_health_guidance=self.health_supervisor.get_active_guidance_notes(),
+            include_supervisory_messages=self._should_include_supervisory_prompt(target_thread),
+        )
+
+    def _should_include_supervisory_prompt(self, thread: Thread | None) -> bool:
+        """Return True when supervisory message guidance should be included in the system prompt."""
+        return self.session.config.health.mode == HealthMode.ACTIVE or is_plan_supervision_active(
+            thread,
+            self.session.config.plan_supervision_interval,
         )
 
     def get_discovered_skills(self, thread: Thread | None = None) -> list[DiscoveredSkill]:
@@ -2445,6 +2469,7 @@ class SessionAgentRunner:
             mounted_projects=self._mounted_project_paths(),
             todo_implementation=self.session.config.todo_implementation,
             thread_message_overlap=self.session.config.thread_message_overlap,
+            include_supervisory_messages=self._should_include_supervisory_prompt(open_thread),
         )
 
     @property
@@ -4023,9 +4048,12 @@ class SessionAgentRunner:
                 )
                 raise SessionBusyError(msg)
 
-            if text.startswith(SYNTHETIC_MESSAGE_INDICATOR) and not is_synthetic:
+            if (
+                text.startswith(SYNTHETIC_MESSAGE_INDICATOR)
+                or text.startswith(SUPERVISORY_MESSAGE_INDICATOR)
+            ) and not is_synthetic:
                 raise ValueError(
-                    "Synthetic message indicator prefix is reserved for platform notifications."
+                    "Reserved platform message indicator prefix cannot be sent directly by users."
                 )
 
             if self.has_open_blocking_artifact() and not is_synthetic:

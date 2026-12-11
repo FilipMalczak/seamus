@@ -19,6 +19,7 @@ from seamus.config.models import (
     SteerableConfig,
     SteerableEmptyQueueStrategy,
 )
+from seamus.domain.artifacts import SUPERVISORY_MESSAGE_INDICATOR
 from seamus.domain.entities import AttemptTrigger
 from seamus.harness.runner import get_runner_registry
 from seamus.harness.steerable import (
@@ -73,10 +74,12 @@ async def test_observe_mode_detects_loop_without_injecting_and_supports_live_tog
     runner = get_runner_registry().get_runner(session)
     await _drain(runner)
 
-    # No guidance injected in observe mode
+    # No guidance or supervisory prompt explanation injected in observe mode (chat)
     for inv in inst.invocations:
         sys_text = str(inv[0].content)
         assert "<session_health_guidance>" not in sys_text
+        assert SUPERVISORY_MESSAGE_INDICATOR not in sys_text
+        assert not any(str(m.content).startswith(SUPERVISORY_MESSAGE_INDICATOR) for m in inv[1:])
 
     # Messages include a paired Trigger -> Observed healthEvent card
     msgs_res = await client.get(
@@ -113,7 +116,7 @@ async def test_active_mode_injects_evidence_note_and_clears_on_recovery(
     make_session: Any,
     resolve_session: Any,
 ) -> None:
-    """Active mode injects <session_health_guidance> and clears it on varied recovery."""
+    """Active mode injects a supervisory directive message (not system prompt) and recovers."""
     ctx = make_session("health-active-guidance-agent", mode="chat")
     session = resolve_session(ctx["session_id"])
 
@@ -134,12 +137,30 @@ async def test_active_mode_injects_evidence_note_and_clears_on_recovery(
     runner = get_runner_registry().get_runner(session)
     await _drain(runner)
 
-    # 4th invocation (after 3 identical ls calls) receives <session_health_guidance>
+    # 4th invocation (after 3 identical ls calls) receives a supervisory directive HumanMessage,
+    # and the system prompt explains SUPERVISORY_MESSAGE_INDICATOR without <session_health_guidance>
     assert len(inst.invocations) == 5
-    assert "<session_health_guidance>" in str(inst.invocations[3][0].content)
-    assert "ls" in str(inst.invocations[3][0].content)
-    # 5th invocation (after varied glob call) has guidance cleared!
-    assert "<session_health_guidance>" not in str(inst.invocations[4][0].content)
+    for inv in inst.invocations:
+        sys_text = str(inv[0].content)
+        assert "<session_health_guidance>" not in sys_text
+        assert SUPERVISORY_MESSAGE_INDICATOR in sys_text
+
+    inv3_supervisory = [
+        m
+        for m in inst.invocations[3][1:]
+        if str(m.content).startswith(SUPERVISORY_MESSAGE_INDICATOR)
+    ]
+    assert len(inv3_supervisory) == 1
+    assert "ls" in str(inv3_supervisory[0].content)
+    assert inv3_supervisory[0].additional_kwargs.get("supervision_directive") is True
+
+    # 5th invocation (after varied glob call) does NOT inject a second supervisory directive
+    inv4_supervisory = [
+        m
+        for m in inst.invocations[4][1:]
+        if str(m.content).startswith(SUPERVISORY_MESSAGE_INDICATOR)
+    ]
+    assert len(inv4_supervisory) == 1
 
     msgs_res = await client.get(
         f"/api/v-alpha/agent/{ctx['agent_id']}/session/{ctx['session_id']}/messages"

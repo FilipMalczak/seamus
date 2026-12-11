@@ -5,6 +5,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, computed_field, field_validator
 
 SYNTHETIC_MESSAGE_INDICATOR = "<SYNTHETIC MESSAGE INDICATOR>"
+SUPERVISORY_MESSAGE_INDICATOR = "<SUPERVISORY MESSAGE INDICATOR>"
 
 
 class ArtifactCorruptedError(Exception):

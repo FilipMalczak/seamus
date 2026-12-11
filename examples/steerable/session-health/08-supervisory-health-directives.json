@@ -1,0 +1,67 @@
+{
+  "instance_id": "session:demo-supervisory-health-directives:agent",
+  "exported_at": "2026-12-11T00:00:00.000Z",
+  "strategy": "wait",
+  "responses": [
+    {
+      "text": null,
+      "reasoning": "Step 1: Inspecting /workspace with ls.",
+      "tool_calls": [
+        { "name": "ls", "args": { "path": "/workspace" } }
+      ]
+    },
+    {
+      "text": null,
+      "reasoning": "Step 2: Repeating identical ls call on /workspace.",
+      "tool_calls": [
+        { "name": "ls", "args": { "path": "/workspace" } }
+      ]
+    },
+    {
+      "text": null,
+      "reasoning": "Step 3: Third identical ls call triggers F2 identical_tool_call -> R2 EvidenceNote supervisory directive.",
+      "tool_calls": [
+        { "name": "ls", "args": { "path": "/workspace" } }
+      ]
+    },
+    {
+      "text": null,
+      "reasoning": "Step 4: Model receives <SUPERVISORY MESSAGE INDICATOR> (Repeated Tool Call) directive but calls ls once more (cooldown=1).",
+      "tool_calls": [
+        { "name": "ls", "args": { "path": "/workspace" } }
+      ]
+    },
+    {
+      "text": null,
+      "reasoning": "Step 5: Fifth identical ls call escalates to R6 ToolkitSwap -> temporarily disables ls and injects Temporary Tool Restriction supervisory directive.",
+      "tool_calls": [
+        { "name": "ls", "args": { "path": "/workspace" } }
+      ]
+    },
+    {
+      "text": null,
+      "reasoning": "Step 6: Following the supervisory directive, switching to glob (clean step 1/2 toward lifting ls ban).",
+      "tool_calls": [
+        { "name": "glob", "args": { "pattern": "*", "path": "/workspace" } }
+      ]
+    },
+    {
+      "text": null,
+      "reasoning": "Step 7: Running a distinct glob pattern (clean step 2/2 -> restores ls and resolves health interventions).",
+      "tool_calls": [
+        { "name": "glob", "args": { "pattern": "**/*.md", "path": "/workspace" } }
+      ]
+    },
+    {
+      "text": "",
+      "reasoning": "Step 8: Ending turn without assistant text to trigger F4 continue_needed -> supervisory Auto-Continue directive.",
+      "tool_calls": []
+    },
+    {
+      "text": "Recovered after receiving the supervisory health directives (Repeated Tool Call, Temporary Tool Restriction, and Auto-Continue) and completed the workspace inspection using `glob`.",
+      "reasoning": null,
+      "tool_calls": []
+    }
+  ]
+}
+

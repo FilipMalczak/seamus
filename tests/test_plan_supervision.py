@@ -19,7 +19,7 @@ from seamus.config.models import (
     SteerableConfig,
     SteerableEmptyQueueStrategy,
 )
-from seamus.domain.artifacts import SYNTHETIC_MESSAGE_INDICATOR
+from seamus.domain.artifacts import SUPERVISORY_MESSAGE_INDICATOR, SYNTHETIC_MESSAGE_INDICATOR
 from seamus.domain.entities import Thread
 from seamus.domain.modes import ModeName, PlanPhase
 from seamus.harness.plan_supervision import (
@@ -29,7 +29,8 @@ from seamus.harness.plan_supervision import (
     PlanDiscussSupervisor,
     PlanMakeSupervisor,
     PlanPhaseScheduler,
-    format_supervision_directive_for_transport,
+    format_supervisory_directive,
+    is_plan_supervision_active,
 )
 from seamus.harness.steerable import (
     SteerableChatModel,
@@ -196,20 +197,18 @@ async def test_plan_supervisors_directives_and_pending_transition_skip() -> None
 # ---------------------------------------------------------------------------
 
 
-def test_transport_prefix_applied_only_on_transport_and_deduplicates_on_reconstruction() -> None:
-    prefixed = format_supervision_directive_for_transport(PLAN_DISCUSS_DIRECTIVE)
-    assert prefixed.startswith(f"{SYNTHETIC_MESSAGE_INDICATOR} ")
-    assert format_supervision_directive_for_transport(prefixed) == prefixed
+def test_supervisory_prefix_applied_consistently_and_deduplicates_on_reconstruction() -> None:
+    prefixed = format_supervisory_directive(PLAN_DISCUSS_DIRECTIVE)
+    assert prefixed.startswith(f"{SUPERVISORY_MESSAGE_INDICATOR}\n")
+    assert format_supervisory_directive(prefixed) == prefixed
+    assert SYNTHETIC_MESSAGE_INDICATOR not in prefixed
 
-    # Checkpoint message itself has NO synthetic prefix (clean for inference).
+    # Legacy unprefixed checkpoint directive is upgraded to SUPERVISORY_MESSAGE_INDICATOR on recon.
     checkpoint_msg = HumanMessage(
         content=PLAN_DISCUSS_DIRECTIVE,
         id="sup-msg-1",
         additional_kwargs={SUPERVISION_DIRECTIVE_KWARG: True},
     )
-    assert not str(checkpoint_msg.content).startswith(SYNTHETIC_MESSAGE_INDICATOR)
-
-    # Reconstructing AG-UI events from checkpoint adds the prefix ONLY on transport.
     events, changed = reconstruct_agui_events_from_messages(
         messages=[checkpoint_msg],
         existing_events=[],
@@ -219,8 +218,6 @@ def test_transport_prefix_applied_only_on_transport_and_deduplicates_on_reconstr
     content_events = [ev for ev in events if getattr(ev, "type", None) == "TEXT_MESSAGE_CONTENT"]
     assert len(content_events) == 1
     assert content_events[0].delta == prefixed
-    # Underlying checkpoint message remains clean.
-    assert checkpoint_msg.content == PLAN_DISCUSS_DIRECTIVE
 
     # If the live transport already emitted the prefixed directive (with a different msg id),
     # reconstruction deduplicates it cleanly.
@@ -237,6 +234,22 @@ def test_transport_prefix_applied_only_on_transport_and_deduplicates_on_reconstr
     assert changed_again is False
     assert len(deduped) == 3
 
+    # Verify is_plan_supervision_active helper across modes/phases/intervals
+    assert is_plan_supervision_active(
+        Thread(mode=ModeName.PLAN.value, phase=PlanPhase.DISCUSS.value), 10
+    )
+    assert is_plan_supervision_active(
+        Thread(mode=ModeName.PLAN.value, phase=PlanPhase.MAKE.value), 10
+    )
+    assert not is_plan_supervision_active(
+        Thread(mode=ModeName.PLAN.value, phase=PlanPhase.DISCUSS.value), None
+    )
+    assert not is_plan_supervision_active(
+        Thread(mode=ModeName.PLAN.value, phase=PlanPhase.EXECUTE.value), 10
+    )
+    assert not is_plan_supervision_active(Thread(mode=ModeName.CHAT.value, phase=None), 10)
+    assert not is_plan_supervision_active(None, 10)
+
 
 # ---------------------------------------------------------------------------
 # 4. End-to-End DeepAgent Integration Across Plan Phases & Chat Mode
@@ -250,7 +263,7 @@ async def test_plan_discuss_and_make_supervised_while_execute_and_chat_unsupervi
     transported: list[str] = []
 
     async def on_directive(directive: str) -> None:
-        transported.append(format_supervision_directive_for_transport(directive))
+        transported.append(format_supervisory_directive(directive))
 
     discuss_mw = SupervisionMiddleware(
         name="PlanDiscussSupervision",
@@ -260,6 +273,7 @@ async def test_plan_discuss_and_make_supervised_while_execute_and_chat_unsupervi
             get_thread=lambda: current_thread,
             get_interval=lambda: interval,
         ),
+        directive_formatter=format_supervisory_directive,
     )
     make_mw = SupervisionMiddleware(
         name="PlanMakeSupervision",
@@ -269,6 +283,7 @@ async def test_plan_discuss_and_make_supervised_while_execute_and_chat_unsupervi
             get_thread=lambda: current_thread,
             get_interval=lambda: interval,
         ),
+        directive_formatter=format_supervisory_directive,
     )
 
     tool = _make_echo_tool()
@@ -306,11 +321,10 @@ async def test_plan_discuss_and_make_supervised_while_execute_and_chat_unsupervi
         config=_thread_config("thread-discuss"),
     )
     # Inference 0 had no directive; inference 2 (the 3rd call, index 2) received Discuss directive.
-    assert PLAN_DISCUSS_DIRECTIVE not in [str(m.content) for m in model.instance.invocations[0]]
-    assert model.instance.invocations[2][-1].content == PLAN_DISCUSS_DIRECTIVE
-    assert not str(model.instance.invocations[2][-1].content).startswith(
-        SYNTHETIC_MESSAGE_INDICATOR
-    )
+    expected_discuss = format_supervisory_directive(PLAN_DISCUSS_DIRECTIVE)
+    assert expected_discuss not in [str(m.content) for m in model.instance.invocations[0]]
+    assert model.instance.invocations[2][-1].content == expected_discuss
+    assert str(model.instance.invocations[2][-1].content).startswith(SUPERVISORY_MESSAGE_INDICATOR)
 
     # 2. Plan/Make thread
     current_thread = Thread(mode=ModeName.PLAN.value, phase=PlanPhase.MAKE.value)
@@ -318,13 +332,10 @@ async def test_plan_discuss_and_make_supervised_while_execute_and_chat_unsupervi
         {"messages": [HumanMessage(content="write plan")]},
         config=_thread_config("thread-make"),
     )
-    assert PLAN_MAKE_DIRECTIVE_ARTIFACTS not in [
-        str(m.content) for m in model.instance.invocations[3]
-    ]
-    assert model.instance.invocations[5][-1].content == PLAN_MAKE_DIRECTIVE_ARTIFACTS
-    assert not str(model.instance.invocations[5][-1].content).startswith(
-        SYNTHETIC_MESSAGE_INDICATOR
-    )
+    expected_make = format_supervisory_directive(PLAN_MAKE_DIRECTIVE_ARTIFACTS)
+    assert expected_make not in [str(m.content) for m in model.instance.invocations[3]]
+    assert model.instance.invocations[5][-1].content == expected_make
+    assert str(model.instance.invocations[5][-1].content).startswith(SUPERVISORY_MESSAGE_INDICATOR)
 
     # 3. Plan/Execute thread (no supervision)
     current_thread = Thread(mode=ModeName.PLAN.value, phase=PlanPhase.EXECUTE.value)
@@ -340,9 +351,5 @@ async def test_plan_discuss_and_make_supervised_while_execute_and_chat_unsupervi
         config=_thread_config("thread-chat"),
     )
 
-    # Exactly two directives transported: one in discuss, one in make — both prefixed on transport.
-    assert transported == [
-        f"{SYNTHETIC_MESSAGE_INDICATOR} {PLAN_DISCUSS_DIRECTIVE}",
-        f"{SYNTHETIC_MESSAGE_INDICATOR} {PLAN_MAKE_DIRECTIVE_ARTIFACTS}",
-    ]
-
+    # Exactly two directives transported: one in discuss, one in make — both prefixed.
+    assert transported == [expected_discuss, expected_make]

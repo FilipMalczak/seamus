@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
-from seamus.domain.artifacts import SYNTHETIC_MESSAGE_INDICATOR
+from seamus.domain.artifacts import SUPERVISORY_MESSAGE_INDICATOR, SYNTHETIC_MESSAGE_INDICATOR
 from seamus.server.schemas import (
     AttemptTransitionInfoSchema,
     ChatMessageResponse,
@@ -882,7 +882,9 @@ def _compute_hidden_before_map(
             pending_tools = 0
             pending_pixels = []
             continue
-        if msg.text.startswith(SYNTHETIC_MESSAGE_INDICATOR):
+        if msg.text.startswith(SYNTHETIC_MESSAGE_INDICATOR) or msg.text.startswith(
+            SUPERVISORY_MESSAGE_INDICATOR
+        ):
             pending_reasoning = 0
             pending_tools = 0
             pending_pixels = []
@@ -1359,7 +1361,10 @@ def extract_branchable_bubbles(
                 ev.get("message_id") or ev.get("messageId") or ev.get("id") or f"user-{user_count}"
             )
             text = _extract_event_text(ev)
-            is_synth = bool(synthetic_indicator and synthetic_indicator in text)
+            is_synth = bool(
+                (synthetic_indicator and synthetic_indicator in text)
+                or SUPERVISORY_MESSAGE_INDICATOR in text
+            )
             assoc = {mid, f"user-{user_count}", f"user-msg-{user_count}"}
             if ev.get("id"):
                 assoc.add(str(ev["id"]))
@@ -1386,7 +1391,9 @@ def extract_branchable_bubbles(
                 delta = _extract_event_text(ev)
                 if delta:
                     curr.user_text += delta
-                    if synthetic_indicator and synthetic_indicator in curr.user_text:
+                    if (
+                        synthetic_indicator and synthetic_indicator in curr.user_text
+                    ) or SUPERVISORY_MESSAGE_INDICATOR in curr.user_text:
                         curr.item_type = "system_event"
                 if ev_type == "TEXT_MESSAGE_END":
                     _flush()

@@ -19,7 +19,16 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMe
 from langgraph.config import get_config
 from langgraph.runtime import Runtime
 
+from seamus.domain.artifacts import SUPERVISORY_MESSAGE_INDICATOR
+
 SUPERVISION_DIRECTIVE_KWARG = "supervision_directive"
+
+
+def format_supervisory_directive(directive: str) -> str:
+    """Ensure a supervision directive is prefixed with ``SUPERVISORY_MESSAGE_INDICATOR``."""
+    if directive.startswith(SUPERVISORY_MESSAGE_INDICATOR):
+        return directive
+    return f"{SUPERVISORY_MESSAGE_INDICATOR}\n{directive}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -249,7 +258,13 @@ def _serialize_results(results: Sequence[SupervisionResult]) -> list[dict[str, A
 
 def _is_supervision_directive(message: BaseMessage) -> bool:
     extra = getattr(message, "additional_kwargs", None)
-    return isinstance(extra, Mapping) and bool(extra.get(SUPERVISION_DIRECTIVE_KWARG))
+    if isinstance(extra, Mapping) and bool(extra.get(SUPERVISION_DIRECTIVE_KWARG)):
+        return True
+    if isinstance(message, HumanMessage):
+        content = getattr(message, "content", None)
+        if isinstance(content, str) and content.startswith(SUPERVISORY_MESSAGE_INDICATOR):
+            return True
+    return False
 
 
 def _extract_incremental_messages(
@@ -270,7 +285,7 @@ def _extract_incremental_messages(
     return tuple(m for m in messages[start:] if not _is_supervision_directive(m))
 
 
-def _has_pending_tool_calls(messages: Sequence[BaseMessage]) -> bool:
+def has_pending_tool_calls(messages: Sequence[BaseMessage]) -> bool:
     """Return True if the latest AIMessage has tool calls without corresponding ToolMessages."""
     last_ai: AIMessage | None = None
     tool_messages: list[ToolMessage] = []
@@ -284,6 +299,9 @@ def _has_pending_tool_calls(messages: Sequence[BaseMessage]) -> bool:
         return False
     answered_ids = {m.tool_call_id for m in tool_messages}
     return any(tc.get("id") not in answered_ids for tc in last_ai.tool_calls)
+
+
+_has_pending_tool_calls = has_pending_tool_calls
 
 
 def _build_runtime_metadata(
@@ -323,6 +341,7 @@ class SupervisionMiddleware(AgentMiddleware[SupervisionState, Any, Any]):
         scheduler: Scheduler,
         metadata: Mapping[str, Any] | None = None,
         name: str | None = None,
+        directive_formatter: Callable[[str], str] | None = None,
     ) -> None:
         if not callable(supervisor):
             msg = "supervisor must be a callable implementing the Supervisor protocol."
@@ -338,6 +357,7 @@ class SupervisionMiddleware(AgentMiddleware[SupervisionState, Any, Any]):
         self._scheduler = scheduler
         self._metadata: dict[str, Any] = dict(metadata) if metadata is not None else {}
         self._name = name or self.__class__.__name__
+        self._directive_formatter = directive_formatter
 
     @property
     def name(self) -> str:
@@ -418,8 +438,13 @@ class SupervisionMiddleware(AgentMiddleware[SupervisionState, Any, Any]):
             results.append(sup_result)
 
             if sup_result.directive is not None:
+                directive_content = (
+                    self._directive_formatter(sup_result.directive)
+                    if self._directive_formatter is not None
+                    else sup_result.directive
+                )
                 directive_msg = HumanMessage(
-                    content=sup_result.directive,
+                    content=directive_content,
                     id=str(uuid4()),
                     additional_kwargs={SUPERVISION_DIRECTIVE_KWARG: True},
                 )
@@ -476,8 +501,13 @@ class SupervisionMiddleware(AgentMiddleware[SupervisionState, Any, Any]):
             results.append(sup_result)
 
             if sup_result.directive is not None:
+                directive_content = (
+                    self._directive_formatter(sup_result.directive)
+                    if self._directive_formatter is not None
+                    else sup_result.directive
+                )
                 directive_msg = HumanMessage(
-                    content=sup_result.directive,
+                    content=directive_content,
                     id=str(uuid4()),
                     additional_kwargs={SUPERVISION_DIRECTIVE_KWARG: True},
                 )
@@ -730,6 +760,7 @@ class SupervisionMiddleware(AgentMiddleware[SupervisionState, Any, Any]):
 
 __all__ = [
     "SUPERVISION_DIRECTIVE_KWARG",
+    "SUPERVISORY_MESSAGE_INDICATOR",
     "ScheduleContext",
     "Scheduler",
     "SupervisionContext",
@@ -737,4 +768,6 @@ __all__ = [
     "SupervisionResult",
     "SupervisionState",
     "Supervisor",
+    "format_supervisory_directive",
+    "has_pending_tool_calls",
 ]

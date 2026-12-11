@@ -1,5 +1,6 @@
 import {
   BUBBLE_SEQUENCE_THRESHOLD,
+  SUPERVISORY_MESSAGE_INDICATOR,
   SYNTHETIC_MESSAGE_INDICATOR,
   type ChatMessage,
   type HiddenContentPixelKind,
@@ -104,7 +105,10 @@ export function computeCompactGaps(
       pending = { reasoning: 0, tool: 0, pixels: [] };
       continue;
     }
-    if (msg.text?.startsWith(SYNTHETIC_MESSAGE_INDICATOR)) {
+    if (
+      msg.text?.startsWith(SYNTHETIC_MESSAGE_INDICATOR) ||
+      msg.text?.startsWith(SUPERVISORY_MESSAGE_INDICATOR)
+    ) {
       pending = { reasoning: 0, tool: 0, pixels: [] };
       continue;
     }
@@ -228,10 +232,11 @@ export function extractBubblesFromMessages(
       continue;
     }
 
-    const isSynthetic = Boolean(
-      msg.text?.startsWith(SYNTHETIC_MESSAGE_INDICATOR)
+    const isSyntheticOrSupervisory = Boolean(
+      msg.text?.startsWith(SYNTHETIC_MESSAGE_INDICATOR) ||
+        msg.text?.startsWith(SUPERVISORY_MESSAGE_INDICATOR)
     );
-    if (isSynthetic) {
+    if (isSyntheticOrSupervisory) {
       bubbles.push({ key: msg.id || `synthetic-${mIdx}`, role: "boundary" as any });
       continue;
     }

@@ -5,13 +5,13 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 
 from seamus.config.models import ArtifactsImplementation
-from seamus.domain.artifacts import SYNTHETIC_MESSAGE_INDICATOR
 from seamus.domain.entities import Thread
 from seamus.domain.modes import ModeName, PlanPhase
 from seamus.harness.supervision import (
     ScheduleContext,
     SupervisionContext,
     SupervisionResult,
+    format_supervisory_directive,
 )
 
 PLAN_DISCUSS_DIRECTIVE = (
@@ -62,14 +62,17 @@ PLAN_MAKE_DIRECTIVE_NO_ARTIFACTS = (
 )
 
 
-def format_supervision_directive_for_transport(directive: str) -> str:
-    """Prefix a supervision directive with ``SYNTHETIC_MESSAGE_INDICATOR`` for UI transport only.
-
-    The directive injected into the LLM conversation remains plain text without the prefix.
-    """
-    if directive.startswith(SYNTHETIC_MESSAGE_INDICATOR):
-        return directive
-    return f"{SYNTHETIC_MESSAGE_INDICATOR} {directive}"
+def is_plan_supervision_active(
+    thread: Thread | None,
+    plan_supervision_interval: int | None,
+) -> bool:
+    """Return True when Plan-mode periodic supervision is active for ``thread``."""
+    if thread is None or plan_supervision_interval is None:
+        return False
+    return thread.mode == ModeName.PLAN.value and thread.phase in (
+        PlanPhase.DISCUSS.value,
+        PlanPhase.MAKE.value,
+    )
 
 
 class PlanPhaseScheduler:
@@ -190,5 +193,6 @@ __all__ = [
     "PlanDiscussSupervisor",
     "PlanMakeSupervisor",
     "PlanPhaseScheduler",
-    "format_supervision_directive_for_transport",
+    "format_supervisory_directive",
+    "is_plan_supervision_active",
 ]

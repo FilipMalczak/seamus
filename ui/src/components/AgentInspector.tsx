@@ -1418,7 +1418,7 @@ export function AgentInspector({
                         <div>
                           <div className="flex items-center justify-between mb-1">
                             <span className="health-detail-label">
-                              Injected &lt;session_health_guidance&gt;:
+                              Active health directives:
                             </span>
                             <button
                               type="button"

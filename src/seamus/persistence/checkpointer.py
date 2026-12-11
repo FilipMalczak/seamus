@@ -506,10 +506,9 @@ def reconstruct_agui_events_from_messages(
                 and bool(add_kwargs.get("supervision_directive"))
                 and text
             ):
-                from seamus.domain.artifacts import SYNTHETIC_MESSAGE_INDICATOR
+                from seamus.harness.supervision import format_supervisory_directive
 
-                if not text.startswith(SYNTHETIC_MESSAGE_INDICATOR):
-                    text = f"{SYNTHETIC_MESSAGE_INDICATOR} {text}"
+                text = format_supervisory_directive(text)
 
             msg_id = str(msg_id_raw or f"recon-user-{idx}")
             already_seen = msg_id in seen_msg_ids
