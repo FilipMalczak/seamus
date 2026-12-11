@@ -470,6 +470,127 @@ test("the thread node shows its open/closed state and mode badge", async () => {
   await unmount();
 });
 
+test("an open thread awaiting user interaction emphasises its open pill", async () => {
+  const { container, unmount } = await renderSidebar({
+    agents: [
+      agent({
+        sessionsMap: {
+          [SESSION_ID]: session({
+            threads: [thread({ is_open: true, status: "AWAITING_USER" })],
+          }),
+        },
+      }),
+    ],
+  });
+
+  const pills = container.querySelectorAll(".tree-thread-node .badge-status");
+  assert.equal(pills.length, 1);
+  const pill = pills[0];
+  assert.match(pill.getAttribute("class"), /badge-open/);
+  assert.match(pill.getAttribute("class"), /badge-open-awaiting/);
+  assert.equal(pill.textContent, "Open");
+  assert.match(
+    container.querySelector(".tree-thread-node .thread-left-btn").getAttribute("title"),
+    /\(Open\)$/
+  );
+
+  await unmount();
+});
+
+test("an open thread executing a tool keeps the normal open pill weight", async () => {
+  const { container, unmount } = await renderSidebar({
+    agents: [
+      agent({
+        sessionsMap: {
+          [SESSION_ID]: session({
+            threads: [thread({ is_open: true, status: "EXECUTING_TOOL" })],
+          }),
+        },
+      }),
+    ],
+  });
+
+  const pill = container.querySelector(".tree-thread-node .badge-status");
+  assert.match(pill.getAttribute("class"), /badge-open/);
+  assert.doesNotMatch(pill.getAttribute("class"), /badge-open-awaiting/);
+
+  await unmount();
+});
+
+test("an open thread in error state keeps the normal open pill weight", async () => {
+  const { container, unmount } = await renderSidebar({
+    agents: [
+      agent({
+        sessionsMap: {
+          [SESSION_ID]: session({
+            threads: [thread({ is_open: true, status: "ERROR" })],
+          }),
+        },
+      }),
+    ],
+  });
+
+  const pill = container.querySelector(".tree-thread-node .badge-status");
+  assert.match(pill.getAttribute("class"), /badge-open/);
+  assert.doesNotMatch(pill.getAttribute("class"), /badge-open-awaiting/);
+
+  await unmount();
+});
+
+test("a closed thread awaiting user interaction stays a plain closed pill", async () => {
+  const { container, unmount } = await renderSidebar({
+    agents: [
+      agent({
+        sessionsMap: {
+          [SESSION_ID]: session({
+            threads: [thread({ is_open: false, status: "AWAITING_USER" })],
+          }),
+        },
+      }),
+    ],
+  });
+
+  const pill = container.querySelector(".tree-thread-node .badge-status");
+  assert.match(pill.getAttribute("class"), /badge-closed/);
+  assert.doesNotMatch(pill.getAttribute("class"), /badge-open/);
+  assert.doesNotMatch(pill.getAttribute("class"), /badge-open-awaiting/);
+  assert.equal(pill.textContent, "Closed");
+
+  await unmount();
+});
+
+test("only awaiting-user open threads get the emphasised open pill", async () => {
+  const { container, unmount } = await renderSidebar({
+    agents: [
+      agent({
+        sessionsMap: {
+          [SESSION_ID]: session({
+            threads: [
+              thread({ id: THREAD_ID, is_open: true, status: "AWAITING_USER" }),
+              thread({
+                id: "44444444-4444-4444-8444-444444444444",
+                is_open: true,
+                status: "EXECUTING_TOOL",
+              }),
+            ],
+          }),
+        },
+      }),
+    ],
+  });
+
+  assert.equal(
+    container.querySelectorAll(".tree-thread-node .badge-open-awaiting").length,
+    1
+  );
+  assert.equal(
+    container.querySelectorAll(".tree-thread-node .badge-open").length,
+    2
+  );
+
+  await unmount();
+});
+
 test("creating an agent and a session never prompts for a name", async () => {
   const { container, unmount, calls } = await renderSidebar();
 

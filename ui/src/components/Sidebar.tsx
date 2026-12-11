@@ -698,6 +698,9 @@ export function Sidebar({
                                       (thread.phase
                                         ? `${thread.mode || "chat"}/${thread.phase}`
                                         : thread.mode || "chat");
+                                    const isAwaitingUser =
+                                      thread.is_open &&
+                                      thread.status === "AWAITING_USER";
 
                                     return (
                                       <div
@@ -823,7 +826,11 @@ export function Sidebar({
                                           <span
                                             className={`badge-status ${
                                               thread.is_open
-                                                ? "badge-open"
+                                                ? `badge-open${
+                                                    isAwaitingUser
+                                                      ? " badge-open-awaiting"
+                                                      : ""
+                                                  }`
                                                 : "badge-closed"
                                             }`}
                                           >
