@@ -1138,6 +1138,7 @@ export async function syncMountedRepoMatrix(
     edge: "upstream_mirror" | "mirror_fork" | "fork_sandbox";
     direction: "push" | "pull";
     branch: string;
+    force?: boolean;
   }
 ): Promise<{
   status: string;

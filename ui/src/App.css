@@ -7883,6 +7883,18 @@ a.changes-pr-badge:hover {
   cursor: not-allowed;
 }
 
+.git-matrix-force-push-btn {
+  border-color: rgba(245, 158, 11, 0.7);
+  background: rgba(120, 53, 15, 0.35);
+  color: #fde68a;
+}
+
+.git-matrix-force-push-btn:hover:not(:disabled) {
+  background: rgba(146, 64, 14, 0.55);
+  border-color: rgba(251, 191, 36, 0.9);
+  color: #fef3c7;
+}
+
 .git-matrix-status {
   display: flex;
   flex-direction: column;

@@ -862,3 +862,132 @@ def test_pull_from_gitea_unstash_conflict_preserves_stash(tmp_path: Path) -> Non
         ["git", "stash", "list"], cwd=working_copy, check=True, capture_output=True, text=True
     )
     assert "seamus-pull-autostash" in stash_list.stdout
+
+
+def test_branch_matrix_force_push_diverged_history(tmp_path: Path) -> None:
+    """Verify matrix/sync rejects non-FF push and succeeds with force=True across all 3 edges."""
+    ws_root = tmp_path / "ws"
+    ws_root.mkdir()
+    upstream_bare = tmp_path / "repo.git"
+    mirror_bare = tmp_path / "mirror.git"
+    fork_bare = tmp_path / "fork.git"
+    for bare in (upstream_bare, mirror_bare, fork_bare):
+        subprocess.run(["git", "init", "--bare", "-b", "main", str(bare)], check=True)
+
+    # Seed all three bare repos with base commit + v1 commit on 'main'
+    seed = tmp_path / "seed"
+    subprocess.run(["git", "clone", str(upstream_bare), str(seed)], check=True)
+    subprocess.run(["git", "checkout", "-b", "main"], cwd=seed, check=True)
+    subprocess.run(["git", "config", "user.name", "Seed"], cwd=seed, check=True)
+    subprocess.run(["git", "config", "user.email", "s@t.local"], cwd=seed, check=True)
+    (seed / "README.md").write_text("base\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=seed, check=True)
+    subprocess.run(["git", "commit", "-m", "base"], cwd=seed, check=True)
+    (seed / "README.md").write_text("v1\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=seed, check=True)
+    subprocess.run(["git", "commit", "-m", "v1"], cwd=seed, check=True)
+    for bare in (upstream_bare, mirror_bare, fork_bare):
+        subprocess.run(["git", "push", str(bare), "main:refs/heads/main"], cwd=seed, check=True)
+
+    ws_settings = PersistenceSettings(enabled=False, workspace_dir=ws_root)
+    settings = PersistenceSettings(
+        enabled=True,
+        workspace_dir=ws_root,
+        gitea_url="http://gitea.local:3000",
+        gitea_external_url="http://localhost:3001",
+    )
+    reset_workspace_manager(GitWorkspaceManager(settings=ws_settings))
+    ext_mgr = ExternalRepositoryManager(workspace_root=ws_root, settings=settings)
+    reset_external_repo_manager(ext_mgr)
+
+    store = CredentialStore(initial_file=CredentialsFile())
+    store.upsert(ApiTokenCredential(id="test-key", token=LiteralLeaf(literal="test-key")))
+    reset_credential_store(store)
+    harness = HarnessStore()
+    reset_harness_store(harness)
+
+    repo_cfg = ExternalRepositoryConfig(
+        id="repo-fp",
+        url=str(upstream_bare),
+        branch="main",
+        credential="gh-cred",
+    )
+    agent = harness.create_agent(
+        name="force-push-agent",
+        config=AgentConfig(
+            inference=InferenceConfig(credential="test-key"),
+            repositories=[repo_cfg],
+        ),
+    )
+    session = list(agent.sessions.values())[0]
+
+    working_copy = ext_mgr.get_working_copy_path(agent.id, session.id, "repo")
+    subprocess.run(["git", "clone", str(fork_bare), str(working_copy)], check=True)
+    subprocess.run(["git", "config", "user.name", "Sandbox"], cwd=working_copy, check=True)
+    subprocess.run(["git", "config", "user.email", "sb@t.local"], cwd=working_copy, check=True)
+
+    # Amend the tip commit in sandbox to simulate a rebase (1 ahead, 1 behind Fork)
+    (working_copy / "README.md").write_text("v1-rebased\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=working_copy, check=True)
+    subprocess.run(["git", "commit", "--amend", "-m", "v1 rebased"], cwd=working_copy, check=True)
+    rebased_sha = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=working_copy,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+    client = TestClient(create_app())
+    with (
+        patch.object(
+            ext_mgr,
+            "_run_git_with_gitea_auth",
+            side_effect=lambda cwd, args, check=True: ext_mgr._run_git(cwd, args, check=check),
+        ),
+        patch.object(
+            ext_mgr,
+            "_run_git_with_credential",
+            side_effect=lambda cwd, args, cred: ext_mgr._run_git(cwd, args).stdout,
+        ),
+        patch.object(
+            ext_mgr.client,
+            "get_authenticated_clone_url",
+            return_value=str(mirror_bare),
+        ),
+    ):
+        resp = client.get(f"/api/v-alpha/agent/{agent.id}/session/{session.id}/git-details")
+        assert resp.status_code == 200
+        row_main = resp.json()["repositories"][0]["branch_matrix"][0]
+        assert row_main["fork_sandbox"]["ahead"] == 1
+        assert row_main["fork_sandbox"]["behind"] == 1
+
+        sync_url = (
+            f"/api/v-alpha/agent/{agent.id}/session/{session.id}/repositories/repo-fp/matrix/sync"
+        )
+        for edge, target_bare in (
+            ("fork_sandbox", fork_bare),
+            ("mirror_fork", mirror_bare),
+            ("upstream_mirror", upstream_bare),
+        ):
+            # Non-forced push must fail on diverged history
+            r_fail = client.post(
+                sync_url,
+                json={"edge": edge, "direction": "push", "branch": "main", "force": False},
+            )
+            assert r_fail.status_code == 502
+
+            # Forced push must succeed and update the target bare repo to the rebased SHA
+            r_ok = client.post(
+                sync_url,
+                json={"edge": edge, "direction": "push", "branch": "main", "force": True},
+            )
+            assert r_ok.status_code == 200
+            remote_sha = subprocess.run(
+                ["git", "rev-parse", "refs/heads/main"],
+                cwd=target_bare,
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.strip()
+            assert remote_sha == rebased_sha
