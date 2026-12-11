@@ -18,6 +18,15 @@ async function settle() {
   });
 }
 
+async function waitFor(predicate, timeoutMs = 2000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return true;
+    await settle();
+  }
+  return predicate();
+}
+
 before(async () => {
   cleanupDom = setupClientDom();
   React = (await import("react")).default;
@@ -57,6 +66,7 @@ test("GitDetailsView renders remotes, sandbox & Gitea branches, ahead/behind, an
               uncommitted_files_count: 0,
               has_credential: true,
               credential_id: "github-seamus",
+              upstream_fetch_error: null,
               gitea_enabled: true,
               gitea_repo_url: "http://localhost:3001/agent-1/project-seamus-fork",
               gitea_mirror_url: "http://localhost:3001/mirrors/project-seamus",
@@ -82,6 +92,10 @@ test("GitDetailsView renders remotes, sandbox & Gitea branches, ahead/behind, an
                   exists_on_gitea: true,
                   ahead_of_gitea: 0,
                   behind_gitea: 0,
+                  upstream_ahead: 0,
+                  upstream_behind: 1,
+                  mirror_ahead: 0,
+                  mirror_behind: 0,
                   upstream_status: "needs_sync",
                   mirror_status: "ok",
                   fork_status: "ok",
@@ -162,6 +176,12 @@ test("GitDetailsView renders remotes, sandbox & Gitea branches, ahead/behind, an
           branch: "0077-ui-green-accent-color-scheme",
           output: "Pushed to Fork.",
         }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }
+    if (String(url).includes("/fetch")) {
+      return new Response(
+        JSON.stringify({ status: "fetched", repo_id: "att-1", output: "Fetched upstream refs." }),
         { status: 200, headers: { "Content-Type": "application/json" } }
       );
     }
@@ -299,6 +319,154 @@ test("GitDetailsView renders remotes, sandbox & Gitea branches, ahead/behind, an
   await click(pushBtn);
   await settle();
   assert.ok(calls.some((c) => c.url.includes("/gitea/push") && c.method === "POST"));
+
+  // Directional peer counts: downstream-only (↓1) against Upstream on 'master'
+  const masterRow = Array.from(container.querySelectorAll(".git-branch-row")).find(
+    (row) => row.querySelector(".git-branch-name")?.textContent === "master"
+  );
+  assert.ok(masterRow);
+  const peerCounts = masterRow.querySelectorAll(".git-peer-count");
+  assert.equal(peerCounts.length, 1);
+  assert.equal(peerCounts[0].textContent, "↓1");
+  const upstreamCell = masterRow.querySelector(".git-peer-needs-sync");
+  assert.ok(upstreamCell);
+  assert.match(upstreamCell.getAttribute("title") || "", /0?1 behind Upstream/);
+
+  await unmount();
+});
+
+test("GitDetailsView triggers upstream Fetch from the tab header and repo card", async () => {
+  const calls = [];
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url: String(url), method: init?.method || "GET" });
+    if (String(url).endsWith("/git-details")) {
+      return new Response(
+        JSON.stringify({
+          agent_id: AGENT_ID,
+          session_id: SESSION_ID,
+          repositories: [
+            {
+              attachment_id: "att-1",
+              mount_name: "seamus",
+              mount_path: "/projects/seamus",
+              url: "https://github.com/FilipMalczak/seamus",
+              configured_branch: "master",
+              current_branch: "master",
+              branch_changed: false,
+              base_commit: "1111111",
+              head_commit: "2222222",
+              has_uncommitted_changes: false,
+              uncommitted_files_count: 0,
+              has_credential: true,
+              credential_id: "github-seamus",
+              upstream_fetch_error: null,
+              gitea_enabled: false,
+              gitea_repo_url: null,
+              gitea_mirror_url: null,
+              sandbox_branches: [],
+              gitea_branches: [],
+              branch_matrix: [],
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }
+    return new Response(
+      JSON.stringify({ status: "fetched", repo_id: "att-1", output: "Fetched upstream refs." }),
+      { status: 200, headers: { "Content-Type": "application/json" } }
+    );
+  };
+
+  const { container, unmount } = await renderComponent(
+    React.createElement(GitDetailsView, { agentId: AGENT_ID, sessionId: SESSION_ID })
+  );
+  await waitFor(() => container.querySelector(".git-repo-card-body"));
+
+  // Tab-wide Fetch hits every repository's upstream fetch route.
+  const headerFetchBtn = Array.from(container.querySelectorAll("button")).find(
+    (b) => b.textContent?.trim() === "Fetch"
+  );
+  assert.ok(headerFetchBtn);
+  await click(headerFetchBtn);
+  assert.ok(
+    await waitFor(() =>
+      calls.some(
+        (c) => c.method === "POST" && c.url.includes("/repositories/att-1/fetch")
+      )
+    )
+  );
+  assert.ok(
+    await waitFor(() => /Fetched upstream refs/.test(container.textContent || ""))
+  );
+
+  // The per-repo Fetch button is re-enabled once the tab-wide fetch settles.
+  const repoFetchBtn = container.querySelector(
+    'button[title="Fetch latest upstream refs for seamus"]'
+  );
+  assert.ok(repoFetchBtn);
+  await waitFor(() => !repoFetchBtn.disabled);
+  const callsBeforeRepoFetch = calls.length;
+  await click(repoFetchBtn);
+  assert.ok(
+    await waitFor(() =>
+      calls
+        .slice(callsBeforeRepoFetch)
+        .some((c) => c.method === "POST" && c.url.includes("/fetch"))
+    )
+  );
+
+  await unmount();
+});
+
+test("GitDetailsView renders inline upstream fetch errors without breaking the tab", async () => {
+  globalThis.fetch = async (url) => {
+    if (String(url).endsWith("/git-details")) {
+      return new Response(
+        JSON.stringify({
+          agent_id: AGENT_ID,
+          session_id: SESSION_ID,
+          repositories: [
+            {
+              attachment_id: "att-1",
+              mount_name: "seamus",
+              mount_path: "/projects/seamus",
+              url: "https://github.com/FilipMalczak/seamus",
+              configured_branch: "master",
+              current_branch: "master",
+              branch_changed: false,
+              base_commit: "1111111",
+              head_commit: "1111111",
+              has_uncommitted_changes: false,
+              uncommitted_files_count: 0,
+              has_credential: false,
+              credential_id: null,
+              upstream_fetch_error: "host unreachable",
+              gitea_enabled: false,
+              gitea_repo_url: null,
+              gitea_mirror_url: null,
+              sandbox_branches: [],
+              gitea_branches: [],
+              branch_matrix: [],
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }
+    return new Response(JSON.stringify({}), { status: 200 });
+  };
+
+  const { container, unmount } = await renderComponent(
+    React.createElement(GitDetailsView, { agentId: AGENT_ID, sessionId: SESSION_ID })
+  );
+  await settle();
+
+  const errorBlock = container.querySelector(".git-action-msg.err");
+  assert.ok(errorBlock);
+  assert.match(errorBlock.textContent, /Upstream fetch failed/);
+  assert.match(errorBlock.textContent, /host unreachable/);
+  assert.match(container.textContent, /Original Upstream/);
 
   await unmount();
 });

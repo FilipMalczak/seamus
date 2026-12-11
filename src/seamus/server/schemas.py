@@ -523,6 +523,10 @@ class GitDetailsSandboxBranch(BaseModel):
     exists_on_gitea: bool = False
     ahead_of_gitea: int | None = None
     behind_gitea: int | None = None
+    upstream_ahead: int | None = None
+    upstream_behind: int | None = None
+    mirror_ahead: int | None = None
+    mirror_behind: int | None = None
     upstream_status: str = "missing"
     mirror_status: str = "missing"
     fork_status: str = "missing"
@@ -537,6 +541,10 @@ class GitDetailsGiteaBranch(BaseModel):
     exists_in_sandbox: bool = False
     ahead_of_sandbox: int | None = None
     behind_sandbox: int | None = None
+    upstream_ahead: int | None = None
+    upstream_behind: int | None = None
+    mirror_ahead: int | None = None
+    mirror_behind: int | None = None
     upstream_status: str = "missing"
     mirror_status: str = "missing"
     sandbox_status: str = "missing"
@@ -583,6 +591,7 @@ class MountedRepoGitDetails(BaseModel):
     uncommitted_files_count: int = 0
     has_credential: bool = False
     credential_id: str | None = None
+    upstream_fetch_error: str | None = None
     gitea_enabled: bool = False
     gitea_repo_url: str | None = None
     gitea_mirror_url: str | None = None

@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  CloudDownload,
   ExternalLink,
   FolderGit2,
   GitBranch,
@@ -16,6 +17,7 @@ import {
 } from "lucide-react";
 import {
   getSessionGitDetails,
+  fetchMountedRepoUpstream,
   pullMountedRepoFromGitea,
   pushMountedRepoToGitea,
   syncMountedRepoMatrix,
@@ -45,26 +47,50 @@ function fallbackPeerStatus(
   return ahead === 0 && behind === 0 ? "ok" : "needs_sync";
 }
 
-function renderPeerStatusIcon(status: PeerSyncStatus, peerLabel: string) {
+function renderPeerStatusIcon(
+  status: PeerSyncStatus,
+  peerLabel: string,
+  ahead: number | null = null,
+  behind: number | null = null
+) {
+  const hasCounts = (ahead ?? 0) > 0 || (behind ?? 0) > 0;
+  const countTitle = [
+    ahead ? `${ahead} ahead` : null,
+    behind ? `${behind} behind` : null,
+  ]
+    .filter(Boolean)
+    .join(", ");
+  const countBadge = hasCounts ? (
+    <span className="git-peer-count">
+      {ahead ? `↑${ahead}` : null}
+      {behind ? `↓${behind}` : null}
+    </span>
+  ) : null;
+
   if (status === "ok") {
     return (
       <span
         className="git-branch-peer-cell git-peer-ok"
-        title={`Synced with ${peerLabel}`}
-        aria-label={`Synced with ${peerLabel}`}
+        title={`In sync with ${peerLabel}`}
+        aria-label={`In sync with ${peerLabel}`}
       >
         <CheckCircle2 className="git-icon-xs" />
+        {countBadge}
       </span>
     );
   }
   if (status === "needs_sync") {
+    const title = countTitle
+      ? `${countTitle} ${peerLabel}`
+      : `Needs sync with ${peerLabel}`;
     return (
       <span
         className="git-branch-peer-cell git-peer-needs-sync"
-        title={`Needs sync with ${peerLabel}`}
-        aria-label={`Needs sync with ${peerLabel}`}
+        title={title}
+        aria-label={title}
       >
         <AlertCircle className="git-icon-xs" />
+        {countBadge}
       </span>
     );
   }
@@ -84,6 +110,7 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [fetchingAll, setFetchingAll] = useState<boolean>(false);
   const [actionMsg, setActionMsg] = useState<Record<string, { ok: boolean; text: string }>>({});
   const [showInternal, setShowInternal] = useState<Record<string, boolean>>({});
   const [showMatrixInternal, setShowMatrixInternal] = useState<Record<string, boolean>>({});
@@ -207,6 +234,68 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
     }
   };
 
+  const handleFetchRepo = async (repo: MountedRepoGitDetails) => {
+    if (!agentId || !sessionId) return;
+    const key = `${repo.attachment_id}:fetch`;
+    setBusyKey(key);
+    setActionMsg((prev) => {
+      const next = { ...prev };
+      delete next[repo.attachment_id];
+      return next;
+    });
+    try {
+      const res = await fetchMountedRepoUpstream(agentId, sessionId, repo.attachment_id);
+      setActionMsg((prev) => ({
+        ...prev,
+        [repo.attachment_id]: { ok: true, text: res.output || "Fetched upstream refs." },
+      }));
+      await loadDetails();
+    } catch (err: any) {
+      setActionMsg((prev) => ({
+        ...prev,
+        [repo.attachment_id]: {
+          ok: false,
+          text: err?.message || "Upstream fetch failed.",
+        },
+      }));
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleFetchAll = async () => {
+    if (!agentId || !sessionId) return;
+    setFetchingAll(true);
+    try {
+      const results = await Promise.allSettled(
+        repos.map((repo) => fetchMountedRepoUpstream(agentId, sessionId, repo.attachment_id))
+      );
+      setActionMsg((prev) => {
+        const next = { ...prev };
+        results.forEach((result, index) => {
+          const repo = repos[index];
+          if (!repo) return;
+          if (result.status === "fulfilled") {
+            next[repo.attachment_id] = {
+              ok: true,
+              text: result.value.output || "Fetched upstream refs.",
+            };
+          } else {
+            const reason = result.reason;
+            next[repo.attachment_id] = {
+              ok: false,
+              text: (reason && reason.message) || "Upstream fetch failed.",
+            };
+          }
+        });
+        return next;
+      });
+      await loadDetails();
+    } finally {
+      setFetchingAll(false);
+    }
+  };
+
   if (!agentId || !sessionId) {
     return (
       <div className="git-details-empty-state">
@@ -224,16 +313,28 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
             Remotes, sandbox &amp; Gitea branches, ahead/behind divergence, and push/pull controls.
           </p>
         </div>
-        <button
-          type="button"
-          className="changes-gitea-link-pill"
-          onClick={() => void loadDetails()}
-          disabled={loading}
-          title="Fetch from Gitea and refresh branch divergence"
-        >
-          <RefreshCw className={`git-icon-sm ${loading ? "animate-spin" : ""}`} />
-          <span>Refresh</span>
-        </button>
+        <div className="git-details-header-actions">
+          <button
+            type="button"
+            className="changes-gitea-link-pill"
+            onClick={() => void handleFetchAll()}
+            disabled={fetchingAll || loading || repos.length === 0}
+            title="Fetch latest upstream refs for all mounted repositories"
+          >
+            <CloudDownload className={`git-icon-sm ${fetchingAll ? "animate-spin" : ""}`} />
+            <span>Fetch</span>
+          </button>
+          <button
+            type="button"
+            className="changes-gitea-link-pill"
+            onClick={() => void loadDetails()}
+            disabled={loading}
+            title="Reload GIT details (also refreshes branch divergence)"
+          >
+            <RefreshCw className={`git-icon-sm ${loading ? "animate-spin" : ""}`} />
+            <span>Refresh</span>
+          </button>
+        </div>
       </div>
 
       {error && (
@@ -332,8 +433,24 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
                     </span>
                   )}
                 </div>
-                <div className="git-repo-card-commits">
-                  base {repo.base_commit.slice(0, 7)} · head {repo.head_commit.slice(0, 7)}
+                <div className="git-repo-card-actions">
+                  <div className="git-repo-card-commits">
+                    base {repo.base_commit.slice(0, 7)} · head {repo.head_commit.slice(0, 7)}
+                  </div>
+                  <button
+                    type="button"
+                    className="changes-gitea-link-pill"
+                    onClick={() => void handleFetchRepo(repo)}
+                    disabled={busyKey !== null || loading}
+                    title={`Fetch latest upstream refs for ${repo.mount_name}`}
+                  >
+                    <CloudDownload
+                      className={`git-icon-sm ${
+                        busyKey === `${repo.attachment_id}:fetch` ? "animate-spin" : ""
+                      }`}
+                    />
+                    <span>Fetch</span>
+                  </button>
                 </div>
               </div>
 
@@ -448,6 +565,12 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
                   </div>
                 </div>
 
+                {repo.upstream_fetch_error && (
+                  <div className="git-action-msg err">
+                    Upstream fetch failed: {repo.upstream_fetch_error}
+                  </div>
+                )}
+
                 {msg && (
                   <div className={`git-action-msg ${msg.ok ? "ok" : "err"}`}>
                     {msg.text}
@@ -517,9 +640,24 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
                                 </div>
                               </div>
                               <div className="git-branch-peer-cols">
-                                {renderPeerStatusIcon(upstreamStatus, "Upstream")}
-                                {renderPeerStatusIcon(mirrorStatus, "Mirror")}
-                                {renderPeerStatusIcon(forkStatus, "Session Fork")}
+                                {renderPeerStatusIcon(
+                                  upstreamStatus,
+                                  "Upstream",
+                                  b.upstream_ahead ?? null,
+                                  b.upstream_behind ?? null
+                                )}
+                                {renderPeerStatusIcon(
+                                  mirrorStatus,
+                                  "Mirror",
+                                  b.mirror_ahead ?? null,
+                                  b.mirror_behind ?? null
+                                )}
+                                {renderPeerStatusIcon(
+                                  forkStatus,
+                                  "Session Fork",
+                                  b.ahead_of_gitea,
+                                  b.behind_gitea
+                                )}
                               </div>
                             </div>
                           );
@@ -610,9 +748,24 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
                                 </div>
                               </div>
                               <div className="git-branch-peer-cols">
-                                {renderPeerStatusIcon(upstreamStatus, "Upstream")}
-                                {renderPeerStatusIcon(mirrorStatus, "Mirror")}
-                                {renderPeerStatusIcon(sandboxStatus, "Sandbox")}
+                                {renderPeerStatusIcon(
+                                  upstreamStatus,
+                                  "Upstream",
+                                  b.upstream_ahead ?? null,
+                                  b.upstream_behind ?? null
+                                )}
+                                {renderPeerStatusIcon(
+                                  mirrorStatus,
+                                  "Mirror",
+                                  b.mirror_ahead ?? null,
+                                  b.mirror_behind ?? null
+                                )}
+                                {renderPeerStatusIcon(
+                                  sandboxStatus,
+                                  "Sandbox",
+                                  b.ahead_of_sandbox,
+                                  b.behind_sandbox
+                                )}
                               </div>
                             </div>
                           );

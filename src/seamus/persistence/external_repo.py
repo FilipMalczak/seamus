@@ -59,6 +59,14 @@ def canonicalize_git_url(url: str) -> str:
     return cleaned
 
 
+_URL_USERINFO = re.compile(r"(?<=://)[^/@\s]+@")
+
+
+def _redact_url_userinfo(text: str) -> str:
+    """Replace inline URL credentials (`scheme://user:pass@host`) before exposing error text."""
+    return _URL_USERINFO.sub("***@", text)
+
+
 MIRRORS_ORG_NAME: str = "mirrors"
 
 
@@ -871,6 +879,28 @@ class ExternalRepositoryManager:
 
         return self._run_git_with_credential(working_copy, push_args, repo_config.credential)
 
+    def fetch_upstream(
+        self,
+        agent_id: UUID,
+        session_id: UUID,
+        repo_config: ExternalRepositoryConfig,
+        mount_name: str,
+    ) -> str:
+        """Refresh `refs/remotes/seamus_upstream/*` only; works without Gitea persistence."""
+        working_copy = self.get_working_copy_path(agent_id, session_id, mount_name)
+        if not (working_copy / ".git").exists():
+            raise ValueError(f"Working copy for '{mount_name}' does not exist.")
+
+        from seamus.persistence.git_lock import get_repo_lock
+
+        with get_repo_lock(working_copy):
+            self._fetch_upstream_refs(
+                working_copy,
+                repo_config,
+                "+refs/heads/*:refs/remotes/seamus_upstream/*",
+            )
+        return f"Fetched upstream refs for '{mount_name}'."
+
     @staticmethod
     def _validate_branch_name(branch: str) -> str:
         clean_b = branch.strip()
@@ -1082,6 +1112,13 @@ class ExternalRepositoryManager:
         if not peer_sha:
             return "missing"
         return "ok" if peer_sha == self_sha else "needs_sync"
+
+    def _peer_counts(
+        self, working_copy: Path, self_ref: str, peer_ref: str
+    ) -> tuple[int | None, int | None]:
+        """Return `(ahead, behind)` of `self_ref` relative to `peer_ref`, or `(None, None)`."""
+        counts = self._rev_list_ahead_behind(working_copy, self_ref, peer_ref)
+        return counts if counts is not None else (None, None)
 
     def _build_matrix_edge(
         self,
@@ -1331,6 +1368,7 @@ class ExternalRepositoryManager:
                     ["fetch", "--prune", mirror_url, "+refs/heads/*:refs/remotes/seamus_mirror/*"],
                     check=False,
                 )
+            upstream_fetch_error: str | None = None
             try:
                 self._fetch_upstream_refs(
                     working_copy,
@@ -1338,7 +1376,14 @@ class ExternalRepositoryManager:
                     "+refs/heads/*:refs/remotes/seamus_upstream/*",
                 )
             except Exception as exc:
-                logger.debug("Best-effort upstream fetch failed for %s: %s", mount_name, exc)
+                upstream_fetch_error = _redact_url_userinfo(str(exc).strip()) or (
+                    "Upstream fetch failed."
+                )
+                logger.debug(
+                    "Best-effort upstream fetch failed for %s: %s",
+                    mount_name,
+                    upstream_fetch_error,
+                )
 
             head_res = self._run_git(working_copy, ["rev-parse", "HEAD"], check=False)
             head_commit = head_res.stdout.strip() if head_res.returncode == 0 else ""
@@ -1379,6 +1424,24 @@ class ExternalRepositoryManager:
                     )
                     if counts is not None:
                         ahead_gitea, behind_gitea = counts
+                upstream_ahead, upstream_behind = (
+                    self._peer_counts(
+                        working_copy,
+                        f"refs/heads/{b_name}",
+                        f"refs/remotes/seamus_upstream/{b_name}",
+                    )
+                    if b_name in upstream_refs
+                    else (None, None)
+                )
+                mirror_ahead, mirror_behind = (
+                    self._peer_counts(
+                        working_copy,
+                        f"refs/heads/{b_name}",
+                        f"refs/remotes/seamus_mirror/{b_name}",
+                    )
+                    if b_name in mirror_refs
+                    else (None, None)
+                )
                 sandbox_branches.append(
                     {
                         "name": b_name,
@@ -1387,6 +1450,10 @@ class ExternalRepositoryManager:
                         "exists_on_gitea": exists_on_gitea,
                         "ahead_of_gitea": ahead_gitea,
                         "behind_gitea": behind_gitea,
+                        "upstream_ahead": upstream_ahead,
+                        "upstream_behind": upstream_behind,
+                        "mirror_ahead": mirror_ahead,
+                        "mirror_behind": mirror_behind,
                         "upstream_status": self._peer_sync_status(full_sha, upstream_refs, b_name),
                         "mirror_status": self._peer_sync_status(full_sha, mirror_refs, b_name),
                         "fork_status": self._peer_sync_status(full_sha, gitea_refs, b_name),
@@ -1404,6 +1471,24 @@ class ExternalRepositoryManager:
                     )
                     if counts is not None:
                         ahead_sandbox, behind_sandbox = counts
+                upstream_ahead, upstream_behind = (
+                    self._peer_counts(
+                        working_copy,
+                        f"refs/remotes/origin/{b_name}",
+                        f"refs/remotes/seamus_upstream/{b_name}",
+                    )
+                    if b_name in upstream_refs
+                    else (None, None)
+                )
+                mirror_ahead, mirror_behind = (
+                    self._peer_counts(
+                        working_copy,
+                        f"refs/remotes/origin/{b_name}",
+                        f"refs/remotes/seamus_mirror/{b_name}",
+                    )
+                    if b_name in mirror_refs
+                    else (None, None)
+                )
                 gitea_branches.append(
                     {
                         "name": b_name,
@@ -1412,6 +1497,10 @@ class ExternalRepositoryManager:
                         "exists_in_sandbox": exists_in_sandbox,
                         "ahead_of_sandbox": ahead_sandbox,
                         "behind_sandbox": behind_sandbox,
+                        "upstream_ahead": upstream_ahead,
+                        "upstream_behind": upstream_behind,
+                        "mirror_ahead": mirror_ahead,
+                        "mirror_behind": mirror_behind,
                         "upstream_status": self._peer_sync_status(full_sha, upstream_refs, b_name),
                         "mirror_status": self._peer_sync_status(full_sha, mirror_refs, b_name),
                         "sandbox_status": self._peer_sync_status(full_sha, sandbox_refs, b_name),
@@ -1517,6 +1606,7 @@ class ExternalRepositoryManager:
             "uncommitted_files_count": len(dirty_lines),
             "has_credential": bool(repo_config.credential),
             "credential_id": repo_config.credential,
+            "upstream_fetch_error": upstream_fetch_error,
             "gitea_enabled": bool(self.settings.enabled),
             "gitea_repo_url": gitea_base,
             "gitea_mirror_url": gitea_mirror_url,

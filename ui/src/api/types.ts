@@ -643,6 +643,10 @@ export type GitDetailsSandboxBranch = {
   exists_on_gitea: boolean;
   ahead_of_gitea: number | null;
   behind_gitea: number | null;
+  upstream_ahead?: number | null;
+  upstream_behind?: number | null;
+  mirror_ahead?: number | null;
+  mirror_behind?: number | null;
   upstream_status?: PeerSyncStatus;
   mirror_status?: PeerSyncStatus;
   fork_status?: PeerSyncStatus;
@@ -655,6 +659,10 @@ export type GitDetailsGiteaBranch = {
   exists_in_sandbox: boolean;
   ahead_of_sandbox: number | null;
   behind_sandbox: number | null;
+  upstream_ahead?: number | null;
+  upstream_behind?: number | null;
+  mirror_ahead?: number | null;
+  mirror_behind?: number | null;
   upstream_status?: PeerSyncStatus;
   mirror_status?: PeerSyncStatus;
   sandbox_status?: PeerSyncStatus;
@@ -699,6 +707,7 @@ export type MountedRepoGitDetails = {
   uncommitted_files_count: number;
   has_credential: boolean;
   credential_id?: string | null;
+  upstream_fetch_error?: string | null;
   gitea_enabled: boolean;
   gitea_repo_url?: string | null;
   gitea_mirror_url?: string | null;
