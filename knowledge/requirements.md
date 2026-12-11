@@ -433,6 +433,13 @@ Requirements, rationale, provenance, and stable IDs.
 - **Linked Invariants**: [INV-084](./invariants.md#inv-084-mounted-repo-digest-coverage-non-destructive-execute-reseed--grounded-supervisory-directives).
 
 
+### REQ-070: Per-Entity Composer Drafts & Persisted Navigation-Tree Expansion
+- **Description**: The web UI must keep browser-local interaction state per entity instead of globally. The `ChatArea` composer must maintain a *composer draft* in a draft space derived from the selection: the session view and the session's open thread share `session:<sessionId>`, while a closed thread gets `thread:<threadId>`; drafts persist in `sessionStorage`, are swapped without remounting `ChatArea` (preserving scroll and stream state), are restored when the user returns to a space, survive page reloads within the same tab, and never leave the browser. Navigation away from a space clears the visible composer; a successful send removes the stored draft; a failed send keeps it. Empty drafts must not leave storage entries, and blocked or quota-limited storage must degrade silently to the previous shared-composer behaviour. Independently, the `Sidebar` navigation tree must persist agent and session expand/collapse state in `localStorage` so a reload (or browser restart) preserves the tree shape, with ids absent from the stored maps rendered expanded and corrupt or non-boolean stored values ignored.
+- **Rationale**: Losing typed prompts on navigation wastes expensive operator attention on long autonomous runs, and a tree that re-expands on every reload defeats the navigation affordance for projects with many agents and sessions. Both are browser-local presentation state, so they must not extend the API, checkpoint, or session-repository surface.
+- **Provenance**: [0107-composer-drafts-and-tree-expansion-persistence.md](../decisions/0107-composer-drafts-and-tree-expansion-persistence.md), `ui/src/utils/composerDraft.ts`, `ui/src/utils/treeExpansion.ts`, `ui/src/components/ChatArea.tsx`, `ui/src/components/Sidebar.tsx`, `ui/tests/composerDrafts.test.mjs`, `ui/tests/sidebar.test.mjs`.
+- **Linked Invariants**: [INV-085](./invariants.md#inv-085-draft-space-scoping-single-write-path-clearing--idempotent-expansion-persistence).
+
+
 ## Cross-References
 - [backlog.md](./backlog.md)
 - [invariants.md](./invariants.md)
@@ -505,4 +512,5 @@ Requirements, rationale, provenance, and stable IDs.
 - [0103-subagent-visibility.md](../decisions/0103-subagent-visibility.md)
 - [0104-supervisory-message-marker-and-health-directives.md](../decisions/0104-supervisory-message-marker-and-health-directives.md)
 - [0105-plan-execute-supervision-and-health.md](../decisions/0105-plan-execute-supervision-and-health.md)
+- [0107-composer-drafts-and-tree-expansion-persistence.md](../decisions/0107-composer-drafts-and-tree-expansion-persistence.md)
 - [persistence.md](./persistence.md)

@@ -477,6 +477,18 @@ Properties and rules that must always hold across the repository.
 - **Justification**: [REQ-069](./requirements.md#req-069-dynamic-plan-execute-supervision--grounded-session-health-recovery), [0105-plan-execute-supervision-and-health.md](../decisions/0105-plan-execute-supervision-and-health.md).
 - **Enforcement**: `src/seamus/harness/execution_context.py`, `src/seamus/harness/plan_supervision.py`, `src/seamus/harness/health.py`, `src/seamus/harness/health_judge.py`, `src/seamus/harness/runner.py`, `src/seamus/config/models.py`, `tests/test_plan_supervision.py`, and `tests/test_session_health.py`.
 
+
+### INV-085: Draft Space Scoping, Single-Write-Path Clearing & Idempotent Expansion Persistence
+- **Statement**:
+  1. **Draft space scoping**: `ChatArea` resolves its draft key as `session:<sessionId>` when `isSessionView`, the thread id is absent, or the thread is open; only a closed thread in thread view gets `thread:<threadId>`. Without a session the key is `null` and no draft is read or written.
+  2. **Swap without remount**: changing the draft key replaces the composer text during render (guarded by a ref) so `ChatArea` never remounts and loses scroll or stream state; the outgoing draft was already persisted by the previous commit's effect.
+  3. **Single write path**: every draft mutation goes through the existing `setInputText` call sites, and one effect keyed on `[draftKey, inputText]` mirrors state to storage. A successful send therefore removes the stored draft, and a failed send restores both the composer and the stored draft. An empty draft removes the key rather than storing `""`.
+  4. **Idempotent expansion persistence**: navigation-tree expansion toggles are pure map updates and storage writes happen in `useEffect` only, so `StrictMode` double-invocation can never corrupt persisted state. Ids absent from a stored map render expanded; corrupt, non-object, or non-boolean stored values are discarded.
+  5. **Silent degradation**: blocked, quota-limited, or unavailable `sessionStorage` / `localStorage` must never throw out of the draft or expansion helpers; the UI falls back to its pre-persistence behaviour.
+- **Rationale**: [REQ-070](./requirements.md#req-070-per-entity-composer-drafts--persisted-navigation-tree-expansion) — operator effort must not be lost to navigation, and persisted presentation state must never be able to break a render or accidentally mutate streamed state. Keeping element ids absent-means-expanded preserves the tree's default affordance for newly created entities.
+- **Justification**: [REQ-070](./requirements.md#req-070-per-entity-composer-drafts--persisted-navigation-tree-expansion), [0107-composer-drafts-and-tree-expansion-persistence.md](../decisions/0107-composer-drafts-and-tree-expansion-persistence.md), [INV-072](./invariants.md#inv-072-composer-height-plan-bounds-and-graceful-degradation).
+- **Enforcement**: `ui/src/utils/composerDraft.ts`, `ui/src/utils/treeExpansion.ts`, `ui/src/components/ChatArea.tsx`, `ui/src/components/Sidebar.tsx`, `ui/tests/composerDrafts.test.mjs`, and `ui/tests/sidebar.test.mjs`.
+
 ## Cross-References
 - [backlog.md](./backlog.md)
 - [requirements.md](./requirements.md)
@@ -551,4 +563,5 @@ Properties and rules that must always hold across the repository.
 - [0103-subagent-visibility.md](../decisions/0103-subagent-visibility.md)
 - [0104-supervisory-message-marker-and-health-directives.md](../decisions/0104-supervisory-message-marker-and-health-directives.md)
 - [0105-plan-execute-supervision-and-health.md](../decisions/0105-plan-execute-supervision-and-health.md)
+- [0107-composer-drafts-and-tree-expansion-persistence.md](../decisions/0107-composer-drafts-and-tree-expansion-persistence.md)
 - [persistence.md](./persistence.md)

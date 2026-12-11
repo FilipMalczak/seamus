@@ -73,6 +73,10 @@ after(() => {
 });
 
 beforeEach(() => {
+  // This file mounts both `Sidebar` (persisted expansion) and `ChatArea`
+  // (persisted drafts); jsdom storage is shared across cases.
+  localStorage.clear();
+  sessionStorage.clear();
   globalThis.fetch = async (url) => {
     const s = String(url);
     if (s.includes("/messages")) {
