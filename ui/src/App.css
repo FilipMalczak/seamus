@@ -7408,6 +7408,18 @@ a.changes-pr-badge:hover {
   color: var(--text-secondary);
 }
 
+.git-repo-card-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.git-details-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
 .git-repo-card-body {
   padding: 1rem;
   display: flex;
@@ -8035,19 +8047,29 @@ a.changes-pr-badge:hover {
 }
 
 .git-branch-peer-cols {
-  display: inline-flex;
-  align-items: center;
+  display: grid;
+  grid-template-columns: repeat(3, 58px);
   gap: 0.35rem;
+  justify-content: end;
   flex-shrink: 0;
 }
 
 .git-branch-peer-col-label,
 .git-branch-peer-cell {
-  width: 22px;
+  width: 100%;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  gap: 2px;
   text-align: center;
+}
+
+.git-peer-count {
+  font-size: 0.58rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  opacity: 0.9;
+  white-space: nowrap;
 }
 
 .git-peer-ok {

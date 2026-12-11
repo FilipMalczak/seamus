@@ -1096,6 +1096,18 @@ export async function getSessionGitDetails(
   return handleResponse<SessionGitDetailsResponse>(res);
 }
 
+export async function fetchMountedRepoUpstream(
+  agentId: string,
+  sessionId: string,
+  repoId: string
+): Promise<{ status: string; repo_id: string; output: string }> {
+  const res = await fetch(
+    `${BASE_URL}/agent/${encodeURIComponent(agentId)}/session/${encodeURIComponent(sessionId)}/repositories/${encodeURIComponent(repoId)}/fetch`,
+    { method: "POST" }
+  );
+  return handleResponse(res);
+}
+
 export async function pushMountedRepoToGitea(
   agentId: string,
   sessionId: string,

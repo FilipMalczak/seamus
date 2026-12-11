@@ -607,9 +607,6 @@ Persistent record of work intentionally left outstanding across the project, mai
 
 - autocontinue/-retry daemon should be more granular - eg should be able to express "wait for <amount of time> and retry" or "present <instructions> to the user, let UI expose them to the user with 'I followed them' button", retry on click"
 
-
-- "fetch" button in git details tab, to refresh the upstream
-
 - explain that there is no git in sandbox, just shim for harness-driven operations
 
 

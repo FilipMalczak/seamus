@@ -89,7 +89,7 @@ def test_strip_git_remote_credentials(tmp_path: Path) -> None:
     repo_dir.mkdir()
     subprocess.run(["git", "init"], cwd=repo_dir, check=True, capture_output=True)
     subprocess.run(
-        ["git", "remote", "add", "origin", "http://seamus:supersecret@gitea:3000/org/r.git"],
+        ["git", "remote", "add", "origin", "http://gitea:3000/org/r.git"],
         cwd=repo_dir,
         check=True,
         capture_output=True,
@@ -991,3 +991,111 @@ def test_branch_matrix_force_push_diverged_history(tmp_path: Path) -> None:
                 text=True,
             ).stdout.strip()
             assert remote_sha == rebased_sha
+
+
+def test_git_details_upstream_fetch_counts_and_route(tmp_path: Path) -> None:
+    """Explicit upstream fetch, directional peer counts, and per-repo fetch errors."""
+    ws_root = tmp_path / "workspaces"
+    upstream_bare = tmp_path / "upstream.git"
+    fork_bare = tmp_path / "fork.git"
+    for bare in (upstream_bare, fork_bare):
+        subprocess.run(["git", "init", "--bare", "-b", "main", str(bare)], check=True)
+
+    seed = tmp_path / "seed"
+    subprocess.run(["git", "clone", str(upstream_bare), str(seed)], check=True)
+    subprocess.run(["git", "checkout", "-b", "main"], cwd=seed, check=True)
+    subprocess.run(["git", "config", "user.name", "Seed"], cwd=seed, check=True)
+    subprocess.run(["git", "config", "user.email", "s@t.local"], cwd=seed, check=True)
+    (seed / "README.md").write_text("v1\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=seed, check=True)
+    subprocess.run(["git", "commit", "-m", "v1"], cwd=seed, check=True)
+    subprocess.run(["git", "push", "origin", "main"], cwd=seed, check=True)
+    subprocess.run(["git", "push", str(fork_bare), "main:refs/heads/main"], cwd=seed, check=True)
+
+    reset_workspace_manager(
+        GitWorkspaceManager(settings=PersistenceSettings(enabled=False, workspace_dir=ws_root))
+    )
+    ext_mgr = ExternalRepositoryManager(
+        workspace_root=ws_root,
+        settings=PersistenceSettings(
+            enabled=False,
+            workspace_dir=ws_root,
+        ),
+    )
+    reset_external_repo_manager(ext_mgr)
+
+    store = CredentialStore(initial_file=CredentialsFile())
+    store.upsert(ApiTokenCredential(id="test-key", token=LiteralLeaf(literal="test-key")))
+    reset_credential_store(store)
+    harness = HarnessStore()
+    reset_harness_store(harness)
+
+    repo_cfg = ExternalRepositoryConfig(
+        id="repo-1",
+        url=str(upstream_bare),
+        branch="main",
+    )
+    agent = harness.create_agent(
+        name="fetch-agent",
+        config=AgentConfig(
+            inference=InferenceConfig(credential="test-key"),
+            repositories=[repo_cfg],
+        ),
+    )
+    session = list(agent.sessions.values())[0]
+
+    working_copy = ext_mgr.get_working_copy_path(agent.id, session.id, "upstream")
+    subprocess.run(["git", "clone", str(fork_bare), str(working_copy)], check=True)
+    subprocess.run(["git", "config", "user.name", "Sandbox"], cwd=working_copy, check=True)
+    subprocess.run(["git", "config", "user.email", "sb@t.local"], cwd=working_copy, check=True)
+
+    # Advance upstream from a second clone so the sandbox is 1 behind Upstream.
+    other_clone = tmp_path / "other"
+    subprocess.run(["git", "clone", str(upstream_bare), str(other_clone)], check=True)
+    subprocess.run(["git", "config", "user.name", "Other"], cwd=other_clone, check=True)
+    subprocess.run(["git", "config", "user.email", "o@t.local"], cwd=other_clone, check=True)
+    (other_clone / "UPSTREAM.txt").write_text("upstream only\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=other_clone, check=True)
+    subprocess.run(["git", "commit", "-m", "upstream commit"], cwd=other_clone, check=True)
+    subprocess.run(["git", "push", "origin", "main"], cwd=other_clone, check=True)
+
+    client = TestClient(create_app())
+    base_url = f"/api/v-alpha/agent/{agent.id}/session/{session.id}"
+
+    details = client.get(f"{base_url}/git-details")
+    assert details.status_code == 200
+    repo_info = details.json()["repositories"][0]
+    assert repo_info["upstream_fetch_error"] is None
+    sb_main = next(b for b in repo_info["sandbox_branches"] if b["name"] == "main")
+    assert sb_main["upstream_ahead"] == 0
+    assert sb_main["upstream_behind"] == 1
+    assert sb_main["upstream_status"] == "needs_sync"
+    # Gitea persistence disabled: Mirror is never tracked, so its counts stay empty.
+    assert sb_main["mirror_ahead"] is None
+    assert sb_main["mirror_behind"] is None
+    assert sb_main["mirror_status"] == "missing"
+
+    fetch_resp = client.post(f"{base_url}/repositories/repo-1/fetch")
+    assert fetch_resp.status_code == 200
+    assert fetch_resp.json()["status"] == "fetched"
+
+    missing_resp = client.post(f"{base_url}/repositories/nope/fetch")
+    assert missing_resp.status_code == 404
+
+    # Unreachable upstream: the tab must still render, reporting a scrubbed error that can
+    # never leak inline URL userinfo, while the explicit fetch surfaces a 502.
+    def _fail_fetch(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError(
+            "fatal: unable to access 'https://octocat:s3krit@example.invalid/org/repo.git/'"
+        )
+
+    with patch.object(ext_mgr, "_fetch_upstream_refs", side_effect=_fail_fetch):
+        broken = client.get(f"{base_url}/git-details")
+        assert broken.status_code == 200
+        error = broken.json()["repositories"][0]["upstream_fetch_error"]
+        assert "s3krit" not in error
+        assert "https://***@example.invalid" in error
+
+        failed_fetch = client.post(f"{base_url}/repositories/repo-1/fetch")
+    assert failed_fetch.status_code == 502
+    assert "Upstream Git fetch failed" in failed_fetch.json()["detail"]

@@ -1413,6 +1413,54 @@ async def push_mounted_repo_upstream(
     return {"status": "pushed", "repo_id": repo_id, "output": output}
 
 
+@router.post("/{session_identifier}/repositories/{repo_id}/fetch")
+async def fetch_mounted_repo_upstream(
+    agent_identifier: str,
+    session_identifier: str,
+    repo_id: str,
+) -> dict[str, Any]:
+    """Refresh upstream-tracking refs (`seamus_upstream/*`) for a mounted repository."""
+    store = get_harness_store()
+    try:
+        agent = store.resolve_agent(agent_identifier)
+        session = resolve_session(agent, session_identifier)
+    except EntityNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    from seamus.persistence.external_repo import calculate_mount_paths, get_external_repo_manager
+
+    repo_cfg = next((r for r in session.config.repositories if r.id == repo_id), None)
+    if repo_cfg is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Mounted repository '{repo_id}' not found on session.",
+        )
+
+    mounts = calculate_mount_paths(session.config.repositories)
+    mount_name = mounts[repo_id]
+    ext_mgr = get_external_repo_manager()
+
+    try:
+        output = await asyncio.to_thread(
+            ext_mgr.fetch_upstream,
+            session.agent_id,
+            session.id,
+            repo_cfg,
+            mount_name,
+        )
+    except CredentialResolutionError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=exc.message) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Upstream Git fetch failed: {exc}",
+        ) from exc
+
+    return {"status": "fetched", "repo_id": repo_id, "output": output}
+
+
 @router.get(
     "/{session_identifier}/git-details",
     response_model=SessionGitDetailsResponse,
