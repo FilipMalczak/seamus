@@ -600,6 +600,10 @@ Persistent record of work intentionally left outstanding across the project, mai
 
 - "fetch" button in git details tab, to refresh the upstream
 
+- explain that there is no git in sandbox, just shim for harness-driven operations
+
+
+- message overlap on thread switch may not work when discarding a phase
 
 -limit FS-related tool exposure (agents tend to do `execute(grep | ...)` and often do `execute(X)` instead of calling X tool, like `write_file`; also, `write/edit` is misleading)
 
