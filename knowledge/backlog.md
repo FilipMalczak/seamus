@@ -104,11 +104,11 @@ Persistent record of work intentionally left outstanding across the project, mai
 - **Revisit Trigger**: When operators want to keep high-level agent or session totals visible in the navigation tree while hiding lower-level thread costs (or vice versa).
 - **Provenance**: [0097-llm-usage-and-cost-tracking.md](../decisions/0097-llm-usage-and-cost-tracking.md), `src/seamus/config/settings.py`, `ui/src/components/SettingsModal.tsx`, `ui/src/components/Sidebar.tsx`.
 
-### Prune Stale Browser UI State Keys
-- **Description**: Composer draft keys (`seamus.draft.*` in `sessionStorage`) and navigation-tree expansion entries (`seamus.tree.expandedAgents` / `.expandedSessions` in `localStorage`) are never garbage-collected. Entries for deleted or archived sessions, threads, and agents therefore accumulate: drafts die with the tab, but the two `localStorage` expansion maps grow without bound.
+### Prune Stale Navigation-Tree Expansion Keys
+- **Description**: Navigation-tree expansion entries (`seamus.tree.expandedAgents` / `.expandedSessions` in `localStorage`) are never garbage-collected, so entries for deleted or archived agents and sessions accumulate and the two maps grow without bound. (Composer drafts are now TTL-bounded and swept, so only expansion state and drafts of deleted entities within their 72h lifetime remain.)
 - **Why Deferred**: Both maps are small and bounded by the operator's own tree, and pruning requires the browser to learn which entities no longer exist — a purely client-side concern that would add a cross-check against the agents tree. The visible cost today is negligible.
 - **Revisit Trigger**: A storage-budget concern, a navigation-tree cleanup pass, or the first report of stale entries confusingly affecting a re-created entity that reuses an id.
-- **Provenance**: [0107-composer-drafts-and-tree-expansion-persistence.md](../decisions/0107-composer-drafts-and-tree-expansion-persistence.md), `ui/src/utils/composerDraft.ts`, `ui/src/utils/treeExpansion.ts`.
+- **Provenance**: [0107-composer-drafts-and-tree-expansion-persistence.md](../decisions/0107-composer-drafts-and-tree-expansion-persistence.md), `ui/src/utils/treeExpansion.ts`.
 
 
 ### Backend Enforcement of `enable_delete` Setting on DELETE Endpoints

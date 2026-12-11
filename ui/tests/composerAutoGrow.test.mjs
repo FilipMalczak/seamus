@@ -154,8 +154,8 @@ after(async () => {
 });
 
 beforeEach(() => {
-  // Composer drafts are persisted in jsdom's shared sessionStorage.
-  sessionStorage.clear();
+  // Composer drafts are persisted in jsdom's shared localStorage.
+  localStorage.clear();
 });
 
 // ---------------------------------------------------------------------------

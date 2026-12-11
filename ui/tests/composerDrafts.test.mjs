@@ -1,11 +1,12 @@
 /**
- * Component tests for per-entity composer drafts (`REQ-068` / `INV-083`).
+ * Component tests for per-entity composer drafts (`REQ-070` / `INV-085`).
  *
  * `ChatArea` used to keep one global `inputText`, so text typed for session A
  * leaked into session B and was lost on the way back. Drafts now live in
- * browser `sessionStorage`, keyed by a "draft space": the session view and the
- * session's open thread share `session:<id>`, closed threads get
- * `thread:<id>`.
+ * browser `localStorage` as `{ text, expiresAt }` envelopes, keyed by a "draft
+ * space": the session view and the session's open thread share `session:<id>`,
+ * closed threads get `thread:<id>`. A draft expires 72h after its last text
+ * edit; expired or corrupt records read as absent and are swept.
  *
  * The component is driven through a stubbed `fetch` exactly like
  * `chatArea.test.mjs`, so the real `useThreadStream` hook runs.
@@ -14,7 +15,7 @@
 import assert from "node:assert/strict";
 import test, { after, before, beforeEach } from "node:test";
 
-import { click, renderComponent, setupClientDom, type } from "./helpers/clientDom.mjs";
+import { click, flush, renderComponent, setupClientDom, type } from "./helpers/clientDom.mjs";
 import { cleanupModules, loadModule } from "./helpers/loadModule.mjs";
 
 let cleanupDom;
@@ -27,6 +28,13 @@ const SESSION_ID = "22222222-2222-4222-8222-222222222222";
 const SESSION_B_ID = "55555555-5555-4555-8555-555555555555";
 const THREAD_ID = "33333333-3333-4333-8333-333333333333";
 const THREAD_B_ID = "44444444-4444-4444-8444-444444444444";
+
+const TTL = 72 * 60 * 60 * 1000;
+const HOUR = 60 * 60 * 1000;
+
+/** The storage key the session view and its open thread share. */
+const SESSION_KEY = `seamus.draft.session:${SESSION_ID}`;
+const SESSION_B_KEY = `seamus.draft.session:${SESSION_B_ID}`;
 
 /** A silent SSE endpoint: drafts do not depend on streamed events. */
 function installFetchStub(options = {}) {
@@ -129,8 +137,23 @@ function sendButton(container) {
   return container.querySelector(".composer-send-btn");
 }
 
-/** The storage key the session view and its open thread share. */
-const SESSION_KEY = `seamus.draft.session:${SESSION_ID}`;
+/** The parsed draft envelope stored under `key`, or `null`. */
+function storedDraft(key) {
+  const raw = localStorage.getItem(key);
+  return raw === null ? null : JSON.parse(raw);
+}
+
+/** Seed a draft envelope as another page load or tab would have left it. */
+function seedDraft(key, text, expiresAt = Date.now() + TTL) {
+  localStorage.setItem(key, JSON.stringify({ text, expiresAt }));
+}
+
+/** Dispatch a cross-tab `storage` event. */
+function dispatchStorage(key, newValue) {
+  return flush(() => {
+    window.dispatchEvent(new window.StorageEvent("storage", { key, newValue }));
+  });
+}
 
 before(async () => {
   cleanupDom = setupClientDom();
@@ -150,7 +173,11 @@ beforeEach(() => {
   globalThis.alert = () => {};
 });
 
-test("INV-083: the draft space is session-scoped for session views and open threads", () => {
+// ---------------------------------------------------------------------------
+// Draft spaces and TTL envelopes
+// ---------------------------------------------------------------------------
+
+test("INV-085: the draft space is session-scoped for session views and open threads", () => {
   const base = {
     sessionId: SESSION_ID,
     threadId: THREAD_ID,
@@ -186,14 +213,113 @@ test("INV-083: the draft space is session-scoped for session views and open thre
   );
 });
 
-test("INV-083: the session view and its open thread share one draft", async () => {
+test("INV-085: drafts expire 72h after the last edit", () => {
+  assert.equal(composerDraft.COMPOSER_DRAFT_TTL_MS, TTL);
+
+  const now = Date.now();
+  composerDraft.writeComposerDraft(SESSION_KEY, "x", now);
+  assert.deepEqual(storedDraft(SESSION_KEY), { text: "x", expiresAt: now + TTL });
+});
+
+test("INV-085: viewing or restoring a draft never extends its expiry", () => {
+  const now = Date.now();
+  composerDraft.writeComposerDraft(SESSION_KEY, "x", now);
+  const expiresAt = storedDraft(SESSION_KEY).expiresAt;
+
+  composerDraft.writeComposerDraft(SESSION_KEY, "x", now + HOUR);
+  assert.equal(
+    storedDraft(SESSION_KEY).expiresAt,
+    expiresAt,
+    "rewriting identical text must leave the original expiry alone"
+  );
+});
+
+test("INV-085: editing a draft restarts the expiry window", () => {
+  const now = Date.now();
+  composerDraft.writeComposerDraft(SESSION_KEY, "x", now);
+
+  composerDraft.writeComposerDraft(SESSION_KEY, "y", now + HOUR);
+  assert.deepEqual(storedDraft(SESSION_KEY), {
+    text: "y",
+    expiresAt: now + HOUR + TTL,
+  });
+});
+
+test("INV-085: a draft is readable until its expiry instant and not after", () => {
+  const now = Date.now();
+  composerDraft.writeComposerDraft(SESSION_KEY, "boundary", now);
+  const { expiresAt } = storedDraft(SESSION_KEY);
+
+  assert.equal(composerDraft.readComposerDraft(SESSION_KEY, expiresAt - 1), "boundary");
+  assert.equal(composerDraft.readComposerDraft(SESSION_KEY, expiresAt), "");
+  assert.equal(composerDraft.readComposerDraft(SESSION_KEY, expiresAt + 1), "");
+});
+
+test("INV-085: corrupt or legacy stored values read as an empty draft", () => {
+  const values = [
+    "not-json",
+    "plain legacy text",
+    '{"text":5,"expiresAt":1}',
+    '{"text":"x","expiresAt":"soon"}',
+    "[]",
+    "null",
+  ];
+
+  for (const value of values) {
+    localStorage.setItem(SESSION_KEY, value);
+    assert.equal(
+      composerDraft.readComposerDraft(SESSION_KEY),
+      "",
+      `expected ${JSON.stringify(value)} to be treated as absent`
+    );
+  }
+
+  localStorage.clear();
+  assert.equal(composerDraft.readComposerDraft(SESSION_KEY, 0), "", "an absent key");
+  assert.equal(composerDraft.readComposerDraft(null), "", "no key yields the empty draft");
+});
+
+test("INV-085: writing empty text clears the entry and there is no keyless draft", () => {
+  const now = Date.now();
+  composerDraft.writeComposerDraft(SESSION_KEY, "temporary", now);
+  assert.ok(localStorage.getItem(SESSION_KEY));
+
+  composerDraft.writeComposerDraft(SESSION_KEY, "", now);
+  assert.equal(localStorage.getItem(SESSION_KEY), null);
+
+  composerDraft.writeComposerDraft(null, "x", now);
+  assert.equal(localStorage.length, 0, "a keyless write stores nothing");
+});
+
+test("INV-085: pruning removes only expired or corrupt draft keys", () => {
+  const now = Date.now();
+  seedDraft(SESSION_KEY, "valid");
+  seedDraft(`seamus.draft.session:${SESSION_B_ID}`, "expired", now - 1);
+  localStorage.setItem(`seamus.draft.thread:${THREAD_ID}`, "legacy raw string");
+  localStorage.setItem("seamus.tree.expandedSessions", "{}");
+  localStorage.setItem("unrelated", "keep me");
+
+  assert.equal(composerDraft.pruneExpiredDrafts(now), 2);
+
+  assert.equal(storedDraft(SESSION_KEY).text, "valid");
+  assert.equal(localStorage.getItem(`seamus.draft.session:${SESSION_B_ID}`), null);
+  assert.equal(localStorage.getItem(`seamus.draft.thread:${THREAD_ID}`), null);
+  assert.equal(localStorage.getItem("seamus.tree.expandedSessions"), "{}");
+  assert.equal(localStorage.getItem("unrelated"), "keep me");
+});
+
+// ---------------------------------------------------------------------------
+// Component behaviour
+// ---------------------------------------------------------------------------
+
+test("INV-085: the session view and its open thread share one draft", async () => {
   installFetchStub();
   const { container, rerender, unmount } = await renderComponent(
     chatAreaElement({ isSessionView: true })
   );
 
   await type(composer(container), "shared draft");
-  assert.equal(sessionStorage.getItem(SESSION_KEY), "shared draft");
+  assert.equal(storedDraft(SESSION_KEY).text, "shared draft");
 
   await rerender(chatAreaElement({ isSessionView: false }));
   assert.equal(composer(container).value, "shared draft");
@@ -201,21 +327,19 @@ test("INV-083: the session view and its open thread share one draft", async () =
   await unmount();
 });
 
-test("INV-083: navigating away clears the composer and returning restores the draft", async () => {
+test("INV-085: navigating away clears the composer, returning restores without refreshing the TTL", async () => {
   installFetchStub();
   const { container, rerender, unmount } = await renderComponent(chatAreaElement());
 
   await type(composer(container), "text for session A");
-  assert.equal(sessionStorage.getItem(SESSION_KEY), "text for session A");
+  assert.equal(storedDraft(SESSION_KEY).text, "text for session A");
+  const originalExpiry = storedDraft(SESSION_KEY).expiresAt;
 
   await rerender(chatAreaElement({ sessionId: SESSION_B_ID }));
   assert.equal(composer(container).value, "", "another session must start empty");
 
   await type(composer(container), "text for session B");
-  assert.equal(
-    sessionStorage.getItem(`seamus.draft.session:${SESSION_B_ID}`),
-    "text for session B"
-  );
+  assert.equal(storedDraft(SESSION_B_KEY).text, "text for session B");
 
   await rerender(chatAreaElement());
   assert.equal(
@@ -223,29 +347,34 @@ test("INV-083: navigating away clears the composer and returning restores the dr
     "text for session A",
     "returning to session A must restore its draft"
   );
+  assert.equal(
+    storedDraft(SESSION_KEY).expiresAt,
+    originalExpiry,
+    "restoring a draft must not extend its lifetime"
+  );
 
   await unmount();
 });
 
-test("INV-083: closed threads keep their drafts isolated", async () => {
+test("INV-085: closed threads keep their drafts isolated", async () => {
   installFetchStub();
   const { container, rerender, unmount } = await renderComponent(
     chatAreaElement({ isOpen: false })
   );
 
   await type(composer(container), "closed A");
-  assert.equal(sessionStorage.getItem(`seamus.draft.thread:${THREAD_ID}`), "closed A");
+  assert.equal(storedDraft(`seamus.draft.thread:${THREAD_ID}`).text, "closed A");
 
   await rerender(chatAreaElement({ isOpen: false, threadId: THREAD_B_ID }));
   assert.equal(composer(container).value, "", "the other thread starts empty");
 
   await type(composer(container), "closed B");
   assert.equal(
-    sessionStorage.getItem(`seamus.draft.thread:${THREAD_B_ID}`),
+    storedDraft(`seamus.draft.thread:${THREAD_B_ID}`).text,
     "closed B"
   );
   assert.equal(
-    sessionStorage.getItem(`seamus.draft.thread:${THREAD_ID}`),
+    storedDraft(`seamus.draft.thread:${THREAD_ID}`).text,
     "closed A",
     "the first thread keeps its draft"
   );
@@ -256,19 +385,19 @@ test("INV-083: closed threads keep their drafts isolated", async () => {
   await unmount();
 });
 
-test("INV-083: a successful send removes the stored draft", async () => {
+test("INV-085: a successful send removes the stored draft", async () => {
   installFetchStub();
   const { container, unmount } = await renderComponent(chatAreaElement());
 
   await type(composer(container), "send me");
-  assert.equal(sessionStorage.getItem(SESSION_KEY), "send me");
+  assert.equal(storedDraft(SESSION_KEY).text, "send me");
 
   await click(sendButton(container));
   await settle();
 
   assert.equal(composer(container).value, "");
   assert.equal(
-    sessionStorage.getItem(SESSION_KEY),
+    localStorage.getItem(SESSION_KEY),
     null,
     "a sent draft must not be restored later"
   );
@@ -276,7 +405,7 @@ test("INV-083: a successful send removes the stored draft", async () => {
   await unmount();
 });
 
-test("INV-083: a failed send keeps the draft in the composer and in storage", async () => {
+test("INV-085: a failed send keeps the draft in the composer and in storage", async () => {
   installFetchStub({ inputStatus: 500 });
   const { container, unmount } = await renderComponent(chatAreaElement());
 
@@ -285,27 +414,27 @@ test("INV-083: a failed send keeps the draft in the composer and in storage", as
   await settle();
 
   assert.equal(composer(container).value, "keep me");
-  assert.equal(sessionStorage.getItem(SESSION_KEY), "keep me");
+  assert.equal(storedDraft(SESSION_KEY).text, "keep me");
 
   await unmount();
 });
 
-test("INV-083: clearing the composer removes the storage entry", async () => {
+test("INV-085: clearing the composer removes the storage entry", async () => {
   installFetchStub();
   const { container, unmount } = await renderComponent(chatAreaElement());
 
   await type(composer(container), "temporary");
-  assert.equal(sessionStorage.getItem(SESSION_KEY), "temporary");
+  assert.ok(localStorage.getItem(SESSION_KEY));
 
   await type(composer(container), "");
-  assert.equal(sessionStorage.getItem(SESSION_KEY), null);
+  assert.equal(localStorage.getItem(SESSION_KEY), null);
 
   await unmount();
 });
 
-test("INV-083: a draft stored by an earlier page load is restored on mount", async () => {
+test("INV-085: a draft stored by an earlier page load is restored on mount", async () => {
   installFetchStub();
-  sessionStorage.setItem(SESSION_KEY, "restored from reload");
+  seedDraft(SESSION_KEY, "restored from reload");
 
   const { container, unmount } = await renderComponent(chatAreaElement());
 
@@ -314,22 +443,48 @@ test("INV-083: a draft stored by an earlier page load is restored on mount", asy
   await unmount();
 });
 
-test("INV-083: corrupt or missing storage renders an empty composer", async () => {
+test("INV-085: missing, expired, or corrupt storage renders an empty composer", async () => {
   installFetchStub();
 
-  const empty = await renderComponent(chatAreaElement());
-  assert.equal(composer(empty.container).value, "");
-  await empty.unmount();
+  const missing = await renderComponent(chatAreaElement());
+  assert.equal(composer(missing.container).value, "");
+  await missing.unmount();
 
-  const direct = composerDraft.readComposerDraft(SESSION_KEY);
-  assert.equal(direct, "", "an absent key yields the empty draft");
-  assert.equal(composerDraft.readComposerDraft(null), "", "no key yields the empty draft");
+  seedDraft(SESSION_KEY, "stale", Date.now() - 1);
+  const expired = await renderComponent(chatAreaElement());
+  assert.equal(composer(expired.container).value, "");
+  assert.equal(
+    localStorage.getItem(SESSION_KEY),
+    null,
+    "the mount sweep removes the expired entry"
+  );
+  await expired.unmount();
+
+  localStorage.setItem(SESSION_KEY, "not-json");
+  const corrupt = await renderComponent(chatAreaElement());
+  assert.equal(composer(corrupt.container).value, "");
+  await corrupt.unmount();
 });
 
-test("INV-083: blocked storage degrades to a working composer", async () => {
+test("INV-085: the mount sweep keeps valid drafts and removes expired siblings", async () => {
   installFetchStub();
-  const originalSetItem = sessionStorage.setItem.bind(sessionStorage);
-  sessionStorage.setItem = () => {
+  seedDraft(SESSION_B_KEY, "still valid");
+  seedDraft(`seamus.draft.thread:${THREAD_B_ID}`, "expired", Date.now() - 1);
+
+  const { container, unmount } = await renderComponent(chatAreaElement());
+  await settle();
+
+  assert.equal(composer(container).value, "");
+  assert.equal(storedDraft(SESSION_B_KEY).text, "still valid");
+  assert.equal(localStorage.getItem(`seamus.draft.thread:${THREAD_B_ID}`), null);
+
+  await unmount();
+});
+
+test("INV-085: blocked storage degrades to a working composer", async () => {
+  installFetchStub();
+  const originalSetItem = localStorage.setItem.bind(localStorage);
+  localStorage.setItem = () => {
     throw new Error("storage blocked");
   };
 
@@ -339,6 +494,53 @@ test("INV-083: blocked storage degrades to a working composer", async () => {
     assert.equal(composer(container).value, "typed anyway");
     await unmount();
   } finally {
-    sessionStorage.setItem = originalSetItem;
+    localStorage.setItem = originalSetItem;
   }
+});
+
+test("INV-085: another tab's edit is adopted without extending the TTL", async () => {
+  installFetchStub();
+  const { container, unmount } = await renderComponent(chatAreaElement());
+
+  await type(composer(container), "local draft");
+
+  const remoteExpiry = Date.now() + 1000 * TTL;
+  seedDraft(SESSION_KEY, "from another tab", remoteExpiry);
+  await dispatchStorage(SESSION_KEY, localStorage.getItem(SESSION_KEY));
+
+  assert.equal(composer(container).value, "from another tab");
+  assert.equal(
+    storedDraft(SESSION_KEY).expiresAt,
+    remoteExpiry,
+    "adopting remote text must not rewrite the record"
+  );
+
+  await unmount();
+});
+
+test("INV-085: storage events for other keys are ignored", async () => {
+  installFetchStub();
+  const { container, unmount } = await renderComponent(chatAreaElement());
+
+  await type(composer(container), "my draft");
+  seedDraft(SESSION_B_KEY, "someone else's draft");
+  await dispatchStorage(SESSION_B_KEY, localStorage.getItem(SESSION_B_KEY));
+
+  assert.equal(composer(container).value, "my draft");
+
+  await unmount();
+});
+
+test("INV-085: a remote storage clear empties the composer", async () => {
+  installFetchStub();
+  const { container, unmount } = await renderComponent(chatAreaElement());
+
+  await type(composer(container), "about to vanish");
+  localStorage.clear();
+  await dispatchStorage(null, null);
+
+  assert.equal(composer(container).value, "");
+  assert.equal(localStorage.getItem(SESSION_KEY), null);
+
+  await unmount();
 });

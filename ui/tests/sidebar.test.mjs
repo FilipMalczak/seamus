@@ -593,7 +593,7 @@ function sessionExpandButton(container, index) {
   return sessionGroup(container, index)?.querySelector(".tree-expand-btn") ?? null;
 }
 
-test("REQ-068: a collapsed agent stays collapsed after a remount", async () => {
+test("REQ-070: a collapsed agent stays collapsed after a remount", async () => {
   const first = await renderSidebar();
   assert.ok(first.container.querySelector(".tree-session-node"));
 
@@ -614,7 +614,7 @@ test("REQ-068: a collapsed agent stays collapsed after a remount", async () => {
   await second.unmount();
 });
 
-test("REQ-068: a collapsed session stays collapsed after a remount", async () => {
+test("REQ-070: a collapsed session stays collapsed after a remount", async () => {
   const first = await renderSidebar();
   assert.ok(first.container.querySelector(".tree-thread-node"));
 
@@ -633,7 +633,7 @@ test("REQ-068: a collapsed session stays collapsed after a remount", async () =>
   await second.unmount();
 });
 
-test("REQ-068: session expansion state is isolated per session id", async () => {
+test("REQ-070: session expansion state is isolated per session id", async () => {
   const agents = [
     agent({
       sessionsMap: {
@@ -659,7 +659,7 @@ test("REQ-068: session expansion state is isolated per session id", async () => 
   await unmount();
 });
 
-test("REQ-068: agents and sessions absent from stored state render expanded", async () => {
+test("REQ-070: agents and sessions absent from stored state render expanded", async () => {
   localStorage.setItem(
     treeExpansion.TREE_EXPANDED_AGENTS_KEY,
     JSON.stringify({ "some-other-agent": false })
@@ -677,7 +677,7 @@ test("REQ-068: agents and sessions absent from stored state render expanded", as
   await unmount();
 });
 
-test("REQ-068: corrupt stored expansion JSON is ignored", async () => {
+test("REQ-070: corrupt stored expansion JSON is ignored", async () => {
   localStorage.setItem(treeExpansion.TREE_EXPANDED_AGENTS_KEY, "not-json");
   localStorage.setItem(treeExpansion.TREE_EXPANDED_SESSIONS_KEY, "[1,2,3]");
 

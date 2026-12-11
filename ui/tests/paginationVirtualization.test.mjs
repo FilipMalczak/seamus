@@ -128,8 +128,8 @@ after(async () => {
 });
 
 beforeEach(() => {
-  // Composer drafts are persisted in jsdom's shared sessionStorage.
-  sessionStorage.clear();
+  // Composer drafts are persisted in jsdom's shared localStorage.
+  localStorage.clear();
 });
 
 test("REQ-071: ChatArea loads latest tail batch of messages on initial mount", async () => {
