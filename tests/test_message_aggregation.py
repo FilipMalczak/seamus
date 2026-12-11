@@ -1,7 +1,9 @@
 """Unit tests for event-to-bubble aggregation, bubble extraction, and pagination."""
 
+from seamus.domain.artifacts import SUPERVISORY_MESSAGE_INDICATOR
 from seamus.harness.messages import (
     aggregate_events_to_chat_messages,
+    extract_branchable_bubbles,
     extract_bubbles_from_messages,
     paginate_chat_messages,
 )
@@ -788,6 +790,22 @@ def _subagent_events() -> list[dict[str, object]]:
         {"type": "TEXT_MESSAGE_END", "message_id": "p-1"},
         {"type": "RUN_FINISHED", "run_id": "run-1"},
     ]
+
+
+def test_subagent_lane_text_is_not_treated_as_supervisory() -> None:
+    """Lane text is a subagent transcript, not a supervisory directive in the parent."""
+    events = _subagent_events()
+    # A lane message whose text happens to start with the supervisory marker.
+    for ev in events:
+        if ev.get("type") == "TEXT_MESSAGE_CONTENT" and ev.get("subagent_run_id"):
+            ev["delta"] = f"{SUPERVISORY_MESSAGE_INDICATOR}\nChange approach."
+    messages = aggregate_events_to_chat_messages(events)
+    bubbles = extract_branchable_bubbles(messages)
+    assert all(b.item_type != "system_event" for b in bubbles)
+    task = next(tc for m in messages for tc in (m.toolCalls or []) if tc.name == "task")
+    assert task.subagent is not None
+    lane_text = "".join(p.content or "" for p in task.subagent.parts if p.type == "text")
+    assert SUPERVISORY_MESSAGE_INDICATOR in lane_text
 
 
 def test_subagent_lane_nests_inside_task_record() -> None:

@@ -241,7 +241,7 @@ test("all steerable session-health showcase queue files parse cleanly in UI impo
     .readdirSync(dir)
     .filter((name) => name.endsWith(".json"))
     .sort();
-  assert.equal(files.length, 7);
+  assert.equal(files.length, 8);
 
   for (const file of files) {
     const raw = fs.readFileSync(path.join(dir, file), "utf-8");
