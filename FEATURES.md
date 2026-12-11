@@ -282,6 +282,7 @@ A desktop-grade React 19 single-page application built with Vite and TypeScript:
   - *In-Memory JSON Buffering*: Retains up to `memory_batch_size` (default 300) bubbles before and after the scroll anchor in browser RAM as lightweight JavaScript objects, pruning bubbles farther away. Re-scrolling within buffer range renders instantly without network hits.
   - *Direct Jump on "Scroll to Bottom"*: Clicking "Scroll to bottom" immediately re-anchors to the latest batch of messages, clearing out-of-range historical bubbles without traversing intermediate history.
   - *Reasoning & Tool Call Visibility Toggles*: Compact bordered icon toggles (`Brain` and `Wrench`) pinned to the right edge of the main workspace tab bar let you show or hide reasoning blocks and tool calls (persisted in `localStorage`). Hiding a category removes it only from the DOM while retaining already-loaded bubbles in memory, and omits that category from new `/messages` pagination fetches; toggling it back on renders immediately from memory if nothing was omitted, or upfetches missing bubbles around the active viewport anchor (`around_id`) or tail without disconnecting the live SSE stream, while preserving parallel vs. sequential tool grouping (`groupId`).
+  - *Subagent Visibility Toggle*: A `Bot` icon toggle in the same cluster (persisted in `localStorage` as `seamus.chat.showSubagents`) shows or hides the nested subagent cards rendered inside `task` tool cards. Unlike `[R]`/`[T]` it is purely presentational: it never changes `/messages` fetches, bubble extraction, or compact-gap accounting, so hiding it leaves the `task` card (arguments plus final result) intact.
   - *Compact Stream Mode*: An ellipsis toggle (`[...]`) in front of a vertical divider and the `[R]`/`[T]` toggles enables one-click compact streaming of long autonomous runs. While enabled, both hidden-content categories are omitted from `/messages` fetches and one full-width compact stream separator renders between any two consecutive visible text bubbles — user or assistant — summarizing exactly the hidden content in the gap (colored pixel trace — sky per hidden reasoning section, amber per hidden tool call — capped at 25 pixels with exactly 3 gray middle squares when truncated, plus counts); the backend provides `hiddenBefore` gap maps and a `trailingHidden` tail summary for fetched pages, and live in-memory messages compute gaps locally. The remembered `[R]`/`[T]` state renders grayed but stays clickable (clicking one flips it and turns compact off). Turning compact off restores the remembered toggles and upfetches omitted bubbles via the existing visibility-window restore. State persists in `localStorage`.
 - **Interactive Markdown Renderer**: GitHub Flavored Markdown (GFM) with one-click code block copying, responsive tables, and sanitized external links.
 - **Dual-Mode Config Editor**: Edit agent and session configurations using either a guided form interface (with reasoning effort selection placed adjacent to the model identifier) or a raw JSON editor with client-side syntax validation.
@@ -294,6 +295,7 @@ Inspect exactly what the language model sees and executes via the UI `[Inspector
 - **Registered Tool Schemas, Semantic Label Badges & Interactive Disabling**: Interactive accordion displaying formatted JSON Schema parameter definitions for every tool exposed to the agent, augmented by semantic colored badges (`opensandbox`, `harness`, `planning`, `web`, `skills`) loaded from `tool_labeling.json` with interactive category filtering and a per-tool enable/disable checkbox in each card header persisted to `AgentConfig.disabled_tools`.
 - **Active Todos Checklist**: Real-time inspection of active task planning items managed by DeepAgents `TodoListMiddleware`.
 - **Runtime Inference Parameters & Attempt Summaries**: Model identifier, base URL, sampling parameters, masked credential references, and per-session `attempts` execution-epoch history (`head_attempt_id`, `attempt_count`).
+- **Subagent Delegation Surface**: The Inspector reports the effective `subagents` mode plus the configured subagent roster (stock `general-purpose` when `deepagents`), so the delegated tool surface is visible next to the tool schemas.
 
 ### 10. Telemetry & Observability (Pydantic Logfire & OpenTelemetry)
 
@@ -408,7 +410,7 @@ Detect non-fatal agentic loops, stagnation, empty terminal stops, and transient 
   - Top bar **Health** status pill (`0–100` EWMA score projection) with 1-click live `Observe only` / `Active` / `Off` switching (`PATCH /health`) that excludes `health` (including `health.judge`) from `execution_fingerprint()` (no `RECONFIGURE` attempt fork).
   - Inline **Trigger → Fix** `HealthEventCard` messages in chat, filterable via the top-right `[H]` stream toggle (`showHealth` persisted in `localStorage` and `include_health` query parameter).
   - **Config → Session Health & Recovery** collapsible settings section (`HealthSection`) managing static detectors/budgets plus the **Final-Fallback LLM Health Judge (Tier N)** (`enabled`, `model`, custom `provider`, `invoke_on_ambiguous_error`, `invoke_before_pause`, `max_judge_interventions_per_session`), alongside **Inspector → Health** (`score`, live mode buttons, seed/reseed controls, retry & judge budgets, active guidance/bans management, and incident ledger).
-  - Ready-to-import deterministic steerable showcase queues under `examples/steerable/session-health/` (`01` through `07`).
+  - Ready-to-import deterministic steerable showcase queues under `examples/steerable/session-health/` (`01` through `07`), plus subagent delegation queues under `examples/steerable/subagents/` (`01` through `04`: single delegation, sequential child tool calls, parallel lanes, and a subagent error).
 
 ---
 
@@ -614,6 +616,7 @@ class AgentConfig(BaseModel):
     system_prompt: str | None = None
     todo_implementation: TodoImplementation = TodoImplementation.SEAMUS
     skills_implementation: SkillsImplementation = SkillsImplementation.SEAMUS
+    subagents: SubagentsImplementation = SubagentsImplementation.DEEPAGENTS
     web_search: WebSearchImplementation = WebSearchImplementation.DUCKDUCKGO
     thread_message_overlap: int = 5
     plan_supervision_interval: int | None = 10
@@ -648,6 +651,7 @@ class AgentConfig(BaseModel):
 - `system_prompt`: Optional custom prompt instructions appended to the dynamic LMXML scaffold.
 - `todo_implementation`: Task list planning middleware (`seamus` [default], `deepagents`, or `none`).
 - `skills_implementation`: Skills discovery and disclosure implementation (`seamus` [default], `deepagents`, or `none`).
+- `subagents`: DeepAgents subagent delegation surface (`deepagents` [default] exposes the `task` tool with attributed `SUBAGENT_*` visibility; `none` removes `task` entirely). Changes the tool surface, so it participates in `execution_fingerprint()`.
 - `web_search`: Web search and page extraction implementation (`duckduckgo` [default] or `none`). Powered by DuckDuckGo with zero API keys or external credentials required.
 - `thread_message_overlap`: Number of prior thread messages retained when branching or switching modes (default: `5`).
 - `plan_supervision_interval`: Periodic supervision checkpoint cadence (in completed main-agent inferences, omitting inference `0`) shared by `plan/discuss` and `plan/make` phases via `SupervisionMiddleware` (`PlanDiscussSupervisor` / `PlanMakeSupervisor`); set to `null` to disable (default: `10`, excluded from `execution_fingerprint()`). `plan/execute` and `chat` are not supervised by this schedule.
@@ -745,6 +749,7 @@ Harness tools are exposed dynamically based on the active operational mode and p
 | `delete_todo_item` | All (when `todo_implementation="seamus"`) | Deletes a task item and all of its subtasks. |
 | `web_search` | All (when `web_search="duckduckgo"`) | Queries DuckDuckGo for top web results, returning titles, links, and snippets. |
 | `fetch_web_page` | All (when `web_search="duckduckgo"`) | Fetches page content and extracts readable Markdown via DuckDuckGo extraction. |
+| `task` | All (when `subagents="deepagents"`) | Delegates a scoped task to the stock `general-purpose` subagent; its run is surfaced as a nested subagent card inside the `task` tool card. |
 
 ---
 

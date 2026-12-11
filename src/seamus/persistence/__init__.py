@@ -28,6 +28,7 @@ from seamus.persistence.events import (
     is_persisted_event,
     normalize_event_type_name,
     serialize_event_for_storage,
+    subagent_run_id_of,
 )
 from seamus.persistence.external_repo import (
     ExternalRepositoryManager,
@@ -79,6 +80,7 @@ __all__ = [
     "get_workspace_manager",
     "is_persisted_event",
     "normalize_event_type_name",
+    "subagent_run_id_of",
     "parse_stored_event",
     "reconstruct_agui_events_from_messages",
     "reset_external_repo_manager",

@@ -18,6 +18,7 @@ from seamus.server.schemas import (
     MessagePartSchema,
     PaginatedMessagesResponse,
     RunErrorInfoSchema,
+    SubagentRunSchema,
     ThreadTransitionInfoSchema,
     ToolCallRecordSchema,
 )
@@ -62,6 +63,233 @@ def _normalize_event_type(ev: Mapping[str, Any]) -> str:
     if ev_type.startswith("EventType."):
         ev_type = ev_type[len("EventType.") :]
     return ev_type
+
+
+_LANE_ROUTED_TYPES: frozenset[str] = frozenset(
+    {
+        "TEXT_MESSAGE_START",
+        "TEXT_MESSAGE_CONTENT",
+        "TEXT_MESSAGE_CHUNK",
+        "TEXT_MESSAGE_END",
+        "REASONING_START",
+        "REASONING_MESSAGE_START",
+        "REASONING_MESSAGE_CONTENT",
+        "REASONING_MESSAGE_CHUNK",
+        "REASONING_END",
+        "REASONING_MESSAGE_END",
+        "TOOL_CALL_START",
+        "TOOL_CALL_ARGS",
+        "TOOL_CALL_CHUNK",
+        "TOOL_CALL_END",
+        "TOOL_CALL_RESULT",
+        "STEP_STARTED",
+        "STEP_FINISHED",
+    }
+)
+
+
+def _snake_or_camel(ev: Mapping[str, Any], snake: str, camel: str) -> Any:
+    """Read a field that is snake_case on persisted events and camelCase on the wire."""
+    raw = ev.get(snake)
+    return raw if raw is not None else ev.get(camel)
+
+
+def _event_lane(ev: Mapping[str, Any]) -> str | None:
+    """Return the attributed subagent run id carried by an event, if any."""
+    raw = _snake_or_camel(ev, "subagent_run_id", "subagentRunId")
+    if raw is None:
+        return None
+    lane = str(raw).strip()
+    return lane or None
+
+
+def _find_tool_record(
+    messages: Sequence[ChatMessageResponse], call_id: str
+) -> ToolCallRecordSchema | None:
+    """Locate a tool call record in the parent transcript or one subagent nesting level."""
+    if not call_id:
+        for m in reversed(messages):
+            if m.toolCalls:
+                return m.toolCalls[-1]
+        return None
+    for m in reversed(messages):
+        for tc in m.toolCalls or []:
+            if tc.id == call_id:
+                return tc
+        for p in m.parts or []:
+            if p.type != "tool_call" or p.toolCall is None:
+                continue
+            if p.toolCall.id == call_id:
+                return p.toolCall
+            sub = p.toolCall.subagent
+            if sub is None:
+                continue
+            for sp in sub.parts:
+                if sp.type == "tool_call" and sp.toolCall is not None and sp.toolCall.id == call_id:
+                    return sp.toolCall
+    return None
+
+
+def _lane_append_part(run: SubagentRunSchema, part: MessagePartSchema) -> None:
+    parts = list(run.parts)
+    parts.append(part)
+    run.parts = parts
+
+
+def _apply_lane_event(
+    run: SubagentRunSchema, ev_type: str, ev: Mapping[str, Any], ev_time: str
+) -> None:
+    """Append a subagent-scoped event to its run parts without touching parent state."""
+    msg_id = str(ev.get("message_id") or ev.get("messageId") or "")
+
+    if ev_type == "TEXT_MESSAGE_START":
+        _lane_append_part(
+            run,
+            MessagePartSchema(
+                type="text",
+                id=msg_id or f"subagent-text-{len(run.parts)}",
+                content="",
+                isStreaming=True,
+                timestamp=ev_time,
+            ),
+        )
+        return
+
+    if ev_type in ("TEXT_MESSAGE_CONTENT", "TEXT_MESSAGE_CHUNK"):
+        delta = str(ev.get("delta") or ev.get("content") or ev.get("text") or "")
+        if not delta:
+            return
+        parts = list(run.parts)
+        if parts and parts[-1].type == "text":
+            parts[-1].content = (parts[-1].content or "") + delta
+            parts[-1].timestamp = ev_time
+            parts[-1].isStreaming = True
+        else:
+            parts.append(
+                MessagePartSchema(
+                    type="text",
+                    id=msg_id or f"subagent-text-{len(parts)}",
+                    content=delta,
+                    isStreaming=True,
+                    timestamp=ev_time,
+                )
+            )
+        run.parts = parts
+        return
+
+    if ev_type == "TEXT_MESSAGE_END":
+        parts = list(run.parts)
+        for part in reversed(parts):
+            if part.type == "text":
+                part.isStreaming = False
+                break
+        run.parts = parts
+        return
+
+    if ev_type in ("REASONING_START", "REASONING_MESSAGE_START"):
+        _lane_append_part(
+            run,
+            MessagePartSchema(
+                type="reasoning",
+                id=msg_id or f"subagent-reasoning-{len(run.parts)}",
+                content="",
+                isStreaming=True,
+                timestamp=ev_time,
+            ),
+        )
+        return
+
+    if ev_type in ("REASONING_MESSAGE_CONTENT", "REASONING_MESSAGE_CHUNK"):
+        delta = str(ev.get("delta") or ev.get("content") or ev.get("text") or "")
+        if not delta:
+            return
+        parts = list(run.parts)
+        if parts and parts[-1].type == "reasoning":
+            parts[-1].content = (parts[-1].content or "") + delta
+            parts[-1].timestamp = ev_time
+            parts[-1].isStreaming = True
+        else:
+            parts.append(
+                MessagePartSchema(
+                    type="reasoning",
+                    id=msg_id or f"subagent-reasoning-{len(parts)}",
+                    content=delta,
+                    isStreaming=True,
+                    timestamp=ev_time,
+                )
+            )
+        run.parts = parts
+        return
+
+    if ev_type in ("REASONING_END", "REASONING_MESSAGE_END"):
+        parts = list(run.parts)
+        for part in reversed(parts):
+            if part.type == "reasoning":
+                part.isStreaming = False
+                break
+        run.parts = parts
+        return
+
+    if ev_type == "TOOL_CALL_START":
+        call_id = str(ev.get("tool_call_id") or ev.get("toolCallId") or f"call-{len(run.parts)}")
+        child_record = ToolCallRecordSchema(
+            id=call_id,
+            name=str(ev.get("tool_call_name") or ev.get("toolCallName") or "tool"),
+            status="pending",
+            rawArgs="",
+            args={},
+            timestamp=ev_time,
+            groupId=call_id,
+        )
+        _lane_append_part(
+            run,
+            MessagePartSchema(
+                type="tool_call", id=call_id, toolCall=child_record, timestamp=ev_time
+            ),
+        )
+        return
+
+    if ev_type in ("TOOL_CALL_ARGS", "TOOL_CALL_CHUNK", "TOOL_CALL_END", "TOOL_CALL_RESULT"):
+        call_id = str(ev.get("tool_call_id") or ev.get("toolCallId") or "")
+        record: ToolCallRecordSchema | None = None
+        for part in run.parts:
+            if part.type == "tool_call" and part.toolCall is not None:
+                if not call_id or part.toolCall.id == call_id:
+                    record = part.toolCall
+                    break
+        if record is None:
+            return
+        if ev_type in ("TOOL_CALL_ARGS", "TOOL_CALL_CHUNK"):
+            delta = str(ev.get("delta") or "")
+            explicit_args = ev.get("args")
+            if delta:
+                record.rawArgs = (record.rawArgs or "") + delta
+            if isinstance(explicit_args, Mapping):
+                record.args = dict(explicit_args)
+            elif record.rawArgs:
+                try:
+                    parsed = json.loads(record.rawArgs)
+                    if isinstance(parsed, dict):
+                        record.args = parsed
+                except Exception:
+                    pass
+            if record.status == "pending":
+                record.status = "wip"
+        elif ev_type == "TOOL_CALL_END":
+            if (not record.args or not record.args.keys()) and record.rawArgs:
+                try:
+                    parsed = json.loads(record.rawArgs)
+                    if isinstance(parsed, dict):
+                        record.args = parsed
+                except Exception:
+                    pass
+            if record.status == "pending":
+                record.status = "wip"
+            record.timestamp = ev_time
+        else:
+            record.result = ev.get("result") or ev.get("content")
+            record.status = "done"
+            record.timestamp = ev_time
 
 
 def extract_last_run_error(events: Sequence[Any]) -> RunErrorInfoSchema | None:
@@ -130,6 +358,22 @@ def aggregate_events_to_chat_messages(
     had_error_in_run = False
     current_run_id: str | None = None
     health_by_signal_id: dict[str, ChatMessageResponse] = {}
+    subagent_runs: dict[str, SubagentRunSchema] = {}
+
+    def _close_open_subagent_runs(status: Literal["done", "error"], message: str) -> None:
+        for run in subagent_runs.values():
+            if run.status != "wip":
+                continue
+            if status == "error":
+                run.status = "error"
+                run.error = message
+                parent = _find_tool_record(messages, run.parentToolCallId or "")
+                if parent is not None and parent.status in ("pending", "wip"):
+                    parent.status = "error"
+                    if not parent.result:
+                        parent.result = "Execution interrupted or errored."
+            else:
+                run.status = "done"
 
     for event in events:
         ev = _normalize_event_dict(event)
@@ -142,6 +386,14 @@ def aggregate_events_to_chat_messages(
 
         ev_time = _format_timestamp(ev.get("timestamp") or ev.get("created_at") or ev.get("time"))
 
+        lane_id = _event_lane(ev)
+        if lane_id and ev_type in _LANE_ROUTED_TYPES:
+            lane_run = subagent_runs.get(lane_id)
+            if lane_run is not None:
+                _apply_lane_event(lane_run, ev_type, ev, ev_time)
+            # Lane events never contribute to the parent transcript or its bookkeeping.
+            continue
+
         if ev_type == "RUN_STARTED":
             run_active = True
             saw_text_since_last_non_text = False
@@ -151,6 +403,7 @@ def aggregate_events_to_chat_messages(
             had_error_in_run = False
             raw_run_id = ev.get("run_id") or ev.get("runId")
             current_run_id = str(raw_run_id) if raw_run_id else None
+            subagent_runs.clear()
 
         elif ev_type == "THREAD_TRANSITION":
             run_active = False
@@ -309,6 +562,83 @@ def aggregate_events_to_chat_messages(
 
         elif ev_type == "STEP_STARTED":
             active_tool_batch_id = None
+
+        elif ev_type == "SUBAGENT_STARTED":
+            run_id = _event_lane(ev)
+            if not run_id:
+                continue
+            parent_call_id = str(ev.get("parent_tool_call_id") or ev.get("parentToolCallId") or "")
+            run = SubagentRunSchema(
+                subagentRunId=run_id,
+                name=str(ev.get("name") or "subagent"),
+                description=(str(ev["description"]) if ev.get("description") is not None else None),
+                parentToolCallId=parent_call_id or None,
+                parentMessageId=(
+                    str(ev.get("parent_message_id") or ev.get("parentMessageId") or "") or None
+                ),
+            )
+            subagent_runs[run_id] = run
+            # A parallel lane may start before its parent's TOOL_CALL_START arrives, so the
+            # parent record is created here and later updated in place.
+            record = _find_tool_record(messages, parent_call_id)
+            if record is None:
+                record = ToolCallRecordSchema(
+                    id=parent_call_id or f"task-{run_id}",
+                    name=str(ev.get("tool_name") or ev.get("toolName") or "task"),
+                    status="pending",
+                    rawArgs="",
+                    args={},
+                    timestamp=ev_time,
+                    groupId=active_tool_batch_id or parent_call_id or run_id,
+                )
+                part = MessagePartSchema(
+                    type="tool_call",
+                    id=record.id,
+                    toolCall=record,
+                    timestamp=ev_time,
+                )
+                if messages and messages[-1].role == "assistant":
+                    last = messages[-1]
+                    tcs = list(last.toolCalls or [])
+                    tcs.append(record)
+                    last.toolCalls = tcs
+                    parts = list(last.parts or [])
+                    parts.append(part)
+                    last.parts = parts
+                    last.isReasoning = False
+                else:
+                    messages.append(
+                        ChatMessageResponse(
+                            id=f"asst-{len(messages)}",
+                            role="assistant",
+                            text="",
+                            timestamp=ev_time,
+                            toolCalls=[record],
+                            parts=[part],
+                        )
+                    )
+            record.subagent = run
+
+        elif ev_type in ("SUBAGENT_FINISHED", "SUBAGENT_ERROR"):
+            run_id = _event_lane(ev)
+            finished_run = subagent_runs.get(run_id) if run_id else None
+            if finished_run is not None:
+                if ev_type == "SUBAGENT_ERROR":
+                    finished_run.status = "error"
+                    finished_run.error = (
+                        str(ev.get("message") or "").strip() or "Subagent run failed."
+                    )
+                else:
+                    finished_run.status = "done"
+                    result = ev.get("result")
+                    finished_run.result = str(result) if result is not None else None
+                # Lane text must not keep streaming once its run has terminated.
+                parts = list(finished_run.parts)
+                for part in reversed(parts):
+                    if part.type == "text":
+                        part.isStreaming = False
+                        break
+                finished_run.parts = parts
 
         elif ev_type == "TEXT_MESSAGE_START":
             active_tool_batch_id = None
@@ -493,6 +823,15 @@ def aggregate_events_to_chat_messages(
             last_non_text_kind = "tool_call"
             last_tool_name = call_name
             saw_artifact_since_last_non_text = False
+            pre_created = _find_tool_record(messages, call_id)
+            if pre_created is not None:
+                # Pre-created by SUBAGENT_STARTED: fill in the real name, keep group/position.
+                pre_created.name = call_name
+                pre_created.timestamp = pre_created.timestamp or ev_time
+                for p in (messages[-1].parts or []) if messages else []:
+                    if p.type == "tool_call" and p.toolCall is pre_created:
+                        p.timestamp = p.timestamp or ev_time
+                continue
             if active_tool_batch_id is None:
                 active_tool_batch_id = call_id
             tool_record = ToolCallRecordSchema(
@@ -538,48 +877,30 @@ def aggregate_events_to_chat_messages(
             delta = str(ev.get("delta") or "")
             explicit_args = ev.get("args")
 
-            # Find tool call across messages
-            for m in reversed(messages):
-                if not m.toolCalls:
-                    continue
-                tc = next((c for c in m.toolCalls if not call_id or c.id == call_id), None)
-                if tc is not None:
-                    if delta:
-                        tc.rawArgs = (tc.rawArgs or "") + delta
-                    if isinstance(explicit_args, dict):
-                        tc.args = explicit_args
-                    elif tc.rawArgs:
-                        try:
-                            tc.args = json.loads(tc.rawArgs)
-                        except Exception:
-                            pass
-                    tc.status = "wip" if tc.status != "done" else "done"
-                    # Sync into parts
-                    if m.parts:
-                        for p in m.parts:
-                            if p.type == "tool_call" and p.toolCall and p.toolCall.id == tc.id:
-                                p.toolCall = tc
-                    break
+            tc = _find_tool_record(messages, call_id)
+            if tc is not None:
+                if delta:
+                    tc.rawArgs = (tc.rawArgs or "") + delta
+                if isinstance(explicit_args, dict):
+                    tc.args = explicit_args
+                elif tc.rawArgs:
+                    try:
+                        tc.args = json.loads(tc.rawArgs)
+                    except Exception:
+                        pass
+                tc.status = "wip" if tc.status != "done" else "done"
 
         elif ev_type == "TOOL_CALL_END":
             call_id = str(ev.get("tool_call_id") or ev.get("toolCallId") or "")
-            for m in reversed(messages):
-                if not m.toolCalls:
-                    continue
-                tc = next((c for c in m.toolCalls if not call_id or c.id == call_id), None)
-                if tc is not None:
-                    if (not tc.args or not tc.args.keys()) and tc.rawArgs:
-                        try:
-                            tc.args = json.loads(tc.rawArgs)
-                        except Exception:
-                            pass
-                    tc.status = "done" if tc.status == "done" else "wip"
-                    tc.timestamp = ev_time
-                    if m.parts:
-                        for p in m.parts:
-                            if p.type == "tool_call" and p.toolCall and p.toolCall.id == tc.id:
-                                p.toolCall = tc
-                    break
+            tc = _find_tool_record(messages, call_id)
+            if tc is not None:
+                if (not tc.args or not tc.args.keys()) and tc.rawArgs:
+                    try:
+                        tc.args = json.loads(tc.rawArgs)
+                    except Exception:
+                        pass
+                tc.status = "done" if tc.status == "done" else "wip"
+                tc.timestamp = ev_time
 
         elif ev_type == "TOOL_CALL_RESULT":
             active_tool_batch_id = None
@@ -587,19 +908,86 @@ def aggregate_events_to_chat_messages(
             last_non_text_kind = "tool_call"
             call_id = str(ev.get("tool_call_id") or ev.get("toolCallId") or "")
             result = ev.get("result") or ev.get("content")
-            for m in reversed(messages):
-                if not m.toolCalls:
-                    continue
-                tc = next((c for c in m.toolCalls if not call_id or c.id == call_id), None)
-                if tc is not None:
-                    tc.result = result
-                    tc.status = "done"
-                    tc.timestamp = ev_time
-                    if m.parts:
-                        for p in m.parts:
-                            if p.type == "tool_call" and p.toolCall and p.toolCall.id == tc.id:
-                                p.toolCall = tc
-                    break
+            tc = _find_tool_record(messages, call_id)
+            if tc is not None:
+                tc.result = result
+                tc.status = "done"
+                tc.timestamp = ev_time
+
+        elif ev_type == "SUBAGENT_STARTED":
+            run_key = str(
+                ev.get("subagent_run_id") or ev.get("subagentRunId") or f"subagent-{len(messages)}"
+            )
+            parent_call_raw = ev.get("parent_tool_call_id") or ev.get("parentToolCallId")
+            started_parent_call_id: str | None = str(parent_call_raw) if parent_call_raw else None
+            parent_message_raw = ev.get("parent_message_id") or ev.get("parentMessageId")
+            parent_message_id: str | None = str(parent_message_raw) if parent_message_raw else None
+            started_run = SubagentRunSchema(
+                subagentRunId=run_key,
+                name=str(ev.get("name") or "subagent"),
+                description=(
+                    str(ev.get("description")) if ev.get("description") is not None else None
+                ),
+                parentToolCallId=started_parent_call_id,
+                parentMessageId=parent_message_id,
+                status="wip",
+            )
+            subagent_runs[run_key] = started_run
+            parent_record = _find_tool_record(messages, started_parent_call_id or "")
+            if parent_record is None and started_parent_call_id:
+                # Parallel lanes may surface SUBAGENT_STARTED before its parent TOOL_CALL_START;
+                # pre-create the record and let the real TOOL_CALL_START update it in place.
+                parent_record = ToolCallRecordSchema(
+                    id=started_parent_call_id,
+                    name="task",
+                    status="pending",
+                    rawArgs="",
+                    args={},
+                    timestamp=ev_time,
+                    groupId=active_tool_batch_id or parent_call_id,
+                )
+                if not (messages and messages[-1].role == "assistant"):
+                    messages.append(
+                        ChatMessageResponse(
+                            id=f"asst-{len(messages)}",
+                            role="assistant",
+                            text="",
+                            timestamp=ev_time,
+                        )
+                    )
+                last = messages[-1]
+                tcs = list(last.toolCalls or [])
+                tcs.append(parent_record)
+                last.toolCalls = tcs
+                parts = list(last.parts or [])
+                parts.append(
+                    MessagePartSchema(
+                        type="tool_call",
+                        id=started_parent_call_id,
+                        toolCall=parent_record,
+                        timestamp=ev_time,
+                    )
+                )
+                last.parts = parts
+            if parent_record is not None:
+                parent_record.subagent = started_run
+
+        elif ev_type in ("SUBAGENT_FINISHED", "SUBAGENT_ERROR"):
+            terminal_key = str(ev.get("subagent_run_id") or ev.get("subagentRunId") or "")
+            terminal_run = subagent_runs.get(terminal_key)
+            if terminal_run is not None:
+                if ev_type == "SUBAGENT_FINISHED":
+                    terminal_run.status = "done"
+                    finished = ev.get("result")
+                    terminal_run.result = str(finished) if finished is not None else None
+                else:
+                    terminal_run.status = "error"
+                    terminal_run.error = (
+                        str(ev.get("message") or "").strip() or "Subagent run encountered an error."
+                    )
+                for part in terminal_run.parts:
+                    if part.type == "text":
+                        part.isStreaming = False
 
         elif ev_type in ("ARTIFACT_CREATED", "ARTIFACT_UPDATED"):
             saw_artifact_since_last_non_text = True
@@ -648,6 +1036,7 @@ def aggregate_events_to_chat_messages(
                             if not p.toolCall.result:
                                 p.toolCall.result = "Execution interrupted or errored."
             err_msg = str(ev.get("message") or "").strip() or "Execution encountered an error."
+            _close_open_subagent_runs("error", err_msg)
             err_type_raw = ev.get("error_type") or ev.get("errorType")
             err_type = str(err_type_raw).strip() if err_type_raw else None
             err_tb_raw = ev.get("traceback")
@@ -669,6 +1058,7 @@ def aggregate_events_to_chat_messages(
             )
 
         elif ev_type == "RUN_FINISHED":
+            _close_open_subagent_runs("done", "")
             if (
                 run_active
                 and not had_error_in_run
@@ -1335,6 +1725,10 @@ def extract_branchable_bubbles(
 
         if ev_type in ("RUN_FINISHED", "THREAD_TRANSITION", "ATTEMPT_TRANSITION"):
             _flush()
+            continue
+
+        if (_snake_or_camel(ev, "subagent_run_id", "subagentRunId") or "").strip():
+            # Subagent lane events never start or extend a parent branchable bubble.
             continue
 
         if ev_type in (

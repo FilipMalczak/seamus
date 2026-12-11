@@ -33,7 +33,7 @@ from langchain.agents.middleware.todo import (
     WRITE_TODOS_TOOL_DESCRIPTION,
     PlanningState,
 )
-from langchain.agents.middleware.types import ContextT, ResponseT
+from langchain.agents.middleware.types import AgentMiddleware, ContextT, ResponseT
 from langchain.tools import ToolRuntime
 from langchain_core.messages import HumanMessage, ToolMessage
 from langchain_core.outputs import ChatGenerationChunk, ChatResult
@@ -53,6 +53,7 @@ from seamus.config.models import (
     InferenceFormat,
     ReasoningEffort,
     SkillsImplementation,
+    SubagentsImplementation,
     TodoImplementation,
     WebSearchImplementation,
 )
@@ -180,6 +181,7 @@ from seamus.persistence import (
     is_persisted_event,
     normalize_event_type_name,
     serialize_event_for_storage,
+    subagent_run_id_of,
 )
 from seamus.vault import get_default_vault_client
 
@@ -976,6 +978,13 @@ class SeamusTodoListMiddleware(TodoListMiddleware):
         ]
 
 
+class NoSubAgentMiddleware(AgentMiddleware[Any, Any, Any]):
+    """Name-colliding stand-in that removes subagent delegation from the DeepAgent stack."""
+
+    name = "SubAgentMiddleware"
+    tools: list[Any] = []
+
+
 class SessionAgentRunner:
     """Manages the DeepAgent instance and execution loop for a single session."""
 
@@ -1354,6 +1363,10 @@ class SessionAgentRunner:
                     on_todos_changed=lambda: self.session.touch(),
                 )
             )
+        if self.session.config.subagents == SubagentsImplementation.NONE:
+            # Name collision replaces the stock `SubAgentMiddleware` in place, which removes the
+            # `task` tool while leaving every other harness middleware untouched.
+            runner_middleware.append(NoSubAgentMiddleware())
         if self.session.config.skills_implementation == SkillsImplementation.SEAMUS:
             runner_middleware.append(
                 SeamusSkillsMiddleware(
@@ -1509,6 +1522,11 @@ class SessionAgentRunner:
             description=f"DeepAgent for session {self.session.id}",
             config={"recursion_limit": self.recursion_limit},
             emit_raw_events=False,
+            subagent_visibility=(
+                "attributed"
+                if self.session.config.subagents == SubagentsImplementation.DEEPAGENTS
+                else "hidden"
+            ),
         )
 
     def _ensure_steerable_daemon_instance(self, resolved_config: Any) -> None:
@@ -4457,10 +4475,18 @@ class SessionAgentRunner:
                             ev_seq, merged = thread.append_event(event, coalesce=True)
                             if merged and ev_seq < self._sql_flushed_seq.get(thread.id, 0):
                                 self._sql_dirty_tail[thread.id] = True
+                            event_lane = subagent_run_id_of(event)
                             if getattr(event, "type", None) == EventType.TEXT_MESSAGE_END:
-                                self._record_naming_message(thread)
+                                if not event_lane:
+                                    self._record_naming_message(thread)
 
                             norm_type = normalize_event_type_name(event)
+                            lane_text = event_lane and norm_type in (
+                                "TEXT_MESSAGE_CHUNK",
+                                "TEXT_MESSAGE_CONTENT",
+                                "REASONING_MESSAGE_CONTENT",
+                                "REASONING_MESSAGE_CHUNK",
+                            )
                             if norm_type == "RUN_STARTED":
                                 saw_text_in_run = False
                                 saw_artifact_in_run = False
@@ -4478,7 +4504,7 @@ class SessionAgentRunner:
                                     or (event.get("role") if isinstance(event, Mapping) else "")
                                     or ""
                                 ).lower()
-                                if txt_delta.strip() and ev_role != "user":
+                                if txt_delta.strip() and ev_role != "user" and not lane_text:
                                     saw_text_in_run = True
                             elif norm_type in (
                                 "REASONING_MESSAGE_CONTENT",
@@ -4490,7 +4516,7 @@ class SessionAgentRunner:
                                     or (event.get("delta") if isinstance(event, Mapping) else "")
                                     or ""
                                 )
-                                if r_delta.strip():
+                                if r_delta.strip() and not lane_text:
                                     saw_text_in_run = False
                                     if last_non_text_kind_in_run != "tool_call":
                                         last_non_text_kind_in_run = "reasoning"
@@ -4632,7 +4658,7 @@ class SessionAgentRunner:
                                 except Exception:
                                     logger.debug("Async SQL event append failed", exc_info=True)
                             await self.broadcaster.broadcast(event)
-                            if norm_type == "TOOL_CALL_RESULT":
+                            if norm_type == "TOOL_CALL_RESULT" and not event_lane:
                                 tc_id = str(
                                     getattr(event, "tool_call_id", None)
                                     or (

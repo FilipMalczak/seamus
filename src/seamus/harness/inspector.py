@@ -9,12 +9,14 @@ from typing import Any, cast
 from uuid import UUID
 
 from deepagents.middleware.skills import SKILLS_SYSTEM_PROMPT, SkillMetadata, SkillsMiddleware
+from deepagents.middleware.subagents import DEFAULT_GENERAL_PURPOSE_DESCRIPTION
 from pydantic import BaseModel, Field, model_validator
 
 from seamus.config.models import (
     ArtifactsImplementation,
     ExternalRepositoryConfig,
     SkillsImplementation,
+    SubagentsImplementation,
     TodoImplementation,
     WebSearchImplementation,
 )
@@ -1203,6 +1205,9 @@ def build_agent_inspect_report(
     )
     tools = [t for t in tools if t.name not in ALL_HARNESS_TOOLS or t.name in allowed_harness_tools]
 
+    if session.config.subagents == SubagentsImplementation.NONE:
+        tools = [t for t in tools if t.name != "task"]
+
     if session.config.todo_implementation == TodoImplementation.NONE:
         tools = [
             t
@@ -1313,6 +1318,17 @@ def build_agent_inspect_report(
                 )
             )
 
+    subagents: list[SubAgentInspectInfo] = []
+    if session.config.subagents == SubagentsImplementation.DEEPAGENTS:
+        subagents = [
+            SubAgentInspectInfo(
+                name="general-purpose",
+                description=DEFAULT_GENERAL_PURPOSE_DESCRIPTION,
+                subagent_type="declarative",
+                model=session.config.model_name,
+            )
+        ]
+
     steerable_models = [
         SteerableInspectInfo(
             instance_id=instance.instance_id,
@@ -1389,7 +1405,7 @@ def build_agent_inspect_report(
         skills_implementation=session.config.skills_implementation,
         web_search=session.config.web_search,
         artifacts_implementation=session.config.artifacts_implementation,
-        subagents=[],
+        subagents=subagents,
         mounted_repositories=mounted_repositories,
         history=history_info,
         workspace=workspace_info,

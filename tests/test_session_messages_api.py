@@ -356,3 +356,102 @@ def test_resolved_attempt_view_exposes_ancestor_phase_threads(client: TestClient
     assert [tr["thread_id"] for tr in transitions] == [str(t1.id), str(t3.id)]
     stream_text = _json.dumps(events)
     assert "Make phase tail" not in stream_text
+
+
+def test_messages_expose_nested_subagent_block_without_extra_bubbles(client: TestClient) -> None:
+    """A ``task`` call keeps one bubble while its subagent run rides inside the tool record."""
+    store = get_harness_store()
+    cfg = AgentConfig(
+        inference=InferenceConfig(
+            format=InferenceFormat.OPENAI,
+            base_url="https://openrouter.ai/api/v1",
+            credential="test-api-key",
+        ),
+        model_name="openai/gpt-oss-120b",
+    )
+    agent = store.create_agent(config=cfg, name="subagent-api-agent")
+    session = store.create_session(str(agent.id), name="subagent-api-session")
+    t1 = session.get_open_thread()
+
+    t1.append_event({"type": "USER_MESSAGE", "id": "u-0", "content": "Scan the repo"})
+    t1.append_event({"type": "TOOL_CALL_START", "tool_call_id": "task-1", "tool_call_name": "task"})
+    t1.append_event({"type": "TOOL_CALL_END", "tool_call_id": "task-1"})
+    t1.append_event(
+        {
+            "type": "SUBAGENT_STARTED",
+            "subagent_run_id": "sub-1",
+            "parent_tool_call_id": "task-1",
+            "name": "general-purpose",
+            "description": "scan",
+        }
+    )
+    t1.append_event(
+        {
+            "type": "TEXT_MESSAGE_START",
+            "message_id": "lane-t",
+            "subagent_run_id": "sub-1",
+        }
+    )
+    t1.append_event(
+        {
+            "type": "TEXT_MESSAGE_CONTENT",
+            "message_id": "lane-t",
+            "delta": "Looking around",
+            "subagent_run_id": "sub-1",
+        }
+    )
+    t1.append_event(
+        {"type": "TEXT_MESSAGE_END", "message_id": "lane-t", "subagent_run_id": "sub-1"}
+    )
+    t1.append_event(
+        {"type": "SUBAGENT_FINISHED", "subagent_run_id": "sub-1", "result": "found a.py"}
+    )
+    t1.append_event({"type": "TOOL_CALL_RESULT", "tool_call_id": "task-1", "result": "ok"})
+    t1.append_event({"type": "TEXT_MESSAGE_START", "message_id": "t-1", "role": "assistant"})
+    t1.append_event({"type": "TEXT_MESSAGE_CONTENT", "message_id": "t-1", "delta": "Done"})
+    t1.append_event({"type": "TEXT_MESSAGE_END", "message_id": "t-1"})
+
+    res = client.get(
+        f"/api/v-alpha/agent/{agent.id}/session/{session.id}/messages"
+        "?include_reasoning=false&include_tool_calls=true"
+    )
+    assert res.status_code == 200
+    data = res.json()
+
+    # A control thread without the subagent lane reserves the same bubble slots
+    # (user, ``task`` tool call, final text): lane events add none of their own.
+    control_session = store.create_session(str(agent.id), name="subagent-api-control")
+    c1 = control_session.get_open_thread()
+    for event in (
+        {"type": "USER_MESSAGE", "id": "u-0", "content": "Scan the repo"},
+        {"type": "TOOL_CALL_START", "tool_call_id": "task-1", "tool_call_name": "task"},
+        {"type": "TOOL_CALL_END", "tool_call_id": "task-1"},
+        {"type": "TOOL_CALL_RESULT", "tool_call_id": "task-1", "result": "ok"},
+        {"type": "TEXT_MESSAGE_START", "message_id": "t-1", "role": "assistant"},
+        {"type": "TEXT_MESSAGE_CONTENT", "message_id": "t-1", "delta": "Done"},
+        {"type": "TEXT_MESSAGE_END", "message_id": "t-1"},
+    ):
+        c1.append_event(event)
+    control_res = client.get(
+        f"/api/v-alpha/agent/{agent.id}/session/{control_session.id}/messages"
+        "?include_reasoning=false&include_tool_calls=true"
+    )
+    assert control_res.status_code == 200
+    assert data["total_bubbles"] == control_res.json()["total_bubbles"] == 3
+
+    tool_parts = [
+        part
+        for msg in data["messages"]
+        for part in (msg["parts"] or [])
+        if part["type"] == "tool_call"
+    ]
+    assert len(tool_parts) == 1
+    subagent = tool_parts[0]["toolCall"]["subagent"]
+    assert subagent["subagentRunId"] == "sub-1"
+    assert subagent["parentToolCallId"] == "task-1"
+    assert subagent["status"] == "done"
+    assert subagent["result"] == "found a.py"
+    assert [p["content"] for p in subagent["parts"] if p["type"] == "text"] == ["Looking around"]
+
+    # Lane text never leaks into a top-level message.
+    assert all("Looking around" not in (msg["text"] or "") for msg in data["messages"])

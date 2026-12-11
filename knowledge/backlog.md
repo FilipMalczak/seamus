@@ -21,17 +21,6 @@ Persistent record of work intentionally left outstanding across the project, mai
 - **Provenance**: [0019-SUPERSEDED-threads-modes-personas-architecture.md](../decisions/0019-SUPERSEDED-threads-modes-personas-architecture.md), [threads_modes_personas.md](./threads_modes_personas.md), [REQ-024](./requirements.md#req-024-agent-personas-and-baseline-archetypes), `tests/test_personas.py`.
 
 
-### Subagent Architecture: Prompts, Sandbox Isolation, and UI Representation
-- **Description**: Investigate and define Seamus subagent integration using DeepAgents subagents (`SubAgentMiddleware` / `AsyncSubAgent`). Specifically determine:
-  1. System prompt composition: whether subagents inherit parent workspace rules and engineering discipline or use specialized task prompts.
-  2. Execution isolation: whether subagents operate in the parent session's container workspace or spin up isolated workspace subtrees/ephemeral containers.
-  3. UI visualization: design how delegated subagent runs, parallel executions, and returns are rendered in the SPA (e.g., collapsible child execution cards within the chat bubble or dedicated sub-threads).
-- **Rationale**: Delegation to specialized subagents is central to autonomous harness scaling; clear execution boundaries and user visibility must be established before enabling subagents.
-- **Provenance**: `src/seamus/harness/runner.py`, `deepagents.middleware.subagents`, [abstractions.md](./abstractions.md).
-> See https://chatgpt.com/share/6b1a98d3-f240-83eb-b665-5351cee0f92f
-
-
-
 ### Minimalistic Dashboard View for Agents and Sessions
 - **Description**: Implement an alternative, lightweight "Dashboard" view alongside the rich developer/IDE-like navigation tree and inspector:
   1. Plain agent grid: Displays all configured agents as a clean, uncluttered card grid.
@@ -359,6 +348,21 @@ Persistent record of work intentionally left outstanding across the project, mai
 - **Provenance**: [0102-agent-supervision-middleware.md](../decisions/0102-agent-supervision-middleware.md), `src/seamus/harness/supervision.py`.
 
 
+### Subagent Prompt Composition, Execution Isolation & Parallel Lane Rendering
+- **Description**: Extend subagent integration beyond the current adapter-only attribution: (1) decide whether subagents inherit parent workspace rules and engineering discipline or use specialized task prompts; (2) decide whether subagents operate in the parent session's container workspace or in isolated workspace subtrees/ephemeral containers; and (3) improve SPA rendering of parallel subagent executions and their returns (e.g. lane-interleaved live ordering, dedicated sub-threads, or side-by-side cards).
+- **Why Deferred**: [0103-subagent-visibility.md](../decisions/0103-subagent-visibility.md) deliberately scoped itself to visibility of the stock `general-purpose` subagent inside the parent workspace; prompt/AGENTS inheritance, sandbox isolation, and thread-level presentation each change execution or persistence semantics and were explicitly excluded.
+- **Revisit Trigger**: When subagents must follow Seamus engineering discipline, run untrusted or long-running work, or when interleaved parallel lanes make the single nested card hard to read.
+- **Provenance**: [0103-subagent-visibility.md](../decisions/0103-subagent-visibility.md), `src/seamus/harness/runner.py`, `deepagents.middleware.subagents`, [abstractions.md](./abstractions.md).
+> See https://chatgpt.com/share/6b1a98d3-f240-83eb-b665-5351cee0f92f
+
+
+### Additional Subagent Types Beyond Stock `general-purpose`
+- **Description**: Allow configuring additional DeepAgents subagent specs (named types with their own prompt, tool subset, and model), surfaced in `AgentConfig`, the config modal, and the Agent Inspector roster instead of the single stock `general-purpose` entry.
+- **Why Deferred**: The visibility MVP keeps the roster fixed so attribution, nesting, and the `deepagents` / `none` off-switch can be validated against one well-understood subagent before introducing per-type prompt and tool-surface semantics.
+- **Revisit Trigger**: When delegation needs specialized roles (e.g. read-only researcher vs. executing implementer) or per-type model selection.
+- **Provenance**: [0103-subagent-visibility.md](../decisions/0103-subagent-visibility.md), `src/seamus/harness/inspector.py`, `deepagents.middleware.subagents`.
+
+
 ## Technical debt
 
 ### Simplify Synthetic 3-Level Telemetry Span Hierarchy
@@ -455,6 +459,12 @@ Persistent record of work intentionally left outstanding across the project, mai
 - **Provenance**: [0071-paginated-chat-scroll-and-memory-limits.md](../decisions/0071-paginated-chat-scroll-and-memory-limits.md), `src/seamus/harness/messages.py`, `ui/src/hooks/useThreadStream.ts`.
 
 ## TODO
+
+### Hide the Subagent-Level Result Duplicated by the Parent `task` Result
+- **Description**: `SUBAGENT_FINISHED.result` renders in the nested subagent card while the parent `task` `TOOL_CALL_RESULT` renders substantially the same text directly beneath it, so a finished delegation shows the same content twice. Add a presentation rule (collapse, or omit the subagent-level result when it matches the parent result).
+- **Rationale**: Duplication costs vertical space in every delegated call and reads like a rendering bug, but unconditionally suppressing it would hide useful divergence when the parent summarizes rather than echoes the subagent output.
+- **Provenance**: [0103-subagent-visibility.md](../decisions/0103-subagent-visibility.md), `ui/src/components/ToolCallItem.tsx`.
+
 
 ### Reconfiguration When Branching Off a Session
 - **Description**: Allow reconfiguring a newly branched session (for example, changing the model, inference provider, or other session config fields) before resuming execution on the new branch. Today, `branch_session` immediately resumes execution when branching from a resumable point (`should_resume=True`) using a deep copy of the parent session's config.

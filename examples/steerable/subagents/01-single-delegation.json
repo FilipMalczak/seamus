@@ -1,0 +1,57 @@
+{
+  "instance_id": "session:demo-single-delegation:agent",
+  "exported_at": "2026-12-11T00:00:00.000Z",
+  "strategy": "wait",
+  "responses": [
+    {
+      "text": null,
+      "reasoning": "Seeding a small inventory file so the delegated audit has something to read.",
+      "tool_calls": [
+        {
+          "name": "write_file",
+          "args": {
+            "file_path": "/workspace/inventory.md",
+            "content": "# Inventory\n\n- gateway: handles ingress\n- worker: runs background jobs\n- scheduler: emits timers\n"
+          }
+        }
+      ]
+    },
+    {
+      "text": null,
+      "reasoning": "Delegating the audit so my own context stays small.",
+      "tool_calls": [
+        {
+          "name": "task",
+          "args": {
+            "description": "Read /workspace/inventory.md and summarize each component in one line. Report the component count and nothing else.",
+            "subagent_type": "general-purpose"
+          }
+        }
+      ]
+    },
+    {
+      "text": null,
+      "reasoning": "Listing the workspace before opening the file.",
+      "tool_calls": [
+        { "name": "ls", "args": { "path": "/workspace" } }
+      ]
+    },
+    {
+      "text": null,
+      "reasoning": "Reading the inventory the parent seeded.",
+      "tool_calls": [
+        { "name": "read_file", "args": { "file_path": "/workspace/inventory.md" } }
+      ]
+    },
+    {
+      "text": "Three components: gateway (ingress), worker (background jobs), scheduler (timers).",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": "The subagent audited `inventory.md`: **gateway** handles ingress, **worker** runs background jobs, and **scheduler** emits timers.",
+      "reasoning": null,
+      "tool_calls": []
+    }
+  ]
+}

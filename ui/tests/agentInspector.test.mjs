@@ -516,3 +516,34 @@ test("REQ-018: the workspace tab lists the operational directory and its files",
 
   await unmount();
 });
+
+
+test("REQ-068: the inspector surfaces the active subagents", async () => {
+  const { container, unmount } = await renderInspector({
+    report: makeReport({
+      subagents: [
+        {
+          name: "general-purpose",
+          description: "General-purpose subagent",
+          subagent_type: "declarative",
+          model: "openai/gpt-oss-120b",
+        },
+      ],
+    }),
+  });
+  await settle();
+
+  const meta = container.textContent || "";
+  assert.match(meta, /Subagents:/);
+  assert.match(meta, /general-purpose/);
+  await unmount();
+});
+
+
+test("REQ-068: the inspector reports no subagents when delegation is disabled", async () => {
+  const { container, unmount } = await renderInspector({ report: makeReport({ subagents: [] }) });
+  await settle();
+
+  assert.match(container.textContent || "", /Subagents: none/);
+  await unmount();
+});

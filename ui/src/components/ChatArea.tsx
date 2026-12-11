@@ -115,6 +115,7 @@ interface ChatAreaProps {
   memoryBatchSize?: number;
   showReasoning?: boolean;
   showToolCalls?: boolean;
+  showSubagents?: boolean;
   showHealth?: boolean;
   compactMode?: boolean;
   sessionHealthConfig?: SessionHealthConfig | null;
@@ -162,6 +163,7 @@ export function ChatArea({
   onOpenArtifactTab,
   showReasoning = true,
   showToolCalls = true,
+  showSubagents = true,
   showHealth = true,
   compactMode = false,
   sessionHealthConfig = null,
@@ -1286,6 +1288,7 @@ export function ChatArea({
                     onOpenArtifactTab={onOpenArtifactTab}
                     showReasoning={showReasoning}
                     showToolCalls={showToolCalls}
+                    showSubagents={showSubagents}
                     compactMode={compactMode}
                     compactGaps={compactGaps ?? undefined}
                     isSessionPaused={isToolsPaused}

@@ -38,6 +38,14 @@ export function validateConfigDraft(parsed: unknown): string | null {
   }
 
   if (
+    "subagents" in cfg &&
+    cfg.subagents !== null &&
+    !["none", "deepagents"].includes(cfg.subagents)
+  ) {
+    return `Invalid subagents '${cfg.subagents}'. Allowed values: 'none', 'deepagents'.`;
+  }
+
+  if (
     cfg.daemons?.naming?.enabled &&
     (!cfg.daemons?.naming?.model || !String(cfg.daemons.naming.model).trim())
   ) {

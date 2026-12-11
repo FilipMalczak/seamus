@@ -647,3 +647,15 @@ def test_supervisory_messages_excluded_from_user_bubbles_and_naming_formatter() 
     assert "Fix the bug" in transcript
     assert SUPERVISORY_MESSAGE_INDICATOR not in transcript
     assert "Session health directive" not in transcript
+
+
+def test_subagent_lane_events_are_structurally_flushed() -> None:
+    """Subagent lane events must flush inline so lane ordering survives persistence."""
+    for event_type in (
+        "STEP_STARTED",
+        "STEP_FINISHED",
+        "SUBAGENT_STARTED",
+        "SUBAGENT_FINISHED",
+        "SUBAGENT_ERROR",
+    ):
+        assert event_type in STRUCTURAL_FLUSH_TYPES

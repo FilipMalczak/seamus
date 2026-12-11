@@ -599,3 +599,35 @@ test("Card expanded/collapsed state persists in localStorage per uiScopeKey", as
   await other.unmount();
   localStorage.clear();
 });
+
+
+test("REQ-068: the harness form exposes the subagents toggle", async () => {
+  const { container, unmount } = await renderConfig();
+
+  const selects = Array.from(container.querySelectorAll(".config-field")).filter((field) =>
+    (field.querySelector(".config-label")?.textContent || "").includes("Subagents")
+  );
+  assert.equal(selects.length, 1);
+  const select = selects[0].querySelector("select");
+  const values = Array.from(select.querySelectorAll("option")).map((o) => o.value);
+  assert.deepEqual(values, ["deepagents", "none"]);
+
+  await unmount();
+});
+
+
+test("REQ-068: an invalid subagents implementation is rejected before saving", async () => {
+  const { container, unmount, calls } = await renderConfig();
+
+  await click(buttonByText(container, "Raw JSON"));
+  const textarea = container.querySelector(".json-textarea");
+  await type(textarea, JSON.stringify({ ...makeConfig(), subagents: "bogus" }));
+
+  await click(saveButton(container));
+  await settle();
+
+  assert.equal(calls.saved.length, 0, "an invalid configuration must not be saved");
+  assert.match(container.querySelector(".alert-error").textContent, /subagents/);
+
+  await unmount();
+});

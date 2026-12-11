@@ -454,6 +454,19 @@ Properties and rules that must always hold across the repository.
 - **Justification**: [REQ-067](./requirements.md#req-067-reusable-deepagents-supervision-middleware--plan-mode-supervision), [0102-agent-supervision-middleware.md](../decisions/0102-agent-supervision-middleware.md).
 - **Enforcement**: `SupervisionMiddleware` (`src/seamus/harness/supervision.py`), `PlanDiscussSupervisor` / `PlanMakeSupervisor` / `PlanPhaseScheduler` (`src/seamus/harness/plan_supervision.py`), `SessionAgentRunner._build_agent()` & `_emit_supervision_directive()` (`src/seamus/harness/runner.py`), `reconstruct_agui_events_from_messages()` (`src/seamus/persistence/checkpointer.py`), `AgentConfig` (`src/seamus/config/models.py`), `tests/test_supervision.py`, and `tests/test_plan_supervision.py`.
 
+
+### INV-083: Subagent Lane Isolation, Nested Card Single Bubble & Structural Flush Discipline
+- **Statement**:
+  1. **Lane Classification Precedes Fallbacks**: Every event consumer (aggregation, runner per-event guards, harness-store scans, rewind planning) must classify an event as subagent-lane traffic via `subagent_run_id` / `subagentRunId` *before* any `messages[-1]`, `message_id`, or tool-call-id fallback. Lane text and reasoning never set `saw_text_in_run`, never register as naming messages, never flip `inferenceStopped`, and never affect exchange counting.
+  2. **Correlation & Interleaving**: Parent `task` records may be created on `SUBAGENT_STARTED` (a lane start can precede its parent `TOOL_CALL_START`) and must then be updated in place rather than duplicated. Lane tool calls correlate within their own lane only, so a lane `TOOL_CALL_RESULT` can never complete a parent call sharing the same id. `SUBAGENT_FINISHED` / `SUBAGENT_ERROR` correlate strictly by `subagent_run_id`; `SUBAGENT_ERROR` reads `message`, and anything but an error terminal is `done` (no `suspended` outcome exists).
+  3. **Nested Card, Unchanged Accounting**: Subagent state lives only inside `ToolCallRecordSchema.subagent`. A `task` call must remain exactly one bubble and one hidden `tool` pixel, so `total_bubbles`, `hiddenBefore`, and `trailingHidden` are identical with and without lane events; `showSubagents` must never enter `extractBubblesFromMessages` or compact-gap computation.
+  4. **Persisted Event Log Is The Only Source**: Subagent history is never derived from `MESSAGES_SNAPSHOT` (Seamus sends no message echo). Interrupted runs are healed by `sanitize_dangling_stream_events`, which synthesizes `SUBAGENT_ERROR` plus `STEP_FINISHED` so replay never shows an eternal spinner. `STEP_STARTED`, `STEP_FINISHED`, and the three `SUBAGENT_*` types are structural flushes.
+  5. **Branch/Rewind Neutrality**: `extract_branchable_bubbles`, `GitCheckpointSaver._compute_rewind_plan`, and `reconstruct_agui_events_from_messages` must ignore lane events, so branching before or after a `task` call slices at parent events and never leaves a dangling card.
+  6. **Real Off-Switch**: `AgentConfig.subagents="none"` must remove the `task` tool (via the name-colliding `NoSubAgentMiddleware`) without affecting any harness tool, and `subagents` must remain inside `execution_fingerprint()`.
+- **Rationale**: Lane traffic shares the parent's single event stream and can interleave arbitrarily; without a strict lane-first discipline it silently corrupts naming, exchange counting, rewind, and compact accounting. Keeping the run nested inside the tool record makes all bubble-level invariants hold by construction.
+- **Justification**: [REQ-068](./requirements.md#req-068-subagent-run-visibility-nested-transcript-cards--configurable-removal), [0103-subagent-visibility.md](../decisions/0103-subagent-visibility.md).
+- **Enforcement**: `aggregate_events_to_chat_messages()` / `extract_branchable_bubbles()` (`src/seamus/harness/messages.py`), `SessionAgentRunner` per-event lane guards and `NoSubAgentMiddleware` (`src/seamus/harness/runner.py`), `sanitize_dangling_stream_events()` / `GitCheckpointSaver._compute_rewind_plan()` / `reconstruct_agui_events_from_messages()` (`src/seamus/persistence/checkpointer.py`), `STRUCTURAL_FLUSH_TYPES` (`src/seamus/persistence/events.py`), `AgentConfig` (`src/seamus/config/models.py`), `ui/src/hooks/useThreadStream.ts`, `ui/src/components/ToolCallItem.tsx`, `tests/test_message_aggregation.py`, `tests/test_checkpointer.py`, `tests/test_config.py`, and `tests/e2e/test_harness_tools.py`.
+
 ## Cross-References
 - [backlog.md](./backlog.md)
 - [requirements.md](./requirements.md)
@@ -525,4 +538,5 @@ Properties and rules that must always hold across the repository.
 - [0098-state-dump-and-restore.md](../decisions/0098-state-dump-and-restore.md)
 - [0099-session-health-and-recovery.md](../decisions/0099-session-health-and-recovery.md)
 - [0102-agent-supervision-middleware.md](../decisions/0102-agent-supervision-middleware.md)
+- [0103-subagent-visibility.md](../decisions/0103-subagent-visibility.md)
 - [persistence.md](./persistence.md)

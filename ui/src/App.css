@@ -2197,6 +2197,66 @@ body {
   gap: 6px;
 }
 
+
+.subagent-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-left: 2px solid rgba(96, 165, 250, 0.45);
+  border-radius: 4px;
+  background: rgba(96, 165, 250, 0.06);
+}
+
+
+.subagent-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+
+.subagent-name {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+
+.subagent-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+
+.subagent-description {
+  font-size: 0.72rem;
+  color: var(--text-muted);
+}
+
+
+.subagent-parts {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+
+.subagent-result {
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+}
+
+
+.subagent-error {
+  font-size: 0.75rem;
+  color: #f87171;
+  white-space: pre-wrap;
+}
+
 .tool-block {
   display: flex;
   flex-direction: column;

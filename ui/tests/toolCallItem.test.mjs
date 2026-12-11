@@ -262,3 +262,88 @@ test("REQ-020: web tools are marked with a distinct icon", async () => {
 
   await unmount();
 });
+
+
+const SUBAGENT_RUN = {
+  subagentRunId: "sub-1",
+  name: "general-purpose",
+  description: "scan the workspace",
+  parentToolCallId: "task-1",
+  status: "done",
+  result: "found 2 files",
+  error: null,
+  parts: [
+    { type: "text", id: "sa-text", content: "Looking around" },
+    {
+      type: "tool_call",
+      id: "child-1",
+      toolCall: { id: "child-1", name: "glob", status: "done", result: ["a.py"] },
+    },
+  ],
+};
+
+
+test("REQ-068: a task card renders its nested subagent run", async () => {
+  const { container, unmount } = await renderComponent(
+    React.createElement(ToolCallItem, {
+      toolCall: { id: "task-1", name: "task", status: "done", subagent: SUBAGENT_RUN },
+      showSubagents: true,
+    })
+  );
+  await click(header(container));
+
+  assert.ok(container.querySelector(".subagent-block"));
+  assert.match(container.querySelector(".subagent-name").textContent, /general-purpose/);
+  await unmount();
+});
+
+
+test("REQ-068: showSubagents=false hides the nested block but keeps the task card", async () => {
+  const { container, unmount } = await renderComponent(
+    React.createElement(ToolCallItem, {
+      toolCall: { id: "task-1", name: "task", status: "done", subagent: SUBAGENT_RUN },
+      showSubagents: false,
+    })
+  );
+  await click(header(container));
+
+  assert.equal(container.querySelector(".subagent-block"), null);
+  assert.match(container.querySelector(".tool-name").textContent, /task/);
+  await unmount();
+});
+
+
+test("REQ-068: a running subagent keeps the parent card badged WIP", async () => {
+  const { container, unmount } = await renderComponent(
+    React.createElement(ToolCallItem, {
+      toolCall: {
+        id: "task-1",
+        name: "task",
+        status: "done",
+        subagent: { ...SUBAGENT_RUN, status: "wip", result: null },
+      },
+      showSubagents: true,
+    })
+  );
+
+  assert.ok(container.querySelector(".badge-tool-running"));
+  await unmount();
+});
+
+
+test("REQ-068: a failed subagent badges the parent card as Failed", async () => {
+  const { container, unmount } = await renderComponent(
+    React.createElement(ToolCallItem, {
+      toolCall: {
+        id: "task-1",
+        name: "task",
+        status: "done",
+        subagent: { ...SUBAGENT_RUN, status: "error", result: null, error: "boom" },
+      },
+      showSubagents: true,
+    })
+  );
+
+  assert.ok(container.querySelector(".badge-tool-error"));
+  await unmount();
+});

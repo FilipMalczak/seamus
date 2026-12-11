@@ -1,7 +1,9 @@
 """Unit tests for event-to-bubble aggregation, bubble extraction, and pagination."""
 
+from seamus.domain.artifacts import SUPERVISORY_MESSAGE_INDICATOR
 from seamus.harness.messages import (
     aggregate_events_to_chat_messages,
+    extract_branchable_bubbles,
     extract_bubbles_from_messages,
     paginate_chat_messages,
 )
@@ -734,3 +736,247 @@ def test_paginate_hidden_gap_spans_messages_and_slice_boundaries() -> None:
     assert res_tail.trailingHidden.reasoningCount == 0
     assert res_tail.trailingHidden.toolCallCount == 1
     assert res_tail.trailingHidden.pixelKinds == ["tool"]
+
+
+def _subagent_events() -> list[dict[str, object]]:
+    """A parent run delegating to one subagent, ending with the parent's summary."""
+    return [
+        {"type": "RUN_STARTED", "run_id": "run-1"},
+        {"type": "TOOL_CALL_START", "tool_call_id": "task-1", "tool_call_name": "task"},
+        {"type": "TOOL_CALL_ARGS", "tool_call_id": "task-1", "delta": '{"description": "scan"}'},
+        {"type": "TOOL_CALL_END", "tool_call_id": "task-1"},
+        {
+            "type": "SUBAGENT_STARTED",
+            "subagent_run_id": "sub-1",
+            "name": "general-purpose",
+            "description": "scan",
+            "parent_tool_call_id": "task-1",
+        },
+        {
+            "type": "TEXT_MESSAGE_START",
+            "message_id": "sa-1",
+            "role": "assistant",
+            "subagent_run_id": "sub-1",
+        },
+        {
+            "type": "TEXT_MESSAGE_CONTENT",
+            "message_id": "sa-1",
+            "delta": "Looking around",
+            "subagent_run_id": "sub-1",
+        },
+        {"type": "TEXT_MESSAGE_END", "message_id": "sa-1", "subagent_run_id": "sub-1"},
+        {
+            "type": "TOOL_CALL_START",
+            "tool_call_id": "child-1",
+            "tool_call_name": "glob",
+            "subagent_run_id": "sub-1",
+        },
+        {
+            "type": "TOOL_CALL_ARGS",
+            "tool_call_id": "child-1",
+            "delta": "{}",
+            "subagent_run_id": "sub-1",
+        },
+        {
+            "type": "TOOL_CALL_RESULT",
+            "tool_call_id": "child-1",
+            "result": ["a.py"],
+            "subagent_run_id": "sub-1",
+        },
+        {"type": "SUBAGENT_FINISHED", "subagent_run_id": "sub-1", "result": "found a.py"},
+        {"type": "TOOL_CALL_RESULT", "tool_call_id": "task-1", "result": "found a.py"},
+        {"type": "TEXT_MESSAGE_START", "message_id": "p-1", "role": "assistant"},
+        {"type": "TEXT_MESSAGE_CONTENT", "message_id": "p-1", "delta": "Done."},
+        {"type": "TEXT_MESSAGE_END", "message_id": "p-1"},
+        {"type": "RUN_FINISHED", "run_id": "run-1"},
+    ]
+
+
+def test_subagent_lane_text_is_not_treated_as_supervisory() -> None:
+    """Lane text is a subagent transcript, not a supervisory directive in the parent."""
+    events = _subagent_events()
+    # A lane message whose text happens to start with the supervisory marker.
+    for ev in events:
+        if ev.get("type") == "TEXT_MESSAGE_CONTENT" and ev.get("subagent_run_id"):
+            ev["delta"] = f"{SUPERVISORY_MESSAGE_INDICATOR}\nChange approach."
+    messages = aggregate_events_to_chat_messages(events)
+    bubbles = extract_branchable_bubbles(messages)
+    assert all(b.item_type != "system_event" for b in bubbles)
+    task = next(tc for m in messages for tc in (m.toolCalls or []) if tc.name == "task")
+    assert task.subagent is not None
+    lane_text = "".join(p.content or "" for p in task.subagent.parts if p.type == "text")
+    assert SUPERVISORY_MESSAGE_INDICATOR in lane_text
+
+
+def test_subagent_lane_nests_inside_task_record() -> None:
+    messages = aggregate_events_to_chat_messages(_subagent_events())
+    task_records = [tc for m in messages for tc in (m.toolCalls or []) if tc.id == "task-1"]
+    assert len(task_records) == 1
+    task = task_records[0]
+    assert task.name == "task"
+    assert task.subagent is not None
+    run = task.subagent
+    assert run.subagentRunId == "sub-1"
+    assert run.name == "general-purpose"
+    assert run.status == "done"
+    assert run.result == "found a.py"
+    text_parts = [p for p in run.parts if p.type == "text"]
+    assert [p.content for p in text_parts] == ["Looking around"]
+    child_tools = [p.toolCall for p in run.parts if p.type == "tool_call"]
+    assert [(c.id, c.status) for c in child_tools if c is not None] == [("child-1", "done")]
+    assert child_tools[0] is not None
+    assert child_tools[0].result == ["a.py"]
+
+    # Lane text never leaks into the parent transcript.
+    assert all("Looking around" not in (m.text or "") for m in messages)
+    parent_texts = [m.text for m in messages if m.role == "assistant" and m.text]
+    assert parent_texts == ["Done."]
+
+
+def test_subagent_lane_does_not_change_parent_bubble_shape() -> None:
+    baseline = [ev for ev in _subagent_events() if "subagent_run_id" not in ev]
+    baseline = [ev for ev in baseline if ev["type"] != "SUBAGENT_STARTED"]
+    baseline = [ev for ev in baseline if ev["type"] != "SUBAGENT_FINISHED"]
+    with_lane = _subagent_events()
+
+    base_msgs = aggregate_events_to_chat_messages(baseline)
+    lane_msgs = aggregate_events_to_chat_messages(with_lane)
+    assert len(base_msgs) == len(lane_msgs)
+    assert extract_bubbles_from_messages(base_msgs) == extract_bubbles_from_messages(lane_msgs)
+
+
+def test_subagent_error_sets_error_message() -> None:
+    events = [
+        {"type": "RUN_STARTED", "run_id": "r"},
+        {"type": "TOOL_CALL_START", "tool_call_id": "task-1", "tool_call_name": "task"},
+        {
+            "type": "SUBAGENT_STARTED",
+            "subagent_run_id": "sub-1",
+            "name": "general-purpose",
+            "parent_tool_call_id": "task-1",
+        },
+        {"type": "SUBAGENT_ERROR", "subagent_run_id": "sub-1", "message": "boom"},
+        {"type": "RUN_FINISHED", "run_id": "r"},
+    ]
+    messages = aggregate_events_to_chat_messages(events)
+    task = next(tc for m in messages for tc in (m.toolCalls or []) if tc.id == "task-1")
+    assert task.subagent is not None
+    assert task.subagent.status == "error"
+    assert task.subagent.error == "boom"
+
+
+def test_subagent_open_run_closed_on_run_error() -> None:
+    events = [
+        {"type": "RUN_STARTED", "run_id": "r"},
+        {"type": "TOOL_CALL_START", "tool_call_id": "task-1", "tool_call_name": "task"},
+        {
+            "type": "SUBAGENT_STARTED",
+            "subagent_run_id": "sub-1",
+            "name": "general-purpose",
+            "parent_tool_call_id": "task-1",
+        },
+        {"type": "RUN_ERROR", "message": "provider died"},
+    ]
+    messages = aggregate_events_to_chat_messages(events)
+    task = next(tc for m in messages for tc in (m.toolCalls or []) if tc.id == "task-1")
+    assert task.subagent is not None
+    assert task.subagent.status == "error"
+    assert task.subagent.error == "provider died"
+    assert task.status in ("error", "pending")
+
+
+def test_subagent_started_before_parent_tool_call_start_creates_record() -> None:
+    events = [
+        {"type": "RUN_STARTED", "run_id": "r"},
+        {
+            "type": "SUBAGENT_STARTED",
+            "subagent_run_id": "sub-1",
+            "name": "general-purpose",
+            "parent_tool_call_id": "task-1",
+        },
+        {"type": "TOOL_CALL_START", "tool_call_id": "task-1", "tool_call_name": "task"},
+        {"type": "SUBAGENT_FINISHED", "subagent_run_id": "sub-1", "result": "ok"},
+        {"type": "TOOL_CALL_RESULT", "tool_call_id": "task-1", "result": "ok"},
+    ]
+    messages = aggregate_events_to_chat_messages(events)
+    task_records = [tc for m in messages for tc in (m.toolCalls or []) if tc.id == "task-1"]
+    assert len(task_records) == 1
+    assert len([p for m in messages for p in (m.parts or []) if p.type == "tool_call"]) == 1
+    assert task_records[0].subagent is not None
+    assert task_records[0].subagent.status == "done"
+    assert task_records[0].status == "done"
+
+
+def test_subagent_parallel_lanes_correlate_independently() -> None:
+    events = [
+        {"type": "RUN_STARTED", "run_id": "r"},
+        {"type": "TOOL_CALL_START", "tool_call_id": "task-a", "tool_call_name": "task"},
+        {"type": "TOOL_CALL_START", "tool_call_id": "task-b", "tool_call_name": "task"},
+        {
+            "type": "SUBAGENT_STARTED",
+            "subagent_run_id": "sub-a",
+            "name": "general-purpose",
+            "parent_tool_call_id": "task-a",
+        },
+        {
+            "type": "SUBAGENT_STARTED",
+            "subagent_run_id": "sub-b",
+            "name": "general-purpose",
+            "parent_tool_call_id": "task-b",
+        },
+        {
+            "type": "TEXT_MESSAGE_START",
+            "message_id": "ta",
+            "role": "assistant",
+            "subagent_run_id": "sub-a",
+        },
+        {
+            "type": "TEXT_MESSAGE_START",
+            "message_id": "tb",
+            "role": "assistant",
+            "subagent_run_id": "sub-b",
+        },
+        {
+            "type": "TEXT_MESSAGE_CONTENT",
+            "message_id": "ta",
+            "delta": "A",
+            "subagent_run_id": "sub-a",
+        },
+        {
+            "type": "TEXT_MESSAGE_CONTENT",
+            "message_id": "tb",
+            "delta": "B",
+            "subagent_run_id": "sub-b",
+        },
+        {"type": "SUBAGENT_FINISHED", "subagent_run_id": "sub-b", "result": "b-done"},
+        {"type": "SUBAGENT_FINISHED", "subagent_run_id": "sub-a", "result": "a-done"},
+    ]
+    messages = aggregate_events_to_chat_messages(events)
+    by_id = {tc.id: tc for m in messages for tc in (m.toolCalls or [])}
+    assert by_id["task-a"].subagent is not None
+    assert by_id["task-a"].subagent.subagentRunId == "sub-a"
+    assert by_id["task-a"].subagent.result == "a-done"
+    assert [p.content for p in by_id["task-a"].subagent.parts if p.type == "text"] == ["A"]
+    assert by_id["task-b"].subagent is not None
+    assert by_id["task-b"].subagent.result == "b-done"
+    assert [p.content for p in by_id["task-b"].subagent.parts if p.type == "text"] == ["B"]
+
+
+def test_subagent_lane_step_started_does_not_split_parent_tool_group() -> None:
+    events = [
+        {"type": "RUN_STARTED", "run_id": "r"},
+        {"type": "TOOL_CALL_START", "tool_call_id": "a", "tool_call_name": "glob"},
+        {
+            "type": "SUBAGENT_STARTED",
+            "subagent_run_id": "sub-1",
+            "name": "general-purpose",
+            "parent_tool_call_id": "task-1",
+        },
+        {"type": "STEP_STARTED", "step_name": "agent", "subagent_run_id": "sub-1"},
+        {"type": "STEP_FINISHED", "step_name": "agent", "subagent_run_id": "sub-1"},
+        {"type": "TOOL_CALL_START", "tool_call_id": "b", "tool_call_name": "grep"},
+    ]
+    messages = aggregate_events_to_chat_messages(events)
+    a = next(tc for m in messages for tc in (m.toolCalls or []) if tc.id == "a")
+    b = next(tc for m in messages for tc in (m.toolCalls or []) if tc.id == "b")
+    assert a.groupId == b.groupId

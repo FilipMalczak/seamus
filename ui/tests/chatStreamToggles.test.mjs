@@ -166,3 +166,26 @@ test("titles describe the compact state", async () => {
   assert.match(ellipsis(off.container).getAttribute("title"), /Compact stream mode off/);
   await off.unmount();
 });
+
+
+test("REQ-068: the subagent toggle flips only its own callback", async () => {
+  const { container, calls, unmount } = await renderToggles({
+    showSubagents: true,
+    onToggleSubagents: (next) => calls.push(["subagents", next]),
+  });
+
+  const btn = container.querySelector(".toggle-subagents");
+  assert.ok(btn);
+  assert.ok(btn.classList.contains("active"));
+
+  await click(btn);
+  assert.deepEqual(calls, [["subagents", false]]);
+  await unmount();
+});
+
+
+test("REQ-068: the subagent toggle is absent without a handler", async () => {
+  const { container, unmount } = await renderToggles({});
+  assert.equal(container.querySelector(".toggle-subagents"), null);
+  await unmount();
+});

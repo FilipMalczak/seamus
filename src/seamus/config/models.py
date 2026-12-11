@@ -56,6 +56,13 @@ class ArtifactsImplementation(StrEnum):
     SEAMUS = "seamus"
 
 
+class SubagentsImplementation(StrEnum):
+    """Supported subagent delegation implementations."""
+
+    NONE = "none"
+    DEEPAGENTS = "deepagents"
+
+
 class OperationalMode(StrEnum):
     """Supported operational modes."""
 
@@ -328,6 +335,7 @@ class AgentConfig(BaseModel):
     skills_implementation: SkillsImplementation = SkillsImplementation.SEAMUS
     web_search: WebSearchImplementation = WebSearchImplementation.DUCKDUCKGO
     artifacts_implementation: ArtifactsImplementation = ArtifactsImplementation.SEAMUS
+    subagents: SubagentsImplementation = SubagentsImplementation.DEEPAGENTS
     thread_message_overlap: int = 5
     plan_supervision_interval: int | None = Field(default=10, ge=1)
     repositories: list[ExternalRepositoryConfig] = Field(default_factory=list)
@@ -489,6 +497,11 @@ class AgentConfig(BaseModel):
                     overrides.artifacts_implementation
                     if "artifacts_implementation" in overrides.model_fields_set
                     else self.artifacts_implementation
+                ),
+                "subagents": (
+                    overrides.subagents
+                    if "subagents" in overrides.model_fields_set
+                    else self.subagents
                 ),
                 "thread_message_overlap": (
                     overrides.thread_message_overlap

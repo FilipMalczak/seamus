@@ -1,0 +1,76 @@
+{
+  "instance_id": "session:demo-parallel-delegation:agent",
+  "exported_at": "2026-12-11T00:00:00.000Z",
+  "strategy": "wait",
+  "responses": [
+    {
+      "text": null,
+      "reasoning": "Seeding one file per area so each lane has distinct work.",
+      "tool_calls": [
+        {
+          "name": "write_file",
+          "args": {
+            "file_path": "/workspace/areas/api.md",
+            "content": "# API\n\nAuth uses signed cookies.\n"
+          }
+        },
+        {
+          "name": "write_file",
+          "args": {
+            "file_path": "/workspace/areas/storage.md",
+            "content": "# Storage\n\nRetention is 14 days.\n"
+          }
+        }
+      ]
+    },
+    {
+      "text": null,
+      "reasoning": "Delegating both areas in one turn so the two lanes run concurrently.",
+      "tool_calls": [
+        {
+          "name": "task",
+          "args": {
+            "description": "Summarize the authentication approach described in /workspace/areas/api.md.",
+            "subagent_type": "general-purpose"
+          }
+        },
+        {
+          "name": "task",
+          "args": {
+            "description": "Summarize the retention policy described in /workspace/areas/storage.md.",
+            "subagent_type": "general-purpose"
+          }
+        }
+      ]
+    },
+    {
+      "text": null,
+      "reasoning": "Reading the API area.",
+      "tool_calls": [
+        { "name": "read_file", "args": { "file_path": "/workspace/areas/api.md" } }
+      ]
+    },
+    {
+      "text": "Auth uses signed cookies.",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": null,
+      "reasoning": "Reading the storage area.",
+      "tool_calls": [
+        { "name": "read_file", "args": { "file_path": "/workspace/areas/storage.md" } }
+      ]
+    },
+    {
+      "text": "Retention is 14 days.",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": "Both areas summarized: API auth uses signed cookies; storage retains data for 14 days.",
+      "reasoning": null,
+      "tool_calls": []
+    }
+  ]
+}

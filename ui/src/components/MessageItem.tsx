@@ -999,6 +999,7 @@ export function MessageItem({
   onOpenArtifactTab,
   showReasoning = true,
   showToolCalls = true,
+  showSubagents = true,
   compactMode = false,
   compactGaps,
   isSessionPaused = false,
@@ -1019,6 +1020,7 @@ export function MessageItem({
   onOpenArtifactTab?: (kind: string, name: string) => void;
   showReasoning?: boolean;
   showToolCalls?: boolean;
+  showSubagents?: boolean;
   compactMode?: boolean;
   compactGaps?: Map<string, CompactGap>;
   isSessionPaused?: boolean;
@@ -1353,6 +1355,9 @@ export function MessageItem({
                                 toolCall={p.toolCall}
                                 sequenceIndex={toolSeq}
                                 isPaused={isSessionPaused}
+                                showSubagents={showSubagents}
+                                showReasoning={showReasoning}
+                                showToolCalls={showToolCalls}
                               />
                               {isFirst && (
                                 <BubbleBranchActions
@@ -1474,6 +1479,9 @@ export function MessageItem({
                         toolCall={part.toolCall}
                         sequenceIndex={toolSeq}
                         isPaused={isSessionPaused}
+                        showSubagents={showSubagents}
+                        showReasoning={showReasoning}
+                        showToolCalls={showToolCalls}
                       />
                       <BubbleBranchActions
                         targetId={part.toolCall.id}
@@ -1720,6 +1728,9 @@ export function MessageItem({
                           toolCall={tc}
                           sequenceIndex={getSeq(tc.id)}
                           isPaused={isSessionPaused}
+                          showSubagents={showSubagents}
+                          showReasoning={showReasoning}
+                          showToolCalls={showToolCalls}
                         />
                         <BubbleBranchActions
                           targetId={tc.id}
@@ -1770,6 +1781,9 @@ export function MessageItem({
                                   toolCall={tc}
                                   sequenceIndex={getSeq(tc.id)}
                                   isPaused={isSessionPaused}
+                                  showSubagents={showSubagents}
+                                  showReasoning={showReasoning}
+                                  showToolCalls={showToolCalls}
                                 />
                                 {isFirst && (
                                   <BubbleBranchActions
