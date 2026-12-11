@@ -6,7 +6,7 @@ import json
 import re
 from typing import Any
 
-from seamus.domain.artifacts import SYNTHETIC_MESSAGE_INDICATOR
+from seamus.domain.artifacts import SUPERVISORY_MESSAGE_INDICATOR, SYNTHETIC_MESSAGE_INDICATOR
 
 SYNTHETIC_CLICK_RE = re.compile(
     rf"{re.escape(SYNTHETIC_MESSAGE_INDICATOR)}\s*"
@@ -59,23 +59,27 @@ def format_thread_history(events: list[Any], max_chars: int = 4000) -> str:
 
         if current_role == "user":
             if text:
-                m = SYNTHETIC_CLICK_RE.match(text)
-                if m:
-                    btn, art_id, payload_raw = m.groups()
-                    payload_summary = ""
-                    if payload_raw:
-                        try:
-                            payload_data = json.loads(payload_raw.strip())
-                            if isinstance(payload_data, dict) and payload_data:
-                                payload_summary = f" Payload: {json.dumps(payload_data)}"
-                        except Exception:
-                            payload_summary = f" Payload: {payload_raw.strip()}"
-                    action_line = (
-                        f"User: [Artifact Action: '{btn}' on artifact '{art_id}']{payload_summary}"
-                    )
-                    lines.append(action_line)
+                if text.startswith(SUPERVISORY_MESSAGE_INDICATOR):
+                    pass
                 else:
-                    lines.append(f"User: {text}")
+                    m = SYNTHETIC_CLICK_RE.match(text)
+                    if m:
+                        btn, art_id, payload_raw = m.groups()
+                        payload_summary = ""
+                        if payload_raw:
+                            try:
+                                payload_data = json.loads(payload_raw.strip())
+                                if isinstance(payload_data, dict) and payload_data:
+                                    payload_summary = f" Payload: {json.dumps(payload_data)}"
+                            except Exception:
+                                payload_summary = f" Payload: {payload_raw.strip()}"
+                        action_line = (
+                            f"User: [Artifact Action: '{btn}' on artifact '{art_id}']"
+                            f"{payload_summary}"
+                        )
+                        lines.append(action_line)
+                    else:
+                        lines.append(f"User: {text}")
         else:
             assistant_content: list[str] = []
             if text:
@@ -100,7 +104,7 @@ def format_thread_history(events: list[Any], max_chars: int = 4000) -> str:
             if hasattr(role_val, "value"):
                 role_val = role_val.value
             role = str(role_val).lower()
-            if current_role and current_role != role:
+            if current_role and (current_role != role or role == "user"):
                 flush_turn()
             current_role = role
 

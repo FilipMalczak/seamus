@@ -20,6 +20,7 @@ import {
   Zap,
 } from "lucide-react";
 import {
+  SUPERVISORY_MESSAGE_INDICATOR,
   SYNTHETIC_MESSAGE_INDICATOR,
   type ArtifactInfo,
   type AttemptTransitionInfo,
@@ -37,6 +38,46 @@ import { MarkdownRenderer } from "./MarkdownRenderer";
 import { ToolCallItem } from "./ToolCallItem";
 
 export { formatBubbleTime, formatFullDate };
+
+export function SupervisoryMessageBlock({ text }: { text: string }) {
+  const [isOpen, setIsOpen] = useState(false);
+  const cleanText = text
+    .replace(/^<SUPERVISORY MESSAGE INDICATOR>\s*[\r\n]?/i, "")
+    .trim();
+
+  const firstLine = (cleanText.split("\n")[0] || "Supervisory directive")
+    .replace(/^\*\*|\*\*$/g, "")
+    .trim();
+  const summary =
+    firstLine.length > 90 ? firstLine.slice(0, 90) + "..." : firstLine;
+
+  return (
+    <div className="supervisory-message-card">
+      <button
+        type="button"
+        className="supervisory-card-header"
+        onClick={() => setIsOpen((prev) => !prev)}
+        title="Toggle supervisory directive details"
+      >
+        <div className="synthetic-card-title">
+          <ShieldAlert className="size-3.5 text-violet-400 shrink-0" />
+          <span className="supervisory-badge">Supervisor</span>
+          <span className="synthetic-summary">{summary}</span>
+        </div>
+        {isOpen ? (
+          <ChevronDown className="size-3.5 text-zinc-400 shrink-0" />
+        ) : (
+          <ChevronRight className="size-3.5 text-zinc-400 shrink-0" />
+        )}
+      </button>
+      {isOpen && (
+        <div className="supervisory-card-body">
+          <MarkdownRenderer content={cleanText} variant="assistant" />
+        </div>
+      )}
+    </div>
+  );
+}
 
 export function SyntheticMessageBlock({ text }: { text: string }) {
   const [isOpen, setIsOpen] = useState(false);
@@ -985,9 +1026,13 @@ export function MessageItem({
   const isSynthetic = Boolean(
     message.text?.startsWith(SYNTHETIC_MESSAGE_INDICATOR)
   );
-  const isUser = message.role === "user" && !isSynthetic;
+  const isSupervisory = Boolean(
+    message.text?.startsWith(SUPERVISORY_MESSAGE_INDICATOR)
+  );
+  const isPlatformMessage = isSynthetic || isSupervisory;
+  const isUser = message.role === "user" && !isPlatformMessage;
   const hasParts =
-    !isUser && !isSynthetic && Boolean(message.parts && message.parts.length > 0);
+    !isUser && !isPlatformMessage && Boolean(message.parts && message.parts.length > 0);
   const groupedParts = hasParts
     ? groupMessageParts(message.parts!, showReasoning, showToolCalls)
     : [];
@@ -1052,7 +1097,7 @@ export function MessageItem({
     return { reasoningCount, toolCount, pixels };
   };
 
-  if (!isUser && !isSynthetic) {
+  if (!isUser && !isPlatformMessage) {
     if (hasParts) {
       const hasVisiblePart = groupedParts.some((item) => {
         if (item.type === "tool_group") return true;
@@ -1178,15 +1223,29 @@ export function MessageItem({
   return (
     <div
       className={`message-row ${
-        isSynthetic ? "synthetic-row" : isUser ? "user-row" : "assistant-row"
+        isSupervisory
+          ? "synthetic-row supervisory-row"
+          : isSynthetic
+            ? "synthetic-row"
+            : isUser
+              ? "user-row"
+              : "assistant-row"
       }`}
     >
       <div
         className={`message-avatar ${
-          isSynthetic ? "synthetic-avatar" : isUser ? "user-avatar" : "assistant-avatar"
+          isSupervisory
+            ? "supervisory-avatar"
+            : isSynthetic
+              ? "synthetic-avatar"
+              : isUser
+                ? "user-avatar"
+                : "assistant-avatar"
         }`}
       >
-        {isSynthetic ? (
+        {isSupervisory ? (
+          <ShieldAlert className="size-4 text-violet-400" />
+        ) : isSynthetic ? (
           <Zap className="size-4 text-amber-400" />
         ) : isUser ? (
           <User className="size-4" />
@@ -1206,14 +1265,20 @@ export function MessageItem({
             </span>
           )}
           <span className="message-sender">
-            {isSynthetic ? "System Event" : isUser ? "You" : "Seamus Agent"}
+            {isSupervisory
+              ? "Supervisor"
+              : isSynthetic
+                ? "System Event"
+                : isUser
+                  ? "You"
+                  : "Seamus Agent"}
           </span>
           <span className="message-time" title={fullTimestamp}>
             {formattedTime}
           </span>
         </div>
 
-        {isSynthetic ? (
+        {isPlatformMessage ? (
           (() => {
             const synthProvs = getProvsFor([message.id]);
             const synthBefore = synthProvs.filter(
@@ -1234,7 +1299,11 @@ export function MessageItem({
                     onRetry={onRetry}
                     direction="left"
                   />
-                  <SyntheticMessageBlock text={message.text || ""} />
+                  {isSupervisory ? (
+                    <SupervisoryMessageBlock text={message.text || ""} />
+                  ) : (
+                    <SyntheticMessageBlock text={message.text || ""} />
+                  )}
                 </div>
                 {renderSeparators(synthAfter)}
               </>

@@ -7,7 +7,7 @@ import logging
 import re
 from typing import TYPE_CHECKING, Any, Literal
 
-from seamus.domain.artifacts import SYNTHETIC_MESSAGE_INDICATOR
+from seamus.domain.artifacts import SUPERVISORY_MESSAGE_INDICATOR, SYNTHETIC_MESSAGE_INDICATOR
 from seamus.harness.daemons.engine import flush_runner_usage, invoke_daemon
 from seamus.harness.daemons.formatter import format_thread_history
 from seamus.harness.health import (
@@ -41,7 +41,7 @@ HEALTH_JUDGE_INSTRUCTIONS = (
     "- 'retry_with_reseed': Fork a RECOVERY Attempt with an incremented resample seed and carry "
     "over 'guidance_note' (best when stuck in a trajectory or repeating failures).\n"
     "- 'inject_guidance': ('pre_pause_stall' only) Inject a sharp, context-specific corrective "
-    "'guidance_note' into the current Attempt and resume immediately.\n"
+    "'guidance_note' as a supervisory directive into the current Attempt and resume immediately.\n"
     "- 'pause_consult': Pause the session (preserving sandbox and Sync PR) and present 'reason' "
     "to the human operator when blocked on missing info or external dependencies.\n"
     "- 'fail': ('crash' only) Fail the session when unrecoverable (auth, credits, invalid config, "
@@ -134,13 +134,23 @@ def find_last_successful_bubble(
                 "message_id": str(mid),
                 "start_idx": idx,
                 "end_idx": idx,
-                "is_synthetic": SYNTHETIC_MESSAGE_INDICATOR in delta,
+                "is_synthetic": (
+                    SYNTHETIC_MESSAGE_INDICATOR in delta or SUPERVISORY_MESSAGE_INDICATOR in delta
+                ),
             }
             continue
         if curr_user is not None:
             curr_mid = str(ev_attr(ev, "message_id") or "")
             if curr_mid == curr_user["message_id"] or role == "user":
                 curr_user["end_idx"] = idx
+                chunk_delta = str(
+                    ev_attr(ev, "delta") or ev_attr(ev, "text") or ev_attr(ev, "content") or ""
+                )
+                if (
+                    SYNTHETIC_MESSAGE_INDICATOR in chunk_delta
+                    or SUPERVISORY_MESSAGE_INDICATOR in chunk_delta
+                ):
+                    curr_user["is_synthetic"] = True
             elif e_type in ("RUN_STARTED", "TEXT_MESSAGE_START") or role in ("assistant", "system"):
                 user_records.append(curr_user)
                 curr_user = None

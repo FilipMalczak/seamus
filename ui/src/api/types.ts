@@ -335,6 +335,7 @@ export type ToolCallRecord = {
 };
 
 export const SYNTHETIC_MESSAGE_INDICATOR = "<SYNTHETIC MESSAGE INDICATOR>";
+export const SUPERVISORY_MESSAGE_INDICATOR = "<SUPERVISORY MESSAGE INDICATOR>";
 
 /**
  * Minimum number of consecutive messages/bubbles in a streak required before

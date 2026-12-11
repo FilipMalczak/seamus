@@ -23,6 +23,7 @@ import {
 } from "lucide-react";
 import {
   BUBBLE_SEQUENCE_THRESHOLD,
+  SUPERVISORY_MESSAGE_INDICATOR,
   SYNTHETIC_MESSAGE_INDICATOR,
   type AgentStatus,
   type ArtifactInfo,
@@ -685,8 +686,11 @@ export function ChatArea({
 
   const handleSend = async () => {
     if (!inputText.trim() || isBusy || !isOpen || sending || hasOpenBlockingArtifact) return;
-    if (inputText.startsWith(SYNTHETIC_MESSAGE_INDICATOR)) {
-      alert("Messages starting with the reserved platform indicator cannot be sent directly.");
+    if (
+      inputText.startsWith(SYNTHETIC_MESSAGE_INDICATOR) ||
+      inputText.startsWith(SUPERVISORY_MESSAGE_INDICATOR)
+    ) {
+      alert("Messages starting with a reserved platform indicator cannot be sent directly.");
       return;
     }
     const textToSend = inputText;

@@ -352,12 +352,6 @@ Persistent record of work intentionally left outstanding across the project, mai
 - **Revisit Trigger**: When autonomous long-horizon workflows require agents to inspect or adapt their own supervision schedules or runtime policies under explicit guardrails.
 - **Provenance**: [0102-agent-supervision-middleware.md](../decisions/0102-agent-supervision-middleware.md), `src/seamus/harness/supervision.py`.
 
-### Dedicated Supervisor Message Prefix for UI Transport
-- **Description**: Introduce a dedicated supervisor transport prefix (working analogously to `SYNTHETIC_MESSAGE_INDICATOR` in `seamus.domain.artifacts`, `seamus.harness.messages`, and `ui/src/components/MessageItem.tsx`) so supervision directives are rendered with distinct supervisor styling/iconography in the chat stream while still remaining unprefixed plain text in LLM inference messages.
-- **Why Deferred**: Reusing `SYNTHETIC_MESSAGE_INDICATOR` strictly on transport (`format_supervision_directive_for_transport` and `reconstruct_agui_events_from_messages`) immediately gives supervision checkpoints non-user synthetic rendering and user-turn exclusion without adding new UI prefix parsers or CSS variants in the initial Plan-mode rollout.
-- **Revisit Trigger**: When operators want supervision checkpoints visually distinguished from artifact/system synthetic messages in the chat feed or filtered independently.
-- **Provenance**: [0102-agent-supervision-middleware.md](../decisions/0102-agent-supervision-middleware.md), `src/seamus/harness/plan_supervision.py`, `src/seamus/persistence/checkpointer.py`.
-
 
 ## Technical debt
 

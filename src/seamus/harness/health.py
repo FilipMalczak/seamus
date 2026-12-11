@@ -16,13 +16,18 @@ from typing import Any, Literal
 from uuid import UUID, uuid4
 
 from langchain.agents.middleware import AgentMiddleware, ModelRequest, ModelResponse
-from langchain.agents.middleware.types import ToolCallRequest
-from langchain_core.messages import AIMessage, ToolMessage
+from langchain.agents.middleware.types import AgentState, ToolCallRequest
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
+from langgraph.runtime import Runtime
 from langgraph.types import Command
 from pydantic import BaseModel, Field
 
 from seamus.config.models import HealthMode, SessionHealthConfig
-from seamus.domain.artifacts import SYNTHETIC_MESSAGE_INDICATOR
+from seamus.harness.supervision import (
+    SUPERVISION_DIRECTIVE_KWARG,
+    format_supervisory_directive,
+    has_pending_tool_calls,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -419,6 +424,7 @@ class SessionHealthSupervisor:
         self._calls_seen: int = 0
 
         self._active_guidance: dict[str, str] = {}
+        self._pending_directives: deque[str] = deque()
         self._active_signal_ids: dict[str, str] = {}
         self._temporary_disabled_tools: dict[str, int] = {}
         self._escalation_stage: dict[str, int] = {}
@@ -450,6 +456,7 @@ class SessionHealthSupervisor:
         if self.config.mode != HealthMode.ACTIVE:
             self._temporary_disabled_tools.clear()
             self._active_guidance.clear()
+            self._pending_directives.clear()
             self._active_signal_ids.clear()
 
     def reset_for_new_attempt(
@@ -475,6 +482,7 @@ class SessionHealthSupervisor:
         self._consecutive_empty_continues = 0
         self._calls_seen = 0
         self._active_guidance.clear()
+        self._pending_directives.clear()
         self._active_signal_ids.clear()
         self._temporary_disabled_tools.clear()
         self._escalation_stage.clear()
@@ -482,7 +490,12 @@ class SessionHealthSupervisor:
         self.interventions_this_attempt = 0
         self.paused_by_health = False
         if initial_guidance:
-            self._active_guidance["reseed_carryover"] = initial_guidance
+            cleaned = initial_guidance.strip()
+            if cleaned:
+                self._active_guidance["reseed_carryover"] = cleaned
+                self._enqueue_directive(
+                    _format_health_directive_body("Recovery Carryover", cleaned)
+                )
 
     def mark_seed_unsupported(self, reason: str) -> dict[str, Any]:
         """Disable upstream ``seed`` transmission after a provider 400 rejection."""
@@ -506,15 +519,36 @@ class SessionHealthSupervisor:
         return existed
 
     def clear_guidance(self) -> None:
-        """Clear all active <session_health_guidance> notes."""
+        """Clear all active health guidance tracking and any undelivered directives."""
         self._active_guidance.clear()
+        self._pending_directives.clear()
         self._active_signal_ids.clear()
 
     def apply_judge_guidance(self, note: str) -> None:
-        """Inject Tier-N LLM Judge guidance into active prompt guidance."""
+        """Queue Tier-N LLM Judge guidance as a supervision directive."""
         cleaned = note.strip()
         if cleaned:
             self._active_guidance["llm_judge"] = cleaned
+            self._enqueue_directive(_format_health_directive_body("LLM Health Judge", cleaned))
+
+    def _enqueue_directive(self, directive: str) -> None:
+        """Queue a health directive for one-shot injection before the next model call."""
+        cleaned = directive.strip()
+        if cleaned and self.config.mode == HealthMode.ACTIVE:
+            self._pending_directives.append(cleaned)
+
+    def drain_pending_directives(self) -> list[str]:
+        """Atomically drain queued health directives when in ACTIVE mode."""
+        if self.config.mode != HealthMode.ACTIVE:
+            self._pending_directives.clear()
+            return []
+        drained = list(self._pending_directives)
+        self._pending_directives.clear()
+        return drained
+
+    def has_pending_directives(self) -> bool:
+        """Return True if any health directives are queued for injection in ACTIVE mode."""
+        return self.config.mode == HealthMode.ACTIVE and bool(self._pending_directives)
 
     def compute_backoff_delay(self, retry_index: int = 0) -> float:
         """Compute jittered exponential backoff delay in seconds for transient retry index."""
@@ -1111,6 +1145,9 @@ class SessionHealthSupervisor:
         if stage == 0 and self.config.allow_evidence_notes and budget_left:
             note = self._build_evidence_note(signal, available_tool_schemas=available_tool_schemas)
             self._active_guidance[stall_key] = note
+            self._enqueue_directive(
+                _format_health_directive_body(_signal_directive_label(signal.kind), note)
+            )
             self._active_signal_ids[stall_key] = signal.id
             self._escalation_stage[stall_key] = 1
             self.interventions_this_attempt += 1
@@ -1118,7 +1155,7 @@ class SessionHealthSupervisor:
                 signal_id=signal.id,
                 responder=ResponderKind.EVIDENCE_NOTE,
                 status="applied",
-                summary="Injected corrective evidence note into next system prompt",
+                summary="Queued corrective supervision directive",
                 details={"guidance_note": note},
             )
             ev = self._intervention_to_event(interv)
@@ -1147,6 +1184,9 @@ class SessionHealthSupervisor:
                 "OPTIONS: Use an alternative tool or report the blocker directly."
             )
             self._active_guidance[f"ban:{tool_name}"] = ban_note
+            self._enqueue_directive(
+                _format_health_directive_body(f"Temporary Tool Restriction: {tool_name}", ban_note)
+            )
             self._active_signal_ids[f"ban:{tool_name}"] = signal.id
             self._escalation_stage[stall_key] = 2
             self.interventions_this_attempt += 1
@@ -1324,11 +1364,13 @@ class SessionHealthSupervisor:
             ev = self._intervention_to_event(interv)
             decision.events.append(ev)
             self._record_incident(ev)
-            decision.auto_continue_message = (
-                f"{SYNTHETIC_MESSAGE_INDICATOR}\n"
-                "Your previous turn ended without a final response after completing tool/reasoning "
-                "steps. Continue from where you left off and provide a complete response or next "
-                "action."
+            decision.auto_continue_message = format_supervisory_directive(
+                _format_health_directive_body(
+                    "Continue",
+                    "Your previous turn ended without a final response after completing "
+                    "tool/reasoning steps. Continue from where you left off and provide a "
+                    "complete response or next action.",
+                )
             )
             return decision
 
@@ -1441,6 +1483,25 @@ class SessionHealthSupervisor:
         return ev
 
 
+_SIGNAL_DIRECTIVE_LABELS: Mapping[SignalKind, str] = {
+    SignalKind.IDENTICAL_TOOL_CALL: "Repeated Tool Call",
+    SignalKind.IDENTICAL_TOOL_OUTPUT: "Repeated Tool Output",
+    SignalKind.TOOL_ERROR_CLUSTER: "Tool Error Cluster",
+    SignalKind.SAME_MISTAKE_SIGNATURE: "Repeated Error Signature",
+    SignalKind.WORKSPACE_STAGNATION: "Unchanged Workspace",
+    SignalKind.CONTINUE_NEEDED: "Continue",
+}
+
+
+def _signal_directive_label(kind: SignalKind) -> str:
+    return _SIGNAL_DIRECTIVE_LABELS.get(kind, kind.value.replace("_", " ").title())
+
+
+def _format_health_directive_body(title: str, body: str) -> str:
+    cleaned = body.strip()
+    return f"**Session health directive ({title}):**\n{cleaned}"
+
+
 def _format_schema_options_hint(
     tool_name: str,
     available_tool_schemas: Mapping[str, Any] | None,
@@ -1458,7 +1519,7 @@ def _format_schema_options_hint(
 
 
 class SessionHealthMiddleware(AgentMiddleware):
-    """Middleware for transient retries, seed fallback, and synchronous tool health hooks."""
+    """Middleware for transient retries, seed fallback, tool health hooks, and directives."""
 
     def __init__(
         self,
@@ -1469,6 +1530,7 @@ class SessionHealthMiddleware(AgentMiddleware):
         on_seed_unsupported: Callable[[str], None] | None = None,
         on_tool_completed: Callable[[str, Any, str, bool, str | None], Awaitable[None]]
         | None = None,
+        on_directive: Callable[[str, str], Awaitable[None]] | None = None,
     ) -> None:
         super().__init__()
         self._get_supervisor = get_supervisor
@@ -1476,6 +1538,54 @@ class SessionHealthMiddleware(AgentMiddleware):
         self._is_aborting = is_aborting
         self._on_seed_unsupported = on_seed_unsupported
         self._on_tool_completed = on_tool_completed
+        self._on_directive = on_directive
+
+    def _build_pending_directive_messages(
+        self,
+        state: AgentState[Any],
+    ) -> list[HumanMessage]:
+        sup = self._get_supervisor()
+        if sup.config.mode != HealthMode.ACTIVE:
+            return []
+        messages: Sequence[BaseMessage] = state.get("messages", [])
+        if has_pending_tool_calls(messages):
+            return []
+        pending = sup.drain_pending_directives()
+        if not pending:
+            return []
+        return [
+            HumanMessage(
+                content=format_supervisory_directive(raw),
+                id=str(uuid4()),
+                additional_kwargs={SUPERVISION_DIRECTIVE_KWARG: True},
+            )
+            for raw in pending
+        ]
+
+    def before_model(
+        self,
+        state: AgentState[Any],
+        runtime: Runtime[Any],
+    ) -> dict[str, Any] | None:
+        del runtime
+        injected = self._build_pending_directive_messages(state)
+        if not injected:
+            return None
+        return {"messages": injected}
+
+    async def abefore_model(
+        self,
+        state: AgentState[Any],
+        runtime: Runtime[Any],
+    ) -> dict[str, Any] | None:
+        del runtime
+        injected = self._build_pending_directive_messages(state)
+        if not injected:
+            return None
+        if self._on_directive is not None:
+            for msg in injected:
+                await self._on_directive(str(msg.content), str(msg.id or uuid4()))
+        return {"messages": injected}
 
     async def awrap_tool_call(
         self,

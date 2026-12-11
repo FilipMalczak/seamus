@@ -7,7 +7,8 @@ from pathlib import Path
 from typing import Any, cast
 from uuid import uuid4
 
-from langchain_core.messages import HumanMessage
+import pytest
+from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.base import Checkpoint
 from pydantic import SecretStr
@@ -19,10 +20,13 @@ from seamus.config.models import (
     InferenceFormat,
     SessionHealthConfig,
 )
+from seamus.domain.artifacts import SUPERVISORY_MESSAGE_INDICATOR, SYNTHETIC_MESSAGE_INDICATOR
+from seamus.harness.daemons.formatter import format_thread_history
 from seamus.harness.health import (
     ErrorDisposition,
     HealthJudgeAction,
     ResponderKind,
+    SessionHealthMiddleware,
     SessionHealthSupervisor,
     SignalKind,
     classify_provider_error,
@@ -32,9 +36,14 @@ from seamus.harness.health import (
     is_seed_unsupported_error,
 )
 from seamus.harness.health_judge import parse_health_judge_decision
-from seamus.harness.messages import aggregate_events_to_chat_messages, paginate_chat_messages
+from seamus.harness.messages import (
+    aggregate_events_to_chat_messages,
+    extract_branchable_bubbles,
+    paginate_chat_messages,
+)
 from seamus.harness.prompt import build_effective_system_prompt
 from seamus.harness.runner import ReasoningChatOpenAI
+from seamus.harness.supervision import SUPERVISION_DIRECTIVE_KWARG
 from seamus.persistence.checkpointer import GitCheckpointSaver
 from seamus.persistence.events import NON_PERSISTED_EVENT_TYPES, STRUCTURAL_FLUSH_TYPES
 
@@ -429,6 +438,8 @@ def test_empty_turn_autocontinue_and_exempt_tools() -> None:
         has_pending_wait=False,
     )
     assert dec1.auto_continue_message is not None
+    assert dec1.auto_continue_message.startswith(SUPERVISORY_MESSAGE_INDICATOR)
+    assert SYNTHETIC_MESSAGE_INDICATOR not in dec1.auto_continue_message
     assert dec1.events[1]["status"] == "applied"
 
     dec2 = sup.on_run_finished(
@@ -445,13 +456,22 @@ def test_empty_turn_autocontinue_and_exempt_tools() -> None:
     assert dec2.events[1]["status"] == "skipped_budget"
 
 
-def test_prompt_renders_session_health_guidance_and_rehydration() -> None:
-    xml = build_effective_system_prompt(
+def test_prompt_conditional_supervisory_explanation_and_rehydration() -> None:
+    xml_without = build_effective_system_prompt(
         include_dynamic_context=True,
-        session_health_guidance=["FACTS: loop detected. CONSTRAINT: vary args."],
+        include_supervisory_messages=False,
     )
-    assert "<session_health_guidance>" in xml
-    assert "FACTS: loop detected" in xml
+    assert "<session_health_guidance>" not in xml_without
+    assert SUPERVISORY_MESSAGE_INDICATOR not in xml_without
+
+    xml_with = build_effective_system_prompt(
+        include_dynamic_context=True,
+        include_supervisory_messages=True,
+    )
+    assert "<session_health_guidance>" not in xml_with
+    assert SUPERVISORY_MESSAGE_INDICATOR in xml_with
+    assert "does NOT come from the human user" in xml_with
+    assert "authoritative" in xml_with
 
     assert "HEALTH_SIGNAL" in STRUCTURAL_FLUSH_TYPES
     assert "HEALTH_INTERVENTION" in STRUCTURAL_FLUSH_TYPES
@@ -547,10 +567,83 @@ def test_steerable_showcase_queues_are_valid() -> None:
 
     showcase_dir = Path("examples/steerable/session-health")
     files = sorted(showcase_dir.glob("*.json"))
-    assert len(files) == 7
+    assert len(files) == 8
     for path in files:
         data = json.loads(path.read_text(encoding="utf-8"))
         assert isinstance(data.get("responses"), list) and len(data["responses"]) >= 3
         for item in data["responses"]:
             parsed = SteerableResponse.model_validate(item)
             assert parsed is not None
+
+
+@pytest.mark.asyncio
+async def test_health_middleware_injects_one_shot_supervisory_directives_with_tool_safety() -> None:
+    sup = SessionHealthSupervisor(
+        session_id=uuid4(),
+        config=SessionHealthConfig(mode=HealthMode.ACTIVE),
+    )
+    emitted: list[tuple[str, str]] = []
+
+    async def on_directive(text: str, msg_id: str) -> None:
+        emitted.append((text, msg_id))
+
+    async def emit_events(_evs: Any) -> None:
+        return None
+
+    mw = SessionHealthMiddleware(
+        get_supervisor=lambda: sup,
+        emit_events=emit_events,
+        is_aborting=lambda: False,
+        on_directive=on_directive,
+    )
+
+    # Queue judge guidance and verify deferral when pending tool calls exist
+    sup.apply_judge_guidance("Switch from grep to reading the module directly.")
+    pending_tool_state = {
+        "messages": [
+            HumanMessage(content="investigate"),
+            AIMessage(
+                content="",
+                tool_calls=[{"id": "tc-1", "name": "grep", "args": {"pattern": "foo"}}],
+            ),
+        ]
+    }
+    assert await mw.abefore_model(cast(Any, pending_tool_state), cast(Any, None)) is None
+    assert sup.has_pending_directives()
+
+    # Once tool calls are answered, abefore_model drains and injects once
+    clean_state = {"messages": [HumanMessage(content="investigate")]}
+    update = await mw.abefore_model(cast(Any, clean_state), cast(Any, None))
+    assert update is not None
+    msgs = update["messages"]
+    assert len(msgs) == 1
+    assert isinstance(msgs[0], HumanMessage)
+    assert str(msgs[0].content).startswith(f"{SUPERVISORY_MESSAGE_INDICATOR}\n")
+    assert "Switch from grep" in str(msgs[0].content)
+    assert msgs[0].additional_kwargs.get(SUPERVISION_DIRECTIVE_KWARG) is True
+    assert len(emitted) == 1
+    assert emitted[0] == (str(msgs[0].content), str(msgs[0].id))
+
+    # Drained — subsequent call injects nothing
+    assert await mw.abefore_model(cast(Any, clean_state), cast(Any, None)) is None
+
+
+def test_supervisory_messages_excluded_from_user_bubbles_and_naming_formatter() -> None:
+    sup_text = f"{SUPERVISORY_MESSAGE_INDICATOR}\n**Session health directive:**\nChange approach."
+    events = [
+        {"type": "TEXT_MESSAGE_START", "message_id": "u1", "role": "user"},
+        {"type": "TEXT_MESSAGE_CONTENT", "message_id": "u1", "delta": "Fix the bug"},
+        {"type": "TEXT_MESSAGE_END", "message_id": "u1"},
+        {"type": "TEXT_MESSAGE_START", "message_id": "s1", "role": "user"},
+        {"type": "TEXT_MESSAGE_CONTENT", "message_id": "s1", "delta": sup_text},
+        {"type": "TEXT_MESSAGE_END", "message_id": "s1"},
+    ]
+    bubbles = extract_branchable_bubbles(events, synthetic_indicator=SYNTHETIC_MESSAGE_INDICATOR)
+    by_id = {b.rep_id: b for b in bubbles}
+    assert by_id["u1"].item_type == "user_message"
+    assert by_id["s1"].item_type == "system_event"
+
+    transcript = format_thread_history(events)
+    assert "Fix the bug" in transcript
+    assert SUPERVISORY_MESSAGE_INDICATOR not in transcript
+    assert "Session health directive" not in transcript
