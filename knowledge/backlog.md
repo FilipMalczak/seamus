@@ -395,6 +395,13 @@ Persistent record of work intentionally left outstanding across the project, mai
 - **Provenance**: [0044-interactive-web-terminal.md](../decisions/0044-interactive-web-terminal.md), `ui/src/components/`.
 
 
+### Steerable Showcase Queue for Commit-All
+- **Description**: Add a ready-to-import `steerable` provider queue under `examples/steerable/` that edits files inside a mounted external repository (modifying a tracked file, adding an untracked file, and deleting one) and then ends the turn **without** running `git commit`, so the GIT details **Commit all** panel can be exercised manually against a genuinely dirty working copy.
+- **Why Deferred**: Deferred out of [0109-commit-all-in-git-details.md](../decisions/0109-commit-all-in-git-details.md) at the user's request: it is a separate, self-contained demo-authoring task rather than part of the feature itself. Because `commit_all` runs host-side through `ExternalRepositoryManager` while the queue only drives in-sandbox tools, the queue can dirty a working copy but cannot itself call the commit path, so the scenario is only meaningful once a session has a mounted repository configured.
+- **Revisit Trigger**: When preparing a hands-on walkthrough of the new commit surface, or when adding further `examples/steerable/` showcases alongside the `session-health` and `subagents` directories.
+- **Provenance**: [0109-commit-all-in-git-details.md](../decisions/0109-commit-all-in-git-details.md), [REQ-071](./requirements.md#req-071-git-details-commit-all), `examples/steerable/`.
+
+
 ## Technical debt
 
 ### Simplify Synthetic 3-Level Telemetry Span Hierarchy
