@@ -2,6 +2,7 @@
 
 from seamus.config.models import (
     AgentConfig,
+    ChatSupervisionConfig,
     ExternalRepositoryConfig,
     HealthJudgeConfig,
     HealthMode,
@@ -29,6 +30,7 @@ from seamus.config.template import (
 
 __all__ = [
     "AgentConfig",
+    "ChatSupervisionConfig",
     "ConfigTemplateStore",
     "DEFAULT_SKILL_DIRECTORIES",
     "ExternalRepositoryConfig",

@@ -142,6 +142,15 @@ export type PlanExecuteSupervisionConfig = {
   interval?: number | null;
 };
 
+export type ChatSupervisionConfig = {
+  enabled?: boolean;
+  provider?: InferenceConfig | null;
+  model?: string | null;
+  interval?: number | null;
+  prep_interval?: number | null;
+  max_adjustment_pct?: number;
+};
+
 export type DaemonsConfig = {
   naming?: DaemonNamingConfig;
 };
@@ -160,6 +169,7 @@ export type AgentConfig = {
   thread_message_overlap?: number;
   plan_supervision_interval?: number | null;
   plan_execute_supervision?: PlanExecuteSupervisionConfig;
+  chat_supervision?: ChatSupervisionConfig;
   repositories?: ExternalRepositoryConfig[];
   sandbox_image?: string | null;
   toolchains?: { java: string; python: string; node: string } | null;
@@ -925,7 +935,8 @@ export interface UsageUpdatedEvent {
   attempt_id?: string | null;
   thread_id?: string | null;
   role: "agent" | "daemon";
-  daemon_kind?: "naming" | "autocontinue" | "health_judge" | null;
+  daemon_kind?: "naming" | "autocontinue" | "health_judge" | "plan_execute_supervisor"
+    | "chat_prompt_prep" | "chat_supervisor" | null;
   model: string;
   input_tokens: number;
   output_tokens: number;
@@ -933,6 +944,20 @@ export interface UsageUpdatedEvent {
   reasoning_tokens: number;
   delta_cost_usd?: number | null;
   cost_source: "provider" | "estimated" | "unavailable";
+}
+
+export interface ChatSupervisorInspectInfo {
+  prompt?: string | null;
+  status?: string | null;
+  goal_summary?: string;
+  change_reason?: string;
+  next_check?: string | null;
+  adjustment_pct?: number;
+  last_directive?: string | null;
+  assessment?: string | null;
+  issue_summary?: string;
+  inference_count?: number;
+  prep_inference_count?: number | null;
 }
 
 export interface AgentInspectReport {
@@ -964,6 +989,7 @@ export interface AgentInspectReport {
   native_git_shadow_warning?: string | null;
   usage?: UsageInspectInfo | null;
   health?: HealthInspectInfo | null;
+  chat_supervision?: ChatSupervisorInspectInfo | null;
 }
 
 export interface TerminalStreamRequest {

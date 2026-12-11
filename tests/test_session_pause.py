@@ -13,6 +13,7 @@ from langgraph.graph.message import add_messages
 
 from seamus.config.models import (
     AgentConfig,
+    ChatSupervisionConfig,
     DaemonNamingConfig,
     DaemonsConfig,
     InferenceConfig,
@@ -692,7 +693,15 @@ async def test_pause_before_tool_user_message_cancels_pending_tools_and_auto_unp
 async def test_pause_reconfigure_then_user_message_cancels_pending_tools_on_forked_attempt(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    store, cfg = _setup_store(monkeypatch)
+    # The gated `SteerableChatModel._astream` below patches every steerable instance,
+    # including the Chat supervision prep daemon; disable chat supervision so only the
+    # scripted agent model participates in this cancellation scenario.
+    store, cfg = _setup_store(
+        monkeypatch,
+        _make_steerable_config().model_copy(
+            update={"chat_supervision": ChatSupervisionConfig(enabled=False)}, deep=True
+        ),
+    )
     agent = store.create_agent(config=cfg, name="reconf-cancel-agent")
     session = store.create_session(agent_identifier=str(agent.id), name="reconf-cancel-session")
 

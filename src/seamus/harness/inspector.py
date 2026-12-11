@@ -377,6 +377,22 @@ def build_usage_inspect_info(report_data: Mapping[str, Any]) -> UsageInspectInfo
     )
 
 
+class ChatSupervisorInspectInfo(BaseModel):
+    """Chat-mode intent supervision state as of the latest checkpoint."""
+
+    prompt: str | None = None
+    status: str | None = None
+    goal_summary: str = ""
+    change_reason: str = ""
+    next_check: str | None = None
+    adjustment_pct: int = 0
+    last_directive: str | None = None
+    assessment: str | None = None
+    issue_summary: str = ""
+    inference_count: int = 0
+    prep_inference_count: int | None = None
+
+
 class AgentInspectReport(BaseModel):
     """Consolidated agent inspection report as of the latest inference run."""
 
@@ -408,6 +424,7 @@ class AgentInspectReport(BaseModel):
     native_git_shadow_warning: str | None = None
     usage: UsageInspectInfo | None = None
     health: HealthSnapshot | None = None
+    chat_supervision: ChatSupervisorInspectInfo | None = None
 
 
 _CACHED_DEFAULT_TOOLS: list[ToolInspectInfo] | None = None
@@ -1007,6 +1024,30 @@ def build_middleware_prompt_sections(
     return "\n\n".join(s for s in sections if s)
 
 
+def _build_chat_supervisor_info(runner: Any) -> ChatSupervisorInspectInfo | None:
+    """Assemble the chat supervision inspector section from the runner's record caches."""
+    prep = getattr(runner, "_last_chat_prep_record", None)
+    supervision = getattr(runner, "_last_chat_supervision_record", None)
+    if not isinstance(prep, dict) and not isinstance(supervision, dict):
+        return None
+    prep = prep if isinstance(prep, dict) else {}
+    supervision = supervision if isinstance(supervision, dict) else {}
+    next_check = prep.get("next_check")
+    return ChatSupervisorInspectInfo(
+        prompt=supervision.get("supervisor_prompt") or prep.get("supervisor_prompt"),
+        status=prep.get("status"),
+        goal_summary=prep.get("goal_summary") or "",
+        change_reason=prep.get("change_reason") or "",
+        next_check=str(next_check) if next_check is not None else None,
+        adjustment_pct=int(prep.get("supervision_adjustment_pct") or 0),
+        last_directive=supervision.get("directive"),
+        assessment=supervision.get("assessment"),
+        issue_summary=supervision.get("issue_summary") or "",
+        inference_count=int(supervision.get("inference_count") or 0),
+        prep_inference_count=supervision.get("prep_inference_count"),
+    )
+
+
 def build_agent_inspect_report(
     agent_identifier: str,
     session_identifier: str,
@@ -1349,6 +1390,7 @@ def build_agent_inspect_report(
 
     if runner is not None:
         health_snapshot = runner.health_supervisor.get_snapshot(is_session_paused=session.paused)
+        chat_supervision = _build_chat_supervisor_info(runner)
     else:
         reseed_count = len(
             {
@@ -1368,6 +1410,7 @@ def build_agent_inspect_report(
             prior_reseed_count=reseed_count,
         )
         health_snapshot = sup.get_snapshot(is_session_paused=session.paused)
+        chat_supervision = None
 
     attempt_snapshots = [
         AttemptInspectInfo(
@@ -1413,4 +1456,5 @@ def build_agent_inspect_report(
         native_git_shadow_warning=sandbox_warning,
         usage=usage,
         health=health_snapshot,
+        chat_supervision=chat_supervision,
     )

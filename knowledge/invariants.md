@@ -505,6 +505,19 @@ Properties and rules that must always hold across the repository.
 - **Enforcement**: `ExternalRepositoryManager.commit_all()` / `_ensure_commit_identity()` (`src/seamus/persistence/external_repo.py`), `POST /{session_identifier}/repositories/{repo_id}/commit` (`src/seamus/server/routes/sessions.py`), `tests/test_git_shim_and_push.py`, and `ui/tests/gitDetailsView.test.mjs`.
 
 
+### INV-087: Chat Supervision Goal Anchoring, Non-Overlapping Cadence, and Zero-Cost Idle
+- **Statement**:
+  1. **Single goal anchor**: Daemon B may only read the latest daemon-A Supervisor Prompt; it never reads the transcript, and it emits a directive only with `assessment != "on_track"`. A `ready` verdict without a prompt is downgraded to `needs_more_context`.
+  2. **No LLM call without a road**: while there is no `ready` prep record with a non-empty prompt, or the incremental window is empty, `ChatSupervisionSupervisor` returns `directive=None` without invoking the LLM.
+  3. **Deferral is not termination**: `ScheduleDefer.NEXT_USER_MESSAGE` sets `awaiting_user_message` with `countdown=None` (so no `after_model`/`after_agent` firing), survives checkpoint round-trips, and re-arms only on a non-directive `HumanMessage`; the first deferral anchors the cursor at the transcript tail.
+  4. **Independent windows**: each supervision middleware persists its own `last_message_id`/`message_cursor`, so two middleware on one thread cannot consume each other's incremental window; legacy entries without those keys fall back once to the thread-level values.
+  5. **Base-relative cadence**: daemon B's interval is `clamp(round(base × (1 + pct/100)), 1)` with `|pct| ≤ max_adjustment_pct`, always relative to `interval`, never compounding; any newly authored or changed Supervisor Prompt schedules B at `1`.
+  6. **No disarming on failure**: a daemon-A failure carries the previous prompt, status, goal, and `next_check` forward instead of clearing them.
+- **Rationale**: The anchor is the only defence against drift, so it must be authoritative, must not be lost to a transient error, and must not cost calls while the user is only greeting the agent.
+- **Justification**: [REQ-072](./requirements.md#req-072-chat-mode-intent-supervision), [0110-chat-mode-supervision.md](../decisions/0110-chat-mode-supervision.md).
+- **Enforcement**: `src/seamus/harness/chat_supervision.py`, `src/seamus/harness/supervision.py`, `src/seamus/harness/runner.py`, `tests/test_chat_supervision.py`, `tests/test_supervision.py`.
+
+
 ## Cross-References
 - [backlog.md](./backlog.md)
 - [requirements.md](./requirements.md)

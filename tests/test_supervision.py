@@ -28,9 +28,11 @@ from seamus.harness.steerable import (
 from seamus.harness.supervision import (
     SUPERVISION_DIRECTIVE_KWARG,
     ScheduleContext,
+    ScheduleDefer,
     SupervisionContext,
     SupervisionMiddleware,
     SupervisionResult,
+    _ScheduleEntry,
 )
 from seamus.persistence.config import DatabaseSettings
 from seamus.persistence.db.engine import DatabaseManager
@@ -797,6 +799,74 @@ async def test_multiple_supervisors_share_thread_history_with_independent_countd
     assert seen_b[0].inference_count == 2
     # mw_b sees mw_a's result in the shared Thread history!
     assert seen_b[0].previous_results == (SupervisionResult(directive=None, record="from-a"),)
+    # Cursors are per-entry, so both supervisors observe the full window since their own
+    # previous checkpoint instead of whichever middleware happened to consume it first.
+    assert [m.content for m in seen_a[0].messages][0] == "turn-1"
+    assert "turn-2" in [m.content for m in seen_b[0].messages]
+
+
+@pytest.mark.asyncio
+async def test_schedule_defer_until_next_user_message_stays_silent_then_rearms() -> None:
+    model = _make_steerable_model(
+        [
+            SteerableResponse(text="turn-1 reply"),
+            SteerableResponse(text="turn-2 reply"),
+        ]
+    )
+    supervision_calls: list[SupervisionContext] = []
+    scheduler_calls = 0
+
+    def scheduler(_ctx: ScheduleContext) -> int | ScheduleDefer:
+        nonlocal scheduler_calls
+        scheduler_calls += 1
+        return ScheduleDefer.NEXT_USER_MESSAGE
+
+    def supervisor(ctx: SupervisionContext) -> SupervisionResult:
+        supervision_calls.append(ctx)
+        return SupervisionResult(record={"at": ctx.inference_count})
+
+    mw = SupervisionMiddleware(name="deferring", supervisor=supervisor, scheduler=scheduler)
+    cfg = _thread_config("defer-thread")
+    agent = create_deep_agent(model=model, middleware=[mw], checkpointer=MemorySaver())
+
+    await agent.ainvoke({"messages": [HumanMessage(content="turn-1")]}, config=cfg)
+    # No LLM supervision call happened even though the agent inferred.
+    assert supervision_calls == []
+
+    await agent.ainvoke({"messages": [HumanMessage(content="turn-2")]}, config=cfg)
+    assert len(supervision_calls) == 1
+    assert supervision_calls[0].inference_count == 1
+
+
+def test_schedule_entry_round_trips_awaiting_state_and_cursors() -> None:
+    entry = _ScheduleEntry(
+        initialized=True,
+        countdown=None,
+        inference_count=4,
+        awaiting_user_message=True,
+        last_message_id="msg-1",
+        message_cursor=7,
+    )
+    restored = _ScheduleEntry.from_dict(entry.to_dict())
+    assert restored == entry
+    assert restored.awaiting_user_message is True
+    assert restored.last_message_id == "msg-1"
+    assert restored.message_cursor == 7
+
+
+def test_legacy_schedule_entry_falls_back_to_thread_level_cursor() -> None:
+    legacy: dict[str, Any] = {"initialized": True, "countdown": 2, "inference_count": 3}
+    restored = _ScheduleEntry.from_dict(
+        legacy, legacy_last_message_id="thread-msg", legacy_cursor=9
+    )
+    assert restored.last_message_id == "thread-msg"
+    assert restored.message_cursor == 9
+    assert restored.awaiting_user_message is False
+
+    # A brand-new entry never inherits the legacy thread-level cursor.
+    fresh = _ScheduleEntry.from_dict(None, legacy_last_message_id="thread-msg", legacy_cursor=9)
+    assert fresh.last_message_id is None
+    assert fresh.message_cursor == 0
 
 
 @pytest.mark.asyncio
