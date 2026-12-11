@@ -290,6 +290,34 @@ class DaemonNamingConfig(BaseModel):
         return self
 
 
+class PlanExecuteSupervisionConfig(BaseModel):
+    """Configuration for the dynamic, plan-aware ``plan/execute`` supervisor."""
+
+    enabled: bool = True
+    provider: InferenceConfig | None = None
+    model: str | None = "openai/gpt-oss-120b"
+    interval: int | None = Field(default=None, ge=1)
+
+    @model_validator(mode="after")
+    def _validate_model_if_enabled(self) -> Self:
+        if self.enabled and not (self.model and self.model.strip()):
+            msg = (
+                "plan_execute_supervision.model must be specified when "
+                "plan_execute_supervision is enabled."
+            )
+            raise ValueError(msg)
+        return self
+
+    @model_validator(mode="after")
+    def _reject_secret_refs(self) -> Self:
+        if isinstance(self.model, str) and "${" in self.model:
+            raise ValueError(
+                "Secret/template expressions ('${') are not permitted in "
+                "'plan_execute_supervision.model'."
+            )
+        return self
+
+
 class DaemonsConfig(BaseModel):
     """Configuration container for background daemon services."""
 
@@ -338,6 +366,9 @@ class AgentConfig(BaseModel):
     subagents: SubagentsImplementation = SubagentsImplementation.DEEPAGENTS
     thread_message_overlap: int = 5
     plan_supervision_interval: int | None = Field(default=10, ge=1)
+    plan_execute_supervision: PlanExecuteSupervisionConfig = Field(
+        default_factory=PlanExecuteSupervisionConfig
+    )
     repositories: list[ExternalRepositoryConfig] = Field(default_factory=list)
     sandbox_image: str | None = None
     toolchains: ToolchainManifest | None = None
@@ -461,6 +492,18 @@ class AgentConfig(BaseModel):
         else:
             merged_health = self.health.model_copy(deep=True)
 
+        if "plan_execute_supervision" in overrides.model_fields_set and isinstance(
+            overrides.plan_execute_supervision, PlanExecuteSupervisionConfig
+        ):
+            exec_sup_updates: dict[str, object] = {}
+            for ek in overrides.plan_execute_supervision.model_fields_set:
+                exec_sup_updates[ek] = getattr(overrides.plan_execute_supervision, ek)
+            merged_plan_execute_supervision = self.plan_execute_supervision.model_copy(
+                update=exec_sup_updates, deep=True
+            )
+        else:
+            merged_plan_execute_supervision = self.plan_execute_supervision.model_copy(deep=True)
+
         return self.model_copy(
             update={
                 "inference": merged_inference,
@@ -513,6 +556,7 @@ class AgentConfig(BaseModel):
                     if "plan_supervision_interval" in overrides.model_fields_set
                     else self.plan_supervision_interval
                 ),
+                "plan_execute_supervision": merged_plan_execute_supervision,
                 "repositories": (
                     [r.model_copy(deep=True) for r in overrides.repositories]
                     if "repositories" in overrides.model_fields_set
@@ -557,4 +601,5 @@ class AgentConfig(BaseModel):
         data.pop("daemons", None)
         data.pop("health", None)
         data.pop("plan_supervision_interval", None)
+        data.pop("plan_execute_supervision", None)
         return data

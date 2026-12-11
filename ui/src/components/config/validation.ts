@@ -59,6 +59,22 @@ export function validateConfigDraft(parsed: unknown): string | null {
     return "Health judge model must be specified when the LLM health judge is enabled.";
   }
 
+  if (
+    cfg.plan_execute_supervision?.enabled &&
+    (!cfg.plan_execute_supervision?.model || !String(cfg.plan_execute_supervision.model).trim())
+  ) {
+    return "Plan execute supervision model must be specified when execute supervision is enabled.";
+  }
+
+  if (
+    cfg.plan_execute_supervision?.interval !== undefined &&
+    cfg.plan_execute_supervision?.interval !== null &&
+    typeof cfg.plan_execute_supervision.interval === "number" &&
+    cfg.plan_execute_supervision.interval < 1
+  ) {
+    return "plan_execute_supervision.interval must be at least 1.";
+  }
+
   if (cfg.health && typeof cfg.health === "object") {
     if (
       "mode" in cfg.health &&

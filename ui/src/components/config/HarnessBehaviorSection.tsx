@@ -1,11 +1,14 @@
 import type {
   AgentConfig,
   ArtifactsImplementation,
+  PlanExecuteSupervisionConfig,
   SkillsImplementation,
   SubagentsImplementation,
   TodoImplementation,
   WebSearchImplementation,
 } from "../../api/types";
+import { InferenceProviderFields } from "./InferenceProviderFields";
+import { DAEMON_MODEL_PRESETS } from "./presets";
 
 interface HarnessBehaviorSectionProps {
   draft: Record<string, any>;
@@ -38,6 +41,27 @@ export function HarnessBehaviorSection({
       : initialConfig.plan_supervision_interval !== undefined
         ? initialConfig.plan_supervision_interval
         : 10;
+  const execSup: PlanExecuteSupervisionConfig =
+    draft.plan_execute_supervision ?? initialConfig.plan_execute_supervision ?? {};
+  const isExecSupEnabled = execSup.enabled ?? true;
+  const execSupModel = execSup.model ?? "openai/gpt-oss-120b";
+  const execSupInterval = execSup.interval ?? null;
+  const execSupProvider = execSup.provider ?? null;
+  const hasCustomExecSupProvider = execSupProvider !== null && typeof execSupProvider === "object";
+
+  const ensureExecSup = (d: Record<string, any>, withProvider = false) => {
+    if (!d.plan_execute_supervision || typeof d.plan_execute_supervision !== "object") {
+      d.plan_execute_supervision = {
+        enabled: isExecSupEnabled,
+        model: execSupModel,
+        interval: execSupInterval,
+        provider: execSupProvider,
+      };
+    }
+    if (withProvider && !d.plan_execute_supervision.provider) {
+      d.plan_execute_supervision.provider = {};
+    }
+  };
   const currentSystemPrompt =
     draft.system_prompt !== undefined
       ? draft.system_prompt
@@ -207,6 +231,175 @@ export function HarnessBehaviorSection({
           />
         </div>
       </div>
+
+      <div className="config-section-title">Plan Execute Supervision (Dynamic)</div>
+
+      <div className="config-form-row">
+        <div className="config-field">
+          <label className="config-label">Execute Supervision Status</label>
+          <select
+            className="config-select"
+            value={isExecSupEnabled ? "enabled" : "disabled"}
+            onChange={(e) => {
+              const enabled = e.target.value === "enabled";
+              updateDraft((d) => {
+                ensureExecSup(d);
+                d.plan_execute_supervision.enabled = enabled;
+                if (enabled && !d.plan_execute_supervision.model) {
+                  d.plan_execute_supervision.model = "openai/gpt-oss-120b";
+                }
+              });
+            }}
+          >
+            <option value="enabled">Enabled (Plan-aware dynamic checkpoints)</option>
+            <option value="disabled">Disabled</option>
+          </select>
+        </div>
+
+        <div className="config-field">
+          <label className="config-label">Execute Supervision Interval Override</label>
+          <input
+            type="number"
+            min={1}
+            className="config-input"
+            placeholder="Inherit Plan Supervision Interval"
+            value={execSupInterval ?? ""}
+            onChange={(e) => {
+              const raw = e.target.value.trim();
+              if (raw === "") {
+                updateDraft((d) => {
+                  ensureExecSup(d);
+                  d.plan_execute_supervision.interval = null;
+                });
+                return;
+              }
+              const parsed = parseInt(raw, 10);
+              updateDraft((d) => {
+                ensureExecSup(d);
+                d.plan_execute_supervision.interval = Number.isNaN(parsed)
+                  ? null
+                  : Math.max(1, parsed);
+              });
+            }}
+          />
+        </div>
+      </div>
+
+      {isExecSupEnabled && (
+        <>
+          <div className="config-field">
+            <div className="config-label-row">
+              <label className="config-label">Execute Supervisor Model Identifier</label>
+              <div className="config-preset-pills">
+                {DAEMON_MODEL_PRESETS.map((p) => (
+                  <button
+                    key={p}
+                    type="button"
+                    className={`config-preset-pill ${execSupModel === p ? "active" : ""}`}
+                    onClick={() =>
+                      updateDraft((d) => {
+                        ensureExecSup(d);
+                        d.plan_execute_supervision.model = p;
+                      })
+                    }
+                  >
+                    {p.split("/").pop()}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <input
+              type="text"
+              className="config-input"
+              value={execSupModel}
+              placeholder="e.g. openai/gpt-oss-120b"
+              onChange={(e) =>
+                updateDraft((d) => {
+                  ensureExecSup(d);
+                  d.plan_execute_supervision.model = e.target.value;
+                })
+              }
+            />
+          </div>
+
+          <div className="config-field">
+            <div className="config-label-row">
+              <label className="config-label">
+                Execute Supervisor Provider:{" "}
+                <span className="config-label-subtle">
+                  {hasCustomExecSupProvider
+                    ? "Custom provider configured"
+                    : "Inherits agent-level provider"}
+                </span>
+              </label>
+              {hasCustomExecSupProvider ? (
+                <button
+                  type="button"
+                  className="config-clear-btn"
+                  onClick={() =>
+                    updateDraft((d) => {
+                      ensureExecSup(d);
+                      d.plan_execute_supervision.provider = null;
+                    })
+                  }
+                >
+                  Reset to Agent Provider
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="config-clear-btn"
+                  onClick={() =>
+                    updateDraft((d) => {
+                      ensureExecSup(d, true);
+                      d.plan_execute_supervision.provider = {
+                        format: "openrouter",
+                        base_url: "https://openrouter.ai/api/v1",
+                        credential: "openrouter",
+                      };
+                    })
+                  }
+                >
+                  + Use Custom Provider
+                </button>
+              )}
+            </div>
+          </div>
+
+          {hasCustomExecSupProvider && (
+            <InferenceProviderFields
+              format={execSupProvider?.format ?? "openrouter"}
+              baseUrl={execSupProvider?.base_url ?? ""}
+              credential={execSupProvider?.credential ?? null}
+              labels={{
+                format: "Execute Supervisor Provider Format",
+                baseUrl: "Execute Supervisor Base URL",
+                credential: "Execute Supervisor Credential",
+                clearBtn: "Clear",
+                credentialPlaceholder: "-- Inherit from agent --",
+              }}
+              onChangeFormat={(fmt) =>
+                updateDraft((d) => {
+                  ensureExecSup(d, true);
+                  d.plan_execute_supervision.provider.format = fmt;
+                })
+              }
+              onChangeBaseUrl={(url) =>
+                updateDraft((d) => {
+                  ensureExecSup(d, true);
+                  d.plan_execute_supervision.provider.base_url = url;
+                })
+              }
+              onChangeCredential={(cred) =>
+                updateDraft((d) => {
+                  ensureExecSup(d, true);
+                  d.plan_execute_supervision.provider.credential = cred;
+                })
+              }
+            />
+          )}
+        </>
+      )}
 
       <div className="config-field">
         <div className="config-label-row">

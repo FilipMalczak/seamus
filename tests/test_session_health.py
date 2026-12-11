@@ -659,3 +659,178 @@ def test_subagent_lane_events_are_structurally_flushed() -> None:
         "SUBAGENT_ERROR",
     ):
         assert event_type in STRUCTURAL_FLUSH_TYPES
+
+
+# ---------------------------------------------------------------------------
+# 0105: Session Health Grounding & False-Positive Fixes
+# ---------------------------------------------------------------------------
+
+
+def test_distinct_successful_edit_file_calls_do_not_trip_identical_output() -> None:
+    """Distinct successful edit_file calls must not trip identical_tool_output."""
+    sup = SessionHealthSupervisor(
+        session_id=uuid4(),
+        config=SessionHealthConfig(mode=HealthMode.ACTIVE, identical_output_threshold=3),
+    )
+    boilerplate = "Successfully replaced 1 instance(s) of the string in '/projects/seamus/app.py'"
+    for idx in range(4):
+        dec = sup.on_tool_call_completed(
+            tool_name="edit_file",
+            args={
+                "file_path": "/projects/seamus/app.py",
+                "old_string": f"a{idx}",
+                "new_string": f"b{idx}",
+            },
+            result_text=boilerplate,
+            is_error=False,
+            workspace_sha=f"sha-{idx}",
+            mode="plan",
+            phase="execute",
+        )
+        assert not any(
+            ev.get("kind") == SignalKind.IDENTICAL_TOOL_OUTPUT.value for ev in dec.events
+        )
+
+    # Identical failing edit_file calls STILL trip error/loop detection.
+    err_signals: list[dict[str, Any]] = []
+    for _ in range(3):
+        dec = sup.on_tool_call_completed(
+            tool_name="edit_file",
+            args={
+                "file_path": "/projects/seamus/app.py",
+                "old_string": "missing",
+                "new_string": "x",
+            },
+            result_text="Error: String 'missing' not found",
+            is_error=True,
+            workspace_sha="sha-err",
+            mode="plan",
+            phase="execute",
+        )
+        err_signals.extend(ev for ev in dec.events if ev.get("type") == "HEALTH_SIGNAL")
+    assert err_signals
+
+
+def test_compute_workspace_digest_tracks_mounted_external_repo_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """_compute_workspace_digest hashes mounted /projects/<name> repos in addition to /workspace."""
+    from seamus.config.models import InferenceConfig
+    from seamus.domain.entities import Session
+    from seamus.harness.runner import SessionAgentRunner
+    from seamus.persistence import external_repo as ext_mod
+    from seamus.persistence import workspace as ws_mod
+
+    ws_dir = tmp_path / "workspace"
+    ws_dir.mkdir()
+    (ws_dir / "plan.md").write_text("# Plan\n", encoding="utf-8")
+
+    projects_dir = tmp_path / "projects"
+    repo_dir = projects_dir / "seamus"
+    repo_dir.mkdir(parents=True)
+    target_file = repo_dir / "app.py"
+    target_file.write_text("print('v1')\n", encoding="utf-8")
+
+    class _FakeWsMgr:
+        def get_session_data_dir(self, _aid: Any, _sid: Any) -> Path:
+            return ws_dir
+
+    class _FakeExtMgr:
+        def get_session_projects_dir(self, _aid: Any, _sid: Any) -> Path:
+            return projects_dir
+
+    session = Session(
+        agent_id=uuid4(),
+        config=AgentConfig(inference=InferenceConfig(format=InferenceFormat.STEERABLE)),
+    )
+    runner = SessionAgentRunner(session)
+
+    monkeypatch.setattr(ws_mod, "get_workspace_manager", lambda: _FakeWsMgr())
+    monkeypatch.setattr(ext_mod, "get_external_repo_manager", lambda: _FakeExtMgr())
+    monkeypatch.setattr("seamus.harness.runner.get_workspace_manager", lambda: _FakeWsMgr())
+    monkeypatch.setattr("seamus.harness.runner.get_external_repo_manager", lambda: _FakeExtMgr())
+
+    digest_before = runner._compute_workspace_digest()
+    assert digest_before is not None
+
+    # Mutating only the mounted external repo (leaving /workspace untouched) changes the digest.
+    target_file.write_text("print('v2 - updated content')\n", encoding="utf-8")
+    digest_after = runner._compute_workspace_digest()
+    assert digest_after != digest_before
+
+
+def test_resolve_clean_reseed_target_avoids_rewinding_to_proceed_in_plan_execute() -> None:
+    """In plan/execute after mutations, reseed cuts at the last clean bubble, not Proceed."""
+    from seamus.config.models import InferenceConfig
+    from seamus.domain.entities import Session, Thread
+    from seamus.harness.runner import SessionAgentRunner
+
+    session = Session(
+        agent_id=uuid4(),
+        config=AgentConfig(inference=InferenceConfig(format=InferenceFormat.STEERABLE)),
+    )
+    thread = Thread(mode="plan", phase="execute")
+    session.head_attempt.threads[thread.id] = thread
+    thread.append_event({"type": "TEXT_MESSAGE_START", "message_id": "u-proceed", "role": "user"})
+    thread.append_event(
+        {"type": "TEXT_MESSAGE_CONTENT", "message_id": "u-proceed", "delta": "Proceed"}
+    )
+    thread.append_event({"type": "TEXT_MESSAGE_END", "message_id": "u-proceed"})
+    thread.append_event(
+        {"type": "TOOL_CALL_START", "tool_call_id": "tc-1", "tool_call_name": "edit_file"}
+    )
+    thread.append_event({"type": "TOOL_CALL_END", "tool_call_id": "tc-1"})
+    thread.append_event({"type": "TOOL_CALL_RESULT", "tool_call_id": "tc-1", "content": "ok"})
+
+    runner = SessionAgentRunner(session)
+    target = runner._resolve_clean_reseed_target(thread)
+    assert target is not None
+    _, target_id, item_type = target
+    assert target_id == "tc-1"
+    assert item_type == "tool_call"
+
+
+def test_format_health_judge_payload_includes_ground_truth(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """HealthJudge payload includes plan excerpt, todos, and execute supervision record."""
+    from seamus.config.models import InferenceConfig
+    from seamus.domain.entities import Session, Thread, TodoItem
+    from seamus.harness.health_judge import format_health_judge_payload
+    from seamus.harness.runner import SessionAgentRunner
+
+    ws_dir = tmp_path / "workspace"
+    ws_dir.mkdir()
+    (ws_dir / "plan.md").write_text("# Approved Plan\n- Step 1: edit app.py\n", encoding="utf-8")
+
+    class _FakeWsMgr:
+        def get_session_data_dir(self, _aid: Any, _sid: Any) -> Path:
+            return ws_dir
+
+        def get_session_artifacts_dir(self, _aid: Any, _sid: Any) -> Path:
+            return tmp_path / "artifacts"
+
+    monkeypatch.setattr(
+        "seamus.harness.execution_context.get_workspace_manager", lambda: _FakeWsMgr()
+    )
+
+    session = Session(
+        agent_id=uuid4(),
+        config=AgentConfig(inference=InferenceConfig(format=InferenceFormat.STEERABLE)),
+    )
+    thread = Thread(mode="plan", phase="execute")
+    thread.todos.append(TodoItem(id="a1b2", content="Implement feature", status="done"))
+    session.head_attempt.threads[thread.id] = thread
+
+    runner = SessionAgentRunner(session)
+    runner._last_execute_supervision_record = {
+        "phase": "execute",
+        "assessment": "on_track",
+        "plan_progress": {"completed": ["Step 1"], "in_progress": [], "remaining": []},
+    }
+
+    payload = format_health_judge_payload(runner, thread, entry_point="pre_pause_stall")
+    assert "Execution Ground Truth:" in payload
+    assert "Approved Plan" in payload
+    assert "[DONE] (a1b2) Implement feature" in payload
+    assert '"assessment": "on_track"' in payload

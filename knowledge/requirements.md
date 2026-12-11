@@ -426,6 +426,13 @@ Requirements, rationale, provenance, and stable IDs.
 - **Linked Invariants**: [INV-083](./invariants.md#inv-083-subagent-lane-isolation-nested-card-single-bubble-and-structural-flush-discipline).
 
 
+### REQ-069: Dynamic Plan-Execute Supervision & Grounded Session Health Recovery
+- **Description**: `plan/execute` must be supervised by a dynamic, plan-aware `PlanExecuteSupervisor` and adaptive `PlanExecuteScheduler` wired via `SupervisionMiddleware` (`PlanExecuteSupervision`) and configured through `AgentConfig.plan_execute_supervision` (`PlanExecuteSupervisionConfig`: `enabled`, `model`, `provider`, `interval` override; excluded from `execution_fingerprint()`, attributed under `DaemonKind = "plan_execute_supervisor"`, and configurable in `HarnessBehaviorSection`). On each checkpoint, `PlanExecuteSupervisor` must read the approved plan (`/artifacts/plans/<id>/plan.md` or `/workspace/plan.md`), collect a bounded Git snapshot across mounted repos (or `/workspace`), read current todos, review the incremental `SupervisionContext.messages` window and prior checkpoint record, remain silent (`directive=None`) when `assessment == "on_track"`, emit concise `SUPERVISORY_MESSAGE_INDICATOR`-formatted directives when `drifting`, `thrashing`, `scope_creep`, or `ready_to_finish`, and degrade gracefully without failing the turn on daemon errors. In parallel, Session Health must eliminate mounted-repo and edit false positives by hashing both `/workspace` and `/projects/<name>` (plus lightweight Git metadata) in `_compute_workspace_digest()`, passing `workspace_sha=None` for read-only inspection tools, excluding distinct successful mutating file edits (`edit_file`/`write_file`/`delete`) from `IDENTICAL_TOOL_OUTPUT`, avoiding rewinding `plan/execute` reseeds to the initial user message once mutations have occurred, enriching reseed carryover notes with ground-truth repo/todo state, and grounding Tier-N `HealthJudge` payloads in the active plan, repo Git snapshot, todos, and latest execute supervision record.
+- **Rationale**: Eliminates false-positive stagnation/loop recovery churn on mounted repositories and provides proactive, plan-grounded coaching during heterogeneous `plan/execute` runs without interrupting healthy execution.
+- **Provenance**: [0105-plan-execute-supervision-and-health.md](../decisions/0105-plan-execute-supervision-and-health.md), `src/seamus/harness/execution_context.py`, `src/seamus/harness/plan_supervision.py`, `src/seamus/harness/health.py`, `src/seamus/harness/health_judge.py`, `src/seamus/harness/runner.py`, `src/seamus/harness/usage.py`, `src/seamus/config/models.py`, `ui/src/components/config/HarnessBehaviorSection.tsx`, `tests/test_plan_supervision.py`, `tests/test_session_health.py`, `ui/tests/configModal.test.mjs`.
+- **Linked Invariants**: [INV-084](./invariants.md#inv-084-mounted-repo-digest-coverage-non-destructive-execute-reseed--grounded-supervisory-directives).
+
+
 ## Cross-References
 - [backlog.md](./backlog.md)
 - [invariants.md](./invariants.md)
@@ -496,4 +503,6 @@ Requirements, rationale, provenance, and stable IDs.
 - [0101-todo-preservation-and-ordering.md](../decisions/0101-todo-preservation-and-ordering.md)
 - [0102-agent-supervision-middleware.md](../decisions/0102-agent-supervision-middleware.md)
 - [0103-subagent-visibility.md](../decisions/0103-subagent-visibility.md)
+- [0104-supervisory-message-marker-and-health-directives.md](../decisions/0104-supervisory-message-marker-and-health-directives.md)
+- [0105-plan-execute-supervision-and-health.md](../decisions/0105-plan-execute-supervision-and-health.md)
 - [persistence.md](./persistence.md)

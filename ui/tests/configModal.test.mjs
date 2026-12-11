@@ -631,3 +631,33 @@ test("REQ-068: an invalid subagents implementation is rejected before saving", a
 
   await unmount();
 });
+
+
+test("REQ-069: the harness form exposes Plan Execute Supervision controls and validates model", async () => {
+  const { container, unmount, calls } = await renderConfig();
+
+  const statusField = Array.from(container.querySelectorAll(".config-field")).find((field) =>
+    (field.querySelector(".config-label")?.textContent || "").includes("Execute Supervision Status")
+  );
+  assert.ok(statusField, "Execute Supervision Status field should render in Harness & Behavior");
+  const statusSelect = statusField.querySelector("select");
+  assert.equal(statusSelect.value, "enabled");
+
+  await click(buttonByText(container, "Raw JSON"));
+  const textarea = container.querySelector(".json-textarea");
+  await type(
+    textarea,
+    JSON.stringify({
+      ...makeConfig(),
+      plan_execute_supervision: { enabled: true, model: "" },
+    })
+  );
+
+  await click(saveButton(container));
+  await settle();
+
+  assert.equal(calls.saved.length, 0, "enabling execute supervision without a model must be rejected");
+  assert.match(container.querySelector(".alert-error").textContent, /execute supervision/i);
+
+  await unmount();
+});
