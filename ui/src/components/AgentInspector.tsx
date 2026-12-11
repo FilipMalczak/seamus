@@ -21,6 +21,7 @@ import {
   ListTodo,
   Loader2,
   MinusCircle,
+  Radar,
   RefreshCw,
   RotateCcw,
   ShieldCheck,
@@ -57,6 +58,7 @@ export type InspectorSubTab =
   | "todos"
   | "inference"
   | "health"
+  | "chat-supervision"
   | "workspace"
   | "steerable";
 
@@ -528,6 +530,20 @@ export function AgentInspector({
             </span>
           )}
         </button>
+
+        {report.chat_supervision && (
+          <button
+            type="button"
+            className={`inspector-tab-btn ${subTab === "chat-supervision" ? "active" : ""}`}
+            onClick={() => setSubTab("chat-supervision")}
+          >
+            <Radar className="size-4" />
+            <span>Chat Supervision</span>
+            {report.chat_supervision.status && (
+              <span className="tab-counter">{report.chat_supervision.status}</span>
+            )}
+          </button>
+        )}
 
         <button
           type="button"
@@ -1497,6 +1513,88 @@ export function AgentInspector({
             ) : (
               <div className="usage-empty-hint">Health report unavailable.</div>
             )}
+          </div>
+        )}
+
+        {/* TAB: CHAT SUPERVISION */}
+        {subTab === "chat-supervision" && report.chat_supervision && (
+          <div className="inspector-health-panel" data-testid="inspector-chat-supervision-panel">
+            <div className="inference-card">
+              <div className="card-header">
+                <Radar className="size-4 text-sky-400" />
+                <h4>Chat Goal Anchor</h4>
+              </div>
+              <div className="card-body">
+                <pre className="prompt-content-box" data-testid="chat-supervision-prompt">
+                  {report.chat_supervision.prompt || "(no supervisor prompt yet)"}
+                </pre>
+              </div>
+            </div>
+
+            <div className="inference-card">
+              <div className="card-header">
+                <ListTodo className="size-4 text-emerald-400" />
+                <h4>Prompt Prep Checkpoint</h4>
+              </div>
+              <div className="card-body">
+                <div className="health-kv-grid">
+                  <div className="health-kv">
+                    <span className="health-kv-label">Status</span>
+                    <code>{report.chat_supervision.status ?? "—"}</code>
+                  </div>
+                  <div className="health-kv">
+                    <span className="health-kv-label">Next Check</span>
+                    <code>{report.chat_supervision.next_check ?? "—"}</code>
+                  </div>
+                  <div className="health-kv">
+                    <span className="health-kv-label">Adjustment</span>
+                    <code>{report.chat_supervision.adjustment_pct ?? 0}%</code>
+                  </div>
+                  <div className="health-kv">
+                    <span className="health-kv-label">Preparation Inferences</span>
+                    <code>{report.chat_supervision.prep_inference_count ?? "—"}</code>
+                  </div>
+                </div>
+                <div className="health-kv-grid">
+                  <div className="health-kv">
+                    <span className="health-kv-label">Goal Summary</span>
+                    <code>{report.chat_supervision.goal_summary || "—"}</code>
+                  </div>
+                  <div className="health-kv">
+                    <span className="health-kv-label">Change Reason</span>
+                    <code>{report.chat_supervision.change_reason || "—"}</code>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="inference-card">
+              <div className="card-header">
+                <ShieldCheck className="size-4 text-amber-400" />
+                <h4>Latest Supervision Checkpoint</h4>
+              </div>
+              <div className="card-body">
+                <div className="health-kv-grid">
+                  <div className="health-kv">
+                    <span className="health-kv-label">Assessment</span>
+                    <code>{report.chat_supervision.assessment ?? "—"}</code>
+                  </div>
+                  <div className="health-kv">
+                    <span className="health-kv-label">Inference Count</span>
+                    <code>{report.chat_supervision.inference_count ?? 0}</code>
+                  </div>
+                </div>
+                <div className="health-kv-grid">
+                  <div className="health-kv">
+                    <span className="health-kv-label">Issue Summary</span>
+                    <code>{report.chat_supervision.issue_summary || "—"}</code>
+                  </div>
+                </div>
+                <pre className="prompt-content-box" data-testid="chat-supervision-directive">
+                  {report.chat_supervision.last_directive || "(no directive emitted)"}
+                </pre>
+              </div>
+            </div>
           </div>
         )}
 

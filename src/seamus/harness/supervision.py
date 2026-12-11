@@ -9,6 +9,7 @@ import inspect
 import threading
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from enum import Enum
 from types import MappingProxyType
 from typing import Annotated, Any, NotRequired, Protocol, cast
 from uuid import uuid4
@@ -59,6 +60,12 @@ class Supervisor(Protocol):
     ) -> SupervisionResult | Awaitable[SupervisionResult]: ...
 
 
+class ScheduleDefer(Enum):
+    """Out-of-band scheduler results that defer scheduling instead of counting down."""
+
+    NEXT_USER_MESSAGE = "next_user_message"
+
+
 @dataclass(frozen=True, slots=True)
 class ScheduleContext:
     """Information available to a scheduler."""
@@ -77,6 +84,8 @@ class Scheduler(Protocol):
         - Positive ``int`` ``N``: supervise after ``N`` more completed main-agent
           inferences.
         - ``None``: disable further scheduled supervision.
+        - ``ScheduleDefer.NEXT_USER_MESSAGE``: suspend scheduling until the next
+          non-directive user message re-arms the supervisor.
 
     Negative integers and non-integer values (including ``bool``) are invalid.
     """
@@ -85,7 +94,7 @@ class Scheduler(Protocol):
         self,
         context: ScheduleContext,
         /,
-    ) -> int | None | Awaitable[int | None]: ...
+    ) -> int | None | ScheduleDefer | Awaitable[int | None | ScheduleDefer]: ...
 
 
 class SupervisionState(AgentState[Any]):
@@ -103,6 +112,9 @@ class _ScheduleEntry:
     countdown: int | None = None
     inference_count: int = 0
     last_schedule_was_zero: bool = False
+    awaiting_user_message: bool = False
+    last_message_id: str | None = None
+    message_cursor: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -110,19 +122,44 @@ class _ScheduleEntry:
             "countdown": self.countdown,
             "inference_count": self.inference_count,
             "last_schedule_was_zero": self.last_schedule_was_zero,
+            "awaiting_user_message": self.awaiting_user_message,
+            "last_message_id": self.last_message_id,
+            "message_cursor": self.message_cursor,
         }
 
     @classmethod
-    def from_dict(cls, raw: Mapping[str, Any] | None) -> _ScheduleEntry:
+    def from_dict(
+        cls,
+        raw: Mapping[str, Any] | None,
+        *,
+        legacy_last_message_id: str | None = None,
+        legacy_cursor: int = 0,
+    ) -> _ScheduleEntry:
         if not isinstance(raw, Mapping):
             return cls()
         raw_countdown = raw.get("countdown")
         countdown = int(raw_countdown) if raw_countdown is not None else None
+        initialized = bool(raw.get("initialized", False))
+        # Entries persisted before cursors moved per-entry have no cursor keys;
+        # fall back to the thread-level window they were created against.
+        has_cursor = "last_message_id" in raw or "message_cursor" in raw
+        if has_cursor:
+            last_message_id = raw.get("last_message_id")
+            message_cursor = int(raw.get("message_cursor", 0))
+        elif initialized:
+            last_message_id = legacy_last_message_id
+            message_cursor = legacy_cursor
+        else:
+            last_message_id = None
+            message_cursor = 0
         return cls(
-            initialized=bool(raw.get("initialized", False)),
+            initialized=initialized,
             countdown=countdown,
             inference_count=int(raw.get("inference_count", 0)),
             last_schedule_was_zero=bool(raw.get("last_schedule_was_zero", False)),
+            awaiting_user_message=bool(raw.get("awaiting_user_message", False)),
+            last_message_id=last_message_id,
+            message_cursor=message_cursor,
         )
 
 
@@ -206,12 +243,15 @@ async def _invoke_async[T](fn: Callable[[Any], T | Awaitable[T]], arg: Any) -> T
     return res
 
 
-def _validate_schedule_value(value: Any, *, previous_was_zero: bool) -> int | None:
+def _validate_schedule_value(value: Any, *, previous_was_zero: bool) -> int | None | ScheduleDefer:
     """Validate a scheduler return value and guard against consecutive ``0`` returns."""
-    if value is None:
-        return None
+    if value is None or value is ScheduleDefer.NEXT_USER_MESSAGE:
+        return value
     if isinstance(value, bool) or not isinstance(value, int):
-        msg = f"Scheduler must return a non-negative int or None, got {type(value).__name__}."
+        msg = (
+            "Scheduler must return a non-negative int, None, or "
+            f"ScheduleDefer.NEXT_USER_MESSAGE, got {type(value).__name__}."
+        )
         raise TypeError(msg)
     if value < 0:
         msg = f"Scheduler must return a non-negative int or None, got {value}."
@@ -283,6 +323,21 @@ def _extract_incremental_messages(
     elif 0 <= cursor <= len(messages):
         start = cursor
     return tuple(m for m in messages[start:] if not _is_supervision_directive(m))
+
+
+def _has_new_user_message(
+    messages: Sequence[BaseMessage],
+    *,
+    last_message_id: str | None,
+    cursor: int,
+) -> bool:
+    """Return True if the incremental window contains a non-directive user message."""
+    window = _extract_incremental_messages(
+        messages,
+        last_message_id=last_message_id,
+        cursor=cursor,
+    )
+    return any(isinstance(m, HumanMessage) for m in window)
 
 
 def has_pending_tool_calls(messages: Sequence[BaseMessage]) -> bool:
@@ -384,8 +439,12 @@ class SupervisionMiddleware(AgentMiddleware[SupervisionState, Any, Any]):
             if isinstance(schedules_raw, Mapping)
             else {}
         )
-        entry = _ScheduleEntry.from_dict(schedules.get(self.name))
-        return messages, results, last_msg_id, cursor, schedules, entry
+        entry = _ScheduleEntry.from_dict(
+            schedules.get(self.name),
+            legacy_last_message_id=last_msg_id,
+            legacy_cursor=cursor,
+        )
+        return messages, results, entry.last_message_id, entry.message_cursor, schedules, entry
 
     def _build_update(
         self,
@@ -398,6 +457,8 @@ class SupervisionMiddleware(AgentMiddleware[SupervisionState, Any, Any]):
         injected_messages: list[BaseMessage],
         jump_to_model: bool = False,
     ) -> dict[str, Any]:
+        entry.last_message_id = last_msg_id
+        entry.message_cursor = cursor
         schedules[self.name] = entry.to_dict()
         update: dict[str, Any] = {
             "supervision_results": _serialize_results(results),
@@ -467,6 +528,11 @@ class SupervisionMiddleware(AgentMiddleware[SupervisionState, Any, Any]):
                 _invoke_sync(self._scheduler, sched_ctx),
                 previous_was_zero=entry.last_schedule_was_zero,
             )
+            if next_countdown is ScheduleDefer.NEXT_USER_MESSAGE:
+                entry.countdown = None
+                entry.awaiting_user_message = True
+                entry.last_schedule_was_zero = False
+                break
             entry.countdown = next_countdown
             entry.last_schedule_was_zero = next_countdown == 0
 
@@ -530,6 +596,11 @@ class SupervisionMiddleware(AgentMiddleware[SupervisionState, Any, Any]):
                 await _invoke_async(self._scheduler, sched_ctx),
                 previous_was_zero=entry.last_schedule_was_zero,
             )
+            if next_countdown is ScheduleDefer.NEXT_USER_MESSAGE:
+                entry.countdown = None
+                entry.awaiting_user_message = True
+                entry.last_schedule_was_zero = False
+                break
             entry.countdown = next_countdown
             entry.last_schedule_was_zero = next_countdown == 0
 
@@ -543,6 +614,7 @@ class SupervisionMiddleware(AgentMiddleware[SupervisionState, Any, Any]):
         messages, results, last_msg_id, cursor, schedules, entry = self._load_state(state)
         metadata = _build_runtime_metadata(self._metadata, runtime)
         changed = False
+        was_initialized = entry.initialized
 
         if not entry.initialized:
             sched_ctx = ScheduleContext(
@@ -555,8 +627,32 @@ class SupervisionMiddleware(AgentMiddleware[SupervisionState, Any, Any]):
                 previous_was_zero=False,
             )
             entry.initialized = True
-            entry.countdown = initial_countdown
+            entry.awaiting_user_message = initial_countdown is ScheduleDefer.NEXT_USER_MESSAGE
+            entry.countdown = (
+                None if initial_countdown is ScheduleDefer.NEXT_USER_MESSAGE else initial_countdown
+            )
             entry.last_schedule_was_zero = initial_countdown == 0
+            if entry.awaiting_user_message and messages:
+                # Anchor the deferral at the current transcript; otherwise the whole
+                # history would look like a fresh user message on the next step.
+                entry.last_message_id = getattr(messages[-1], "id", None)
+                entry.message_cursor = len(messages)
+            last_msg_id = entry.last_message_id
+            cursor = entry.message_cursor
+            changed = True
+
+        if (
+            was_initialized
+            and entry.awaiting_user_message
+            and _has_new_user_message(messages, last_message_id=last_msg_id, cursor=cursor)
+        ):
+            # Re-arming means a new user message arrived, which invalidates whatever the
+            # scheduler previously decided (it cannot see the transcript). Polling it here
+            # would replay a stale "wait for the next user message" forever, so supervise
+            # immediately; the scheduler is polled again from the due-supervision loop.
+            entry.awaiting_user_message = False
+            entry.countdown = 0
+            entry.last_schedule_was_zero = False
             changed = True
 
         injected: list[BaseMessage] = []
@@ -590,6 +686,7 @@ class SupervisionMiddleware(AgentMiddleware[SupervisionState, Any, Any]):
         messages, results, last_msg_id, cursor, schedules, entry = self._load_state(state)
         metadata = _build_runtime_metadata(self._metadata, runtime)
         changed = False
+        was_initialized = entry.initialized
 
         if not entry.initialized:
             sched_ctx = ScheduleContext(
@@ -602,8 +699,32 @@ class SupervisionMiddleware(AgentMiddleware[SupervisionState, Any, Any]):
                 previous_was_zero=False,
             )
             entry.initialized = True
-            entry.countdown = initial_countdown
+            entry.awaiting_user_message = initial_countdown is ScheduleDefer.NEXT_USER_MESSAGE
+            entry.countdown = (
+                None if initial_countdown is ScheduleDefer.NEXT_USER_MESSAGE else initial_countdown
+            )
             entry.last_schedule_was_zero = initial_countdown == 0
+            if entry.awaiting_user_message and messages:
+                # Anchor the deferral at the current transcript; otherwise the whole
+                # history would look like a fresh user message on the next step.
+                entry.last_message_id = getattr(messages[-1], "id", None)
+                entry.message_cursor = len(messages)
+            last_msg_id = entry.last_message_id
+            cursor = entry.message_cursor
+            changed = True
+
+        if (
+            was_initialized
+            and entry.awaiting_user_message
+            and _has_new_user_message(messages, last_message_id=last_msg_id, cursor=cursor)
+        ):
+            # Re-arming means a new user message arrived, which invalidates whatever the
+            # scheduler previously decided (it cannot see the transcript). Polling it here
+            # would replay a stale "wait for the next user message" forever, so supervise
+            # immediately; the scheduler is polled again from the due-supervision loop.
+            entry.awaiting_user_message = False
+            entry.countdown = 0
+            entry.last_schedule_was_zero = False
             changed = True
 
         injected: list[BaseMessage] = []
@@ -762,6 +883,7 @@ __all__ = [
     "SUPERVISION_DIRECTIVE_KWARG",
     "SUPERVISORY_MESSAGE_INDICATOR",
     "ScheduleContext",
+    "ScheduleDefer",
     "Scheduler",
     "SupervisionContext",
     "SupervisionMiddleware",

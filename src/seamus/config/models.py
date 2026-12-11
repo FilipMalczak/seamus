@@ -318,6 +318,32 @@ class PlanExecuteSupervisionConfig(BaseModel):
         return self
 
 
+class ChatSupervisionConfig(BaseModel):
+    """Configuration for the two-daemon chat-mode intent supervision."""
+
+    enabled: bool = True
+    provider: InferenceConfig | None = None
+    model: str | None = "openai/gpt-oss-120b"
+    interval: int | None = Field(default=10, ge=1)
+    prep_interval: int | None = Field(default=10, ge=1)
+    max_adjustment_pct: int = Field(default=10, ge=0, le=50)
+
+    @model_validator(mode="after")
+    def _validate_model_if_enabled(self) -> Self:
+        if self.enabled and not (self.model and self.model.strip()):
+            msg = "chat_supervision.model must be specified when chat_supervision is enabled."
+            raise ValueError(msg)
+        return self
+
+    @model_validator(mode="after")
+    def _reject_secret_refs(self) -> Self:
+        if isinstance(self.model, str) and "${" in self.model:
+            raise ValueError(
+                "Secret/template expressions ('${') are not permitted in 'chat_supervision.model'."
+            )
+        return self
+
+
 class DaemonsConfig(BaseModel):
     """Configuration container for background daemon services."""
 
@@ -369,6 +395,7 @@ class AgentConfig(BaseModel):
     plan_execute_supervision: PlanExecuteSupervisionConfig = Field(
         default_factory=PlanExecuteSupervisionConfig
     )
+    chat_supervision: ChatSupervisionConfig = Field(default_factory=ChatSupervisionConfig)
     repositories: list[ExternalRepositoryConfig] = Field(default_factory=list)
     sandbox_image: str | None = None
     toolchains: ToolchainManifest | None = None
@@ -504,6 +531,18 @@ class AgentConfig(BaseModel):
         else:
             merged_plan_execute_supervision = self.plan_execute_supervision.model_copy(deep=True)
 
+        if "chat_supervision" in overrides.model_fields_set and isinstance(
+            overrides.chat_supervision, ChatSupervisionConfig
+        ):
+            chat_sup_updates: dict[str, object] = {}
+            for ck in overrides.chat_supervision.model_fields_set:
+                chat_sup_updates[ck] = getattr(overrides.chat_supervision, ck)
+            merged_chat_supervision = self.chat_supervision.model_copy(
+                update=chat_sup_updates, deep=True
+            )
+        else:
+            merged_chat_supervision = self.chat_supervision.model_copy(deep=True)
+
         return self.model_copy(
             update={
                 "inference": merged_inference,
@@ -557,6 +596,7 @@ class AgentConfig(BaseModel):
                     else self.plan_supervision_interval
                 ),
                 "plan_execute_supervision": merged_plan_execute_supervision,
+                "chat_supervision": merged_chat_supervision,
                 "repositories": (
                     [r.model_copy(deep=True) for r in overrides.repositories]
                     if "repositories" in overrides.model_fields_set
@@ -602,4 +642,5 @@ class AgentConfig(BaseModel):
         data.pop("health", None)
         data.pop("plan_supervision_interval", None)
         data.pop("plan_execute_supervision", None)
+        data.pop("chat_supervision", None)
         return data

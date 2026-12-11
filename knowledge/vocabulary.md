@@ -318,10 +318,19 @@ The reusable DeepAgents middleware (`SupervisionMiddleware` in `src/seamus/harne
 A sync or async callable conforming to the `Supervisor` protocol (`(SupervisionContext) -> SupervisionResult | Awaitable[SupervisionResult]`) that evaluates an incremental window of main-agent messages and prior supervision history to produce an optional `directive` and/or opaque `record`.
 
 ### Scheduler
-A sync or async callable conforming to the `Scheduler` protocol (`(ScheduleContext) -> int | None | Awaitable[int | None]`) invoked initially before the first main-agent inference and after each completed supervision to decide how many main-agent inferences should elapse before the next supervision (`0` for immediate, positive `N`, or `None` to disable; consecutive `0`s without an intervening inference raise `ValueError`).
+A sync or async callable conforming to the `Scheduler` protocol (`(ScheduleContext) -> int | None | ScheduleDefer | Awaitable[...]`) invoked initially before the first main-agent inference and after each completed supervision to decide how many main-agent inferences should elapse before the next supervision (`0` for immediate, positive `N`, `None` to disable, or `ScheduleDefer.NEXT_USER_MESSAGE` to suspend until the user speaks; consecutive `0`s without an intervening inference raise `ValueError`).
 
 ### Supervision Directive & Record
 The two independent fields of `SupervisionResult`: `directive` (`str | None`) is an optional instruction injected into the agent's conversation as a tagged `HumanMessage` (never surfaced in subsequent `SupervisionContext.messages`, only in `previous_results`), while `record` (`Any`) is opaque supervisor-owned data persisted in LangGraph Thread state for subsequent supervisors and schedulers.
+
+### Supervisor Prompt (Chat)
+The explicit, LLM-authored goal anchor used by Chat-mode supervision. Unlike a phase prompt or an approved plan, it is re-derived from the conversation transcript by the prompt-prep daemon and circulated to the directive supervisor, which reads nothing else about the user's intent ([0110-chat-mode-supervision.md](../decisions/0110-chat-mode-supervision.md)).
+
+### Prompt-Prep Daemon
+The Chat-mode daemon (`ChatPromptPrepSupervisor`, attributed as `chat_prompt_prep`) that maintains the Supervisor Prompt: it reads the full transcript and prior prep checkpoint and returns `status` (`ready` | `needs_more_context`), `goal_summary`, `supervisor_prompt`, `change_reason`, `next_check`, and `supervision_adjustment_pct`. It emits no directives itself.
+
+### Defer Until Next User Message
+`ScheduleDefer.NEXT_USER_MESSAGE`, a scheduler return value meaning "suspend until the user speaks again" as opposed to `None` ("never schedule again"). It persists as `awaiting_user_message` on the schedule entry and re-arms on the next non-directive `HumanMessage` ([0110-chat-mode-supervision.md](../decisions/0110-chat-mode-supervision.md)).
 
 ### Subagent Lane
 The subset of a session's AG-UI event stream attributable to one delegated subagent run, identified by `subagent_run_id` / `subagentRunId`. Lane events (`SUBAGENT_STARTED` / `SUBAGENT_FINISHED` / `SUBAGENT_ERROR` plus every `TEXT_MESSAGE_*`, `REASONING_*`, `TOOL_CALL_*`, and `STEP_*` event carrying the id) interleave with parent events in the same single stream, so consumers must classify lane traffic before any last-message fallback. It is distinct from the parent transcript, which is the lane-free event sequence that yields chat bubbles ([0103-subagent-visibility.md](../decisions/0103-subagent-visibility.md)).

@@ -1,6 +1,7 @@
 import type {
   AgentConfig,
   ArtifactsImplementation,
+  ChatSupervisionConfig,
   PlanExecuteSupervisionConfig,
   SkillsImplementation,
   SubagentsImplementation,
@@ -60,6 +61,31 @@ export function HarnessBehaviorSection({
     }
     if (withProvider && !d.plan_execute_supervision.provider) {
       d.plan_execute_supervision.provider = {};
+    }
+  };
+  const chatSup: ChatSupervisionConfig =
+    draft.chat_supervision ?? initialConfig.chat_supervision ?? {};
+  const isChatSupEnabled = chatSup.enabled ?? true;
+  const chatSupModel = chatSup.model ?? "openai/gpt-oss-120b";
+  const chatSupInterval = chatSup.interval ?? 10;
+  const chatSupPrepInterval = chatSup.prep_interval ?? 10;
+  const chatSupMaxPct = chatSup.max_adjustment_pct ?? 10;
+  const chatSupProvider = chatSup.provider ?? null;
+  const hasCustomChatSupProvider = chatSupProvider !== null && typeof chatSupProvider === "object";
+
+  const ensureChatSup = (d: Record<string, any>, withProvider = false) => {
+    if (!d.chat_supervision || typeof d.chat_supervision !== "object") {
+      d.chat_supervision = {
+        enabled: isChatSupEnabled,
+        model: chatSupModel,
+        interval: chatSupInterval,
+        prep_interval: chatSupPrepInterval,
+        max_adjustment_pct: chatSupMaxPct,
+        provider: chatSupProvider,
+      };
+    }
+    if (withProvider && !d.chat_supervision.provider) {
+      d.chat_supervision.provider = {};
     }
   };
   const currentSystemPrompt =
@@ -394,6 +420,205 @@ export function HarnessBehaviorSection({
                 updateDraft((d) => {
                   ensureExecSup(d, true);
                   d.plan_execute_supervision.provider.credential = cred;
+                })
+              }
+            />
+          )}
+        </>
+      )}
+
+      <div className="config-section-title">Chat Supervision (Dynamic)</div>
+
+      <div className="config-form-row">
+        <div className="config-field">
+          <label className="config-label">Chat Supervision Status</label>
+          <select
+            className="config-select"
+            value={isChatSupEnabled ? "enabled" : "disabled"}
+            onChange={(e) => {
+              const enabled = e.target.value === "enabled";
+              updateDraft((d) => {
+                ensureChatSup(d);
+                d.chat_supervision.enabled = enabled;
+                if (enabled && !d.chat_supervision.model) {
+                  d.chat_supervision.model = "openai/gpt-oss-120b";
+                }
+              });
+            }}
+          >
+            <option value="enabled">Enabled (Goal-anchored chat checkpoints)</option>
+            <option value="disabled">Disabled</option>
+          </select>
+        </div>
+
+        <div className="config-field">
+          <label className="config-label">Supervisor Base Interval (inferences)</label>
+          <input
+            type="number"
+            min={1}
+            className="config-input"
+            value={chatSupInterval ?? ""}
+            onChange={(e) => {
+              const parsed = parseInt(e.target.value.trim(), 10);
+              updateDraft((d) => {
+                ensureChatSup(d);
+                d.chat_supervision.interval = Number.isNaN(parsed) ? null : Math.max(1, parsed);
+              });
+            }}
+          />
+        </div>
+      </div>
+
+      {isChatSupEnabled && (
+        <>
+          <div className="config-form-row">
+            <div className="config-field">
+              <label className="config-label">Prompt Prep Interval (inferences)</label>
+              <input
+                type="number"
+                min={1}
+                className="config-input"
+                value={chatSupPrepInterval ?? ""}
+                onChange={(e) => {
+                  const parsed = parseInt(e.target.value.trim(), 10);
+                  updateDraft((d) => {
+                    ensureChatSup(d);
+                    d.chat_supervision.prep_interval = Number.isNaN(parsed)
+                      ? null
+                      : Math.max(1, parsed);
+                  });
+                }}
+              />
+            </div>
+
+            <div className="config-field">
+              <label className="config-label">Max Cadence Adjustment (%)</label>
+              <input
+                type="number"
+                min={0}
+                max={50}
+                className="config-input"
+                value={chatSupMaxPct}
+                onChange={(e) => {
+                  const parsed = parseInt(e.target.value.trim(), 10);
+                  updateDraft((d) => {
+                    ensureChatSup(d);
+                    d.chat_supervision.max_adjustment_pct = Number.isNaN(parsed)
+                      ? 0
+                      : Math.min(50, Math.max(0, parsed));
+                  });
+                }}
+              />
+            </div>
+          </div>
+
+          <div className="config-field">
+            <div className="config-label-row">
+              <label className="config-label">Chat Supervisor Model Identifier</label>
+              <div className="config-preset-pills">
+                {DAEMON_MODEL_PRESETS.map((p) => (
+                  <button
+                    key={p}
+                    type="button"
+                    className={`config-preset-pill ${chatSupModel === p ? "active" : ""}`}
+                    onClick={() =>
+                      updateDraft((d) => {
+                        ensureChatSup(d);
+                        d.chat_supervision.model = p;
+                      })
+                    }
+                  >
+                    {p.split("/").pop()}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <input
+              type="text"
+              className="config-input"
+              value={chatSupModel}
+              placeholder="e.g. openai/gpt-oss-120b"
+              onChange={(e) =>
+                updateDraft((d) => {
+                  ensureChatSup(d);
+                  d.chat_supervision.model = e.target.value;
+                })
+              }
+            />
+          </div>
+
+          <div className="config-field">
+            <div className="config-label-row">
+              <label className="config-label">
+                Chat Supervisor Provider:{" "}
+                <span className="config-label-subtle">
+                  {hasCustomChatSupProvider
+                    ? "Custom provider configured"
+                    : "Inherits agent-level provider"}
+                </span>
+              </label>
+              {hasCustomChatSupProvider ? (
+                <button
+                  type="button"
+                  className="config-clear-btn"
+                  onClick={() =>
+                    updateDraft((d) => {
+                      ensureChatSup(d);
+                      d.chat_supervision.provider = null;
+                    })
+                  }
+                >
+                  Reset to Agent Provider
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="config-clear-btn"
+                  onClick={() =>
+                    updateDraft((d) => {
+                      ensureChatSup(d, true);
+                      d.chat_supervision.provider = {
+                        format: "openrouter",
+                        base_url: "https://openrouter.ai/api/v1",
+                        credential: "openrouter",
+                      };
+                    })
+                  }
+                >
+                  + Use Custom Provider
+                </button>
+              )}
+            </div>
+          </div>
+
+          {hasCustomChatSupProvider && (
+            <InferenceProviderFields
+              format={chatSupProvider?.format ?? "openrouter"}
+              baseUrl={chatSupProvider?.base_url ?? ""}
+              credential={chatSupProvider?.credential ?? null}
+              labels={{
+                format: "Chat Supervisor Provider Format",
+                baseUrl: "Chat Supervisor Base URL",
+                credential: "Chat Supervisor Credential",
+                clearBtn: "Clear",
+                credentialPlaceholder: "-- Inherit from agent --",
+              }}
+              onChangeFormat={(fmt) =>
+                updateDraft((d) => {
+                  ensureChatSup(d, true);
+                  d.chat_supervision.provider.format = fmt;
+                })
+              }
+              onChangeBaseUrl={(url) =>
+                updateDraft((d) => {
+                  ensureChatSup(d, true);
+                  d.chat_supervision.provider.base_url = url;
+                })
+              }
+              onChangeCredential={(cred) =>
+                updateDraft((d) => {
+                  ensureChatSup(d, true);
+                  d.chat_supervision.provider.credential = cred;
                 })
               }
             />

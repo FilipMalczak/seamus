@@ -659,5 +659,23 @@ test("REQ-069: the harness form exposes Plan Execute Supervision controls and va
   assert.equal(calls.saved.length, 0, "enabling execute supervision without a model must be rejected");
   assert.match(container.querySelector(".alert-error").textContent, /execute supervision/i);
 
+  await type(
+    textarea,
+    JSON.stringify({
+      ...makeConfig(),
+      chat_supervision: { enabled: true, model: "" },
+    })
+  );
+
+  await click(saveButton(container));
+  await settle();
+
+  assert.equal(
+    calls.saved.length,
+    0,
+    "enabling chat supervision without a model must be rejected"
+  );
+  assert.match(container.querySelector(".alert-error").textContent, /chat supervision/i);
+
   await unmount();
 });
