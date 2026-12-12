@@ -1,7 +1,17 @@
 """Harness execution and storage package for Seamus."""
 
+from seamus.harness.chat_supervision import (
+    ChatPrepScheduler,
+    ChatPromptPrepSupervisor,
+    ChatSupervisionScheduler,
+    ChatSupervisionSupervisor,
+    is_chat_supervision_active,
+    parse_chat_prep_verdict,
+    parse_chat_supervision_verdict,
+)
 from seamus.harness.inspector import (
     AgentInspectReport,
+    ChatSupervisorInspectInfo,
     GitInspectInfo,
     HistoryInspectInfo,
     InferenceInspectInfo,
@@ -54,6 +64,7 @@ from seamus.harness.store import (
 )
 from seamus.harness.supervision import (
     ScheduleContext,
+    ScheduleDefer,
     Scheduler,
     SupervisionContext,
     SupervisionMiddleware,
@@ -63,6 +74,11 @@ from seamus.harness.supervision import (
 
 __all__ = [
     "AgentInspectReport",
+    "ChatPrepScheduler",
+    "ChatPromptPrepSupervisor",
+    "ChatSupervisionScheduler",
+    "ChatSupervisionSupervisor",
+    "ChatSupervisorInspectInfo",
     "DEFAULT_RULES_PATTERNS",
     "DiscoveredContextItem",
     "DynamicContext",
@@ -83,6 +99,7 @@ __all__ = [
     "RunnerRegistry",
     "SandboxSettings",
     "ScheduleContext",
+    "ScheduleDefer",
     "Scheduler",
     "SeamusOpenSandboxBackend",
     "SessionAgentRunner",
@@ -105,6 +122,9 @@ __all__ = [
     "get_or_create_sandbox_api_key",
     "get_runner_registry",
     "get_sandbox_settings",
+    "is_chat_supervision_active",
+    "parse_chat_prep_verdict",
+    "parse_chat_supervision_verdict",
     "reset_harness_store",
     "reset_runner_registry",
     "sync_bundled_skills",

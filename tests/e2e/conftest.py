@@ -28,6 +28,7 @@ import pytest_asyncio
 
 from seamus.config.models import (
     AgentConfig,
+    ChatSupervisionConfig,
     DaemonNamingConfig,
     DaemonsConfig,
     InferenceConfig,
@@ -188,6 +189,7 @@ def make_session(steerable_store: HarnessStore) -> Any:
         mode: str = "plan",
         phase: str | None = None,
         naming_daemon: bool = False,
+        chat_supervision: bool = False,
         system_prompt: str | None = None,
         todo_implementation: str | None = None,
         skills_implementation: str | None = None,
@@ -224,6 +226,10 @@ def make_session(steerable_store: HarnessStore) -> Any:
                     enabled=naming_daemon,
                     model="steerable-model" if naming_daemon else None,
                 )
+            ),
+            chat_supervision=ChatSupervisionConfig(
+                enabled=chat_supervision,
+                model="steerable-model" if chat_supervision else None,
             ),
             **overrides,
         )

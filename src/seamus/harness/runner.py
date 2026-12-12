@@ -104,6 +104,14 @@ from seamus.harness.artifacts import (
     seed_default_artifacts,
     validate_a2ui_surface,
 )
+from seamus.harness.chat_supervision import (
+    ChatPrepScheduler,
+    ChatPromptPrepSupervisor,
+    ChatSupervisionScheduler,
+    ChatSupervisionSupervisor,
+    is_chat_supervision_active,
+)
+from seamus.harness.daemons.formatter import format_thread_history
 from seamus.harness.execution_context import (
     collect_repo_git_snapshot,
     format_ground_truth_summary,
@@ -1044,6 +1052,8 @@ class SessionAgentRunner:
         self._buffered_delta_bytes: dict[UUID, int] = {}
         self._current_workspace_sha: str | None = None
         self._last_execute_supervision_record: dict[str, Any] | None = None
+        self._last_chat_prep_record: dict[str, Any] | None = None
+        self._last_chat_supervision_record: dict[str, Any] | None = None
         reseed_count = len(
             {
                 att.config.inference.resample_k
@@ -1385,12 +1395,48 @@ class SessionAgentRunner:
             ),
             directive_formatter=format_supervisory_directive,
         )
+        chat_prompt_prep_supervision = SupervisionMiddleware(
+            name="ChatPromptPrepSupervision",
+            supervisor=ChatPromptPrepSupervisor(
+                get_transcript=lambda: self._chat_transcript_text(),
+                invoke_llm=self._invoke_chat_prep_daemon,
+                get_config=lambda: self.session.config.chat_supervision,
+                is_active=lambda: is_chat_supervision_active(
+                    self.session.get_open_thread(), self.session.config.chat_supervision
+                ),
+                on_record=self._record_chat_prep,
+            ),
+            scheduler=ChatPrepScheduler(
+                get_thread=lambda: self.session.get_open_thread(),
+                get_config=lambda: self.session.config.chat_supervision,
+            ),
+            directive_formatter=format_supervisory_directive,
+        )
+        chat_supervision = SupervisionMiddleware(
+            name="ChatSupervision",
+            supervisor=ChatSupervisionSupervisor(
+                invoke_llm=self._invoke_chat_supervisor_daemon,
+                get_config=lambda: self.session.config.chat_supervision,
+                is_active=lambda: is_chat_supervision_active(
+                    self.session.get_open_thread(), self.session.config.chat_supervision
+                ),
+                on_directive=self._emit_supervision_directive,
+                on_record=self._record_chat_supervision,
+            ),
+            scheduler=ChatSupervisionScheduler(
+                get_thread=lambda: self.session.get_open_thread(),
+                get_config=lambda: self.session.config.chat_supervision,
+            ),
+            directive_formatter=format_supervisory_directive,
+        )
         runner_middleware: list[Any] = [
             dynamic_prompt_middleware,
             health_middleware,
             plan_discuss_supervision,
             plan_make_supervision,
             plan_execute_supervision,
+            chat_prompt_prep_supervision,
+            chat_supervision,
         ]
         if self.session.config.todo_implementation == TodoImplementation.DEEPAGENTS:
             runner_middleware.append(SeamusTodoListMiddleware())
@@ -1601,8 +1647,91 @@ class SessionAgentRunner:
                     provider.steerable,
                 )
 
+        chat_sup_cfg = resolved_config.chat_supervision
+        if chat_sup_cfg.enabled:
+            provider = chat_sup_cfg.provider or resolved_config.inference
+            if provider.format == InferenceFormat.STEERABLE:
+                for chat_daemon in ("chat_prompt_prep", "chat_supervisor"):
+                    get_steerable_registry().get_or_create(
+                        daemon_instance_id(self.session.id, chat_daemon),
+                        "daemon",
+                        provider.steerable,
+                    )
+
     def _record_execute_supervision(self, record: dict[str, Any]) -> None:
         self._last_execute_supervision_record = dict(record)
+
+    def _chat_transcript_text(self) -> str:
+        """Render the open thread's full transcript for the chat prompt-prep daemon."""
+        thread = self.session.get_open_thread()
+        if thread is None:
+            return "(empty conversation)"
+        return format_thread_history(self.session.resolve_thread_events(thread.id), max_chars=6000)
+
+    def _record_chat_prep(self, record: dict[str, Any]) -> None:
+        self._last_chat_prep_record = dict(record)
+
+    def _record_chat_supervision(self, record: dict[str, Any]) -> None:
+        self._last_chat_supervision_record = dict(record)
+
+    async def _invoke_chat_daemon(
+        self,
+        *,
+        daemon_kind: Literal["chat_prompt_prep", "chat_supervisor"],
+        instructions: str,
+        payload: str,
+    ) -> str:
+        """Invoke one of the chat supervision daemons via the shared daemon engine."""
+        from seamus.harness.daemons.engine import flush_runner_usage, invoke_daemon
+
+        cfg = self.session.config.chat_supervision
+        if not cfg.enabled or not cfg.model:
+            return ""
+        provider = cfg.provider or self.session.config.inference
+        thread = (
+            self.session.get_open_thread()
+            if (self.session.is_active or self.session.threads)
+            else None
+        )
+        thread_id = thread.id if thread is not None else None
+        steerable_id = daemon_instance_id(self.session.id, daemon=daemon_kind)
+        try:
+            res = await invoke_daemon(
+                provider=provider,
+                model=cfg.model,
+                instructions=instructions,
+                input_payload=payload,
+                fallback_credential_id=self.session.config.inference.credential,
+                steerable_instance_id=steerable_id,
+                raw=True,
+                usage_sink=self.make_daemon_usage_sink(
+                    daemon_kind=daemon_kind,
+                    thread_id=thread_id,
+                ),
+                openrouter_context=self.build_openrouter_context(
+                    role="daemon",
+                    daemon_kind=daemon_kind,
+                    thread_id=thread_id,
+                    provider=provider,
+                ),
+            )
+            return res or ""
+        finally:
+            await flush_runner_usage(self)
+
+    async def _invoke_chat_prep_daemon(self, instructions: str, payload: str) -> str:
+        return await self._invoke_chat_daemon(
+            daemon_kind="chat_prompt_prep",
+            instructions=instructions,
+            payload=payload,
+        )
+
+    async def _invoke_chat_supervisor_daemon(self, instructions: str, payload: str) -> str:
+        return await self._invoke_chat_daemon(
+            daemon_kind="chat_supervisor",
+            instructions=instructions,
+            payload=payload,
+        )
 
     async def _invoke_plan_execute_supervisor(self, instructions: str, payload: str) -> str:
         """Invoke the LLM backing ``PlanExecuteSupervisor`` via the shared daemon engine."""
@@ -2624,10 +2753,14 @@ class SessionAgentRunner:
 
     def _should_include_supervisory_prompt(self, thread: Thread | None) -> bool:
         """Return True when supervisory message guidance should be included in the system prompt."""
-        return self.session.config.health.mode == HealthMode.ACTIVE or is_plan_supervision_active(
-            thread,
-            self.session.config.plan_supervision_interval,
-            execute_supervision_config=self.session.config.plan_execute_supervision,
+        return (
+            self.session.config.health.mode == HealthMode.ACTIVE
+            or is_plan_supervision_active(
+                thread,
+                self.session.config.plan_supervision_interval,
+                execute_supervision_config=self.session.config.plan_execute_supervision,
+            )
+            or is_chat_supervision_active(thread, self.session.config.chat_supervision)
         )
 
     def get_discovered_skills(self, thread: Thread | None = None) -> list[DiscoveredSkill]:

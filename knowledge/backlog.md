@@ -401,6 +401,12 @@ Persistent record of work intentionally left outstanding across the project, mai
 - **Revisit Trigger**: When preparing a hands-on walkthrough of the new commit surface, or when adding further `examples/steerable/` showcases alongside the `session-health` and `subagents` directories.
 - **Provenance**: [0109-commit-all-in-git-details.md](../decisions/0109-commit-all-in-git-details.md), [REQ-071](./requirements.md#req-071-git-details-commit-all), `examples/steerable/`.
 
+### Independent Models and Self-Adapting Cadence for Chat Supervision Daemons
+- **Description**: Give the two Chat-mode supervision daemons independent model/provider selection (the prompt-prep daemon benefits from a stronger model than the directive supervisor, which mostly stays silent) and let the directive supervisor adjust its own cadence instead of inheriting the prep daemon's `supervision_adjustment_pct` recommendation.
+- **Why Deferred**: A single `ChatSupervisionConfig.model`/`provider` and prep-driven cadence are sufficient to validate the two-daemon design; splitting the surface doubles the config, inspector, and usage-attribution work before the cadence tuning is understood.
+- **Revisit Trigger**: When Chat supervision becomes a default-on user-facing feature or when cost/perf data shows the prep daemon dominating daemon spend.
+- **Provenance**: [0110-chat-mode-supervision.md](../decisions/0110-chat-mode-supervision.md), `src/seamus/harness/chat_supervision.py`, `src/seamus/config/models.py`.
+
 
 ## Technical debt
 
@@ -498,6 +504,11 @@ Persistent record of work intentionally left outstanding across the project, mai
 - **Provenance**: [0071-paginated-chat-scroll-and-memory-limits.md](../decisions/0071-paginated-chat-scroll-and-memory-limits.md), `src/seamus/harness/messages.py`, `ui/src/hooks/useThreadStream.ts`.
 
 ## TODO
+
+### Steerable Chat-Supervision Showcase and Prompt-Payload Snapshots
+- **Description**: Add a steerable demo under `examples/steerable/` that scripts both Chat supervision daemons (greeting → `needs_more_context` → user restates the goal → `ready` → drift → directive) so the zero-cost idle path and the re-arm path can be observed end-to-end without a live provider. Also add golden-snapshot tests for the `ChatPromptPrepSupervisor` and `ChatSupervisionSupervisor` payload strings.
+- **Rationale**: The unit tests assert verdict parsing and scheduler arithmetic, but not the full prompt payload wording or the multi-turn daemon handoff, so an accidental payload regression would slip past the suite. The existing `commit-demo` deferral sets the convention for scripted steerable showcases.
+- **Provenance**: [0110-chat-mode-supervision.md](../decisions/0110-chat-mode-supervision.md), `src/seamus/harness/chat_supervision.py`, `tests/test_chat_supervision.py`.
 
 ### Hide the Subagent-Level Result Duplicated by the Parent `task` Result
 - **Description**: `SUBAGENT_FINISHED.result` renders in the nested subagent card while the parent `task` `TOOL_CALL_RESULT` renders substantially the same text directly beneath it, so a finished delegation shows the same content twice. Add a presentation rule (collapse, or omit the subagent-level result when it matches the parent result).

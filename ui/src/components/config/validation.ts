@@ -75,6 +75,29 @@ export function validateConfigDraft(parsed: unknown): string | null {
     return "plan_execute_supervision.interval must be at least 1.";
   }
 
+  if (
+    cfg.chat_supervision?.enabled &&
+    (!cfg.chat_supervision?.model || !String(cfg.chat_supervision.model).trim())
+  ) {
+    return "Chat supervision model must be specified when chat supervision is enabled.";
+  }
+
+  for (const key of ["interval", "prep_interval"] as const) {
+    const value = cfg.chat_supervision?.[key];
+    if (value !== undefined && value !== null && typeof value === "number" && value < 1) {
+      return `chat_supervision.${key} must be at least 1.`;
+    }
+  }
+
+  if (
+    cfg.chat_supervision?.max_adjustment_pct !== undefined &&
+    cfg.chat_supervision?.max_adjustment_pct !== null &&
+    typeof cfg.chat_supervision.max_adjustment_pct === "number" &&
+    (cfg.chat_supervision.max_adjustment_pct < 0 || cfg.chat_supervision.max_adjustment_pct > 50)
+  ) {
+    return "chat_supervision.max_adjustment_pct must be between 0 and 50.";
+  }
+
   if (cfg.health && typeof cfg.health === "object") {
     if (
       "mode" in cfg.health &&

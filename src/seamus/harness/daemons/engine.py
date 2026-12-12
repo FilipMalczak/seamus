@@ -8,6 +8,8 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from langchain_core.messages import HumanMessage
+from langchain_core.runnables import Runnable
+from langchain_core.runnables.config import RunnableConfig, var_child_runnable_config
 from pydantic import SecretStr
 
 from seamus.config.models import InferenceConfig, InferenceFormat
@@ -27,6 +29,27 @@ async def flush_runner_usage(runner: Any) -> None:
         res = flush_fn()
         if inspect.isawaitable(res):
             await res
+
+
+async def _ainvoke_isolated(llm: Any, messages: list[Any]) -> Any:
+    """Invoke a daemon LLM without inheriting parent LangGraph callbacks or streaming.
+
+    Daemons such as ``ChatPromptPrepSupervisor``, ``ChatSupervisionSupervisor``, and
+    ``PlanExecuteSupervisor`` run inside LangGraph middleware hooks during
+    ``astream_events``. Without clearing ``var_child_runnable_config`` and passing an
+    empty callback list, ``llm.ainvoke`` inherits the outer graph's event-stream
+    callback handler and leaks daemon text chunks into the session's assistant stream.
+    """
+    token = var_child_runnable_config.set(None)
+    try:
+        if isinstance(llm, Runnable):
+            return await llm.ainvoke(
+                messages,
+                config=RunnableConfig(callbacks=[], tags=[], metadata={}),
+            )
+        return await llm.ainvoke(messages)
+    finally:
+        var_child_runnable_config.reset(token)
 
 
 async def _invoke_steerable_daemon(
@@ -58,7 +81,7 @@ async def _invoke_steerable_daemon(
     )
 
     try:
-        response = await llm.ainvoke([HumanMessage(content=prompt_text)])
+        response = await _ainvoke_isolated(llm, [HumanMessage(content=prompt_text)])
         raw_output = response.content
         if isinstance(raw_output, list):
             raw_output = " ".join(str(item) for item in raw_output)
@@ -184,7 +207,7 @@ async def invoke_daemon(
         llm._openrouter_request_context = (
             openrouter_context if provider.format == InferenceFormat.OPENROUTER else None
         )
-        response = await llm.ainvoke([HumanMessage(content=prompt_text)])
+        response = await _ainvoke_isolated(llm, [HumanMessage(content=prompt_text)])
         raw_output = response.content
         if isinstance(raw_output, list):
             raw_output = " ".join(str(item) for item in raw_output)
