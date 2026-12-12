@@ -572,3 +572,65 @@ async def test_chat_supervision_supervisor_directive_is_prefixed_with_indicator(
 def test_chat_thread_fixture_ids_are_unique() -> None:
     assert _chat_thread().id != _chat_thread().id
     assert str(uuid4())
+
+
+async def test_invoke_daemon_does_not_leak_parent_langgraph_callbacks() -> None:
+    """Daemon LLM calls inside LangGraph middleware must not emit into outer callbacks."""
+    from langchain_core.callbacks import AsyncCallbackHandler
+    from langchain_core.runnables.config import RunnableConfig, var_child_runnable_config
+
+    from seamus.config.models import (
+        InferenceFormat,
+        SteerableConfig,
+        SteerableEmptyQueueStrategy,
+    )
+    from seamus.harness.daemons.engine import invoke_daemon
+    from seamus.harness.steerable import (
+        SteerableResponse,
+        daemon_instance_id,
+        get_steerable_registry,
+    )
+
+    leaked_events: list[str] = []
+
+    class _RecordingCallback(AsyncCallbackHandler):
+        async def on_chat_model_start(self, *args: Any, **kwargs: Any) -> None:
+            leaked_events.append("on_chat_model_start")
+
+        async def on_llm_new_token(self, *args: Any, **kwargs: Any) -> None:
+            leaked_events.append(f"token:{args[0] if args else ''}")
+
+        async def on_llm_end(self, *args: Any, **kwargs: Any) -> None:
+            leaked_events.append("on_llm_end")
+
+    inst_id = daemon_instance_id(uuid4(), daemon="chat_prompt_prep")
+    cfg = SteerableConfig(
+        empty_queue_strategy=SteerableEmptyQueueStrategy.REPEAT,
+        default_response="SHOULD_NOT_LEAK",
+    )
+    inst = get_steerable_registry().get_or_create(inst_id, "daemon", cfg)
+    inst.push(SteerableResponse(text='{"status": "needs_more_context"}'))
+
+    provider = InferenceConfig(
+        format=InferenceFormat.STEERABLE,
+        base_url="https://openrouter.ai/api/v1",
+        steerable=cfg,
+    )
+
+    token = var_child_runnable_config.set(
+        RunnableConfig(callbacks=[_RecordingCallback()], tags=["outer"], metadata={"outer": True})
+    )
+    try:
+        output = await invoke_daemon(
+            provider=provider,
+            model="steerable-model",
+            instructions="Test instructions",
+            input_payload="Test payload",
+            steerable_instance_id=inst_id,
+            raw=True,
+        )
+    finally:
+        var_child_runnable_config.reset(token)
+
+    assert output == '{"status": "needs_more_context"}'
+    assert leaked_events == []

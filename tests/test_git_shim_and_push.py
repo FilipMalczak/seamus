@@ -1107,7 +1107,9 @@ def _git_text(cwd: Path, *args: str) -> str:
     ).stdout.strip()
 
 
-def test_commit_all_stages_commits_and_reports_errors(tmp_path: Path) -> None:
+def test_commit_all_stages_commits_and_reports_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Commit-all stages every change, refreshes details, and rejects unsafe requests."""
     agent, session, ext_mgr, working_copy, _ = _setup_dirty_pull_env(tmp_path)
     client = TestClient(create_app())
@@ -1154,6 +1156,8 @@ def test_commit_all_stages_commits_and_reports_errors(tmp_path: Path) -> None:
     assert missing.status_code == 404
 
     # Author fallback applies only when the working copy has no identity configured.
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     subprocess.run(["git", "config", "--unset", "user.name"], cwd=working_copy, check=False)
     subprocess.run(["git", "config", "--unset", "user.email"], cwd=working_copy, check=False)
     (working_copy / "README.md").write_text("base\nlocal\nfallback\n", encoding="utf-8")

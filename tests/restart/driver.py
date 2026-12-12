@@ -401,8 +401,14 @@ def main() -> None:
         timeout=15.0,
     )
     assert in2.status_code == 202, in2.text
+    # The previous turn left the thread AWAITING_USER, so a single quiescence check can
+    # return before the new turn starts; poll until the session actually reports FAILED.
+    failed_deadline = time.monotonic() + 90.0
     s_failed = _wait_session_quiescent(FRONTEND_URL, agent_id, session_id)
-    assert s_failed["status"] == "FAILED"
+    while s_failed.get("status") != "FAILED" and time.monotonic() < failed_deadline:
+        time.sleep(0.4)
+        s_failed = _wait_session_quiescent(FRONTEND_URL, agent_id, session_id)
+    assert s_failed["status"] == "FAILED", s_failed
 
     _log("Scenario 1: Sending SIGKILL to backend and restarting...")
     _compose("kill", "-s", "SIGKILL", "backend")
