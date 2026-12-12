@@ -1341,6 +1341,25 @@ def extract_bubbles_from_messages(
     ]
 
 
+def extract_typed_bubbles(
+    messages: list[ChatMessageResponse],
+) -> list[tuple[str, int, str]]:
+    """Public wrapper over the ordered (bubble_id, message_index, bubble_kind) extraction."""
+    return _extract_typed_bubbles(messages)
+
+
+def compute_hidden_before_map(
+    messages: list[ChatMessageResponse],
+    *,
+    include_reasoning: bool,
+    include_tool_calls: bool,
+) -> tuple[dict[str, HiddenContentSummarySchema], HiddenContentSummarySchema]:
+    """Public wrapper over per-gap hidden-content accounting (UI ``buildHiddenLabel`` semantics)."""
+    return _compute_hidden_before_map(
+        messages, include_reasoning=include_reasoning, include_tool_calls=include_tool_calls
+    )
+
+
 def paginate_chat_messages(
     messages: list[ChatMessageResponse],
     limit: int = 50,

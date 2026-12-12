@@ -12,6 +12,7 @@ import {
   ChevronRight,
   Clock,
   Copy,
+  FileText,
   HeartPulse,
   Loader2,
   Maximize2,
@@ -45,7 +46,7 @@ import {
   writeComposerDraft,
 } from "../utils/composerDraft";
 import { useThreadStream } from "../hooks/useThreadStream";
-import { useInteractionNotifications } from "../hooks/useInteractionNotifications";
+import { TranscriptExportModal } from "./TranscriptExportModal";import { useInteractionNotifications } from "../hooks/useInteractionNotifications";
 import { useAutoGrowTextarea } from "../hooks/useAutoGrowTextarea";
 import { computeBubbleSequenceIndices, TRAILING_GAP_KEY, computeCompactGaps, extractBubblesFromMessages } from "../utils/sequence";
 import {
@@ -216,6 +217,7 @@ export function ChatArea({
   const pendingScrollAdjustRef = useRef<{ oldScrollTop: number; oldScrollHeight: number } | null>(null);
   const pendingAnchorRestoreRef = useRef<Array<{ id: string; topOffset: number }> | null>(null);
   const [healthMenuOpen, setHealthMenuOpen] = useState<boolean>(false);
+  const [transcriptOpen, setTranscriptOpen] = useState<boolean>(false);
   const [updatingHealthMode, setUpdatingHealthMode] = useState<boolean>(false);
   const prevVisibilityRef = useRef<{
     showReasoning: boolean;
@@ -988,8 +990,18 @@ export function ChatArea({
                 : `${formatCost(threadCostUsd)} / ${formatCost(sessionCostUsd)}`}
             </span>
           )}
-          {sessionStatus === "ACTIVE" && onSwitchMode && (
-            <div className="mode-selector-group" role="group" aria-label="Operational Mode">
+          <button
+            type="button"
+            className="btn-secondary transcript-export-btn"
+            data-testid="chat-transcript-export"
+            title="Export session transcript as Markdown"
+            disabled={!agentId || !sessionId}
+            onClick={() => setTranscriptOpen(true)}
+          >
+            <FileText className="size-3" />
+            <span>Export</span>
+          </button>
+          {sessionStatus === "ACTIVE" && onSwitchMode && (            <div className="mode-selector-group" role="group" aria-label="Operational Mode">
               <button
                 type="button"
                 className={`mode-selector-btn ${activeSessionMode === "chat" ? "active" : ""}`}
@@ -1568,6 +1580,15 @@ export function ChatArea({
           </button>
         </div>
       </div>
+
+      {transcriptOpen && agentId && sessionId && (
+        <TranscriptExportModal
+          agentId={agentId}
+          sessionId={sessionId}
+          sessionName={sessionName}
+          onClose={() => setTranscriptOpen(false)}
+        />
+      )}
     </main>
   );
 }

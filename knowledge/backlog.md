@@ -111,6 +111,20 @@ Persistent record of work intentionally left outstanding across the project, mai
 - **Provenance**: [0107-composer-drafts-and-tree-expansion-persistence.md](../decisions/0107-composer-drafts-and-tree-expansion-persistence.md), `ui/src/utils/treeExpansion.ts`.
 
 
+### Redaction and Normalization of Exported Session Transcripts
+- **Description**: The exported transcript ([REQ-072](./requirements.md#req-072-session-transcript-export-as-pr-pasteable-markdown)) is emitted verbatim: it can contain absolute host paths, workspace-internal identifiers, credential *references* (never resolved secrets), and session-specific noise that is meaningless in a public PR description. A future pass should offer opt-in normalization — rewriting absolute paths to repository-relative ones, collapsing long ids, and applying an explicit deny-list — before the Markdown is generated.
+- **Why Deferred**: The export is a manual, operator-reviewed copy-to-PR action, and secret values never reach the transcript (credentials resolve to opaque references). Heuristic rewriting risks mangling legitimate content, so a wrong normalization is worse than none.
+- **Revisit Trigger**: The first time a transcript has to be scrubbed by hand before pasting, or when exports start being shared outside the operator's own PRs.
+- **Provenance**: [0111-session-transcript-export.md](../decisions/0111-session-transcript-export.md), `src/seamus/export/transcript.py`.
+
+
+### Automated PR-Body Attachment of Session Transcripts
+- **Description**: After a merged `dogfood` PR, its description currently has to be edited by hand with the exported transcript. A future capability could attach the rendered Markdown to the Sync PR body (or a dedicated comment) automatically on accept/merge, keyed by the accepting session.
+- **Why Deferred**: Writing to a PR description is a mutation of the deliverable surface and needs its own review/idempotency semantics (re-merge, re-export, manual edits) plus a decision about which preset is authoritative. The manual Export → Copy → paste path has none of those hazards.
+- **Revisit Trigger**: Once the export is used routinely for every dogfood PR, or when the operator asks for the transcript to be part of the delivered artifact rather than a copy-paste step.
+- **Provenance**: [0111-session-transcript-export.md](../decisions/0111-session-transcript-export.md), [REQ-072](./requirements.md#req-072-session-transcript-export-as-pr-pasteable-markdown).
+
+
 ### Backend Enforcement of `enable_delete` Setting on DELETE Endpoints
 - **Description**: If the system settings flag `enable_delete` is `false`, calling any HTTP `DELETE` endpoint (`DELETE /api/v-alpha/agent/{id}` or `DELETE /api/v-alpha/agent/{id}/session/{id}`) should be rejected with an HTTP 400 Bad Request error rather than executing the deletion. Currently, `enable_delete` gates UI button visibility in the navigation tree, but the backend endpoints remain reachable directly via API.
 - **Why Deferred**: In a single-operator environment, the client-side UI gate and confirmation dialogs prevent accidental deletion. Direct unauthorized curl/API requests represent a low probability outside malicious or rogue clients.
