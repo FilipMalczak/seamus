@@ -138,6 +138,114 @@ def test_build_agent_inspect_report(tmp_path: pytest.MonkeyPatch) -> None:
     assert report.git.repo_name == f"session-{session.id}"
 
 
+def _write_plan_file(data_dir: Path, name: str, content: str) -> None:
+    data_dir.mkdir(parents=True, exist_ok=True)
+    (data_dir / name).write_text(content, encoding="utf-8")
+
+
+def _plan_test_config() -> AgentConfig:
+    return AgentConfig(
+        inference=InferenceConfig(
+            format=InferenceFormat.OPENAI,
+            base_url="https://openrouter.ai/api/v1",
+            credential="sk-secret-key-12345",
+        ),
+        model_name="openai/gpt-oss-120b",
+    )
+
+
+def test_inspect_report_renders_markdown_plan_document() -> None:
+    """Verify /workspace/plan.md is surfaced as a markdown plan document."""
+    store = HarnessStore()
+    reset_harness_store(store)
+    agent = store.create_agent(config=_plan_test_config(), name="plan-doc-agent")
+    session = list(agent.sessions.values())[0]
+    ws_mgr = get_workspace_manager()
+    _write_plan_file(
+        ws_mgr.get_session_data_dir(agent.id, session.id),
+        "plan.md",
+        "# Plan\n\nDo the thing.",
+    )
+
+    report = build_agent_inspect_report(str(agent.id), str(session.id))
+
+    assert report.plan_document is not None
+    assert report.plan_document.path == "/workspace/plan.md"
+    assert report.plan_document.format == "markdown"
+    assert "Do the thing." in report.plan_document.content
+    assert report.plan_document.truncated is False
+
+
+def test_inspect_report_prefers_markdown_over_text_plan() -> None:
+    """Verify plan.md wins when both plan.md and plan.txt exist."""
+    store = HarnessStore()
+    reset_harness_store(store)
+    agent = store.create_agent(config=_plan_test_config(), name="plan-doc-precedence-agent")
+    session = list(agent.sessions.values())[0]
+    data_dir = get_workspace_manager().get_session_data_dir(agent.id, session.id)
+    _write_plan_file(data_dir, "plan.md", "# Markdown plan")
+    _write_plan_file(data_dir, "plan.txt", "Text plan")
+
+    report = build_agent_inspect_report(str(agent.id), str(session.id))
+
+    assert report.plan_document is not None
+    assert report.plan_document.format == "markdown"
+    assert report.plan_document.path == "/workspace/plan.md"
+    assert "Markdown plan" in report.plan_document.content
+
+
+def test_inspect_report_renders_text_plan_document() -> None:
+    """Verify a lone /workspace/plan.txt is surfaced as a text plan document."""
+    store = HarnessStore()
+    reset_harness_store(store)
+    agent = store.create_agent(config=_plan_test_config(), name="plan-txt-agent")
+    session = list(agent.sessions.values())[0]
+    _write_plan_file(
+        get_workspace_manager().get_session_data_dir(agent.id, session.id),
+        "plan.txt",
+        "1. Do the thing.",
+    )
+
+    report = build_agent_inspect_report(str(agent.id), str(session.id))
+
+    assert report.plan_document is not None
+    assert report.plan_document.format == "text"
+    assert report.plan_document.path == "/workspace/plan.txt"
+    assert "Do the thing." in report.plan_document.content
+
+
+def test_inspect_report_omits_absent_plan_document() -> None:
+    """Verify plan_document is None when no workspace plan file exists."""
+    store = HarnessStore()
+    reset_harness_store(store)
+    agent = store.create_agent(config=_plan_test_config(), name="no-plan-agent")
+    session = list(agent.sessions.values())[0]
+
+    report = build_agent_inspect_report(str(agent.id), str(session.id))
+
+    assert report.plan_document is None
+
+
+def test_inspect_report_truncates_large_plan_document() -> None:
+    """Verify oversized plan documents are truncated with a marker."""
+    store = HarnessStore()
+    reset_harness_store(store)
+    agent = store.create_agent(config=_plan_test_config(), name="plan-truncation-agent")
+    session = list(agent.sessions.values())[0]
+    _write_plan_file(
+        get_workspace_manager().get_session_data_dir(agent.id, session.id),
+        "plan.md",
+        "x" * 25000,
+    )
+
+    report = build_agent_inspect_report(str(agent.id), str(session.id))
+
+    assert report.plan_document is not None
+    assert report.plan_document.truncated is True
+    assert report.plan_document.content.endswith("... [truncated]")
+    assert len(report.plan_document.content) < 25000
+
+
 def test_inspect_endpoint_http(client: TestClient) -> None:
     """Verify GET /api/v-alpha/agent/{agent}/session/{session}/inspect endpoint via HTTP."""
     # 1. Create an agent
@@ -167,6 +275,7 @@ def test_inspect_endpoint_http(client: TestClient) -> None:
     assert "git" in data
     assert "history" in data
     assert "workspace" in data
+    assert data["plan_document"] is None
     assert data["git"]["branch"] == "main"
     assert data["git"]["repo_name"] == f"session-{session_id}"
 
@@ -205,6 +314,27 @@ def test_inspect_workspace_files(client: TestClient) -> None:
     files = data["workspace"]["files"]
     assert "output.txt" in files
     assert "src/main.py" in files
+
+
+def test_inspect_endpoint_returns_plan_document(client: TestClient) -> None:
+    """Verify the inspect endpoint exposes the workspace plan document."""
+    create_res = client.post("/api/v-alpha/agents", json={"name": "plan-doc-http-agent"})
+    agent_id = create_res.json()["id"]
+    agent_detail = client.get(f"/api/v-alpha/agent/{agent_id}").json()
+    session_id = agent_detail["sessions"][0]["id"]
+
+    from uuid import UUID
+
+    data_dir = get_workspace_manager().get_session_data_dir(UUID(agent_id), UUID(session_id))
+    _write_plan_file(data_dir, "plan.md", "# Approved plan")
+
+    res = client.get(f"/api/v-alpha/agent/{agent_id}/session/{session_id}/inspect")
+    assert res.status_code == 200
+    plan_document = res.json()["plan_document"]
+    assert plan_document["path"] == "/workspace/plan.md"
+    assert plan_document["format"] == "markdown"
+    assert "Approved plan" in plan_document["content"]
+    assert plan_document["truncated"] is False
 
 
 def test_inspect_extracts_todos_from_workspace() -> None:

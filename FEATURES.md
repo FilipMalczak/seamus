@@ -200,6 +200,7 @@ stateDiagram-v2
   3. **Execute (`plan/execute`)**: With the plan approved, the agent implements and verifies the deliverables surgically.
   - *Periodic Plan Supervision*: `plan/discuss` and `plan/make` run phase-specific consolidation checkpoints every `plan_supervision_interval` inferences (default `10`, inference `0` omitted) via `SupervisionMiddleware`, while `plan/execute` runs dynamic, plan-aware LLM supervision (`PlanExecuteSupervisor` + adaptive `PlanExecuteScheduler`, [0105](./decisions/0105-plan-execute-supervision-and-health.md)) that reads the approved plan, mounted-repo Git snapshot, and todos, stays silent when on track, and intervenes concisely on debugging thrash, plan drift, scope creep, or wrap-up readiness.
 - **Escape Hatch (`discard()`)**: The user or agent can abort the plan workflow at any time, cleaning up active plan artifacts.
+- **Plan Archival**: Leaving Plan mode (via `discard()`, a mode switch, or accepting a plan-mode thread) moves `/workspace/plan.md` and `/workspace/plan.txt` into `/workspace/past-plans/plan-<n>.<ext>` so a stale plan can never be mistaken for the current one. Numbering is monotonic and never reuses gaps.
 
 ### 5. Adaptive UI (A2UI v1.0) & Dynamic Artifacts
 
@@ -297,7 +298,7 @@ Inspect exactly what the language model sees and executes via the UI `[Inspector
 
 - **Decomposed Composite Prompt Layers**: View the exact LMXML system prompt generated for the active turn, split cleanly into Scaffolding, Dynamic Runtime Context (paths, IDs, dates), and Custom Instructions, with one-click copy.
 - **Registered Tool Schemas, Semantic Label Badges & Interactive Disabling**: Interactive accordion displaying formatted JSON Schema parameter definitions for every tool exposed to the agent, augmented by semantic colored badges (`opensandbox`, `harness`, `planning`, `web`, `skills`) loaded from `tool_labeling.json` with interactive category filtering and a per-tool enable/disable checkbox in each card header persisted to `AgentConfig.disabled_tools`.
-- **Active Todos Checklist**: Real-time inspection of active task planning items managed by DeepAgents `TodoListMiddleware`.
+- **Planning Tab**: Real-time inspection of active task planning items managed by DeepAgents `TodoListMiddleware`, rendered as compact cards, followed by the workspace plan document (`/workspace/plan.md` as Markdown, or `/workspace/plan.txt` verbatim) so the approved plan is visible even when plan artifacts are disabled.
 - **Runtime Inference Parameters & Attempt Summaries**: Model identifier, base URL, sampling parameters, masked credential references, and per-session `attempts` execution-epoch history (`head_attempt_id`, `attempt_count`).
 - **Subagent Delegation Surface**: The Inspector reports the effective `subagents` mode plus the configured subagent roster (stock `general-purpose` when `deepagents`), so the delegated tool surface is visible next to the tool schemas.
 

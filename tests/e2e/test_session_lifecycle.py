@@ -345,6 +345,10 @@ async def test_mode_switch_spawns_new_thread_and_closes_plan(
     plan_id = session.active_plan_id
     assert plan_id is not None
 
+    data_dir = session_dir(session)["data"]
+    data_dir.mkdir(parents=True, exist_ok=True)
+    (data_dir / "plan.md").write_text("# Approved plan", encoding="utf-8")
+
     switched = await client.post(
         f"/api/v-alpha/agent/{ctx['agent_id']}/session/{ctx['session_id']}/mode",
         json={"mode": "chat"},
@@ -364,6 +368,11 @@ async def test_mode_switch_spawns_new_thread_and_closes_plan(
     dirs = session_dir(session)
     plan_dir = dirs["artifacts"] / "plans" / str(plan_id)
     assert (plan_dir / "closed.marker").is_file()
+
+    # The workspace plan file is archived out of the new thread's workspace.
+    archived = dirs["data"] / "past-plans" / "plan-1.md"
+    assert archived.read_text(encoding="utf-8") == "# Approved plan"
+    assert not (dirs["data"] / "plan.md").exists()
 
 
 @pytest.mark.asyncio

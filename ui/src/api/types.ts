@@ -806,6 +806,13 @@ export interface WorkspaceInspectInfo {
   files: string[];
 }
 
+export interface PlanDocumentInspectInfo {
+  path: string;
+  format: "markdown" | "text";
+  content: string;
+  truncated: boolean;
+}
+
 export interface TodoInspectItem {
   id?: string | null;
   content: string;
@@ -985,6 +992,7 @@ export interface AgentInspectReport {
   mounted_repositories?: MountedRepoInspectInfo[];
   history: HistoryInspectInfo;
   workspace: WorkspaceInspectInfo;
+  plan_document?: PlanDocumentInspectInfo | null;
   steerable_models?: SteerableInspectInfo[];
   native_git_shadow_warning?: string | null;
   usage?: UsageInspectInfo | null;

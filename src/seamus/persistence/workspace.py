@@ -31,6 +31,10 @@ logger = logging.getLogger(__name__)
 
 _EVENT_TYPE_ADAPTER: TypeAdapter[Event] | None = None
 
+_PLAN_ARCHIVE_DIR = "past-plans"
+_PLAN_ARCHIVE_SUFFIXES = (".md", ".txt")
+_PLAN_ARCHIVE_NAME_RE = re.compile(r"plan-(\d+)\.(?:md|txt)")
+
 
 def get_event_type_adapter() -> TypeAdapter[Event]:
     """Return singleton TypeAdapter for AG-UI events."""
@@ -443,6 +447,63 @@ class GitWorkspaceManager:
     def get_session_data_dir(self, agent_id: UUID, session_id: UUID) -> Path:
         """Return path to the session's agent-accessible data/ directory."""
         return self.get_session_workspace_path(agent_id, session_id) / "data"
+
+    def archive_session_plan_files(self, agent_id: UUID, session_id: UUID) -> list[Path]:
+        """Move workspace plan files into data/past-plans/plan-<n>.<ext>.
+
+        Best-effort: archival must never break mode switching or discard, so failures are
+        logged and skipped. Numbering is monotonic (max existing + 1) and never reuses gaps.
+        """
+        data_dir = self.get_session_data_dir(agent_id, session_id)
+        if not data_dir.is_dir():
+            return []
+
+        sources: list[Path] = []
+        try:
+            entries = [p for p in data_dir.iterdir() if p.is_file()]
+        except OSError:
+            return []
+        for suffix in _PLAN_ARCHIVE_SUFFIXES:
+            for candidate in entries:
+                if candidate.stem.lower() == "plan" and candidate.suffix.lower() == suffix:
+                    sources.append(candidate)
+                    break
+        if not sources:
+            return []
+
+        archive_dir = data_dir / _PLAN_ARCHIVE_DIR
+        try:
+            archive_dir.mkdir(parents=True, exist_ok=True)
+            numbers = [
+                int(match.group(1))
+                for entry in archive_dir.iterdir()
+                if (match := _PLAN_ARCHIVE_NAME_RE.fullmatch(entry.name))
+            ]
+            next_n = max(numbers, default=0) + 1
+        except OSError:
+            logger.debug(
+                "Failed to prepare plan archive directory for session %s",
+                session_id,
+                exc_info=True,
+            )
+            return []
+
+        archived: list[Path] = []
+        for source in sources:
+            destination = archive_dir / f"plan-{next_n}{source.suffix.lower()}"
+            try:
+                shutil.move(str(source), str(destination))
+            except OSError:
+                logger.debug(
+                    "Failed to archive plan file %s for session %s",
+                    source,
+                    session_id,
+                    exc_info=True,
+                )
+                continue
+            logger.debug("Archived plan file %s -> %s", source, destination)
+            archived.append(destination)
+        return archived
 
     def get_session_artifacts_dir(self, agent_id: UUID, session_id: UUID) -> Path:
         """Return path to the session's artifacts/ directory."""

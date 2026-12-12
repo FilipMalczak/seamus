@@ -31,7 +31,7 @@ from seamus.domain.entities import (
     SessionStatus,
     Thread,
 )
-from seamus.domain.modes import normalize_mode_and_phase
+from seamus.domain.modes import ModeName, normalize_mode_and_phase
 from seamus.domain.repositories import MountedRepositoryCheckpointRecord
 from seamus.domain.resolution import (
     EntityNotFoundError,
@@ -3293,7 +3293,17 @@ class HarnessStore:
         ):
             ws_mgr = get_workspace_manager()
 
-            # 1. Close active plan if present (e.g. when accepting Sync PR in Plan/Execute)
+            # 1. Archive workspace plan files and close active plan if present
+            if thread.mode == ModeName.PLAN.value:
+                try:
+                    ws_mgr.archive_session_plan_files(agent.id, session.id)
+                    ws_mgr.commit_local_data_changes(agent.id, session.id, thread.id)
+                except Exception:
+                    logger.exception(
+                        "Failed to archive plan files upon Sync PR accept for session %s",
+                        session.id,
+                    )
+
             if session.active_plan_id:
                 try:
                     artifacts_dir = ws_mgr.get_session_artifacts_dir(agent.id, session.id)
@@ -3398,6 +3408,10 @@ class HarnessStore:
 
         runner = get_runner_registry()._runners.get(str(session.id))
         old_thread = session.get_open_thread()
+        # Capture before create_thread(): reuse-empty mutates the reused thread's mode in place.
+        archiving_plan_files = (
+            old_thread.mode == ModeName.PLAN.value and target_mode != ModeName.PLAN.value
+        )
 
         # Close active plan if one is open when switching modes
         if session.active_plan_id:
@@ -3459,6 +3473,8 @@ class HarnessStore:
             )
 
         try:
+            if archiving_plan_files:
+                ws_mgr.archive_session_plan_files(agent.id, session.id)
             ws_mgr.commit_local_data_changes(agent.id, session.id, old_thread.id)
         except Exception:
             logger.exception("Failed to commit deliverables during mode switch for %s", session.id)
@@ -3495,6 +3511,10 @@ class HarnessStore:
 
         runner = get_runner_registry()._runners.get(str(session.id))
         old_thread = session.get_open_thread()
+        # Capture before create_thread(): reuse-empty mutates the reused thread's mode in place.
+        archiving_plan_files = (
+            old_thread.mode == ModeName.PLAN.value and target_mode != ModeName.PLAN.value
+        )
 
         if session.active_plan_id:
             closed_plan_id = session.active_plan_id
@@ -3553,6 +3573,8 @@ class HarnessStore:
                 }
             )
 
+        if archiving_plan_files:
+            await asyncio.to_thread(ws_mgr.archive_session_plan_files, agent.id, session.id)
         local_sha = await asyncio.to_thread(
             ws_mgr.commit_local_data_changes, agent.id, session.id, old_thread.id
         )

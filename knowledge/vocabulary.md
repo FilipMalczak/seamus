@@ -179,6 +179,9 @@ A specialized interactive artifact (`family="forms"`, `exposition="tabbed"`, `bl
 ### Plan Artifact
 A specialized declarative Markdown document artifact (`family="plans"`, `exposition="tabbed"`, `blocking=false`, `commentable=true`) representing a session-level implementation plan. Rendered in a dedicated tab to the right of `Changes` in the Web UI with a "Proceed" button that advances the session from `plan/make` to `plan/execute` and an inline commenting system for section-level review. Created atomically via `make_plan`. See [artifacts.md](./artifacts.md), [0030-SUPERSEDED-operational-modes-and-plan-mode.md](../decisions/0030-SUPERSEDED-operational-modes-and-plan-mode.md), and [0096-prompt-overhaul-and-rw-mounts.md](../decisions/0096-prompt-overhaul-and-rw-mounts.md).
 
+### Past Plans
+The `/workspace/past-plans/` directory holding plan files archived when a session leaves Plan mode: `plan-<n>.<ext>` where `n` is `max(existing n) + 1` starting at `1`, never reusing gaps, and both `.md` and `.txt` for one archival share the same `n`. Archival moves `/workspace/plan.md` and `/workspace/plan.txt` out of the working tree on `discard()`, a mode switch out of `plan`, or accepting a plan-mode thread, so a stale plan cannot be mistaken for the current one ([0112-planning-tab-and-plan-archival.md](../decisions/0112-planning-tab-and-plan-archival.md)).
+
 ### Bundled Skill
 A core harness platform skill maintained directly in repository source (`src/seamus/skills/bundled/`), mounted into OpenSandbox at `/skills/bundled` with highest precedence over session and system skills, and surfaced in the Agent Inspector.
 

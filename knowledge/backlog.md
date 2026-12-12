@@ -40,7 +40,7 @@ Persistent record of work intentionally left outstanding across the project, mai
 
 ### Automatically Persist Plan Markdown to `/workspace/plan.md` When Artifacts Are Enabled
 - **Description**: Automatically write and keep `/workspace/plan.md` in sync whenever `make_plan`, `update_plan`, or `edit_plan` mutates the session's active Plan artifact (`artifacts_implementation="seamus"`), matching the `/workspace/plan.md` workspace file produced in `plan/make` when `artifacts_implementation="none"`.
-- **Why Deferred**: When artifacts are enabled, `/artifacts/plans/<plan_id>/plan.md` already provides the authoritative read-only handoff to `plan/execute`. Automatically mirroring to `/workspace/plan.md` touches `PlanBuilder` / Sync PR diff scoping and is deferred until plan file conventions are unified.
+- **Why Deferred**: When artifacts are enabled, `/artifacts/plans/<plan_id>/plan.md` already provides the authoritative read-only handoff to `plan/execute`. Automatically mirroring to `/workspace/plan.md` touches `PlanBuilder` / Sync PR diff scoping and is deferred until plan file conventions are unified. Note that plan archival ([0112-planning-tab-and-plan-archival.md](../decisions/0112-planning-tab-and-plan-archival.md)) only moves workspace plan files, so artifact-only plans are never archived.
 - **Revisit Trigger**: When unifying plan consumption across artifact-enabled and artifact-disabled sessions or auditing Plan mode artifact lifecycle.
 - **Provenance**: [0096-prompt-overhaul-and-rw-mounts.md](../decisions/0096-prompt-overhaul-and-rw-mounts.md), `src/seamus/harness/artifacts.py`, `src/seamus/harness/prompt.py`.
 

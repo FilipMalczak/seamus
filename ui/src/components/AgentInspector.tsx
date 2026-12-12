@@ -55,7 +55,7 @@ export type InspectorSubTab =
   | "prompt"
   | "tools"
   | "skills"
-  | "todos"
+  | "planning"
   | "inference"
   | "health"
   | "chat-supervision"
@@ -500,11 +500,11 @@ export function AgentInspector({
 
         <button
           type="button"
-          className={`inspector-tab-btn ${subTab === "todos" ? "active" : ""}`}
-          onClick={() => setSubTab("todos")}
+          className={`inspector-tab-btn ${subTab === "planning" ? "active" : ""}`}
+          onClick={() => setSubTab("planning")}
         >
           <ListTodo className="size-4" />
-          <span>Todos</span>
+          <span>Planning</span>
           <span className="tab-counter">{(report.todos || []).length}</span>
         </button>
 
@@ -945,8 +945,8 @@ export function AgentInspector({
           </div>
         )}
 
-        {/* TAB: TODOS */}
-        {subTab === "todos" && (
+        {/* TAB: PLANNING */}
+        {subTab === "planning" && (
           <div className="inspector-todos-panel">
             <div className="todos-panel-header">
               <div className="todos-setting-info">
@@ -1030,6 +1030,28 @@ export function AgentInspector({
                     <div className="todo-content">{todo.content}</div>
                   </div>
                 ))}
+              </div>
+            )}
+
+            {report.plan_document && (
+              <div className="plan-document-section">
+                <div className="todos-panel-header">
+                  <span className="text-xs text-neutral-400 font-medium">Plan Document</span>
+                  <span className="plan-document-path">{report.plan_document.path}</span>
+                </div>
+                {report.plan_document.format === "markdown" ? (
+                  <div className="skill-markdown-body plan-markdown-body">
+                    <MarkdownRenderer
+                      content={report.plan_document.content}
+                      variant="assistant"
+                    />
+                  </div>
+                ) : (
+                  <pre className="plan-text-body">{report.plan_document.content}</pre>
+                )}
+                {report.plan_document.truncated && (
+                  <span className="text-xs text-neutral-400">Truncated for display.</span>
+                )}
               </div>
             )}
           </div>
