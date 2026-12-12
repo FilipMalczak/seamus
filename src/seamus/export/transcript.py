@@ -84,7 +84,7 @@ class TranscriptOptions:
     include_timestamps: bool = False
     include_hidden_summaries: bool = True
     include_rewound: bool = True
-    max_message_chars: int = 2000
+    max_message_chars: int = 1000
 
 
 @dataclass(frozen=True)
@@ -120,10 +120,9 @@ PRESETS: dict[str, TranscriptOptions] = {
     "pr": TranscriptOptions(
         include_header=False,
         include_artifacts=False,
-        include_health=True,
         include_hidden_summaries=False,
         include_rewound=False,
-        max_message_chars=0,
+        max_message_chars=1000,
     ),
     "showcase": TranscriptOptions(),
     "audit": TranscriptOptions(
@@ -325,10 +324,24 @@ def _format_provenance(sources: Sequence[str] | None) -> str:
 
 
 def _truncate(body: str, max_chars: int) -> str:
+    """Keep ``max_chars`` of content as ``head + tail`` around an elision marker.
+
+    Both ends are kept because the informative part of a long message is often
+    its conclusion, not its opening. The head takes ``max_chars // 2`` and the
+    tail takes the remainder, so an odd budget rounds up at the tail.
+    """
     if max_chars <= 0 or len(body) <= max_chars:
         return body
     elided = len(body) - max_chars
-    return f"{body[:max_chars]}\n\n_[… elided {elided} characters]_"
+    head_chars = max_chars // 2
+    tail_chars = max_chars - head_chars
+    plural = "" if elided == 1 else "s"
+    parts = [
+        body[:head_chars].rstrip(),
+        f"_[… elided {elided} character{plural}]_",
+        body[len(body) - tail_chars :].lstrip(),
+    ]
+    return "\n\n".join(part for part in parts if part)
 
 
 def _quote(text: str) -> str:

@@ -78,21 +78,29 @@ happened to scroll.
     errors and hidden-gap summaries stay inline so they never compete with the conversation outline.
 
 7b. **`pr` is the default preset.** Flag set: `include_errors`, `include_synthetic`,
-    `include_supervisory`, `include_inference_stopped`, `include_health` on; header, artifacts,
-    hidden-gap summaries, rewound expansion, reasoning, tool-call names and timestamps off, with
-    `max_message_chars=0`. The presets answer different questions — PR wants the conversation plus the
-    events that explain its shape and not metadata the reviewer already has; `showcase` stays the
-    metadata-rich demo, and `audit` adds reasoning, tool names and timestamps. Because presets are
-    complete flag sets rather than sparse overrides, the UI is a client of the same enumeration.
+    `include_supervisory`, `include_inference_stopped` on; header, artifacts, hidden-gap summaries,
+    rewound expansion, reasoning, tool-call names, timestamps and health *signal rows* off, with
+    `max_message_chars=1000`. Health is split deliberately: `include_health` governs the
+    `HEALTH_SIGNAL`/`HEALTH_INTERVENTION` diagnostic rows, which are harness telemetry, while the
+    guidance the harness *injects* in response arrives as a supervisory user message and is governed
+    by `include_supervisory` — so a PR shows "the agent was steered" without showing the detector
+    internals. The presets answer different questions — PR wants the conversation plus the events
+    that explain its shape and not metadata the reviewer already has; `showcase` stays the
+    metadata-rich demo, and `audit` adds reasoning, tool names, timestamps and health rows. Because
+    presets are complete flag sets rather than sparse overrides, the UI is a client of the same
+    enumeration.
 
 8. **Gap wording is reused, not reimplemented.** `buildHiddenLabel`'s exact phrasing ("N reasoning
    sections, M tool calls") must match the UI, so `harness/messages.py` gained two additive public
    wrappers (`extract_typed_bubbles`, `compute_hidden_before_map`) over the existing private helpers.
    `paginate_chat_messages` and its call sites are untouched.
 
-9. **Truncation is explicit.** `max_message_chars` keeps the head and appends
-   `_[… elided N characters]_`. The daemon formatter's silent head+tail cut is the explicit
-   anti-pattern; nothing here is ever silently dropped or invented.
+9. **Truncation is explicit and keeps both ends.** The default cap is 1000 characters. A collapsed
+   message keeps `floor(max_chars / 2)` leading characters, then an `_[… elided N characters]_`
+   marker, then the `ceil(max_chars / 2)` trailing characters — exactly `max_chars` of content. Both
+   ends matter because a long message's conclusion is usually its payload (a verdict, a command, a
+   failing assertion), while its opening establishes what it is about. The daemon formatter's silent
+   cut is the explicit anti-pattern; nothing here is ever silently dropped or invented.
 
 10. **No redaction and no tracebacks in v1.** The operator reviews the text before pasting. Run
     errors render as type plus message; a traceback would leak absolute host paths and is not part of

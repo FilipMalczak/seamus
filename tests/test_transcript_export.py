@@ -222,13 +222,22 @@ def test_pr_preset_keeps_events_and_drops_metadata() -> None:
                 "severity": "warning",
                 "summary": "Repeating the same tool call",
             },
+            {
+                "type": "USER_MESSAGE",
+                "id": "guidance",
+                "content": f"{SUPERVISORY_MESSAGE_INDICATOR} Try a different approach",
+            },
         ]
     )
     items = _timeline_from_messages(messages)
     text = render_transcript(items, PRESETS["pr"], _context())
     assert "# User" in text
     assert "> **Run error** (ValueError) — boom" in text
-    assert "> **Health** warning · repeat" in text
+    # The health signal row is a harness diagnostic, so PR mode hides it...
+    assert "> **Health**" not in text
+    # ...but the guidance it produced is a supervisory message and stays.
+    assert "# Supervisor" in text
+    assert "Try a different approach" in text
     assert "### Session" not in text
     assert "_1 reasoning section" not in text
     assert "<details>" not in text
@@ -438,15 +447,45 @@ def test_timestamps_are_appended_only_when_enabled() -> None:
     assert " · 2025-12-11" in render_transcript(items, PRESETS["audit"], None)
 
 
-def test_truncation_emits_explicit_elision_marker() -> None:
+def test_truncation_keeps_both_ends_around_the_elision_marker() -> None:
     messages = aggregate_events_to_chat_messages(
-        [{"type": "USER_MESSAGE", "id": "u1", "content": "x" * 30}]
+        [{"type": "USER_MESSAGE", "id": "u1", "content": "H" * 15 + "T" * 15}]
     )
     items = _timeline_from_messages(messages)
     text = render_transcript(items, TranscriptOptions(max_message_chars=10), None)
-    assert "x" * 10 in text
+    # floor(10 / 2) leading chars, ceil(10 / 2) trailing chars.
+    assert "H" * 5 in text
+    assert "T" * 5 in text
     assert "_[… elided 20 characters]_" in text
-    assert "x" * 30 in render_transcript(items, TranscriptOptions(max_message_chars=0), None)
+    assert "H" * 6 not in text
+    assert "T" * 6 not in text
+    assert text.index("HHHHH") < text.index("elided") < text.index("TTTTT")
+    assert "H" * 15 + "T" * 15 in render_transcript(
+        items, TranscriptOptions(max_message_chars=0), None
+    )
+
+
+def test_truncation_rounds_the_odd_budget_up_at_the_tail() -> None:
+    messages = aggregate_events_to_chat_messages(
+        [{"type": "USER_MESSAGE", "id": "u1", "content": "H" * 15 + "T" * 15}]
+    )
+    items = _timeline_from_messages(messages)
+    text = render_transcript(items, TranscriptOptions(max_message_chars=7), None)
+    # 7 // 2 = 3 leading, 7 - 3 = 4 trailing: the budget is spent exactly.
+    assert "H" * 3 in text and "H" * 4 not in text
+    assert "T" * 4 in text and "T" * 5 not in text
+    # Every kept character is accounted for.
+    assert "elided 23 characters" in text
+
+
+def test_default_length_cap_is_one_thousand() -> None:
+    assert TranscriptOptions().max_message_chars == 1000
+    assert PRESETS["pr"].max_message_chars == 1000
+    messages = aggregate_events_to_chat_messages(
+        [{"type": "USER_MESSAGE", "id": "u1", "content": "x" * 1500}]
+    )
+    text = render_transcript(_timeline_from_messages(messages), PRESETS["pr"], None)
+    assert "elided 500 characters" in text
 
 
 # --------------------------------------------------------------------------------------
@@ -727,8 +766,11 @@ def test_pr_preset_is_the_default_and_keeps_only_events() -> None:
     assert pr.include_errors
     assert pr.include_synthetic
     assert pr.include_inference_stopped
-    assert pr.include_health
     assert pr.include_supervisory
+    assert pr.max_message_chars == 1000
+    # Health *signal rows* are diagnostics about the harness, not conversation;
+    # the guidance messages they produce arrive as supervisory messages above.
+    assert not pr.include_health
     assert not pr.include_header
     assert not pr.include_artifacts
     assert not pr.include_hidden_summaries

@@ -136,9 +136,9 @@ test("REQ-072: the modal offers the four presets and renders returned Markdown",
   assert.equal(output.getAttribute("readonly"), "");
   assert.equal(calls.length, 1);
   assert.match(calls[0], /\/session\/.*\/transcript\?/);
-  // PR is the default preset, and it lifts the length cap.
+  // PR is the default preset, with its own 1k length cap.
   assert.match(calls[0], /preset=pr/);
-  assert.match(calls[0], /max_message_chars=0/);
+  assert.match(calls[0], /max_message_chars=1000/);
 
   await unmount();
 });
@@ -153,8 +153,8 @@ test("REQ-072: the PR default disables metadata and keeps event categories", asy
   assert.match(calls[0], /include_errors=true/);
   assert.match(calls[0], /include_synthetic=true/);
   assert.match(calls[0], /include_inference_stopped=true/);
-  assert.match(calls[0], /include_health=true/);
   assert.match(calls[0], /include_supervisory=true/);
+  assert.match(calls[0], /include_health=false/);
   assert.match(calls[0], /include_header=false/);
   assert.match(calls[0], /include_artifacts=false/);
   assert.match(calls[0], /include_hidden_summaries=false/);
@@ -200,7 +200,38 @@ test("REQ-072: switching presets resets every flag instead of merging", async ()
   assert.match(calls[0], /preset=pr/);
   assert.match(calls[0], /include_reasoning=false/);
   assert.match(calls[0], /include_timestamps=false/);
-  assert.match(calls[0], /include_health=true/);
+  assert.match(calls[0], /include_health=false/);
+
+
+  await unmount();
+});
+
+
+test("REQ-072: the length cap is editable and overrides the preset value", async () => {
+  const { container, unmount, calls } = await renderModal();
+
+
+  const presetRow = container.querySelector(".transcript-preset-row");
+  await click(presetRow.querySelector("button:last-child"));
+  await settle();
+  const field = container.querySelector(".transcript-max-chars");
+  assert.equal(field.value, "1000");
+
+
+  const { act } = await import("react");
+  const setValue = Object.getOwnPropertyDescriptor(
+    globalThis.window.HTMLInputElement.prototype,
+    "value"
+  ).set;
+  await act(async () => {
+    setValue.call(field, "250");
+    field.dispatchEvent(new globalThis.window.Event("input", { bubbles: true }));
+  });
+
+
+  await click(container.querySelector("[data-testid='transcript-generate']"));
+  await settle();
+  assert.match(calls[0], /max_message_chars=250/);
 
 
   await unmount();

@@ -50,16 +50,15 @@ const PRESETS: {
   {
     id: "pr",
     label: "PR",
-    chars: 0,
+    chars: 1000,
     flags: presetFlags({
       include_header: false,
       include_artifacts: false,
-      include_health: true,
       include_hidden_summaries: false,
       include_rewound: false,
     }),
   },
-  { id: "showcase", label: "Showcase", chars: 2000, flags: presetFlags({}) },
+  { id: "showcase", label: "Showcase", chars: 1000, flags: presetFlags({}) },
   {
     id: "audit",
     label: "Full audit",
