@@ -4,7 +4,7 @@ import { Check, Copy, Download, X } from "lucide-react";
 import { getSessionTranscript, type TranscriptExportOptions } from "../api/client";
 import { copyText } from "../utils/clipboard";
 
-export type TranscriptPreset = "showcase" | "audit" | "minimal";
+export type TranscriptPreset = "pr" | "showcase" | "audit" | "minimal";
 
 interface TranscriptFlag {
   key: string;
@@ -30,35 +30,57 @@ const FLAGS: TranscriptFlag[] = [
 ];
 
 // Defaults mirror `PRESETS` on the backend so a preset switch also resets the
-// length cap and the toggles to what that preset actually renders.
+// length cap and the toggles to what that preset actually renders. Each entry
+// carries a *complete* flag map: switching from a preset that enabled a flag to
+// one that disables it must turn it off rather than inherit it.
+const SHOWCASE_FLAGS: Record<string, boolean> = Object.fromEntries(
+  FLAGS.map((flag) => [flag.key, flag.defaultValue])
+);
+
+function presetFlags(overrides: Record<string, boolean>): Record<string, boolean> {
+  return { ...SHOWCASE_FLAGS, ...overrides };
+}
+
 const PRESETS: {
   id: TranscriptPreset;
   label: string;
   chars: number;
-  overrides: Record<string, boolean>;
+  flags: Record<string, boolean>;
 }[] = [
-  { id: "showcase", label: "Showcase", chars: 2000, overrides: {} },
+  {
+    id: "pr",
+    label: "PR",
+    chars: 0,
+    flags: presetFlags({
+      include_header: false,
+      include_artifacts: false,
+      include_health: true,
+      include_hidden_summaries: false,
+      include_rewound: false,
+    }),
+  },
+  { id: "showcase", label: "Showcase", chars: 2000, flags: presetFlags({}) },
   {
     id: "audit",
     label: "Full audit",
     chars: 0,
-    overrides: {
+    flags: presetFlags({
       include_reasoning: true,
       include_tool_calls: true,
       include_health: true,
       include_timestamps: true,
-    },
+    }),
   },
   {
     id: "minimal",
     label: "Minimal",
     chars: 0,
-    overrides: {
+    flags: presetFlags({
       include_header: false,
       include_artifacts: false,
       include_hidden_summaries: false,
       include_rewound: false,
-    },
+    }),
   },
 ];
 
@@ -74,19 +96,16 @@ export interface TranscriptOptionsState {
 }
 
 export function defaultOptions(): TranscriptOptionsState {
-  const flags: FlagMap = {};
-  for (const flag of FLAGS) {
-    flags[flag.key] = flag.defaultValue;
-  }
-  return { preset: "showcase", flags, maxChars: 2000 };
+  const entry = PRESETS[0];
+  return { preset: entry.id, flags: { ...entry.flags }, maxChars: entry.chars };
 }
 
 function readStoredOptions(): TranscriptOptionsState {
   const base = defaultOptions();
   try {
     const rawPreset = window.localStorage.getItem(PRESET_STORAGE_KEY);
-    if (rawPreset === "audit" || rawPreset === "minimal" || rawPreset === "showcase") {
-      base.preset = rawPreset;
+    if (PRESETS.some((candidate) => candidate.id === rawPreset)) {
+      base.preset = rawPreset as TranscriptPreset;
     }
     const rawOptions = window.localStorage.getItem(OPTIONS_STORAGE_KEY);
     if (rawOptions) {
@@ -177,7 +196,7 @@ export function TranscriptExportModal({
       ...prev,
       preset,
       maxChars: entry?.chars ?? 0,
-      flags: { ...prev.flags, ...(entry?.overrides ?? {}) },
+      flags: { ...(entry?.flags ?? SHOWCASE_FLAGS) },
     }));
   };
 

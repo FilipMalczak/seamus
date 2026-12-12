@@ -29,6 +29,7 @@ from seamus.domain.entities import (
     Thread,
 )
 from seamus.export.transcript import (
+    DEFAULT_PRESET,
     PRESETS,
     BranchMarker,
     Rewound,
@@ -181,9 +182,56 @@ def test_user_and_assistant_labels_are_grouped_per_run() -> None:
         ]
     )
     text = render_transcript(_timeline_from_messages(messages), PRESETS["showcase"], None)
-    assert "**User:**\n\nFirst" in text
-    assert text.count("**Assistant:**") == 1
+    assert "# User\n\nFirst" in text
+    assert text.count("# Assistant") == 1
     assert "reply First\n\nSecond paragraph" in text
+
+
+def test_speakers_render_as_level_one_headings() -> None:
+    messages = aggregate_events_to_chat_messages(
+        [
+            *_turn("u1", "Ask"),
+            {
+                "type": "USER_MESSAGE",
+                "id": "sup",
+                "content": f"{SUPERVISORY_MESSAGE_INDICATOR} Keep going",
+            },
+            {
+                "type": "USER_MESSAGE",
+                "id": "syn",
+                "content": f"{SYNTHETIC_MESSAGE_INDICATOR} Button clicked",
+            },
+        ]
+    )
+    text = render_transcript(_timeline_from_messages(messages), PRESETS["showcase"], None)
+    lines = [line for line in text.split("\n") if line.startswith("#")]
+    assert lines == ["# User", "# Assistant", "# Supervisor", "# Synthetic event"]
+
+
+def test_pr_preset_keeps_events_and_drops_metadata() -> None:
+    messages = aggregate_events_to_chat_messages(
+        [
+            *_turn("u1", "Ask"),
+            {"type": "RUN_ERROR", "message": "boom", "error_type": "ValueError"},
+            {
+                "type": "HEALTH_SIGNAL",
+                "id": "e1",
+                "signal_id": "s1",
+                "family": "loop",
+                "kind": "repeat",
+                "severity": "warning",
+                "summary": "Repeating the same tool call",
+            },
+        ]
+    )
+    items = _timeline_from_messages(messages)
+    text = render_transcript(items, PRESETS["pr"], _context())
+    assert "# User" in text
+    assert "> **Run error** (ValueError) — boom" in text
+    assert "> **Health** warning · repeat" in text
+    assert "### Session" not in text
+    assert "_1 reasoning section" not in text
+    assert "<details>" not in text
 
 
 def test_thread_and_attempt_markers() -> None:
@@ -253,8 +301,10 @@ def test_synthetic_and_supervisory_messages_are_marked_and_filterable() -> None:
     )
     items = _timeline_from_messages(messages)
     text = render_transcript(items, PRESETS["showcase"], None)
-    assert "> **Synthetic event** — Click submitted" in text
-    assert "> **Supervisor** — Wrap up the plan" in text
+    assert text.count("# Synthetic event") == 1
+    assert "Click submitted" in text
+    assert text.count("# Supervisor") == 1
+    assert "Wrap up the plan" in text
     assert SYNTHETIC_MESSAGE_INDICATOR not in text
     assert SUPERVISORY_MESSAGE_INDICATOR not in text
 
@@ -413,7 +463,7 @@ def test_rewound_regions_render_collapsed_details() -> None:
     text = render_transcript([_rewound_block()], PRESETS["showcase"], None)
     assert "<details>\n<summary>⤺ Rewound 2 messages before Attempt #2 (retry)</summary>" in text
     assert "> *Discarded by the fork — kept here for provenance.*" in text
-    assert "**User:**\n\ndiscarded" in text
+    assert "# User\n\ndiscarded" in text
     assert text.rstrip().endswith("</details>")
 
 
@@ -437,7 +487,7 @@ def test_branch_marker_is_anchored_to_its_bubble() -> None:
     )
     text = render_transcript(items, PRESETS["showcase"], ctx)
     assert "↳ *Branched off from session “parent-session” here*" in text
-    assert text.index("**User:**") < text.index("↳ *Branched off")
+    assert text.index("# User") < text.index("↳ *Branched off")
 
     missing = _context(branches=(BranchMarker("nope", "parent-session", "after"),))
     assert "Branched off" not in render_transcript(items, PRESETS["showcase"], missing)
@@ -665,8 +715,27 @@ def test_route_returns_markdown_with_default_preset(client: TestClient) -> None:
     res = client.get(f"/api/v-alpha/agent/{agent.id}/session/{session.id}/transcript")
     assert res.status_code == 200
     assert res.headers["content-type"].startswith("text/markdown")
-    assert "### Session: test-session" in res.text
+    assert "# User" in res.text
     assert "hello" in res.text
+    # The default preset is `pr`: a PR body gets the conversation, not metadata.
+    assert "### Session" not in res.text
+
+
+def test_pr_preset_is_the_default_and_keeps_only_events() -> None:
+    pr = PRESETS["pr"]
+    assert DEFAULT_PRESET == "pr"
+    assert pr.include_errors
+    assert pr.include_synthetic
+    assert pr.include_inference_stopped
+    assert pr.include_health
+    assert pr.include_supervisory
+    assert not pr.include_header
+    assert not pr.include_artifacts
+    assert not pr.include_hidden_summaries
+    assert not pr.include_rewound
+    assert not pr.include_reasoning
+    assert not pr.include_tool_calls
+    assert not pr.include_timestamps
 
 
 def test_route_preset_and_explicit_override(client: TestClient) -> None:
@@ -699,7 +768,9 @@ def test_route_joins_artifact_titles(client: TestClient, tmp_path: Path) -> None
     thread.append_event({"type": "TEXT_MESSAGE_START", "message_id": "a1", "role": "assistant"})
     thread.append_event({"type": "ARTIFACT_CREATED", "artifact_id": "uuid-9", "kind": "forms"})
 
-    res = client.get(f"/api/v-alpha/agent/{agent.id}/session/{session.id}/transcript")
+    res = client.get(
+        f"/api/v-alpha/agent/{agent.id}/session/{session.id}/transcript?preset=showcase"
+    )
     assert res.status_code == 200
     # No artifact directory on disk here, so the uuid is the fallback title.
     assert "- Artifact: forms “uuid-9”" in res.text

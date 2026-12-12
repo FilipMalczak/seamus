@@ -28,7 +28,7 @@ let TranscriptExportModal;
 
 const AGENT_ID = "11111111-1111-4111-8111-111111111111";
 const SESSION_ID = "22222222-2222-4222-8222-222222222222";
-const MARKDOWN = "### Session: demo\n\n**User:**\n\nhello\n";
+const MARKDOWN = "# User\n\nhello\n";
 
 
 /**
@@ -114,29 +114,54 @@ beforeEach(() => {
 });
 
 
-test("REQ-072: the modal offers the three presets and renders returned Markdown", async () => {
+test("REQ-072: the modal offers the four presets and renders returned Markdown", async () => {
   const { container, unmount, calls } = await renderModal();
-
 
   const triggers = container.querySelectorAll("[data-testid^='transcript-preset-']");
   assert.deepEqual(
     Array.from(triggers).map((node) => node.dataset.testid),
-    ["transcript-preset-showcase", "transcript-preset-audit", "transcript-preset-minimal"]
+    [
+      "transcript-preset-pr",
+      "transcript-preset-showcase",
+      "transcript-preset-audit",
+      "transcript-preset-minimal",
+    ]
   );
-
 
   await click(container.querySelector("[data-testid='transcript-generate']"));
   await settle();
-
 
   const output = container.querySelector("[data-testid='transcript-output']");
   assert.equal(output.value, MARKDOWN);
   assert.equal(output.getAttribute("readonly"), "");
   assert.equal(calls.length, 1);
   assert.match(calls[0], /\/session\/.*\/transcript\?/);
-  assert.match(calls[0], /preset=showcase/);
-  assert.match(calls[0], /max_message_chars=2000/);
+  // PR is the default preset, and it lifts the length cap.
+  assert.match(calls[0], /preset=pr/);
+  assert.match(calls[0], /max_message_chars=0/);
 
+  await unmount();
+});
+
+
+test("REQ-072: the PR default disables metadata and keeps event categories", async () => {
+  const { container, unmount, calls } = await renderModal();
+
+  await click(container.querySelector("[data-testid='transcript-generate']"));
+  await settle();
+
+  assert.match(calls[0], /include_errors=true/);
+  assert.match(calls[0], /include_synthetic=true/);
+  assert.match(calls[0], /include_inference_stopped=true/);
+  assert.match(calls[0], /include_health=true/);
+  assert.match(calls[0], /include_supervisory=true/);
+  assert.match(calls[0], /include_header=false/);
+  assert.match(calls[0], /include_artifacts=false/);
+  assert.match(calls[0], /include_hidden_summaries=false/);
+  assert.match(calls[0], /include_rewound=false/);
+  assert.match(calls[0], /include_reasoning=false/);
+  assert.match(calls[0], /include_tool_calls=false/);
+  assert.match(calls[0], /include_timestamps=false/);
 
   await unmount();
 });
@@ -154,6 +179,27 @@ test("REQ-072: switching to Full audit requests the audit preset and lifts the l
   assert.match(calls[0], /preset=audit/);
   assert.match(calls[0], /max_message_chars=0/);
   assert.match(calls[0], /include_reasoning=true/);
+  assert.match(calls[0], /include_health=true/);
+
+
+  await unmount();
+});
+
+
+test("REQ-072: switching presets resets every flag instead of merging", async () => {
+  const { container, unmount, calls } = await renderModal();
+
+
+  await click(container.querySelector("[data-testid='transcript-preset-audit']"));
+  await click(container.querySelector("[data-testid='transcript-preset-pr']"));
+  await click(container.querySelector("[data-testid='transcript-generate']"));
+  await settle();
+
+
+  // `pr` disables what `audit` turned on, so the switch must clear it.
+  assert.match(calls[0], /preset=pr/);
+  assert.match(calls[0], /include_reasoning=false/);
+  assert.match(calls[0], /include_timestamps=false/);
   assert.match(calls[0], /include_health=true/);
 
 

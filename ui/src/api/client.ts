@@ -479,7 +479,7 @@ export async function getThreadMessages(
 }
 
 export interface TranscriptExportOptions {
-  preset?: "showcase" | "audit" | "minimal";
+  preset?: "pr" | "showcase" | "audit" | "minimal";
   include_header?: boolean;
   include_synthetic?: boolean;
   include_supervisory?: boolean;

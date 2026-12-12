@@ -51,8 +51,8 @@ happened to scroll.
 
 4. **Discarded content is preserved but collapsed.** A `Rewound` block renders inside `<details>` with
    a `⤺ Rewound N messages before Attempt #M (trigger)` summary, so a PR body shows that something
-   was cut without making the transcript unreadable. `include_rewound=False` (the `minimal` preset)
-   keeps only the italic summary line. Nested rewinds nest the same way.
+   was cut without making the transcript unreadable. `include_rewound=False` (the `pr` and `minimal`
+   presets) keeps only the italic summary line. Nested rewinds nest the same way.
 
 5. **List order is authoritative; timestamps are never used for sorting.** Thread transitions carry
    the thread's creation time, which can precede the bubbles they follow. The renderer walks the list
@@ -65,10 +65,25 @@ happened to scroll.
    unit-testable from plain fixtures while the merge is testable from hand-built `Attempt` chains.
 
 7. **UI only.** The export exists as an **Export** button in the chat header that opens
-   `TranscriptExportModal`: preset chips (Showcase / Full audit / Minimal), a collapsible flag block,
-   a `max_message_chars` field, a read-only result textarea, and Copy / Download `.md` actions. There
-   is no CLI, nothing is written into the repository, and nothing is attached to a PR automatically.
-   No attempt picker either: the session *is* the scope.
+   `TranscriptExportModal`: preset chips (PR / Showcase / Full audit / Minimal), a collapsible flag
+   block, a `max_message_chars` field, a read-only result textarea, and Copy / Download `.md` actions.
+   There is no CLI, nothing is written into the repository, and nothing is attached to a PR
+   automatically. No attempt picker either: the session *is* the scope.
+
+7a. **Speakers are level-1 headings.** `# User`, `# Assistant`, `# Supervisor` and
+    `# Synthetic event` open each message block, so a pasted transcript is navigable in a PR body's
+    outline and visually separated without relying on bold inline labels. Continued assistant output
+    stays under the heading that opened the run rather than repeating it, preserving the "one reply =
+    one block" reading. Only speaker blocks are headings: transition separators, health notes, run
+    errors and hidden-gap summaries stay inline so they never compete with the conversation outline.
+
+7b. **`pr` is the default preset.** Flag set: `include_errors`, `include_synthetic`,
+    `include_supervisory`, `include_inference_stopped`, `include_health` on; header, artifacts,
+    hidden-gap summaries, rewound expansion, reasoning, tool-call names and timestamps off, with
+    `max_message_chars=0`. The presets answer different questions — PR wants the conversation plus the
+    events that explain its shape and not metadata the reviewer already has; `showcase` stays the
+    metadata-rich demo, and `audit` adds reasoning, tool names and timestamps. Because presets are
+    complete flag sets rather than sparse overrides, the UI is a client of the same enumeration.
 
 8. **Gap wording is reused, not reimplemented.** `buildHiddenLabel`'s exact phrasing ("N reasoning
    sections, M tool calls") must match the UI, so `harness/messages.py` gained two additive public

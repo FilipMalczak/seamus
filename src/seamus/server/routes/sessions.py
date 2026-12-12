@@ -22,6 +22,7 @@ from seamus.domain.resolution import (
     resolve_thread,
 )
 from seamus.export.transcript import (
+    DEFAULT_PRESET,
     PRESETS,
     BranchMarker,
     TranscriptContext,
@@ -499,7 +500,7 @@ def _resolve_transcript_options(
     overrides: Mapping[str, bool | int | None],
 ) -> TranscriptOptions | None:
     """Combine a named preset with explicitly supplied flags; ``None`` means "unset"."""
-    name = preset or "showcase"
+    name = preset or DEFAULT_PRESET
     base = PRESETS.get(name)
     if base is None:
         return None

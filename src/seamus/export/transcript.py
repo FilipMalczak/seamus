@@ -117,6 +117,14 @@ class TranscriptContext:
 
 
 PRESETS: dict[str, TranscriptOptions] = {
+    "pr": TranscriptOptions(
+        include_header=False,
+        include_artifacts=False,
+        include_health=True,
+        include_hidden_summaries=False,
+        include_rewound=False,
+        max_message_chars=0,
+    ),
     "showcase": TranscriptOptions(),
     "audit": TranscriptOptions(
         include_health=True,
@@ -133,6 +141,8 @@ PRESETS: dict[str, TranscriptOptions] = {
         max_message_chars=0,
     ),
 }
+
+DEFAULT_PRESET = "pr"
 
 
 # --------------------------------------------------------------------------------------
@@ -325,6 +335,19 @@ def _quote(text: str) -> str:
     return "\n".join(f"> {line}" if line else ">" for line in text.split("\n"))
 
 
+def _role_block(heading: str, body: str, max_chars: int, suffix: str = "") -> str:
+    """Render one speaker block under a level-1 heading.
+
+    A continued assistant run passes ``heading=""``: the text belongs to the
+    ``# Assistant`` block that opened the run, so repeating the header would
+    break the reader's sense of one reply.
+    """
+    text = _truncate(body, max_chars).strip("\n")
+    if not heading:
+        return text.rstrip()
+    return f"# {heading}{suffix}\n\n{text}".rstrip()
+
+
 def _strip_indicator(text: str, indicator: str) -> str:
     if text.startswith(indicator):
         return text[len(indicator) :].strip()
@@ -494,47 +517,38 @@ class _Renderer:
             or text[: len(SUPERVISORY_MESSAGE_INDICATOR)].upper()
             == SUPERVISORY_MESSAGE_INDICATOR.upper()
         )
+        self._previous = "user"
         if is_synthetic:
             if not self.options.include_synthetic:
                 return []
             return [
-                self._event_block(
-                    "Synthetic event", _strip_indicator(text, SYNTHETIC_MESSAGE_INDICATOR)
+                _role_block(
+                    "Synthetic event",
+                    _strip_indicator(text, SYNTHETIC_MESSAGE_INDICATOR),
+                    self.options.max_message_chars,
+                    self._timestamp_suffix(message),
                 )
             ]
         if is_supervisory:
             if not self.options.include_supervisory:
                 return []
             return [
-                self._event_block(
-                    "Supervisor", _strip_indicator(text, SUPERVISORY_MESSAGE_INDICATOR)
+                _role_block(
+                    "Supervisor",
+                    _strip_indicator(text, SUPERVISORY_MESSAGE_INDICATOR),
+                    self.options.max_message_chars,
+                    self._timestamp_suffix(message),
                 )
             ]
         body = _truncate(text, self.options.max_message_chars)
-        self._previous = "user"
-        return [f"**User:**{self._timestamp_suffix(message)}\n\n{body}".rstrip()]
-
-    def _event_block(self, label: str, clean: str) -> str:
-        clean = _truncate(clean, self.options.max_message_chars)
-        lines = clean.split("\n")
-        first = lines[0].strip() or label
-        head = f"> **{label}** — {first}"
-        rest = "\n".join(lines[1:]).strip()
-        self._previous = "user"
-        if not rest:
-            return head
-        return f"{head}\n>\n{_quote(rest)}"
+        return [_role_block("User", body, 0, self._timestamp_suffix(message))]
 
     def _assistant(self, message: ChatMessageResponse, part: MessagePartSchema | None) -> list[str]:
         body = part.content if part is not None and part.content is not None else message.text
         body = _truncate(body or "", self.options.max_message_chars)
-        label = "" if self._previous == "assistant_text" else "**Assistant:**"
-        if label:
-            block = f"{label}{self._timestamp_suffix(message)}\n\n{body}".rstrip()
-        else:
-            block = body
+        heading = "" if self._previous == "assistant_text" else "Assistant"
         self._previous = "assistant_text"
-        return [block]
+        return [_role_block(heading, body, 0, self._timestamp_suffix(message))]
 
     def _reasoning(self, message: ChatMessageResponse, part: MessagePartSchema | None) -> list[str]:
         if not self.options.include_reasoning:
