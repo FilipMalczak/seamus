@@ -424,6 +424,11 @@ Persistent record of work intentionally left outstanding across the project, mai
 
 ## Technical debt
 
+### Timing-Sensitive Status Assertion in `test_wait_for_click_nonexistent_fresh_and_button_filter`
+- **Current Problem**: `tests/test_artifacts.py::test_wait_for_click_nonexistent_fresh_and_button_filter` asserts a thread status of `WAITING_USER` but intermittently observes `EXECUTING_TOOL` instead, depending on scheduling. Observed at roughly 2/10 passing runs on feature branch `0112` versus 10/10 on `master` at the same commit base; the failing invocation took ~9.7s against ~1.7s when passing, pointing to a race rather than a deterministic difference. The test exercises artifact click-dispatch and touches no plan-archival or inspector code, so the cause is unconfirmed and possibly machine-load dependent. It was left unresolved deliberately rather than chased further.
+- **Improvement**: Determine whether the status is genuinely racy (e.g. status set before/after an awaited dispatch) and make the assertion deterministic — assert on the settled status after awaiting the dispatch, or wait for the expected status with a bounded poll — so the test cannot fail from timing.
+- **Provenance**: `tests/test_artifacts.py`, `src/seamus/harness/runner.py` (`handle_wait_for_click`).
+
 ### Simplify Synthetic 3-Level Telemetry Span Hierarchy
 - **Current Problem**: `SessionAgentRunner._run_loop()` wraps inference inside a synthetic 3-level Logfire span hierarchy (`agent -> session -> thread`, [INV-014](./invariants.md#inv-014-opentelemetry-logfire-instrument-context-and-domain-scrubbing)), even after `Attempt` was introduced and telemetry attributes (`attempt_id`, `attempt_index`, `attempt_trigger`) were added alongside `session_id` and `thread_id`. Maintaining nested artificial hierarchy spans duplicates request context instead of tying agent execution cleanly to incoming HTTP requests.
 - **Improvement**: Remove the synthetic 3-layered `agent -> session -> thread` span wrapper and attach agent execution spans directly inside the originating HTTP request span (carrying `agent_id`, `session_id`, `attempt_id`, `thread_id` span attributes).
