@@ -49,6 +49,13 @@ def test_build_operating_environment() -> None:
     assert env_custom.workspace_directory == custom_dir
     assert custom_dir in env_custom.filesystem_persistence
 
+    mounted = build_operating_environment(mounted_projects=["/projects/seamus"])
+    for env in (env_default, mounted):
+        text = env.filesystem_persistence
+        assert "harness-mediated RPC shim" in text
+        assert "never install one" in text
+        assert "standard local `git` commands" not in text.lower()
+
 
 def test_build_engineering_discipline() -> None:
     discipline = build_engineering_discipline()
@@ -67,6 +74,8 @@ def test_build_tool_usage() -> None:
     text = " ".join(tools).lower()
     assert "dedicated tools first" in text
     assert "reserve shell execution" in text
+    assert "shim-only" in text
+    assert "never install a git client" in text
     assert "no colon before tool calls" in text
     assert "direct communication" in text
 
@@ -138,6 +147,16 @@ def test_build_effective_system_prompt_omits_empty_custom() -> None:
     )
     assert "<custom_instructions>" not in prompt
     assert "<dynamic_context>" not in prompt
+
+
+def test_git_shim_disclosure_in_effective_prompt() -> None:
+    prompt = build_effective_system_prompt(
+        include_dynamic_context=False,
+        mounted_projects=["/projects/seamus"],
+    )
+    assert "harness-mediated RPC shim" in prompt
+    assert "never install one" in prompt
+    assert "standard local `git` commands" not in prompt.lower()
 
 
 def test_scaffold_prompt_omits_toolchain_catalog_without_sandbox() -> None:
