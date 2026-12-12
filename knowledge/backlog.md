@@ -40,7 +40,7 @@ Persistent record of work intentionally left outstanding across the project, mai
 
 ### Automatically Persist Plan Markdown to `/workspace/plan.md` When Artifacts Are Enabled
 - **Description**: Automatically write and keep `/workspace/plan.md` in sync whenever `make_plan`, `update_plan`, or `edit_plan` mutates the session's active Plan artifact (`artifacts_implementation="seamus"`), matching the `/workspace/plan.md` workspace file produced in `plan/make` when `artifacts_implementation="none"`.
-- **Why Deferred**: When artifacts are enabled, `/artifacts/plans/<plan_id>/plan.md` already provides the authoritative read-only handoff to `plan/execute`. Automatically mirroring to `/workspace/plan.md` touches `PlanBuilder` / Sync PR diff scoping and is deferred until plan file conventions are unified.
+- **Why Deferred**: When artifacts are enabled, `/artifacts/plans/<plan_id>/plan.md` already provides the authoritative read-only handoff to `plan/execute`. Automatically mirroring to `/workspace/plan.md` touches `PlanBuilder` / Sync PR diff scoping and is deferred until plan file conventions are unified. Note that plan archival ([0112-planning-tab-and-plan-archival.md](../decisions/0112-planning-tab-and-plan-archival.md)) only moves workspace plan files, so artifact-only plans are never archived.
 - **Revisit Trigger**: When unifying plan consumption across artifact-enabled and artifact-disabled sessions or auditing Plan mode artifact lifecycle.
 - **Provenance**: [0096-prompt-overhaul-and-rw-mounts.md](../decisions/0096-prompt-overhaul-and-rw-mounts.md), `src/seamus/harness/artifacts.py`, `src/seamus/harness/prompt.py`.
 
@@ -423,6 +423,11 @@ Persistent record of work intentionally left outstanding across the project, mai
 
 
 ## Technical debt
+
+### Timing-Sensitive Status Assertion in `test_wait_for_click_nonexistent_fresh_and_button_filter`
+- **Current Problem**: `tests/test_artifacts.py::test_wait_for_click_nonexistent_fresh_and_button_filter` asserts a thread status of `WAITING_USER` but intermittently observes `EXECUTING_TOOL` instead, depending on scheduling. Observed at roughly 2/10 passing runs on feature branch `0112` versus 10/10 on `master` at the same commit base; the failing invocation took ~9.7s against ~1.7s when passing, pointing to a race rather than a deterministic difference. The test exercises artifact click-dispatch and touches no plan-archival or inspector code, so the cause is unconfirmed and possibly machine-load dependent. It was left unresolved deliberately rather than chased further.
+- **Improvement**: Determine whether the status is genuinely racy (e.g. status set before/after an awaited dispatch) and make the assertion deterministic — assert on the settled status after awaiting the dispatch, or wait for the expected status with a bounded poll — so the test cannot fail from timing.
+- **Provenance**: `tests/test_artifacts.py`, `src/seamus/harness/runner.py` (`handle_wait_for_click`).
 
 ### Simplify Synthetic 3-Level Telemetry Span Hierarchy
 - **Current Problem**: `SessionAgentRunner._run_loop()` wraps inference inside a synthetic 3-level Logfire span hierarchy (`agent -> session -> thread`, [INV-014](./invariants.md#inv-014-opentelemetry-logfire-instrument-context-and-domain-scrubbing)), even after `Attempt` was introduced and telemetry attributes (`attempt_id`, `attempt_index`, `attempt_trigger`) were added alongside `session_id` and `thread_id`. Maintaining nested artificial hierarchy spans duplicates request context instead of tying agent execution cleanly to incoming HTTP requests.

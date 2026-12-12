@@ -530,6 +530,17 @@ Properties and rules that must always hold across the repository.
 - **Justification**: [REQ-072](./requirements.md#req-072-chat-mode-intent-supervision), [0110-chat-mode-supervision.md](../decisions/0110-chat-mode-supervision.md).
 - **Enforcement**: `src/seamus/harness/chat_supervision.py`, `src/seamus/harness/supervision.py`, `src/seamus/harness/runner.py`, `tests/test_chat_supervision.py`, `tests/test_supervision.py`.
 
+### INV-088: Plan Documents Are Read From /workspace and Archived Out Of It
+- **Statement**:
+  1. **Workspace-Only Read**: The Inspector's `plan_document` is read exclusively from the session `data/` directory (`/workspace/plan.md` preferred, then `/workspace/plan.txt`), independent of plan artifacts, and is `None` when neither exists or the file is blank.
+  2. **Markdown Precedence**: When both extensions exist, the `.md` document wins; the reported `format` is `markdown` for `.md` and `text` for `.txt`.
+  3. **Monotonic Archival**: `GitWorkspaceManager.archive_session_plan_files()` moves plan files to `data/past-plans/plan-<n>.<ext>` where `n = max(existing n) + 1` starting at 1; gaps are never reused and both extensions of one archival share the same `n`.
+  4. **Exhaustive Triggers**: Archival happens only on `discard()`, a mode switch out of `plan`, and accepting a thread whose outgoing mode is `plan`; it must not happen on phase advance, session archive/delete, or thread creation.
+  5. **Best-Effort**: Archival failures are logged and swallowed; they must never break discard, mode switching, or thread acceptance.
+- **Rationale**: A stale `/workspace/plan.md` is indistinguishable from the current plan to both the agent and the Inspector; archiving on exit keeps the workspace honest while preserving the plan for later reference.
+- **Justification**: [REQ-029](./requirements.md#req-029-task-planning-progress-tracking-and-todo-middleware-integration), [REQ-034](./requirements.md#req-034-operational-modes-multi-phase-plan-lifecycle-tabbed-plan-artifacts-and-recursion-limit), [0112-planning-tab-and-plan-archival.md](../decisions/0112-planning-tab-and-plan-archival.md).
+- **Enforcement**: `_read_workspace_plan_document()` (`src/seamus/harness/inspector.py`), `GitWorkspaceManager.archive_session_plan_files()` (`src/seamus/persistence/workspace.py`), `tests/test_inspector.py`, `tests/test_modes_and_plan.py`, `tests/e2e/test_session_lifecycle.py`, `ui/tests/agentInspector.test.mjs`.
+
 
 ## Cross-References
 - [backlog.md](./backlog.md)

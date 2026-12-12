@@ -3965,6 +3965,15 @@ class SessionAgentRunner:
                 self.broadcaster.broadcast_sync(close_ev)
                 open_thread.append_event(close_ev)
 
+        try:
+            ws_mgr.archive_session_plan_files(self.session.agent_id, self.session.id)
+        except Exception:
+            logger.debug(
+                "Failed to archive plan files on discard for session %s",
+                self.session.id,
+                exc_info=True,
+            )
+
         self._pending_phase_transition = (ModeName.PLAN.value, PlanPhase.DISCUSS.value, False)
         self._pending_retained_skills = None
         return "Discarded active plan and resetting session to a new Plan/Discuss thread."

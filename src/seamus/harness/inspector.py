@@ -5,7 +5,7 @@ import logging
 import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast
 from uuid import UUID
 
 from deepagents.middleware.skills import SKILLS_SYSTEM_PROMPT, SkillMetadata, SkillsMiddleware
@@ -247,6 +247,15 @@ class WorkspaceInspectInfo(BaseModel):
     files: list[str] = Field(default_factory=list)
 
 
+class PlanDocumentInspectInfo(BaseModel):
+    """Workspace plan document rendered for the Planning inspector tab."""
+
+    path: str
+    format: Literal["markdown", "text"]
+    content: str
+    truncated: bool = False
+
+
 class SteerableInspectInfo(BaseModel):
     """Runtime state of a single steerable model instance."""
 
@@ -420,6 +429,7 @@ class AgentInspectReport(BaseModel):
     mounted_repositories: list[MountedRepoInspectInfo] = Field(default_factory=list)
     history: HistoryInspectInfo
     workspace: WorkspaceInspectInfo
+    plan_document: PlanDocumentInspectInfo | None = None
     steerable_models: list[SteerableInspectInfo] = Field(default_factory=list)
     native_git_shadow_warning: str | None = None
     usage: UsageInspectInfo | None = None
@@ -941,6 +951,49 @@ def _parse_skill_markdown(raw_text: str, default_name: str) -> tuple[str, str, s
     return name, desc, body
 
 
+_PLAN_DOCUMENT_MAX_CHARS = 24000
+
+
+def _read_workspace_plan_document(
+    data_dir: Path, operational_dir: str
+) -> PlanDocumentInspectInfo | None:
+    """Read /workspace/plan.md (preferred) or /workspace/plan.txt for the Planning tab."""
+    try:
+        candidates = [p for p in data_dir.iterdir() if p.is_file()]
+    except OSError:
+        return None
+
+    by_suffix: dict[str, Path] = {}
+    for p in candidates:
+        if p.stem.lower() != "plan":
+            continue
+        suffix = p.suffix.lower()
+        if suffix in (".md", ".txt") and suffix not in by_suffix:
+            by_suffix[suffix] = p
+
+    selected = by_suffix.get(".md") or by_suffix.get(".txt")
+    if selected is None:
+        return None
+
+    try:
+        content = selected.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    if not content.strip():
+        return None
+
+    truncated = len(content) > _PLAN_DOCUMENT_MAX_CHARS
+    if truncated:
+        content = content[:_PLAN_DOCUMENT_MAX_CHARS] + " ... [truncated]"
+
+    return PlanDocumentInspectInfo(
+        path=f"{operational_dir}/{selected.name}",
+        format="markdown" if selected.suffix.lower() == ".md" else "text",
+        content=content,
+        truncated=truncated,
+    )
+
+
 def extract_session_skills(
     agent_id: UUID,
     session_id: UUID,
@@ -1317,6 +1370,7 @@ def build_agent_inspect_report(
         operational_dir=sandbox_settings.workdir,
         files=files,
     )
+    plan_document = _read_workspace_plan_document(data_dir, sandbox_settings.workdir)
 
     mounted_repositories: list[MountedRepoInspectInfo] = []
     if session.config.repositories:
@@ -1452,6 +1506,7 @@ def build_agent_inspect_report(
         mounted_repositories=mounted_repositories,
         history=history_info,
         workspace=workspace_info,
+        plan_document=plan_document,
         steerable_models=steerable_models,
         native_git_shadow_warning=sandbox_warning,
         usage=usage,

@@ -242,6 +242,67 @@ def test_system_prompt_lmxml_composition() -> None:
     assert "updateDataModel.json" not in scaffold_exec
 
 
+def test_archive_session_plan_files_numbering(tmp_path: Path) -> None:
+    """Verify plan files move into past-plans/ with monotonic numbering and no gap reuse."""
+    from uuid import UUID
+
+    from seamus.persistence import get_workspace_manager
+
+    ws_mgr = get_workspace_manager()
+    agent_id, session_id = uuid4(), uuid4()
+    data_dir = ws_mgr.get_session_data_dir(agent_id, session_id)
+    data_dir.mkdir(parents=True, exist_ok=True)
+
+    assert ws_mgr.archive_session_plan_files(agent_id, session_id) == []
+
+    (data_dir / "plan.md").write_text("# Plan one", encoding="utf-8")
+    archived = ws_mgr.archive_session_plan_files(agent_id, session_id)
+    assert [p.name for p in archived] == ["plan-1.md"]
+    assert (data_dir / "past-plans" / "plan-1.md").read_text(encoding="utf-8") == "# Plan one"
+    assert not (data_dir / "plan.md").exists()
+
+    (data_dir / "plan.md").write_text("# Plan two", encoding="utf-8")
+    (data_dir / "plan.txt").write_text("Plan two text", encoding="utf-8")
+    archived = ws_mgr.archive_session_plan_files(agent_id, session_id)
+    assert sorted(p.name for p in archived) == ["plan-2.md", "plan-2.txt"]
+    assert not (data_dir / "plan.md").exists()
+    assert not (data_dir / "plan.txt").exists()
+
+    # Pre-existing high numbers are never reused, and gaps are not filled.
+    (data_dir / "past-plans" / "plan-7.md").write_text("old", encoding="utf-8")
+    (data_dir / "PLAN.MD").write_text("# Nine", encoding="utf-8")
+    archived = ws_mgr.archive_session_plan_files(agent_id, session_id)
+    assert [p.name for p in archived] == ["plan-8.md"]
+    assert (data_dir / "past-plans" / "plan-8.md").read_text(encoding="utf-8") == "# Nine"
+    assert not (data_dir / "PLAN.MD").exists()
+
+    # A session without a data/ directory is a no-op.
+    assert ws_mgr.archive_session_plan_files(agent_id, UUID(int=0)) == []
+
+
+@pytest.mark.asyncio
+async def test_accept_thread_archives_plan_files() -> None:
+    """Verify accepting a plan-mode thread archives the workspace plan files."""
+    from seamus.persistence import get_workspace_manager
+
+    store = HarnessStore()
+    agent = store.create_agent(config=make_config(), name="agent-accept-plan")
+    session = store.create_session(agent_identifier=str(agent.id), name="session-accept-plan")
+    thread = session.get_open_thread()
+    assert thread.mode == ModeName.PLAN.value
+
+    data_dir = get_workspace_manager().get_session_data_dir(agent.id, session.id)
+    data_dir.mkdir(parents=True, exist_ok=True)
+    (data_dir / "plan.md").write_text("# Accepted plan", encoding="utf-8")
+
+    new_thread = store.accept_thread(str(agent.id), str(session.id), str(thread.id))
+
+    assert new_thread.id != thread.id
+    archived = data_dir / "past-plans" / "plan-1.md"
+    assert archived.read_text(encoding="utf-8") == "# Accepted plan"
+    assert not (data_dir / "plan.md").exists()
+
+
 @pytest.mark.asyncio
 async def test_session_mode_switch_and_phase_transitions() -> None:
     store = HarnessStore()
@@ -259,11 +320,21 @@ async def test_session_mode_switch_and_phase_transitions() -> None:
     assert session.config.mode == "plan"
 
     # Switch session mode to chat via store with empty initial thread (reuses empty thread)
+    from seamus.persistence import get_workspace_manager
+
+    ws_mgr = get_workspace_manager()
+    data_dir = ws_mgr.get_session_data_dir(agent.id, session.id)
+    data_dir.mkdir(parents=True, exist_ok=True)
+    (data_dir / "plan.md").write_text("# Approved plan", encoding="utf-8")
+
     updated_session = store.switch_session_mode(
         str(agent.id),
         str(session.id),
         mode=ModeName.CHAT.value,
     )
+    archived_plan = data_dir / "past-plans" / "plan-1.md"
+    assert archived_plan.read_text(encoding="utf-8") == "# Approved plan"
+    assert not (data_dir / "plan.md").exists()
     chat_thread = updated_session.get_open_thread()
     assert chat_thread.mode == "chat"
     assert chat_thread.phase is None
@@ -310,10 +381,13 @@ async def test_session_mode_switch_and_phase_transitions() -> None:
     assert session.active_plan_id is not None
 
     # Discarding resets to discuss and clears active plan
+    (data_dir / "plan.md").write_text("# Discarded plan", encoding="utf-8")
     discard_res = runner.handle_discard()
     assert "Discarded active plan" in discard_res
     assert session.active_plan_id is None
     assert runner._pending_phase_transition == ("plan", "discuss", False)
+    assert (data_dir / "past-plans" / "plan-2.md").read_text(encoding="utf-8") == "# Discarded plan"
+    assert not (data_dir / "plan.md").exists()
 
     # Execute transition to discuss
     mode, phase, auto_wake = runner._pending_phase_transition

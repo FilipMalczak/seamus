@@ -12,8 +12,8 @@
  *   - a tool's JSON schema is revealed on demand;
  *   - the credential status is reported as *configured / not configured*
  *     without ever echoing the credential itself (INV-021);
- *   - the todo checklist, the skills inventory and the steerable instances
- *     are all reachable.
+ *   - the todo checklist, the rendered plan document, the skills inventory
+ *     and the steerable instances are all reachable.
  *
  * The component is driven against a stubbed `fetch`, so the real API client
  * call runs against a scripted inspection report.
@@ -410,13 +410,70 @@ test("REQ-018: the inference panel reports the model and the Git boundary", asyn
   await unmount();
 });
 
-test("REQ-029: the active todos are listed", async () => {
+test("REQ-029: the active todos are listed on the Planning tab", async () => {
   const { container, unmount } = await renderInspector();
   await settle();
 
-  await click(tab(container, "Todos"));
+  await click(tab(container, "Planning"));
 
   assert.match(container.textContent, /Read the code/);
+
+  await unmount();
+});
+
+test("REQ-029: the workspace plan document is rendered as Markdown", async () => {
+  const { container, unmount } = await renderInspector({
+    report: makeReport({
+      plan_document: {
+        path: "/workspace/plan.md",
+        format: "markdown",
+        content: "# Plan\n\nDo the thing",
+        truncated: false,
+      },
+    }),
+  });
+  await settle();
+
+  await click(tab(container, "Planning"));
+
+  const section = container.querySelector(".plan-document-section");
+  assert.ok(section, "expected the plan document section");
+  assert.match(section.textContent, /Do the thing/);
+  assert.match(section.textContent, /\/workspace\/plan\.md/);
+
+  await unmount();
+});
+
+test("REQ-029: a plain-text plan document is rendered verbatim", async () => {
+  const { container, unmount } = await renderInspector({
+    report: makeReport({
+      plan_document: {
+        path: "/workspace/plan.txt",
+        format: "text",
+        content: "1. Do the thing",
+        truncated: true,
+      },
+    }),
+  });
+  await settle();
+
+  await click(tab(container, "Planning"));
+
+  const pre = container.querySelector(".plan-text-body");
+  assert.ok(pre, "expected the plain-text plan body");
+  assert.match(pre.textContent, /1\. Do the thing/);
+  assert.match(container.textContent, /Truncated for display/);
+
+  await unmount();
+});
+
+test("REQ-029: no plan document section is rendered without a plan file", async () => {
+  const { container, unmount } = await renderInspector();
+  await settle();
+
+  await click(tab(container, "Planning"));
+
+  assert.equal(container.querySelector(".plan-document-section"), null);
 
   await unmount();
 });
