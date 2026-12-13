@@ -3485,6 +3485,19 @@ class SessionAgentRunner:
 
         self.session.kill()
 
+    async def release_for_relocation(self) -> None:
+        """Detach the sandbox before the session's identity moves; never emits RUN_ERROR.
+
+        Callers have already proven the session idle, so thread/attempt status must stay
+        untouched; only the sandbox (whose subPaths and git-RPC token are bound to the old
+        agent id) is destroyed.
+        """
+        backend = self._sandbox_backend
+        if backend is None:
+            return
+        self._sandbox_backend = None
+        await asyncio.to_thread(backend.destroy)
+
     async def resume_turn(
         self,
         thread: Thread | None = None,
