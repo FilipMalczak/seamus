@@ -112,9 +112,7 @@ class GitHubForge(Forge):
             body=str(item.get("body") or ""),
             author=self._author(item),
             updated_at=parse_forge_timestamp(item.get("updated_at") or item.get("created_at")),
-            external_url=(
-                str(item["html_url"]) if isinstance(item.get("html_url"), str) else None
-            ),
+            external_url=(str(item["html_url"]) if isinstance(item.get("html_url"), str) else None),
         )
 
     def get_pull_request(self, repo: RepositoryRef, number: int) -> ForgePullRequestRef:
@@ -208,9 +206,7 @@ class GitHubForge(Forge):
                         review.get("submitted_at") or review.get("updated_at")
                     ),
                     external_url=(
-                        str(review["html_url"])
-                        if isinstance(review.get("html_url"), str)
-                        else None
+                        str(review["html_url"]) if isinstance(review.get("html_url"), str) else None
                     ),
                     messages=messages,
                 )

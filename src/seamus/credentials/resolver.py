@@ -196,10 +196,11 @@ class CredentialResolver:
         store: CredentialStore | None = None,
         client: VaultClient | None = None,
     ) -> tuple[dict[str, str], dict[tuple[str, str], int]]:
-        """Resolve a Git credential (`login_password` or `ssh_key`) strictly in memory.
+        """Resolve a Git credential (`login_password`, `ssh_key`, or `api_token`) in memory.
 
         Returns `(resolved_dict, version_map)` where `resolved_dict` has `type` plus
-        either `username`/`password` or `private_key`/(optional `passphrase`).
+        either `username`/`password`, `private_key`/(optional `passphrase`), or
+        `username`/`token` for API-token git authentication.
         """
         cred_store = store or get_credential_store()
         vault_client = client or get_default_vault_client()
@@ -214,6 +215,18 @@ class CredentialResolver:
                 "type": CredentialType.LOGIN_PASSWORD.value,
                 "username": username,
                 "password": password,
+            }, versions
+        if isinstance(cred, ApiTokenCredential):
+            token, v1 = self._resolve_leaf_sync(cred_id, cred.token, vault_client)
+            versions.update(v1)
+            username = "x-access-token"
+            if cred.username is not None:
+                username, v2 = self._resolve_leaf_sync(cred_id, cred.username, vault_client)
+                versions.update(v2)
+            return {
+                "type": CredentialType.API_TOKEN.value,
+                "username": username,
+                "token": token,
             }, versions
         if isinstance(cred, SshKeyCredential):
             private_key, v1 = self._resolve_leaf_sync(cred_id, cred.private_key, vault_client)
@@ -231,7 +244,7 @@ class CredentialResolver:
             CredentialStatus.TYPE_MISMATCH,
             cred_id,
             f"Credential '{cred_id}' has type '{cred.type.value}', "
-            "expected 'login_password' or 'ssh_key' for Git authentication.",
+            "expected 'login_password', 'ssh_key', or 'api_token' for Git authentication.",
         )
 
     def check_status_sync(

@@ -123,6 +123,21 @@ class Forge(ABC):
     def get_description(self, repo: RepositoryRef, number: int) -> ForgeElement:
         """Return the pull request body as a `description` element."""
 
+    def find_pull_request(
+        self,
+        repo: RepositoryRef,
+        *,
+        branch: str,
+        head_owner: str | None = None,
+    ) -> ForgePullRequestRef | None:
+        """Return a matching pull request by head branch, or None when absent.
+
+        Forges that cannot enumerate pull requests simply report no match; callers treat the
+        result as best-effort discovery, never as an authorization to create one.
+        """
+        del repo, branch, head_owner
+        return None
+
     @abstractmethod
     def list_comments(self, repo: RepositoryRef, number: int) -> list[ForgeElement]:
         """Return pull-request-level comments in creation order."""

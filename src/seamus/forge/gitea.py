@@ -106,6 +106,21 @@ class GiteaForge(Forge):
         )
         return self._pull_request_ref(data)
 
+    def find_pull_request(
+        self,
+        repo: RepositoryRef,
+        *,
+        branch: str,
+        head_owner: str | None = None,
+    ) -> ForgePullRequestRef | None:
+        items = self._call(self._client.list_pull_requests, repo.name, owner=repo.owner)
+        for item in items:
+            head = item.get("head") if isinstance(item.get("head"), dict) else {}
+            if str(head.get("ref") or "") != branch:
+                continue
+            return self._pull_request_ref(item)
+        return None
+
     def get_description(self, repo: RepositoryRef, number: int) -> ForgeElement:
         data = self._call(self._client.get_pull_request, repo.name, number, owner=repo.owner)
         return self._element("description", data, "description")

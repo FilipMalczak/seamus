@@ -140,15 +140,22 @@ class _BaseCredential(BaseModel):
 
 
 class ApiTokenCredential(_BaseCredential):
-    """Bearer / API token credential (e.g. LLM provider API key)."""
+    """Bearer / API token credential (e.g. LLM provider API key).
+
+    `username` is optional and only meaningful for hosts that authenticate git-over-HTTPS
+    with a token *and* a login (Gitea); GitHub-compatible hosts accept any non-empty value.
+    """
 
     type: Literal[CredentialType.API_TOKEN] = CredentialType.API_TOKEN
     token: CredentialLeaf
+    username: CredentialLeaf | None = None
 
     @model_validator(mode="after")
     def _validate_token_non_empty(self) -> Self:
         if isinstance(self.token, LiteralLeaf) and not self.token.literal.strip():
             raise ValueError("API token literal value cannot be empty.")
+        if isinstance(self.username, LiteralLeaf) and not self.username.literal.strip():
+            raise ValueError("Username literal value cannot be empty.")
         return self
 
 
@@ -228,7 +235,10 @@ class RunnabilityStatus(BaseModel):
 def iter_credential_leaves(cred: Credential) -> list[tuple[str, CredentialLeaf]]:
     """Return `(field_name, leaf)` pairs for all non-None leaves of a credential."""
     if isinstance(cred, ApiTokenCredential):
-        return [("token", cred.token)]
+        leaves: list[tuple[str, CredentialLeaf]] = [("token", cred.token)]
+        if cred.username is not None:
+            leaves.append(("username", cred.username))
+        return leaves
     if isinstance(cred, LoginPasswordCredential):
         return [("username", cred.username), ("password", cred.password)]
     if isinstance(cred, SshKeyCredential):

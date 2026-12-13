@@ -378,6 +378,8 @@ class ExternalRepositoryManager:
             if resolved_cred["type"] == "login_password":
                 auth_username = resolved_cred["username"]
                 auth_password = resolved_cred["password"]
+            elif resolved_cred["type"] == "api_token":
+                auth_token = resolved_cred["token"]
             elif resolved_cred["type"] == "ssh_key":
                 # Gitea migrate API supports HTTPS token/user+pass; SSH mirrors use fallback
                 pass
@@ -702,7 +704,7 @@ class ExternalRepositoryManager:
         args: list[str],
         credential_id: str,
     ) -> str:
-        """Execute a host-side git command using a resolved `login_password` or `ssh_key`.
+        """Execute a host-side git command using a resolved git credential.
 
         Secrets are resolved strictly in memory on the host, never written to `.git/config`,
         and scrubbed from any returned output or raised error message.
@@ -725,6 +727,17 @@ class ExternalRepositoryManager:
                 password = resolved["password"]
                 secrets_to_scrub.append(password)
                 raw_token = base64.b64encode(f"{user}:{password}".encode()).decode("ascii")
+                secrets_to_scrub.append(raw_token)
+                env["GIT_CONFIG_COUNT"] = "1"
+                env["GIT_CONFIG_KEY_0"] = "http.extraHeader"
+                env["GIT_CONFIG_VALUE_0"] = f"Authorization: Basic {raw_token}"
+            elif resolved["type"] == "api_token":
+                # Same secret backs git HTTPS and forge API auth; GitHub accepts any username
+                # while Gitea expects the account login.
+                user = resolved["username"]
+                token = resolved["token"]
+                secrets_to_scrub.append(token)
+                raw_token = base64.b64encode(f"{user}:{token}".encode()).decode("ascii")
                 secrets_to_scrub.append(raw_token)
                 env["GIT_CONFIG_COUNT"] = "1"
                 env["GIT_CONFIG_KEY_0"] = "http.extraHeader"
