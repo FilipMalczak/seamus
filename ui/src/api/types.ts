@@ -264,6 +264,7 @@ export type SessionBranchProvenance = {
   parent_session_id: string;
   parent_message_id: string;
   parent_session_name: string | null;
+  parent_agent_id?: string | null;
   parent_attempt_id?: string | null;
   branched_at: string;
   branch_position?: "before" | "after";
@@ -294,6 +295,7 @@ export type SessionSummary = {
   config: AgentConfig;
   status: SessionStatus;
   paused?: boolean;
+  position?: number;
   active_plan_id?: string | null;
   provenance?: SessionBranchProvenance | null;
   lineage?: SessionBranchProvenance[];
@@ -312,6 +314,7 @@ export type SessionDetail = {
   config?: AgentConfig | null;
   status: SessionStatus;
   paused?: boolean;
+  position?: number;
   active_plan_id?: string | null;
   provenance?: SessionBranchProvenance | null;
   lineage?: SessionBranchProvenance[];

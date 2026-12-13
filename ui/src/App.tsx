@@ -344,6 +344,8 @@ export function App() {
     updateThreadName,
     updateAgentConfig,
     updateSessionConfig,
+    moveSession,
+    reorderSessions,
     refreshTree,
   } = useAgentsTree(archiveMode ? "archived" : "active");
 
@@ -635,9 +637,13 @@ export function App() {
     setIsModalOpen(true);
   };
 
-  const handleNavigateToSession = (targetSessionId: string) => {
-    if (!selectedAgentId || !activeAgent) return;
-    selectSession(selectedAgentId, targetSessionId);
+  const handleNavigateToSession = (
+    targetSessionId: string,
+    parentAgentId?: string | null
+  ) => {
+    const targetAgentId = parentAgentId ?? selectedAgentId;
+    if (!targetAgentId) return;
+    selectSession(targetAgentId, targetSessionId);
   };
 
   return (
@@ -677,6 +683,8 @@ export function App() {
           mode={archiveMode ? "archived" : "active"}
           onChangeMode={(next) => handleChangeArchiveMode(next === "archived")}
           readOnly={archiveMode}
+          onMoveSession={moveSession}
+          onReorderSessions={reorderSessions}
         />
 
         <div

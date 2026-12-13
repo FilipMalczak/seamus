@@ -14,6 +14,7 @@ import {
   KeyRound,
   Loader2,
   MessageSquare,
+  MoveRight,
   Pause,
   Pencil,
   Plus,
@@ -70,6 +71,12 @@ interface SidebarProps {
   onDeleteAgent?: (agentId: string) => Promise<void>;
   onArchiveSession?: (agentId: string, sessionId: string) => Promise<void>;
   onDeleteSession?: (agentId: string, sessionId: string) => Promise<void>;
+  onMoveSession?: (
+    sourceAgentId: string,
+    sessionId: string,
+    targetAgentId: string
+  ) => Promise<void>;
+  onReorderSessions?: (agentId: string, orderedSessionIds: string[]) => Promise<void>;
 }
 
 export function Sidebar({
@@ -100,6 +107,8 @@ export function Sidebar({
   onDeleteAgent,
   onArchiveSession,
   onDeleteSession,
+  onMoveSession,
+  onReorderSessions,
 }: SidebarProps) {
   const expandedAgentsKey =
     mode === "archived" ? `${TREE_EXPANDED_AGENTS_KEY}.archived` : TREE_EXPANDED_AGENTS_KEY;
@@ -135,6 +144,99 @@ export function Sidebar({
   }
   const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogState | null>(null);
   const [isActionPending, setIsActionPending] = useState(false);
+
+  // Drag-and-drop ordering / cross-agent move. The payload lives in React state because
+  // jsdom (used by the UI tests) has no DataTransfer implementation.
+  interface DragPayload {
+    agentId: string;
+    sessionId: string;
+  }
+  interface DropTarget {
+    agentId: string;
+    sessionId?: string;
+    edge?: "before" | "after";
+  }
+  const [draggedSession, setDraggedSession] = useState<DragPayload | null>(null);
+  const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
+  const [moveDialog, setMoveDialog] = useState<{
+    agentId: string;
+    sessionId: string;
+    sessionLabel: string;
+  } | null>(null);
+  const [isMovePending, setIsMovePending] = useState(false);
+  const [moveError, setMoveError] = useState<string | null>(null);
+
+  const dropEdge = (event: React.DragEvent<HTMLDivElement>): "before" | "after" => {
+    const rect = event.currentTarget.getBoundingClientRect();
+    const midpoint = rect.top + rect.height / 2;
+    const pointer = Number(event.clientY ?? 0);
+    return pointer >= midpoint ? "after" : "before";
+  };
+
+  const handleSessionDrop = async (agentId: string, targetSessionId: string) => {
+    const dragged = draggedSession;
+    const edge = dropTarget?.edge ?? "after";
+    setDraggedSession(null);
+    setDropTarget(null);
+    if (!dragged || dragged.sessionId === targetSessionId) return;
+
+    const agent = agents.find((a) => a.id === agentId);
+    if (!agent) return;
+
+    if (dragged.agentId !== agentId) {
+      if (!onMoveSession) return;
+      try {
+        await onMoveSession(dragged.agentId, dragged.sessionId, agentId);
+      } catch (err) {
+        setMoveError(err instanceof Error ? err.message : String(err));
+      }
+      return;
+    }
+
+    if (!onReorderSessions) return;
+    const ids = [...Object.values(agent.sessionsMap || {})]
+      .sort(
+        (a, b) =>
+          (a.position ?? 0) - (b.position ?? 0) ||
+          new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
+      )
+      .map((s) => s.id)
+      .filter((id) => id !== dragged.sessionId);
+    const targetIndex = ids.indexOf(targetSessionId);
+    if (targetIndex < 0) return;
+    ids.splice(edge === "after" ? targetIndex + 1 : targetIndex, 0, dragged.sessionId);
+    try {
+      await onReorderSessions(agentId, ids);
+    } catch (err) {
+      setMoveError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleAgentDrop = async (agentId: string) => {
+    const dragged = draggedSession;
+    setDraggedSession(null);
+    setDropTarget(null);
+    if (!dragged || dragged.agentId === agentId || !onMoveSession) return;
+    try {
+      await onMoveSession(dragged.agentId, dragged.sessionId, agentId);
+    } catch (err) {
+      setMoveError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const confirmMove = async (targetAgentId: string) => {
+    if (!moveDialog || !onMoveSession) return;
+    setIsMovePending(true);
+    try {
+      await onMoveSession(moveDialog.agentId, moveDialog.sessionId, targetAgentId);
+      setMoveDialog(null);
+    } catch (err) {
+      setMoveDialog(null);
+      setMoveError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setIsMovePending(false);
+    }
+  };
 
   const promptArchiveAgent = (agent: FullAgentNode) => {
     const agentDisplay = agent.name && agent.name.trim() !== "" ? agent.name : agent.id;
@@ -208,6 +310,12 @@ export function Sidebar({
         if (onDeleteSession) await onDeleteSession(agentId, session.id);
       },
     });
+  };
+
+  const promptMoveSession = (agentId: string, session: any) => {
+    const sessionDisplay =
+      session.name && session.name.trim() !== "" ? session.name : session.id;
+    setMoveDialog({ agentId, sessionId: session.id, sessionLabel: sessionDisplay });
   };
 
   useEffect(() => {
@@ -405,7 +513,11 @@ export function Sidebar({
         ) : (
           agents.map((agent) => {
             const isAgentExpanded = expandedAgents[agent.id] ?? true;
-            const sessions = Object.values(agent.sessionsMap || {});
+            const sessions = [...Object.values(agent.sessionsMap || {})].sort(
+              (a, b) =>
+                (a.position ?? 0) - (b.position ?? 0) ||
+                new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
+            );
             const isAgentSelected = agent.id === selectedAgentId;
             const isEditingAgent = editingKey === `agent:${agent.id}`;
             // If name is set and not empty, use it; otherwise display the full UUID
@@ -415,7 +527,24 @@ export function Sidebar({
             return (
               <div key={agent.id} className="tree-agent-group">
                 <div
-                  className={`tree-node tree-agent-node ${isAgentSelected ? "selected-agent" : ""}`}
+                  className={`tree-node tree-agent-node ${isAgentSelected ? "selected-agent" : ""} ${
+                    dropTarget?.agentId === agent.id && dropTarget.sessionId === undefined
+                      ? "drop-on-agent"
+                      : ""
+                  }`}
+                  aria-label={`Move session to agent ${agentDisplay}`}
+                  onDragOver={(e) => {
+                    if (readOnly) return;
+                    if (!draggedSession || draggedSession.agentId === agent.id) return;
+                    e.preventDefault();
+                    setDropTarget({ agentId: agent.id });
+                  }}
+                  onDragLeave={() => setDropTarget(null)}
+                  onDrop={(e) => {
+                    if (readOnly) return;
+                    e.preventDefault();
+                    void handleAgentDrop(agent.id);
+                  }}
                   onClick={() => {
                     if (!isEditingAgent && onSelectAgent) {
                       onSelectAgent(agent.id);
@@ -593,7 +722,39 @@ export function Sidebar({
                             <div
                               className={`tree-node tree-session-node ${
                                 isSessionSelected ? "selected-session" : ""
-                              } ${isSessionParentOfSelectedThread ? "session-active-parent" : ""}`}
+                              } ${isSessionParentOfSelectedThread ? "session-active-parent" : ""} ${
+                                draggedSession?.sessionId === session.id ? "dragging-session" : ""
+                              } ${
+                                dropTarget?.sessionId === session.id
+                                  ? dropTarget.edge === "before"
+                                    ? "drop-before"
+                                    : "drop-after"
+                                  : ""
+                              }`}
+                              draggable={!readOnly}
+                              onDragStart={(e) => {
+                                if (readOnly) return;
+                                setDraggedSession({ agentId: agent.id, sessionId: session.id });
+                                e.dataTransfer?.setData("text/plain", session.id);
+                              }}
+                              onDragEnd={() => {
+                                setDraggedSession(null);
+                                setDropTarget(null);
+                              }}
+                              onDragOver={(e) => {
+                                if (readOnly || !draggedSession) return;
+                                e.preventDefault();
+                                setDropTarget({
+                                  agentId: agent.id,
+                                  sessionId: session.id,
+                                  edge: dropEdge(e),
+                                });
+                              }}
+                              onDrop={(e) => {
+                                if (readOnly) return;
+                                e.preventDefault();
+                                void handleSessionDrop(agent.id, session.id);
+                              }}
                               onClick={() => {
                                 if (!isEditingSession && onSelectSession) {
                                   onSelectSession(agent.id, session.id);
@@ -723,6 +884,19 @@ export function Sidebar({
                                         title="Delete Session"
                                       >
                                         <Trash2 className="size-3" />
+                                      </button>
+                                    )}
+                                    {onMoveSession && agents.length > 1 && (
+                                      <button
+                                        type="button"
+                                        className="icon-action-btn"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          promptMoveSession(agent.id, session);
+                                        }}
+                                        title="Move to agent…"
+                                      >
+                                        <MoveRight className="size-3" />
                                       </button>
                                     )}
                                   </>
@@ -1049,6 +1223,138 @@ export function Sidebar({
                 )}
               </>
             )}
+          </div>
+        </div>
+      )}
+
+      {moveDialog && (
+        <div
+          className="modal-backdrop"
+          style={{ zIndex: 9999 }}
+          onClick={() => !isMovePending && setMoveDialog(null)}
+        >
+          <div
+            className="modal-panel"
+            style={{ maxWidth: "440px", padding: "16px 20px" }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="modal-header" style={{ marginBottom: "12px", borderBottom: "none" }}>
+              <div className="modal-title flex items-center gap-2">
+                <MoveRight className="size-5 text-sky-400" />
+                <h3 style={{ margin: 0, fontSize: "16px", fontWeight: 600 }}>Move Session</h3>
+              </div>
+            </div>
+            <div className="modal-body" style={{ padding: 0, marginBottom: "16px" }}>
+              <p
+                style={{
+                  margin: 0,
+                  fontSize: "13px",
+                  color: "var(--text-secondary, #aaa)",
+                  lineHeight: 1.5,
+                }}
+              >
+                Move "{moveDialog.sessionLabel}" to another agent. Its workspace, Git history
+                and repositories move with it; the session keeps its own history.
+              </p>
+              <div className="move-agent-list">
+                {agents
+                  .filter((candidate) => candidate.id !== moveDialog.agentId)
+                  .map((candidate) => {
+                    const candidateDisplay =
+                      candidate.name && candidate.name.trim() !== ""
+                        ? candidate.name
+                        : candidate.id;
+                    return (
+                      <button
+                        key={candidate.id}
+                        type="button"
+                        className="btn-secondary btn-sm move-agent-option"
+                        disabled={isMovePending}
+                        onClick={() => void confirmMove(candidate.id)}
+                      >
+                        {isMovePending ? (
+                          <Loader2 className="size-3.5 animate-spin" />
+                        ) : (
+                          <Bot className="size-3.5" />
+                        )}
+                        <span>Move to {candidateDisplay}</span>
+                      </button>
+                    );
+                  })}
+              </div>
+            </div>
+            <div
+              className="modal-footer"
+              style={{
+                borderTop: "none",
+                padding: 0,
+                display: "flex",
+                justifyContent: "flex-end",
+                gap: "8px",
+              }}
+            >
+              <button
+                type="button"
+                className="btn-secondary btn-sm"
+                disabled={isMovePending}
+                onClick={() => setMoveDialog(null)}
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {moveError && (
+        <div
+          className="modal-backdrop"
+          style={{ zIndex: 9999 }}
+          onClick={() => setMoveError(null)}
+        >
+          <div
+            className="modal-panel"
+            style={{ maxWidth: "440px", padding: "16px 20px" }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="modal-header" style={{ marginBottom: "12px", borderBottom: "none" }}>
+              <div className="modal-title flex items-center gap-2">
+                <AlertCircle className="size-5 text-rose-400" />
+                <h3 style={{ margin: 0, fontSize: "16px", fontWeight: 600 }}>
+                  Cannot Move Session
+                </h3>
+              </div>
+            </div>
+            <div className="modal-body" style={{ padding: 0, marginBottom: "16px" }}>
+              <p
+                style={{
+                  margin: 0,
+                  fontSize: "13px",
+                  color: "var(--text-secondary, #aaa)",
+                  lineHeight: 1.5,
+                }}
+              >
+                {moveError}
+              </p>
+            </div>
+            <div
+              className="modal-footer"
+              style={{
+                borderTop: "none",
+                padding: 0,
+                display: "flex",
+                justifyContent: "flex-end",
+                gap: "8px",
+              }}
+            >
+              <button
+                type="button"
+                className="btn-primary btn-sm"
+                onClick={() => setMoveError(null)}
+              >
+                OK
+              </button>
+            </div>
           </div>
         </div>
       )}

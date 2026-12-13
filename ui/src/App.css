@@ -578,6 +578,34 @@ body {
   color: var(--text-secondary);
 }
 
+.dragging-session {
+  opacity: 0.5;
+}
+
+.drop-before {
+  border-top: 2px solid var(--accent-primary);
+}
+
+.drop-after {
+  border-bottom: 2px solid var(--accent-primary);
+}
+
+.drop-on-agent {
+  outline: 1px dashed var(--accent-primary);
+}
+
+.move-agent-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 12px;
+}
+
+.move-agent-option {
+  justify-content: flex-start;
+  gap: 8px;
+}
+
 .selected-session {
   background: rgba(99, 102, 241, 0.1);
   color: #a5b4fc;

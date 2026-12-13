@@ -245,7 +245,7 @@ export function BranchProvenanceSeparator({
   onNavigateToSession,
 }: {
   provenance: SessionBranchProvenance;
-  onNavigateToSession?: (sessionId: string) => void;
+  onNavigateToSession?: (sessionId: string, parentAgentId?: string | null) => void;
 }) {
   const label =
     provenance.branch_position === "before"
@@ -272,7 +272,12 @@ export function BranchProvenanceSeparator({
           <button
             type="button"
             className="separator-link-btn"
-            onClick={() => onNavigateToSession(provenance.parent_session_id)}
+            onClick={() =>
+              onNavigateToSession(
+                provenance.parent_session_id,
+                provenance.parent_agent_id ?? null
+              )
+            }
             title={`Navigate to parent session: ${provenance.parent_session_name || provenance.parent_session_id}${provenance.commit_sha ? ` (commit ${provenance.commit_sha})` : ""}`}
           >
             {targetDisplay}
@@ -362,7 +367,7 @@ export function ToolGroupProvenanceIndicator({
   onNavigateToSession,
 }: {
   provenance: SessionBranchProvenance;
-  onNavigateToSession?: (sessionId: string) => void;
+  onNavigateToSession?: (sessionId: string, parentAgentId?: string | null) => void;
 }) {
   const label =
     provenance.branch_position === "before"
@@ -389,7 +394,12 @@ export function ToolGroupProvenanceIndicator({
           <button
             type="button"
             className="separator-link-btn"
-            onClick={() => onNavigateToSession(provenance.parent_session_id)}
+            onClick={() =>
+              onNavigateToSession(
+                provenance.parent_session_id,
+                provenance.parent_agent_id ?? null
+              )
+            }
             title={`Navigate to parent session: ${provenance.parent_session_name || provenance.parent_session_id}${provenance.commit_sha ? ` (commit ${provenance.commit_sha})` : ""}`}
           >
             {targetDisplay}
@@ -1019,7 +1029,7 @@ export function MessageItem({
   ) => Promise<void> | void;
   submittingArtifactId?: string | null;
   provenanceList?: SessionBranchProvenance[];
-  onNavigateToSession?: (sessionId: string) => void;
+  onNavigateToSession?: (sessionId: string, parentAgentId?: string | null) => void;
   sessionArtifacts?: ArtifactInfo[];
   onOpenArtifactTab?: (kind: string, name: string) => void;
   showReasoning?: boolean;
