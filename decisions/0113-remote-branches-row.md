@@ -66,6 +66,25 @@ which only the strictly world-ward triangle is actionable.
   write path per hop and would hide which legs succeeded. Forward-only progress is easier to reason
   about and matches how the operator would repair it manually.
 
+## Correction: Availability Is First-Hop, Not All-Hop
+
+The first implementation enabled a cell only when *every* hop reported
+`can_push`/`can_pull`. That made the matrix useless for its primary purpose: a branch created in
+the sandbox reports `mirror_fork.can_push = false` and `upstream_mirror.can_push = false`, because
+`_build_matrix_edge` derives each edge's flags from that hop's own source (`can_push` needs the
+branch on the edge's agent-ward side, `can_pull` on its world-ward side) — yet hop 1 creates the
+branch on the fork and hop 2 on the mirror. Sandbox → upstream push was therefore always disabled,
+as was pulling a branch that exists only upstream.
+
+Availability is now taken from the chain's **first** hop only: `fork_sandbox` for a push from the
+sandbox, `upstream_mirror` for a pull from upstream, and generally `HOP_EDGES[rowLayer.index - 1]`
+for push and `HOP_EDGES[columnLayer.index]` for pull. That is the only hop whose source is the
+chain's real source; every later hop is satisfied by the hop before it. One condition cannot be
+expressed by the flags at all and is applied separately: a push chain that terminates at `upstream`
+requires a configured credential, because upstream push goes to a network remote with the
+repository's credentials. A stale availability snapshot still fails safely — the hop raises and the
+chain returns 502 with the hop diagnostic.
+
 ## Consequences
 
 - Crossing the whole topology is one click per direction, and the ordering is encoded in the UI plus

@@ -325,9 +325,79 @@ test("a failed chain surfaces the backend detail and re-enables the buttons", as
   await unmount();
 });
 
-test("a cell is pull-disabled when any hop in the chain cannot pull", async () => {
+function rowByLabel(container, label) {
+  return Array.from(container.querySelectorAll(".git-chain-row")).find(
+    (tr) => tr.querySelector(".git-chain-row-label")?.textContent === label
+  );
+}
+
+test("pushing a sandbox-only branch to upstream is enabled", async () => {
+  // Regression: the reported use case. The branch exists only in the sandbox, so `mirror_fork`
+  // and `upstream_mirror` report can_push=false (nothing to push *from* yet) even though the
+  // first hop creates it on the fork and the next one on the mirror. Gating on every hop
+  // disabled the most common shortcut.
   const repo = repoFixture();
-  repo.branch_matrix[0].mirror_fork = edge(1, 0, true, false);
+  repo.current_branch = "feat/sandbox-only";
+  repo.branch_matrix = [
+    {
+      branch: "feat/sandbox-only",
+      is_initial: false,
+      is_current: true,
+      is_internal: false,
+      in_upstream: false,
+      in_mirror: false,
+      in_fork: false,
+      in_sandbox: true,
+      upstream_mirror: edge(null, null, false, false),
+      mirror_fork: edge(null, null, false, false),
+      fork_sandbox: edge(0, 0, true, false),
+    },
+    repo.branch_matrix[2],
+  ];
+
+  const calls = [];
+  globalThis.fetch = async (url, init) => {
+    const target = String(url);
+    calls.push({ url: target, method: init?.method || "GET", body: init?.body });
+    if (target.endsWith("/git-details")) {
+      return gitDetailsResponse(repo);
+    }
+    if (target.includes("/matrix/sync-chain")) {
+      return new Response(
+        JSON.stringify({ status: "synced", repo_id: "att-1", output: "Chained 3 hops." }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }
+    return new Response(JSON.stringify({}), { status: 200 });
+  };
+
+  const { container, unmount } = await renderTab();
+
+  const sandboxRow = rowByLabel(container, "Sandbox");
+  const upstreamCell = sandboxRow.querySelectorAll(".git-chain-td")[0];
+  const pushBtn = upstreamCell.querySelector(".git-chain-push-btn");
+  assert.equal(pushBtn.disabled, false);
+
+  await click(pushBtn);
+  await waitFor(() => calls.some((c) => c.method === "POST" && c.url.includes("/matrix/sync-chain")));
+
+  const chainCall = calls.find((c) => c.url.includes("/matrix/sync-chain"));
+  assert.deepEqual(JSON.parse(chainCall.body), {
+    branch: "feat/sandbox-only",
+    direction: "push",
+    from: "sandbox",
+    to: "upstream",
+  });
+
+  await unmount();
+});
+
+test("chain availability is decided by the first hop, not by every hop", async () => {
+  const repo = repoFixture();
+  // `main` exists everywhere, so a blocked first hop is a genuine block.
+  repo.branch_matrix[0].fork_sandbox = edge(0, 3, false, true);
+  // A hop in the middle of the push chain is not the one that starts it.
+  repo.branch_matrix[0].mirror_fork = edge(1, 0, false, true);
 
   globalThis.fetch = async (url) =>
     String(url).endsWith("/git-details")
@@ -335,26 +405,95 @@ test("a cell is pull-disabled when any hop in the chain cannot pull", async () =
       : new Response(JSON.stringify({}), { status: 200 });
 
   const { container, unmount } = await renderTab();
+  const sandboxRow = rowByLabel(container, "Sandbox");
 
-  const sandboxRow = Array.from(container.querySelectorAll(".git-chain-row")).find(
-    (tr) => tr.querySelector(".git-chain-row-label")?.textContent === "Sandbox"
-  );
-  const upstreamCell = sandboxRow.querySelectorAll(".git-chain-td")[0];
-  const pullBtn = upstreamCell.querySelector(".git-chain-pull-btn");
-  const pushBtn = upstreamCell.querySelector(".git-chain-push-btn");
+  // Push starts at fork_sandbox, which is blocked here.
+  const upstreamPush = sandboxRow
+    .querySelectorAll(".git-chain-td")[0]
+    .querySelector(".git-chain-push-btn");
+  assert.equal(upstreamPush.disabled, true);
+  assert.equal(upstreamPush.getAttribute("title"), "Unavailable: fork_sandbox push");
 
-  assert.equal(pullBtn.disabled, true);
-  assert.equal(pullBtn.getAttribute("title"), "Unavailable: mirror_fork pull");
-  // Push availability is evaluated on its own hop set.
-  assert.equal(pushBtn.disabled, false);
+  // Sandbox → fork is also its own first hop, so it is blocked for the same reason.
+  const forkPush = sandboxRow
+    .querySelectorAll(".git-chain-td")[2]
+    .querySelector(".git-chain-push-btn");
+  assert.equal(forkPush.disabled, true);
 
-  // The single-hop sandbox → fork cell is unaffected: it never crosses mirror_fork.
-  const forkCell = sandboxRow.querySelectorAll(".git-chain-td")[2];
-  assert.equal(forkCell.querySelector(".git-chain-pull-btn").disabled, false);
+  // Pull's first hop is fork_sandbox too (can_pull), so the pull chain stays available.
+  const upstreamPull = sandboxRow
+    .querySelectorAll(".git-chain-td")[0]
+    .querySelector(".git-chain-pull-btn");
+  assert.equal(upstreamPull.disabled, false);
 
-  // The sandbox → mirror cell does cross mirror_fork, so it stays blocked.
-  const mirrorCell = sandboxRow.querySelectorAll(".git-chain-td")[1];
-  assert.equal(mirrorCell.querySelector(".git-chain-pull-btn").disabled, true);
+  await unmount();
+});
+
+test("pull is enabled for a branch that exists only upstream", async () => {
+  const repo = repoFixture();
+  repo.current_branch = "release/2.0";
+  repo.branch_matrix = [
+    {
+      branch: "release/2.0",
+      is_initial: false,
+      is_current: true,
+      is_internal: false,
+      in_upstream: true,
+      in_mirror: false,
+      in_fork: false,
+      in_sandbox: false,
+      upstream_mirror: edge(null, 4, false, true),
+      mirror_fork: edge(null, null, false, false),
+      fork_sandbox: edge(null, null, false, false),
+    },
+  ];
+
+  globalThis.fetch = async (url) =>
+    String(url).endsWith("/git-details")
+      ? gitDetailsResponse(repo)
+      : new Response(JSON.stringify({}), { status: 200 });
+
+  const { container, unmount } = await renderTab();
+  const sandboxRow = rowByLabel(container, "Sandbox");
+
+  // Pull starts at upstream_mirror (can_pull); later hops are satisfied by earlier ones.
+  const pullBtn = sandboxRow
+    .querySelectorAll(".git-chain-td")[0]
+    .querySelector(".git-chain-pull-btn");
+  assert.equal(pullBtn.disabled, false);
+
+  // Pushing it back out starts at fork_sandbox, where the branch does not exist.
+  const pushBtn = sandboxRow
+    .querySelectorAll(".git-chain-td")[0]
+    .querySelector(".git-chain-push-btn");
+  assert.equal(pushBtn.disabled, true);
+
+  await unmount();
+});
+
+test("an upstream push chain is disabled without a Git credential", async () => {
+  const repo = repoFixture({ has_credential: false, credential_id: null });
+
+  globalThis.fetch = async (url) =>
+    String(url).endsWith("/git-details")
+      ? gitDetailsResponse(repo)
+      : new Response(JSON.stringify({}), { status: 200 });
+
+  const { container, unmount } = await renderTab();
+  const sandboxRow = rowByLabel(container, "Sandbox");
+
+  // The upstream edge's own flags cannot express "no credential", so the UI must.
+  const upstreamPush = sandboxRow
+    .querySelectorAll(".git-chain-td")[0]
+    .querySelector(".git-chain-push-btn");
+  assert.equal(upstreamPush.disabled, true);
+  assert.equal(upstreamPush.getAttribute("title"), "Unavailable: no Git credential push");
+
+  // Chains that stop at the fork need no credential.
+  const forkPush = sandboxRow
+    .querySelectorAll(".git-chain-td")[2]
+    .querySelector(".git-chain-push-btn");
+  assert.equal(forkPush.disabled, false);
 
   await unmount();
 });

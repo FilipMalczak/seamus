@@ -981,6 +981,7 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
                       attachmentId={repo.attachment_id}
                       busyKey={busyKey}
                       selectedBranch={selectedRemoteBranch}
+                      hasCredential={repo.has_credential}
                       onChainSync={(direction, from, to) =>
                         void handleMatrixChainSync(
                           repo,

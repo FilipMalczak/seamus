@@ -7,6 +7,8 @@ interface RemoteBranchesMatrixProps {
   attachmentId: string;
   busyKey: string | null;
   selectedBranch: string;
+  /** An upstream push hop needs a configured credential; the per-edge flags cannot express it. */
+  hasCredential: boolean;
   onChainSync: (direction: GitDetailsMatrixDirection, from: MatrixLayer, to: MatrixLayer) => void;
 }
 
@@ -40,6 +42,7 @@ export function RemoteBranchesMatrix({
   attachmentId,
   busyKey,
   selectedBranch,
+  hasCredential,
   onChainSync,
 }: RemoteBranchesMatrixProps) {
   const row = rows.find((r) => r.branch === selectedBranch);
@@ -85,14 +88,23 @@ export function RemoteBranchesMatrix({
       );
     }
 
-    const hopIndexes = Array.from(
-      { length: rowLayer.index - columnLayer.index },
-      (_, offset) => columnLayer.index + offset
-    );
-    const hopStatuses = hopIndexes.map((i) => ({ edge: HOP_EDGES[i], status: row[HOP_EDGES[i]] }));
-
-    const blockedPull = hopStatuses.find((hop) => !hop.status.can_pull);
-    const blockedPush = hopStatuses.find((hop) => !hop.status.can_push);
+    // Each edge's flags describe that hop alone: `can_push` only requires the branch to exist on
+    // the edge's agent-ward side and `can_pull` only on its world-ward side. An earlier hop in the
+    // chain creates exactly that side, so only the *first* hop has to be satisfiable from the
+    // chain's own source layer — pull starts at `columnLayer` (ascending hops), push at `rowLayer`
+    // (descending hops). Requiring every hop would forbid pushing a sandbox-only branch, which is
+    // the most common chain, and pulling a branch that exists only upstream.
+    const firstPullHop = HOP_EDGES[columnLayer.index];
+    const firstPushHop = HOP_EDGES[rowLayer.index - 1];
+    // An upstream push lands on a network remote, which is only possible with a credential; this
+    // is the one condition `can_push` cannot express, and it applies wherever the chain ends there.
+    const pushNeedsCredential = columnLayer.index === 0 && !hasCredential;
+    const blockedPull = row[firstPullHop].can_pull ? null : firstPullHop;
+    const blockedPush = pushNeedsCredential
+      ? "no Git credential"
+      : row[firstPushHop].can_push
+        ? null
+        : firstPushHop;
 
     const fromLabel = layerLabel(rowLayer.key);
     const toLabel = layerLabel(columnLayer.key);
@@ -117,7 +129,7 @@ export function RemoteBranchesMatrix({
             onClick={() => onChainSync("push", rowLayer.key, columnLayer.key)}
             title={
               blockedPush
-                ? `Unavailable: ${blockedPush.edge} push`
+                ? `Unavailable: ${blockedPush} push`
                 : `Push '${selectedBranch}' from ${fromLabel} to ${toLabel} (${path})`
             }
           >
@@ -135,7 +147,7 @@ export function RemoteBranchesMatrix({
             onClick={() => onChainSync("pull", rowLayer.key, columnLayer.key)}
             title={
               blockedPull
-                ? `Unavailable: ${blockedPull.edge} pull`
+                ? `Unavailable: ${blockedPull} pull`
                 : `Pull '${selectedBranch}' from ${toLabel} to ${fromLabel} (${path})`
             }
           >
