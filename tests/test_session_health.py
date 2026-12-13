@@ -834,3 +834,68 @@ def test_format_health_judge_payload_includes_ground_truth(
     assert "Approved Plan" in payload
     assert "[DONE] (a1b2) Implement feature" in payload
     assert '"assessment": "on_track"' in payload
+
+
+def test_format_thread_history_ignores_daemon_answers() -> None:
+    daemon_meta = {"daemon": {"kind": "health_judge", "label": "Health Judge", "scope": "thread"}}
+    events = [
+        {"type": "TEXT_MESSAGE_START", "message_id": "u1", "role": "user"},
+        {"type": "TEXT_MESSAGE_CONTENT", "message_id": "u1", "delta": "Fix the bug"},
+        {"type": "TEXT_MESSAGE_END", "message_id": "u1"},
+        {
+            "type": "TEXT_MESSAGE_START",
+            "message_id": "d1",
+            "role": "system",
+            "metadata": daemon_meta,
+        },
+        {
+            "type": "TEXT_MESSAGE_CONTENT",
+            "message_id": "d1",
+            "delta": '{"action": "pause_consult"}',
+            "metadata": daemon_meta,
+        },
+        {"type": "TEXT_MESSAGE_END", "message_id": "d1", "metadata": daemon_meta},
+        {"type": "TEXT_MESSAGE_START", "message_id": "a1", "role": "assistant"},
+        {"type": "TEXT_MESSAGE_CONTENT", "message_id": "a1", "delta": "Fixed."},
+        {"type": "TEXT_MESSAGE_END", "message_id": "a1"},
+    ]
+    transcript = format_thread_history(events)
+    assert "Fix the bug" in transcript
+    assert "Fixed." in transcript
+    assert "pause_consult" not in transcript
+
+
+def test_find_last_successful_bubble_ignores_daemon_answers() -> None:
+    from seamus.domain.entities import Session
+    from seamus.harness.health_judge import find_last_successful_bubble
+
+    cfg = AgentConfig(inference={"credential": "test-key"})  # type: ignore[arg-type]
+    session = Session(agent_id=uuid4(), config=cfg)
+    thread = session.create_thread()
+    daemon_meta = {"daemon": {"kind": "naming", "label": "Thread Naming", "scope": "thread"}}
+    thread.events = [
+        {"type": "USER_INPUT", "message_id": "u1", "content": "step 1"},
+        {"type": "TEXT_MESSAGE_START", "message_id": "a1", "role": "assistant"},
+        {"type": "TEXT_MESSAGE_CONTENT", "message_id": "a1", "delta": "ok"},
+        {"type": "TEXT_MESSAGE_END", "message_id": "a1"},
+        {
+            "type": "TEXT_MESSAGE_START",
+            "message_id": "d1",
+            "role": "system",
+            "metadata": daemon_meta,
+        },
+        {
+            "type": "TEXT_MESSAGE_CONTENT",
+            "message_id": "d1",
+            "delta": "some-thread-slug",
+            "metadata": daemon_meta,
+        },
+        {"type": "TEXT_MESSAGE_END", "message_id": "d1", "metadata": daemon_meta},
+    ]
+
+    found = find_last_successful_bubble(thread)
+    assert found is not None
+    target_id, item_type = found
+    # The retry anchor stays on the assistant reply, never on the daemon answer.
+    assert target_id == "a1"
+    assert item_type == "bot_message"

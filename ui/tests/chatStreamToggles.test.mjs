@@ -189,3 +189,37 @@ test("REQ-068: the subagent toggle is absent without a handler", async () => {
   assert.equal(container.querySelector(".toggle-subagents"), null);
   await unmount();
 });
+
+
+test("REQ-073: the daemon toggle reflects state and flips only its own callback", async () => {
+  const { container, calls, unmount } = await renderToggles({
+    showDaemons: true,
+    onToggleDaemons: (next) => calls.push(["daemons", next]),
+  });
+  const button = container.querySelector(".chat-stream-toggle.toggle-daemons");
+  assert.ok(button);
+  assert.match(button.className, /active/);
+  assert.equal(button.getAttribute("aria-pressed"), "true");
+  assert.match(button.getAttribute("title"), /visible/);
+
+  await click(button);
+  assert.deepEqual(calls, [["daemons", false]]);
+  await unmount();
+
+  const hidden = await renderToggles({
+    showDaemons: false,
+    onToggleDaemons: (next) => calls.push(["daemons", next]),
+  });
+  const hiddenButton = hidden.container.querySelector(".chat-stream-toggle.toggle-daemons");
+  assert.match(hiddenButton.className, /inactive/);
+  assert.equal(hiddenButton.getAttribute("aria-pressed"), "false");
+  assert.match(hiddenButton.getAttribute("title"), /hidden/);
+  await hidden.unmount();
+});
+
+
+test("REQ-073: the daemon toggle is absent without a handler", async () => {
+  const { container, unmount } = await renderToggles({});
+  assert.equal(container.querySelector(".chat-stream-toggle.toggle-daemons"), null);
+  await unmount();
+});

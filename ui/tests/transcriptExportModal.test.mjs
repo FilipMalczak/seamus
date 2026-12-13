@@ -329,3 +329,53 @@ test("REQ-072: the modal closes on backdrop click but not on panel click", async
 
   await unmount();
 });
+
+
+/**
+ * Find a transcript flag checkbox by its visible label.
+ *
+ * @param {object} container Render container.
+ * @param {string} label Flag label text.
+ * @returns {object|undefined} The matching checkbox input.
+ */
+function flagCheckbox(container, label) {
+  const rows = Array.from(container.querySelectorAll(".transcript-option-row"));
+  const row = rows.find((node) => node.textContent.trim() === label);
+  return row?.querySelector("input");
+}
+
+
+test("REQ-073: daemon answers are an exportable flag, off in PR and Minimal", async () => {
+  const { container, unmount, calls } = await renderModal();
+
+  const optionsToggle = Array.from(container.querySelectorAll("button")).find(
+    (node) => node.textContent.trim() === "Options"
+  );
+  await click(optionsToggle);
+  await settle();
+
+  // PR is the default preset and excludes daemon answers.
+  const daemonFlag = flagCheckbox(container, "Daemon answers");
+  assert.ok(daemonFlag, "expected a Daemon answers flag");
+  assert.equal(daemonFlag.checked, false);
+
+  await click(container.querySelector("[data-testid='transcript-generate']"));
+  await settle();
+  assert.match(calls[0], /include_daemons=false/);
+
+  // Showcase keeps them and the flag round-trips as a query parameter.
+  await click(container.querySelector("[data-testid='transcript-preset-showcase']"));
+  await settle();
+  assert.equal(flagCheckbox(container, "Daemon answers").checked, true);
+
+  await click(container.querySelector("[data-testid='transcript-generate']"));
+  await settle();
+  assert.match(calls[1], /preset=showcase/);
+  assert.match(calls[1], /include_daemons=true/);
+
+  await click(container.querySelector("[data-testid='transcript-preset-minimal']"));
+  await settle();
+  assert.equal(flagCheckbox(container, "Daemon answers").checked, false);
+
+  await unmount();
+});

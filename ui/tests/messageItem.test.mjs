@@ -31,6 +31,7 @@ let BranchProvenanceSeparator;
 let ToolGroupProvenanceIndicator;
 let SyntheticMessageBlock;
 let ReasoningBlock;
+let daemonBlock;
 
 before(async () => {
   restoreDom = installDomShim();
@@ -47,6 +48,7 @@ before(async () => {
   ToolGroupProvenanceIndicator = mod.ToolGroupProvenanceIndicator;
   SyntheticMessageBlock = mod.SyntheticMessageBlock;
   ReasoningBlock = mod.ReasoningBlock;
+  daemonBlock = mod.DaemonMessageBlock;
 });
 
 after(async () => {
@@ -630,4 +632,82 @@ test("AttemptTransitionSeparator renders failureErrorType and retry/recovery fol
   assert.match(retryMarkup, /Key limit exceeded/);
   assert.match(retryMarkup, /Retried as Attempt #2/);
   assert.match(retryMarkup, /View #1/);
+});
+
+
+test("DaemonMessageBlock renders a collapsed emerald card with label and meta", () => {
+  const DaemonMessageBlock = daemonBlock;
+  const markup = render(
+    h(DaemonMessageBlock, {
+      info: { kind: "naming", label: "Thread Naming", scope: "thread", name: "thread-slug", model: "openai/gpt-oss-120b" },
+      text: "the raw daemon answer",
+    })
+  );
+  assert.match(markup, /daemon-message-card/);
+  assert.match(markup, /daemon-badge/);
+  assert.match(markup, /Thread Naming/);
+  assert.match(markup, /thread-slug/);
+  assert.match(markup, /openai\/gpt-oss-120b/);
+  // Collapsed by default: the body is not in the first render at all.
+  assert.doesNotMatch(markup, /daemon-card-body/);
+  assert.doesNotMatch(markup, /the raw daemon answer/);
+});
+
+
+test("MessageItem renders a daemon row without branch or retry actions", () => {
+  const markup = render(
+    h(MessageItem, {
+      message: baseMessage({
+        id: "d1",
+        role: "system",
+        text: "raw answer",
+        daemon: { kind: "health_judge", label: "Health Judge", scope: "thread", model: "m" },
+      }),
+      onBranch: () => {},
+      onRetry: () => {},
+      sequenceIndex: 4,
+    })
+  );
+  assert.match(markup, /daemon-row/);
+  assert.match(markup, /daemon-avatar/);
+  assert.match(markup, /Health Judge/);
+  assert.match(markup, /daemon-message-card/);
+  assert.doesNotMatch(markup, /branch-before-btn/);
+  assert.doesNotMatch(markup, /branch-after-btn/);
+  assert.doesNotMatch(markup, /retry-btn/);
+});
+
+
+test("MessageItem renders daemon JSON answers as formatted pre blocks on expand", () => {
+  const markup = render(
+    h(daemonBlock, {
+      info: { kind: "health_judge", label: "Health Judge" },
+      text: '{"action":"pause_consult"}',
+    })
+  );
+  // Collapsed markup must not leak the payload.
+  assert.doesNotMatch(markup, /pause_consult/);
+});
+
+
+test("DaemonMessageBlock expands to reveal a formatted JSON payload", async () => {
+  const { click, renderComponent, setupClientDom } = await import("./helpers/clientDom.mjs");
+  const dom = setupClientDom();
+  try {
+    const view = await renderComponent(
+      h(daemonBlock, {
+        info: { kind: "health_judge", label: "Health Judge" },
+        text: '{"action":"pause_consult","reason":"needs info"}',
+      })
+    );
+    assert.equal(view.container.querySelector(".daemon-card-body"), null);
+    await click(view.container.querySelector(".daemon-card-header"));
+    const body = view.container.querySelector(".daemon-card-body");
+    assert.ok(body, "expanded body should render");
+    assert.match(body.textContent || "", /pause_consult/);
+    assert.match(body.innerHTML, /daemon-json/);
+    view.unmount();
+  } finally {
+    dom.cleanup();
+  }
 });

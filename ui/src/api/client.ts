@@ -487,6 +487,7 @@ export interface TranscriptExportOptions {
   include_health?: boolean;
   include_errors?: boolean;
   include_inference_stopped?: boolean;
+  include_daemons?: boolean;
   include_reasoning?: boolean;
   include_tool_calls?: boolean;
   include_timestamps?: boolean;

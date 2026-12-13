@@ -1869,6 +1869,25 @@ export function useThreadStream(
             return prev;
           });
         } else if (type === "TEXT_MESSAGE_START") {
+          const daemon = event.metadata?.daemon;
+          if (daemon) {
+            const eventTime = getEventTimestamp(event);
+            const msgId = event.message_id || event.messageId || `daemon-${Date.now()}`;
+            setMessages((prev) => {
+              if (prev.some((m) => m.id === msgId)) return prev;
+              return [
+                ...prev,
+                {
+                  id: msgId,
+                  role: "system",
+                  text: "",
+                  daemon,
+                  timestamp: eventTime,
+                },
+              ];
+            });
+            return;
+          }
           const lane = eventLane(event);
           if (lane) {
             const laneTime = getEventTimestamp(event);
@@ -1937,6 +1956,32 @@ export function useThreadStream(
           type === "TEXT_MESSAGE_CHUNK" ||
           type === "TEXT_MESSAGE_CONTENT"
         ) {
+          const daemon = event.metadata?.daemon;
+          const daemonDelta = event.delta || event.content || event.text || "";
+          if (daemon) {
+            if (!daemonDelta) return;
+            const eventTime = getEventTimestamp(event);
+            const msgId = event.message_id || event.messageId || `daemon-${Date.now()}`;
+            setMessages((prev) => {
+              const idx = prev.findIndex((m) => m.id === msgId);
+              if (idx >= 0) {
+                const copy = [...prev];
+                copy[idx] = { ...prev[idx], text: (prev[idx].text || "") + daemonDelta };
+                return copy;
+              }
+              return [
+                ...prev,
+                {
+                  id: msgId,
+                  role: "system",
+                  text: daemonDelta,
+                  daemon,
+                  timestamp: eventTime,
+                },
+              ];
+            });
+            return;
+          }
           const lane = eventLane(event);
           const laneText = event.delta || event.content || event.text || "";
           if (lane) {
@@ -2043,6 +2088,11 @@ export function useThreadStream(
             }
           });
         } else if (type === "TEXT_MESSAGE_END") {
+          if (event.metadata?.daemon) {
+            // A daemon answer is never an assistant part: closing it must not
+            // touch the trailing assistant bubble.
+            return;
+          }
           const lane = eventLane(event);
           if (lane) {
             setMessages((prev) => closeLaneStreaming(prev, lane, "text"));

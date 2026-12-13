@@ -9,9 +9,11 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
 from seamus.domain.artifacts import SUPERVISORY_MESSAGE_INDICATOR, SYNTHETIC_MESSAGE_INDICATOR
+from seamus.harness.daemon_messages import daemon_info_from_event
 from seamus.server.schemas import (
     AttemptTransitionInfoSchema,
     ChatMessageResponse,
+    DaemonMessageInfoSchema,
     HealthEventInfoSchema,
     HiddenContentSummarySchema,
     InferenceStoppedInfoSchema,
@@ -641,6 +643,20 @@ def aggregate_events_to_chat_messages(
                 finished_run.parts = parts
 
         elif ev_type == "TEXT_MESSAGE_START":
+            daemon_info = daemon_info_from_event(ev)
+            if daemon_info is not None:
+                msg_id = str(ev.get("message_id") or ev.get("messageId") or f"msg-{len(messages)}")
+                if not any(m.id == msg_id for m in messages):
+                    messages.append(
+                        ChatMessageResponse(
+                            id=msg_id,
+                            role="system",
+                            text="",
+                            daemon=DaemonMessageInfoSchema(**daemon_info),
+                            timestamp=ev_time,
+                        )
+                    )
+                continue
             active_tool_batch_id = None
             msg_id = str(ev.get("message_id") or ev.get("messageId") or f"msg-{len(messages)}")
             ev_role = ev.get("role")
@@ -679,9 +695,27 @@ def aggregate_events_to_chat_messages(
                 )
 
         elif ev_type in ("TEXT_MESSAGE_CHUNK", "TEXT_MESSAGE_CONTENT"):
-            active_tool_batch_id = None
             msg_id = str(ev.get("message_id") or ev.get("messageId") or "")
             delta = str(ev.get("delta") or ev.get("content") or ev.get("text") or "")
+            daemon_info = daemon_info_from_event(ev)
+            if daemon_info is not None:
+                if not delta:
+                    continue
+                daemon_target = next((m for m in messages if msg_id and m.id == msg_id), None)
+                if daemon_target is None:
+                    if not msg_id:
+                        continue
+                    daemon_target = ChatMessageResponse(
+                        id=msg_id,
+                        role="system",
+                        text="",
+                        daemon=DaemonMessageInfoSchema(**daemon_info),
+                        timestamp=ev_time,
+                    )
+                    messages.append(daemon_target)
+                daemon_target.text = (daemon_target.text or "") + delta
+                continue
+            active_tool_batch_id = None
             if not delta:
                 continue
 
@@ -1194,6 +1228,9 @@ def _extract_typed_bubbles(
         if msg.healthEvent:
             bubbles.append((msg.id, m_idx, "health"))
             continue
+        if msg.daemon:
+            bubbles.append((msg.id, m_idx, "daemon"))
+            continue
         if msg.role == "user":
             bubbles.append((msg.id, m_idx, "user"))
             continue
@@ -1225,12 +1262,15 @@ def _is_bubble_included(
     include_reasoning: bool,
     include_tool_calls: bool,
     include_health: bool = True,
+    include_daemons: bool = True,
 ) -> bool:
     if kind == "reasoning" and not include_reasoning:
         return False
     if kind == "tool_call" and not include_tool_calls:
         return False
     if kind == "health" and not include_health:
+        return False
+    if kind == "daemon" and not include_daemons:
         return False
     return True
 
@@ -1279,6 +1319,13 @@ def _compute_hidden_before_map(
             pending_tools = 0
             pending_pixels = []
             continue
+        if msg.daemon is not None:
+            # A daemon answer is its own visible content boundary, exactly like a
+            # synthetic or supervisory card.
+            pending_reasoning = 0
+            pending_tools = 0
+            pending_pixels = []
+            continue
         if msg.role == "user":
             flush(msg.id)
             continue
@@ -1321,6 +1368,7 @@ def extract_bubbles_from_messages(
     include_reasoning: bool = True,
     include_tool_calls: bool = True,
     include_health: bool = True,
+    include_daemons: bool = True,
 ) -> list[tuple[str, int]]:
     """Extract ordered (bubble_id, message_index) tuples representing visual UI bubbles.
 
@@ -1337,6 +1385,7 @@ def extract_bubbles_from_messages(
             include_reasoning=include_reasoning,
             include_tool_calls=include_tool_calls,
             include_health=include_health,
+            include_daemons=include_daemons,
         )
     ]
 
@@ -1370,6 +1419,7 @@ def paginate_chat_messages(
     include_reasoning: bool = True,
     include_tool_calls: bool = True,
     include_health: bool = True,
+    include_daemons: bool = True,
 ) -> PaginatedMessagesResponse:
     """Slice chat messages based on bubble count, visibility filters, and cursor boundaries."""
     typed_bubbles = _extract_typed_bubbles(messages)
@@ -1383,6 +1433,7 @@ def paginate_chat_messages(
             include_reasoning=include_reasoning,
             include_tool_calls=include_tool_calls,
             include_health=include_health,
+            include_daemons=include_daemons,
         ):
             filtered_bubbles.append((b_id, m_idx))
             included_so_far += 1
@@ -1428,6 +1479,7 @@ def paginate_chat_messages(
                 include_reasoning=include_reasoning,
                 include_tool_calls=include_tool_calls,
                 include_health=include_health,
+                include_daemons=include_daemons,
             )
             start_idx = prefix_included_count[full_idx] + (1 if cur_included else 0)
             end_idx = min(total_bubbles, start_idx + limit)
@@ -1495,6 +1547,13 @@ def paginate_chat_messages(
         ):
             if msg.id in sliced_bubble_keys:
                 result_messages.append(msg)
+            continue
+
+        if msg.daemon is not None:
+            if msg.id in sliced_bubble_keys:
+                result_messages.append(
+                    msg.model_copy(update={"hiddenBefore": hidden_before or None})
+                )
             continue
 
         if msg.role == "user":
@@ -1748,6 +1807,12 @@ def extract_branchable_bubbles(
 
         if (_snake_or_camel(ev, "subagent_run_id", "subagentRunId") or "").strip():
             # Subagent lane events never start or extend a parent branchable bubble.
+            continue
+
+        if daemon_info_from_event(ev) is not None:
+            # A daemon answer is not a user or agent bubble: branching/retrying at it
+            # has no meaning, so it can neither start nor extend a branchable span.
+            _flush()
             continue
 
         if ev_type in (

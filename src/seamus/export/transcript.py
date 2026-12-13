@@ -41,6 +41,7 @@ BubbleKind = Literal[
     "error",
     "inference_stopped",
     "health",
+    "daemon",
 ]
 
 
@@ -79,6 +80,7 @@ class TranscriptOptions:
     include_health: bool = False
     include_errors: bool = True
     include_inference_stopped: bool = True
+    include_daemons: bool = True
     include_reasoning: bool = False
     include_tool_calls: bool = False
     include_timestamps: bool = False
@@ -122,6 +124,7 @@ PRESETS: dict[str, TranscriptOptions] = {
         include_artifacts=False,
         include_hidden_summaries=False,
         include_rewound=False,
+        include_daemons=False,
         max_message_chars=1000,
     ),
     "showcase": TranscriptOptions(),
@@ -137,6 +140,7 @@ PRESETS: dict[str, TranscriptOptions] = {
         include_artifacts=False,
         include_hidden_summaries=False,
         include_rewound=False,
+        include_daemons=False,
         max_message_chars=0,
     ),
 }
@@ -512,6 +516,8 @@ class _Renderer:
             blocks.extend(self._inference_stopped(message))
         elif kind == "health" and self.options.include_health:
             blocks.extend(self._health(message))
+        elif kind == "daemon" and self.options.include_daemons:
+            blocks.extend(self._daemon(message))
 
         blocks.extend(self._branch_markers(item.bubble_id, "after"))
         return blocks
@@ -627,6 +633,20 @@ class _Renderer:
             if health.interventionStatus:
                 block += f" ({health.interventionStatus})"
         return [block]
+
+    def _daemon(self, message: ChatMessageResponse) -> list[str]:
+        info = message.daemon
+        if info is None:
+            return []
+        self._previous = "daemon"
+        return [
+            _role_block(
+                f"{info.label} daemon",
+                message.text or "",
+                self.options.max_message_chars,
+                self._timestamp_suffix(message),
+            )
+        ]
 
     # -- traversal ----------------------------------------------------------------------
 

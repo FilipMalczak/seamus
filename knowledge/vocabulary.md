@@ -62,6 +62,19 @@ A specialized daemon service generating concise, descriptive slugs:
 - **Thread Naming Daemon**: Synthesizes a thread slug from user and assistant exchanges (including created artifacts and actions) while avoiding occupied slugs in the session.
 - **Session Naming Daemon**: Synthesizes an overarching session slug from the constituent thread slugs while avoiding occupied session slugs under the agent.
 
+### Daemon Answer Bubble
+The chat bubble that surfaces a background daemon's raw model answer (naming, prompt prep, chat
+supervisor, plan-execute supervisor, health judge). It is transported as a `system`-role AG-UI text
+message carrying `metadata.daemon` (`{kind, label, scope, name?, model?}`) and normalized into
+`ChatMessageResponse.daemon` (`DaemonMessageInfoSchema`); it is rendered by `DaemonMessageBlock` as a
+collapsed emerald card labelled by `DAEMON_LABELS`. One daemon message is exactly one bubble
+(kind `"daemon"`), it acts as a compact-gap and sequence-streak boundary, and it is never branchable,
+never a `find_last_successful_bubble` anchor, and never `format_thread_history` input. The
+`showDaemons` stream toggle (`seamus.chat.showDaemons`, default on) is presentation-only, and
+`include_daemons` (default true; off in the `pr` and `minimal` presets) controls transcript export. See
+[0113-daemon-answer-bubbles.md](../decisions/0113-daemon-answer-bubbles.md).
+
+
 ### Autocontinue Daemon
 A specialized supervisory background daemon evaluating unhandled runner failures *before* final `FAILED` session teardown (`SessionAgentRunner._run_loop`):
 - Analyzes recent conversation messages, specific failure details (error type, message, traceback), and per-session attempt/retry error history.

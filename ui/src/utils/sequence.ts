@@ -100,7 +100,8 @@ export function computeCompactGaps(
       msg.threadTransition ||
       msg.attemptTransition ||
       msg.runError ||
-      msg.inferenceStopped
+      msg.inferenceStopped ||
+      msg.daemon
     ) {
       pending = { reasoning: 0, tool: 0, pixels: [] };
       continue;
@@ -229,6 +230,11 @@ export function extractBubblesFromMessages(
           role: "health" as any,
         });
       }
+      continue;
+    }
+
+    if (msg.daemon) {
+      bubbles.push({ key: msg.id || `daemon-${mIdx}`, role: "boundary" as any });
       continue;
     }
 

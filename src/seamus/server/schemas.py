@@ -765,6 +765,16 @@ class HealthEventInfoSchema(BaseModel):
     mode: str | None = None
 
 
+class DaemonMessageInfoSchema(BaseModel):
+    """Origin metadata for a background daemon's model answer surfaced in chat."""
+
+    kind: str
+    label: str
+    scope: Literal["thread", "session"] = "thread"
+    name: str | None = None
+    model: str | None = None
+
+
 class SessionHealthUpdateRequest(BaseModel):
     """Payload to update session health configuration or clear runtime overrides without forking."""
 
@@ -796,6 +806,7 @@ class ChatMessageResponse(BaseModel):
     runError: RunErrorInfoSchema | None = None
     inferenceStopped: InferenceStoppedInfoSchema | None = None
     healthEvent: HealthEventInfoSchema | None = None
+    daemon: DaemonMessageInfoSchema | None = None
     hiddenBefore: dict[str, HiddenContentSummarySchema] | None = None
 
 

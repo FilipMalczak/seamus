@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 from seamus.harness.daemons.engine import flush_runner_usage, invoke_daemon
 from seamus.harness.daemons.formatter import format_thread_history
+from seamus.harness.daemons.parser import parse_loose_slug
 from seamus.harness.steerable import daemon_instance_id
 
 if TYPE_CHECKING:
@@ -73,7 +74,7 @@ async def execute_thread_naming(runner: SessionAgentRunner, thread: Thread) -> s
     input_payload = f"Occupied Slugs:\n{occupied_str}\n\nMessages:\n{history_text}"
 
     try:
-        slug = await invoke_daemon(
+        raw = await invoke_daemon(
             provider=provider,
             model=model,
             instructions=THREAD_NAMING_INSTRUCTIONS,
@@ -81,6 +82,7 @@ async def execute_thread_naming(runner: SessionAgentRunner, thread: Thread) -> s
             occupied_slugs=occupied,
             fallback_credential_id=runner.session.config.inference.credential,
             steerable_instance_id=daemon_instance_id(runner.session.id),
+            raw=True,
             usage_sink=runner.make_daemon_usage_sink(
                 daemon_kind="naming",
                 thread_id=thread.id,
@@ -94,6 +96,7 @@ async def execute_thread_naming(runner: SessionAgentRunner, thread: Thread) -> s
         )
     finally:
         await flush_runner_usage(runner)
+    slug = parse_loose_slug(raw, occupied_slugs=occupied)
     if not slug:
         return None
 
@@ -157,6 +160,19 @@ async def execute_thread_naming(runner: SessionAgentRunner, thread: Thread) -> s
     except Exception:
         logger.exception("Failed to persist thread naming metadata to SQL")
 
+    try:
+        await runner._emit_daemon_answer(
+            daemon_kind="naming",
+            text=raw or "",
+            thread=thread,
+            scope="thread",
+            name=slug,
+            model=model,
+        )
+    except Exception:
+        # Naming the thread must not fail because its answer could not be surfaced.
+        logger.debug("Failed emitting thread naming daemon answer", exc_info=True)
+
     event = {
         "type": "THREAD_NAMED",
         "thread_id": str(thread.id),
@@ -191,7 +207,7 @@ async def execute_session_naming(runner: SessionAgentRunner) -> str | None:
     input_payload = f"Occupied Session Slugs:\n{occupied_str}\n\nThreads in Session:\n{threads_str}"
 
     try:
-        slug = await invoke_daemon(
+        raw = await invoke_daemon(
             provider=provider,
             model=model,
             instructions=SESSION_NAMING_INSTRUCTIONS,
@@ -199,6 +215,7 @@ async def execute_session_naming(runner: SessionAgentRunner) -> str | None:
             occupied_slugs=occupied,
             fallback_credential_id=runner.session.config.inference.credential,
             steerable_instance_id=daemon_instance_id(runner.session.id),
+            raw=True,
             usage_sink=runner.make_daemon_usage_sink(
                 daemon_kind="naming",
                 thread_id=None,
@@ -212,6 +229,7 @@ async def execute_session_naming(runner: SessionAgentRunner) -> str | None:
         )
     finally:
         await flush_runner_usage(runner)
+    slug = parse_loose_slug(raw, occupied_slugs=occupied)
     if not slug:
         return None
 
@@ -247,6 +265,20 @@ async def execute_session_naming(runner: SessionAgentRunner) -> str | None:
             )
     except Exception:
         logger.exception("Failed to persist session naming metadata to SQL")
+
+    target_thread = runner.session.get_open_thread()
+    if target_thread is not None:
+        try:
+            await runner._emit_daemon_answer(
+                daemon_kind="naming",
+                text=raw or "",
+                thread=target_thread,
+                scope="session",
+                name=slug,
+                model=model,
+            )
+        except Exception:
+            logger.debug("Failed emitting session naming daemon answer", exc_info=True)
 
     event = {
         "type": "SESSION_NAMED",

@@ -22,6 +22,7 @@ from seamus.harness.chat_supervision import (
     parse_chat_prep_verdict,
     parse_chat_supervision_verdict,
 )
+from seamus.harness.health import ErrorDisposition
 from seamus.harness.supervision import (
     ScheduleContext,
     ScheduleDefer,
@@ -634,3 +635,173 @@ async def test_invoke_daemon_does_not_leak_parent_langgraph_callbacks() -> None:
 
     assert output == '{"status": "needs_more_context"}'
     assert leaked_events == []
+
+
+@pytest.mark.asyncio
+async def test_emit_daemon_answer_broadcasts_system_role_bubble() -> None:
+    from seamus.domain.entities import Session
+    from seamus.harness.daemon_messages import daemon_info_from_event
+    from seamus.harness.runner import EventBroadcaster, SessionAgentRunner
+
+    cfg = AgentConfig(inference=InferenceConfig(credential="test-key"))
+    sess = Session(agent_id=uuid4(), config=cfg)
+    thread = sess.create_thread()
+
+    runner = SessionAgentRunner(session=sess)
+    broadcaster = EventBroadcaster()
+    queue = broadcaster.subscribe()
+    runner.broadcaster = broadcaster
+
+    await runner._emit_daemon_answer(
+        daemon_kind="chat_supervisor",
+        text="stay on target",
+        thread=thread,
+        model="openai/gpt-oss-120b",
+    )
+
+    received = [await queue.get() for _ in range(3)]
+    assert [ev["type"] for ev in received] == [
+        "TEXT_MESSAGE_START",
+        "TEXT_MESSAGE_CONTENT",
+        "TEXT_MESSAGE_END",
+    ]
+    assert received[0]["role"] == "system"
+    assert received[1]["delta"] == "stay on target"
+    info = daemon_info_from_event(received[0])
+    assert info is not None
+    assert info["kind"] == "chat_supervisor"
+    assert info["label"] == "Chat Supervisor"
+    assert info["model"] == "openai/gpt-oss-120b"
+
+    # Events persist on the thread in order and carry the metadata.
+    assert len(thread.events) == 3
+    assert daemon_info_from_event(thread.events[1]) is not None
+
+    broadcaster.unsubscribe(queue)
+
+
+@pytest.mark.asyncio
+async def test_emit_daemon_answer_is_a_noop_for_blank_text() -> None:
+    from seamus.domain.entities import Session
+    from seamus.harness.runner import SessionAgentRunner
+
+    cfg = AgentConfig(inference=InferenceConfig(credential="test-key"))
+    sess = Session(agent_id=uuid4(), config=cfg)
+    thread = sess.create_thread()
+    runner = SessionAgentRunner(session=sess)
+
+    await runner._emit_daemon_answer(daemon_kind="naming", text="   ", thread=thread)
+    assert thread.events == []
+
+
+@pytest.mark.asyncio
+async def test_daemon_answer_never_flips_thread_status() -> None:
+    from seamus.domain.entities import AgentStatus, Session
+    from seamus.harness.runner import SessionAgentRunner
+
+    cfg = AgentConfig(inference=InferenceConfig(credential="test-key"))
+    sess = Session(agent_id=uuid4(), config=cfg)
+    thread = sess.create_thread()
+    thread.status = AgentStatus.AWAITING_USER
+    runner = SessionAgentRunner(session=sess)
+
+    await runner._emit_daemon_answer(daemon_kind="health_judge", text="{}", thread=thread)
+
+    for ev in thread.events:
+        runner._update_status_from_event(thread, ev)
+    assert thread.status == AgentStatus.AWAITING_USER
+
+
+@pytest.mark.asyncio
+async def test_chat_daemons_emit_answers_and_never_leak_assistant_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every daemon path must surface its raw answer without assistant-role leakage."""
+    from seamus.config.models import (
+        ChatSupervisionConfig,
+        DaemonNamingConfig,
+        DaemonsConfig,
+        PlanExecuteSupervisionConfig,
+        SessionHealthConfig,
+    )
+    from seamus.domain.entities import Session
+    from seamus.harness import health_judge as health_judge_mod
+    from seamus.harness import runner as runner_mod
+    from seamus.harness.daemon_messages import daemon_info_from_event
+    from seamus.harness.daemons import naming as naming_mod
+
+    cfg = AgentConfig(
+        inference=InferenceConfig(credential="test-key"),
+        chat_supervision=ChatSupervisionConfig(
+            enabled=True, model="openai/gpt-oss-120b", interval=1
+        ),
+        plan_execute_supervision=PlanExecuteSupervisionConfig(
+            enabled=True, model="openai/gpt-oss-120b", interval=1
+        ),
+        health=SessionHealthConfig(
+            judge={"enabled": True, "model": "openai/gpt-oss-120b"}  # type: ignore[arg-type]
+        ),
+        daemons=DaemonsConfig(naming=DaemonNamingConfig(enabled=True, model="openai/gpt-oss-120b")),
+    )
+    sess = Session(agent_id=uuid4(), config=cfg)
+    thread = sess.create_thread()
+    thread.events = [
+        {"type": "USER_MESSAGE", "id": "u1", "content": "name and supervise this"},
+        {"type": "TEXT_MESSAGE_START", "message_id": "a1", "role": "assistant"},
+        {"type": "TEXT_MESSAGE_CONTENT", "message_id": "a1", "delta": "Working on it."},
+        {"type": "TEXT_MESSAGE_END", "message_id": "a1"},
+    ]
+
+    seen: list[tuple[str, Any]] = []
+
+    async def fake_invoke_daemon(**kwargs: Any) -> str:
+        return (
+            '{"action": "retry_clean_point", "reason": "ok", '
+            '"guidance_note": null, "delay_seconds": 0, '
+            '"status": "ready", "supervisor_prompt": "keep going", '
+            '"assessment": "on_track"}'
+        )
+
+    monkeypatch.setattr(health_judge_mod, "invoke_daemon", fake_invoke_daemon)
+    monkeypatch.setattr(naming_mod, "invoke_daemon", fake_invoke_daemon)
+    # Chat and plan-execute daemons import invoke_daemon lazily from the engine.
+    monkeypatch.setattr("seamus.harness.daemons.engine.invoke_daemon", fake_invoke_daemon)
+
+    runner = runner_mod.SessionAgentRunner(session=sess)
+
+    async def fake_broadcast(event: Any) -> None:
+        seen.append((str(getattr(event, "type", "")), event))
+
+    runner.broadcaster.broadcast = fake_broadcast  # type: ignore[method-assign]
+
+    await runner._invoke_chat_prep_daemon("prep", "payload")
+    await runner._invoke_chat_supervisor_daemon("supervise", "payload")
+    await runner._invoke_plan_execute_supervisor("supervise", "payload")
+    await health_judge_mod.invoke_health_judge(
+        runner=runner,
+        thread=thread,
+        entry_point="crash",
+        exc=RuntimeError("boom"),
+        err_event={"message": "boom"},
+        disposition=ErrorDisposition.AMBIGUOUS,
+    )
+    await naming_mod.execute_thread_naming(runner, thread)
+
+    daemon_events = [info for _, ev in seen if (info := daemon_info_from_event(ev)) is not None]
+    kinds = {info["kind"] for info in daemon_events}
+    assert kinds == {
+        "chat_prompt_prep",
+        "chat_supervisor",
+        "plan_execute_supervisor",
+        "health_judge",
+        "naming",
+    }
+
+    # No assistant-role text event may be produced while any daemon runs.
+    leaked = [
+        ev
+        for _, ev in seen
+        if getattr(ev, "type", "").endswith("TEXT_MESSAGE_START")
+        and str(getattr(ev, "role", "")) == "assistant"
+    ]
+    assert leaked == []

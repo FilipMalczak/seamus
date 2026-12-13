@@ -505,6 +505,14 @@ export interface HealthInspectInfo {
 
 export type HiddenContentPixelKind = "reasoning" | "tool";
 
+export type DaemonMessageInfo = {
+  kind: string;
+  label: string;
+  scope?: "thread" | "session";
+  name?: string | null;
+  model?: string | null;
+};
+
 export type HiddenContentSummary = {
   reasoningCount: number;
   toolCallCount: number;
@@ -525,6 +533,7 @@ export type ChatMessage = {
   runError?: RunErrorInfo | null;
   inferenceStopped?: InferenceStoppedInfo | null;
   healthEvent?: HealthEventInfo | null;
+  daemon?: DaemonMessageInfo | null;
   /** Per-gap hidden-content summaries keyed by closing text-bubble id. */
   hiddenBefore?: Record<string, HiddenContentSummary> | null;
 };
