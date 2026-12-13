@@ -541,6 +541,18 @@ Properties and rules that must always hold across the repository.
 - **Justification**: [REQ-029](./requirements.md#req-029-task-planning-progress-tracking-and-todo-middleware-integration), [REQ-034](./requirements.md#req-034-operational-modes-multi-phase-plan-lifecycle-tabbed-plan-artifacts-and-recursion-limit), [0112-planning-tab-and-plan-archival.md](../decisions/0112-planning-tab-and-plan-archival.md).
 - **Enforcement**: `_read_workspace_plan_document()` (`src/seamus/harness/inspector.py`), `GitWorkspaceManager.archive_session_plan_files()` (`src/seamus/persistence/workspace.py`), `tests/test_inspector.py`, `tests/test_modes_and_plan.py`, `tests/e2e/test_session_lifecycle.py`, `ui/tests/agentInspector.test.mjs`.
 
+### INV-089: Chain Sync Hop Ordering, World-Ward Scoping, and Forward-Only Failure
+- **Statement**:
+  1. **Contiguous hop ordering**: `MATRIX_LAYERS = (upstream, mirror, fork, sandbox)` and hop `i` is the edge between layer `i` and `i + 1`, i.e. `MATRIX_HOP_EDGES = (upstream_mirror, mirror_fork, fork_sandbox)`. A chain from `from` to `to` covers exactly the contiguous hops `range(index(to), index(from))`; `pull` executes them in that ascending order, `push` in descending order, and every hop reuses `sync_matrix_edge`'s own left→right (`pull`) / right→left (`push`) semantics.
+  2. **Strictly world-ward**: a chain is only valid when `index(to) < index(from)`; `from == to` and any agent-ward direction are rejected with `ValueError` (HTTP 400) before the first hop runs.
+  3. **Never forced**: a chain never passes `force=True`, so divergence inside a hop surfaces as that hop's `RuntimeError` rather than being overwritten.
+  4. **Forward-only partial failure**: the first failing hop stops the chain, every completed hop stays applied, nothing is rolled back, and the raised `RuntimeError` names the hop index/total, the edge, and the completed count. The original exception is preserved via `raise ... from exc`.
+  5. **Internal branches are excluded**: `seamus/*` branches are rejected by `sync_matrix_chain` (HTTP 400) and never listed in the Remote branches picker.
+  6. **Additive UI only**: `RemoteBranchesMatrix` and its `git-chain-*` classes must not alter `BranchSyncMatrix`, the `.git-matrix-*` rules, or their contracts. Only the strict `col < row` triangle is actionable; the diagonal and mirrored cells are rendered disabled.
+- **Rationale**: A chain mutates three independent Git repositories; ordering, direction scoping, and never forcing are what keep the operation predictable and repairable when it fails halfway.
+- **Justification**: [REQ-073](./requirements.md#req-073-remote-branches-chain-sync), [0113-remote-branches-row.md](../decisions/0113-remote-branches-row.md).
+- **Enforcement**: `ExternalRepositoryManager.sync_matrix_chain()` (`src/seamus/persistence/external_repo.py`), `POST /{session_identifier}/repositories/{repo_id}/matrix/sync-chain` (`src/seamus/server/routes/sessions.py`), `ui/src/components/RemoteBranchesMatrix.tsx`, `ui/src/components/GitDetailsView.tsx`, `tests/test_git_shim_and_push.py`, `ui/tests/remoteBranchesMatrix.test.mjs`.
+
 
 ## Cross-References
 - [backlog.md](./backlog.md)

@@ -23,7 +23,9 @@ import {
   pullMountedRepoFromGitea,
   pushMountedRepoToGitea,
   syncMountedRepoMatrix,
+  syncMountedRepoMatrixChain,
 } from "../api/client";
+import type { MatrixLayer } from "../api/client";
 import type {
   GitDetailsMatrixDirection,
   GitDetailsMatrixEdge,
@@ -32,6 +34,7 @@ import type {
 } from "../api/types";
 import { BranchSyncMatrix } from "./BranchSyncMatrix";
 import { PushToGitPopover } from "./PushToGitPopover";
+import { RemoteBranchesMatrix } from "./RemoteBranchesMatrix";
 
 interface GitDetailsViewProps {
   agentId: string | null;
@@ -119,6 +122,10 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
   const [showMatrixInternal, setShowMatrixInternal] = useState<Record<string, boolean>>({});
   const [collapsedRepos, setCollapsedRepos] = useState<Record<string, boolean>>({});
   const [collapsedMatrix, setCollapsedMatrix] = useState<Record<string, boolean>>({});
+  const [collapsedRemoteBranches, setCollapsedRemoteBranches] = useState<Record<string, boolean>>(
+    {}
+  );
+  const [remoteBranchSelection, setRemoteBranchSelection] = useState<Record<string, string>>({});
 
   const loadDetails = useCallback(async () => {
     if (!agentId || !sessionId) {
@@ -231,6 +238,43 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
       setActionMsg((prev) => ({
         ...prev,
         [repo.attachment_id]: { ok: false, text: err?.message || "Matrix sync failed." },
+      }));
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleMatrixChainSync = async (
+    repo: MountedRepoGitDetails,
+    direction: GitDetailsMatrixDirection,
+    from: MatrixLayer,
+    to: MatrixLayer,
+    branch: string
+  ) => {
+    if (!agentId || !sessionId) return;
+    const key = `${repo.attachment_id}:chain:${direction}:${from}:${to}:${branch}`;
+    setBusyKey(key);
+    setActionMsg((prev) => {
+      const next = { ...prev };
+      delete next[repo.attachment_id];
+      return next;
+    });
+    try {
+      const res = await syncMountedRepoMatrixChain(agentId, sessionId, repo.attachment_id, {
+        branch,
+        direction,
+        from,
+        to,
+      });
+      setActionMsg((prev) => ({
+        ...prev,
+        [repo.attachment_id]: { ok: true, text: res.output || "Chain synchronized." },
+      }));
+      await loadDetails();
+    } catch (err: any) {
+      setActionMsg((prev) => ({
+        ...prev,
+        [repo.attachment_id]: { ok: false, text: err?.message || "Chain sync failed." },
       }));
     } finally {
       setBusyKey(null);
@@ -392,7 +436,17 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
           const isMatrixInternalShown = Boolean(showMatrixInternal[repo.attachment_id]);
           const isRepoCollapsed = Boolean(collapsedRepos[repo.attachment_id]);
           const isMatrixCollapsed = Boolean(collapsedMatrix[repo.attachment_id]);
+          const isRemoteCollapsed = Boolean(collapsedRemoteBranches[repo.attachment_id]);
           const matrixRows = repo.branch_matrix || [];
+          const chainRows = matrixRows.filter((r) => !r.is_internal);
+          const storedRemoteBranch = remoteBranchSelection[repo.attachment_id];
+          const selectedRemoteBranch =
+            (storedRemoteBranch && chainRows.some((r) => r.branch === storedRemoteBranch)
+              ? storedRemoteBranch
+              : undefined) ??
+            chainRows.find((r) => r.is_current)?.branch ??
+            chainRows[0]?.branch ??
+            "";
           const internalMatrixCount = matrixRows.filter((r) => r.is_internal).length;
           const userGiteaBranches = repo.gitea_branches.filter((b) => !b.is_internal);
           const internalGiteaBranches = repo.gitea_branches.filter((b) => b.is_internal);
@@ -859,6 +913,85 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
                       </div>
                     )}
                   </div>
+                </div>
+
+                {/* Remote branches: multi-hop chain sync across repository layers */}
+                <div className="git-chain-card">
+                  <div className="git-branches-card-header">
+                    <div className="git-matrix-header-group">
+                      <button
+                        type="button"
+                        className="git-collapse-btn"
+                        aria-expanded={!isRemoteCollapsed}
+                        aria-label={
+                          isRemoteCollapsed
+                            ? `Expand ${repo.mount_name} remote branches`
+                            : `Collapse ${repo.mount_name} remote branches`
+                        }
+                        title={
+                          isRemoteCollapsed
+                            ? "Expand remote branches"
+                            : "Collapse remote branches"
+                        }
+                        onClick={() =>
+                          setCollapsedRemoteBranches((prev) => ({
+                            ...prev,
+                            [repo.attachment_id]: !isRemoteCollapsed,
+                          }))
+                        }
+                      >
+                        {isRemoteCollapsed ? (
+                          <ChevronRight className="git-icon-sm" />
+                        ) : (
+                          <ChevronDown className="git-icon-sm" />
+                        )}
+                      </button>
+                      <div className="git-branches-card-title">Remote branches</div>
+                    </div>
+                    {!isRemoteCollapsed && chainRows.length > 0 && (
+                      <label className="git-chain-picker">
+                        <span>Branch</span>
+                        <select
+                          aria-label={`Remote branch for ${repo.mount_name}`}
+                          value={selectedRemoteBranch}
+                          onChange={(event) =>
+                            setRemoteBranchSelection((prev) => ({
+                              ...prev,
+                              [repo.attachment_id]: event.target.value,
+                            }))
+                          }
+                        >
+                          {chainRows.map((r) => (
+                            <option key={r.branch} value={r.branch}>
+                              {r.branch}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
+                  </div>
+                  {!isRemoteCollapsed && chainRows.length === 0 && (
+                    <div className="git-muted-note">
+                      No branches available for remote sync.
+                    </div>
+                  )}
+                  {!isRemoteCollapsed && chainRows.length > 0 && (
+                    <RemoteBranchesMatrix
+                      rows={chainRows}
+                      attachmentId={repo.attachment_id}
+                      busyKey={busyKey}
+                      selectedBranch={selectedRemoteBranch}
+                      onChainSync={(direction, from, to) =>
+                        void handleMatrixChainSync(
+                          repo,
+                          direction,
+                          from,
+                          to,
+                          selectedRemoteBranch
+                        )
+                      }
+                    />
+                  )}
                 </div>
 
                 {/* Repo / Branch Matrix */}

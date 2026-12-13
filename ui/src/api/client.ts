@@ -13,6 +13,7 @@ import type {
   CredentialItem,
   CredentialListResponse,
   CredentialType,
+  GitDetailsMatrixDirection,
   HealthInspectInfo,
   HealthMode,
   PaginatedMessagesResponse,
@@ -1246,6 +1247,39 @@ export async function syncMountedRepoMatrix(
 }> {
   const res = await fetch(
     `${BASE_URL}/agent/${encodeURIComponent(agentId)}/session/${encodeURIComponent(sessionId)}/repositories/${encodeURIComponent(repoId)}/matrix/sync`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }
+  );
+  return handleResponse(res);
+}
+
+export type MatrixLayer = "upstream" | "mirror" | "fork" | "sandbox";
+
+export async function syncMountedRepoMatrixChain(
+  agentId: string,
+  sessionId: string,
+  repoId: string,
+  payload: {
+    branch: string;
+    direction: GitDetailsMatrixDirection;
+    from: MatrixLayer;
+    to: MatrixLayer;
+  }
+): Promise<{
+  status: string;
+  repo_id: string;
+  branch: string;
+  direction: string;
+  from: string;
+  to: string;
+  hops: Array<{ edge: string; direction: string; output: string }>;
+  output: string;
+}> {
+  const res = await fetch(
+    `${BASE_URL}/agent/${encodeURIComponent(agentId)}/session/${encodeURIComponent(sessionId)}/repositories/${encodeURIComponent(repoId)}/matrix/sync-chain`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },

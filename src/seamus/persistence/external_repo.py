@@ -69,6 +69,10 @@ def _redact_url_userinfo(text: str) -> str:
 
 MIRRORS_ORG_NAME: str = "mirrors"
 
+# Repository layers ordered world -> agent; hop `i` joins layer `i` and layer `i + 1`.
+MATRIX_LAYERS: tuple[str, ...] = ("upstream", "mirror", "fork", "sandbox")
+MATRIX_HOP_EDGES: tuple[str, ...] = ("upstream_mirror", "mirror_fork", "fork_sandbox")
+
 
 def derive_project_url_hash(url: str) -> str:
     """Derive a deterministic 8-character hash from a Git URL."""
@@ -1400,6 +1404,69 @@ class ExternalRepositoryManager:
                     cleaned or f"Failed to pull '{clean_b}' from Upstream to Mirror."
                 )
             return cleaned or f"Pulled '{clean_b}' from Upstream to Mirror."
+
+    def sync_matrix_chain(
+        self,
+        agent_id: UUID,
+        session_id: UUID,
+        repo_config: ExternalRepositoryConfig,
+        mount_name: str,
+        *,
+        direction: str,
+        from_repo: str,
+        to_repo: str,
+        branch: str,
+    ) -> dict[str, Any]:
+        """Execute a multi-hop push or pull chain between two repository layers."""
+        clean_b = self._validate_branch_name(branch)
+        if clean_b.startswith("seamus/"):
+            raise ValueError(
+                f"Internal branch '{clean_b}' cannot be synchronized across repository layers."
+            )
+        if direction not in ("push", "pull"):
+            raise ValueError(f"Unsupported sync direction: '{direction}'")
+        if from_repo not in MATRIX_LAYERS:
+            raise ValueError(f"Unsupported source layer: '{from_repo}'")
+        if to_repo not in MATRIX_LAYERS:
+            raise ValueError(f"Unsupported target layer: '{to_repo}'")
+
+        from_idx = MATRIX_LAYERS.index(from_repo)
+        to_idx = MATRIX_LAYERS.index(to_repo)
+        if from_idx == to_idx:
+            raise ValueError("Chain sync requires two distinct repository layers.")
+        if to_idx > from_idx:
+            raise ValueError(
+                f"Cannot sync from '{from_repo}' to '{to_repo}': chains only move "
+                "world-ward (sandbox -> upstream)."
+            )
+
+        # `pull` moves each hop from left (world) to right (agent); `push` is the reverse.
+        hop_edges = [MATRIX_HOP_EDGES[i] for i in range(to_idx, from_idx)]
+        if direction == "push":
+            hop_edges.reverse()
+        hops: list[dict[str, str]] = []
+        outputs: list[str] = []
+        for hop_number, edge in enumerate(hop_edges, start=1):
+            try:
+                output = self.sync_matrix_edge(
+                    agent_id,
+                    session_id,
+                    repo_config,
+                    mount_name,
+                    edge=edge,
+                    direction=direction,
+                    branch=clean_b,
+                )
+            except Exception as exc:
+                raise RuntimeError(
+                    f"Chain sync failed at hop {hop_number}/{len(hop_edges)} "
+                    f"({edge} {direction}): {exc}. Completed hops: "
+                    f"{len(hops)}/{len(hop_edges)}."
+                ) from exc
+            hops.append({"edge": edge, "direction": direction, "output": output})
+            outputs.append(f"{hop_number}. {edge} {direction}: {output}")
+
+        return {"hops": hops, "output": "\n".join(outputs)}
 
     def get_git_details(
         self,

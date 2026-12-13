@@ -701,6 +701,188 @@ def test_branch_matrix_inspection_and_edge_sync(tmp_path: Path) -> None:
         assert r_bad.status_code == 400
 
 
+def test_matrix_chain_sync_across_layers(tmp_path: Path) -> None:
+    """Verify multi-hop chain sync in both directions, validation, and forward-only failure."""
+    ws_root = tmp_path / "ws"
+    ws_root.mkdir()
+    upstream_bare = tmp_path / "repo.git"
+    mirror_bare = tmp_path / "mirror.git"
+    fork_bare = tmp_path / "fork.git"
+    for bare in (upstream_bare, mirror_bare, fork_bare):
+        subprocess.run(["git", "init", "--bare", "-b", "main", str(bare)], check=True)
+
+    seed = tmp_path / "seed"
+    subprocess.run(["git", "clone", str(upstream_bare), str(seed)], check=True)
+    subprocess.run(["git", "checkout", "-b", "main"], cwd=seed, check=True)
+    subprocess.run(["git", "config", "user.name", "Seed"], cwd=seed, check=True)
+    subprocess.run(["git", "config", "user.email", "s@t.local"], cwd=seed, check=True)
+    (seed / "README.md").write_text("v1\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=seed, check=True)
+    subprocess.run(["git", "commit", "-m", "v1"], cwd=seed, check=True)
+    subprocess.run(["git", "push", "origin", "main"], cwd=seed, check=True)
+    subprocess.run(["git", "push", str(mirror_bare), "main:refs/heads/main"], cwd=seed, check=True)
+    subprocess.run(["git", "push", str(fork_bare), "main:refs/heads/main"], cwd=seed, check=True)
+
+    def advance_upstream(content: str, message: str) -> None:
+        (seed / "README.md").write_text(content, encoding="utf-8")
+        subprocess.run(["git", "add", "."], cwd=seed, check=True)
+        subprocess.run(["git", "commit", "-m", message], cwd=seed, check=True)
+        subprocess.run(["git", "push", "origin", "main"], cwd=seed, check=True)
+
+    advance_upstream("v2\n", "v2")
+
+    ws_settings = PersistenceSettings(enabled=False, workspace_dir=ws_root)
+    settings = PersistenceSettings(
+        enabled=True,
+        workspace_dir=ws_root,
+        gitea_url="http://gitea.local:3000",
+        gitea_external_url="http://localhost:3001",
+    )
+    reset_workspace_manager(GitWorkspaceManager(settings=ws_settings))
+    ext_mgr = ExternalRepositoryManager(workspace_root=ws_root, settings=settings)
+    reset_external_repo_manager(ext_mgr)
+
+    store = CredentialStore(initial_file=CredentialsFile())
+    store.upsert(ApiTokenCredential(id="test-key", token=LiteralLeaf(literal="test-key")))
+    reset_credential_store(store)
+    harness = HarnessStore()
+    reset_harness_store(harness)
+
+    repo_cfg = ExternalRepositoryConfig(
+        id="repo-chain",
+        url=str(upstream_bare),
+        branch="main",
+        credential="gh-cred",
+    )
+    agent = harness.create_agent(
+        name="chain-agent",
+        config=AgentConfig(
+            inference=InferenceConfig(credential="test-key"),
+            repositories=[repo_cfg],
+        ),
+    )
+    session = list(agent.sessions.values())[0]
+
+    working_copy = ext_mgr.get_working_copy_path(agent.id, session.id, "repo")
+    subprocess.run(["git", "clone", str(fork_bare), str(working_copy)], check=True)
+    subprocess.run(["git", "config", "user.name", "Sandbox"], cwd=working_copy, check=True)
+    subprocess.run(["git", "config", "user.email", "sb@t.local"], cwd=working_copy, check=True)
+
+    chain_url = (
+        f"/api/v-alpha/agent/{agent.id}/session/{session.id}"
+        "/repositories/repo-chain/matrix/sync-chain"
+    )
+
+    def bare_branch_contains(bare: Path, branch: str, content: str) -> bool:
+        show = subprocess.run(
+            ["git", "show", f"{branch}:README.md"],
+            cwd=bare,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        return show.stdout == content
+
+    client = TestClient(create_app())
+    with (
+        patch.object(
+            ext_mgr,
+            "_run_git_with_gitea_auth",
+            side_effect=lambda cwd, args, check=True: ext_mgr._run_git(cwd, args, check=check),
+        ),
+        patch.object(
+            ext_mgr,
+            "_run_git_with_credential",
+            side_effect=lambda cwd, args, cred: ext_mgr._run_git(cwd, args).stdout,
+        ),
+        patch.object(
+            ext_mgr.client,
+            "get_authenticated_clone_url",
+            return_value=str(mirror_bare),
+        ),
+    ):
+        # Pull chain: a single request brings upstream's 'main' all the way into the sandbox.
+        pull_resp = client.post(
+            chain_url,
+            json={"branch": "main", "direction": "pull", "from": "sandbox", "to": "upstream"},
+        )
+        assert pull_resp.status_code == 200, pull_resp.text
+        pull_body = pull_resp.json()
+        assert [hop["edge"] for hop in pull_body["hops"]] == [
+            "upstream_mirror",
+            "mirror_fork",
+            "fork_sandbox",
+        ]
+        assert all(hop["direction"] == "pull" for hop in pull_body["hops"])
+        assert pull_body["from"] == "sandbox"
+        assert pull_body["to"] == "upstream"
+        assert (working_copy / "README.md").read_text(encoding="utf-8") == "v2\n"
+        assert bare_branch_contains(mirror_bare, "main", "v2\n")
+        assert bare_branch_contains(fork_bare, "main", "v2\n")
+
+        # A new sandbox branch travels back out through the same hops in reverse.
+        subprocess.run(["git", "checkout", "-b", "feat/x"], cwd=working_copy, check=True)
+        (working_copy / "FEAT.txt").write_text("feat\n", encoding="utf-8")
+        subprocess.run(["git", "add", "."], cwd=working_copy, check=True)
+        subprocess.run(["git", "commit", "-m", "feat x"], cwd=working_copy, check=True)
+
+        push_resp = client.post(
+            chain_url,
+            json={"branch": "feat/x", "direction": "push", "from": "sandbox", "to": "upstream"},
+        )
+        assert push_resp.status_code == 200, push_resp.text
+        assert [hop["edge"] for hop in push_resp.json()["hops"]] == [
+            "fork_sandbox",
+            "mirror_fork",
+            "upstream_mirror",
+        ]
+        ls_feat = subprocess.run(
+            ["git", "ls-remote", "--heads", str(upstream_bare), "feat/x"],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        assert "refs/heads/feat/x" in ls_feat.stdout
+
+        # Structural errors are rejected before any hop runs.
+        for bad_payload in (
+            {"branch": "main", "direction": "pull", "from": "upstream", "to": "sandbox"},
+            {"branch": "main", "direction": "pull", "from": "sandbox", "to": "sandbox"},
+            {
+                "branch": "seamus/checkpoints/s1/repo",
+                "direction": "pull",
+                "from": "sandbox",
+                "to": "upstream",
+            },
+            {"branch": "main", "direction": "pull", "from": "sandbox", "to": "nowhere"},
+        ):
+            bad_resp = client.post(chain_url, json=bad_payload)
+            assert bad_resp.status_code == 400, bad_resp.text
+
+        # A mid-chain failure stops at the failing hop and keeps what already landed.
+        advance_upstream("v3\n", "v3")
+        real_sync = ExternalRepositoryManager.sync_matrix_edge
+
+        def flaky_sync(self: ExternalRepositoryManager, *args: Any, **kwargs: Any) -> str:
+            if kwargs.get("edge") == "mirror_fork":
+                raise RuntimeError("boom")
+            return real_sync(self, *args, **kwargs)
+
+        with patch.object(ext_mgr, "sync_matrix_edge", flaky_sync.__get__(ext_mgr)):
+            fail_resp = client.post(
+                chain_url,
+                json={"branch": "main", "direction": "pull", "from": "sandbox", "to": "upstream"},
+            )
+        assert fail_resp.status_code == 502, fail_resp.text
+        detail = fail_resp.json()["detail"]
+        assert "hop 2/3" in detail
+        assert "mirror_fork" in detail
+        assert "Completed hops: 1/3" in detail
+        # The first hop was applied and is not rolled back.
+        assert bare_branch_contains(mirror_bare, "main", "v3\n")
+        assert bare_branch_contains(fork_bare, "main", "v2\n")
+
+
 def _setup_dirty_pull_env(
     tmp_path: Path,
 ) -> tuple[Any, Any, ExternalRepositoryManager, Path, Path]:

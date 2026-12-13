@@ -212,6 +212,14 @@ A user-configured remote Git repository mounted into an agent session's OpenSand
 
 Agents run normal Git commands (`git status`, `git commit`, `git diff`) in their Sandbox copy without polluting Mirrors or coupling semantic history to Seamus internals.
 
+
+### Chain Sync
+A user-facing operation that moves one branch across every consecutive hop between two External Repository layers in a single request (`POST .../matrix/sync-chain`). The layer order is `Upstream → Mirror → Fork → Sandbox`; a chain is only valid when its target layer is more world-ward than its source (`index(to) < index(from)`). **Pull** executes the contiguous hops in that world→agent order (`upstream_mirror`, `mirror_fork`, `fork_sandbox`); **Push** executes the same hops in reverse. Chain sync never forces, rejects internal `seamus/*` branches, and on failure stops at the failing hop while keeping every completed hop. Contrast with a **matrix edge sync**, which moves a branch across exactly one adjacent edge.
+
+
+### Remote Branches Matrix
+The **Remote branches** section of the **GIT details** tab: a branch picker plus a table whose rows are the chain's *from* layer and columns its *to* layer, with a divergence summary row. Only the strictly world-ward triangle is actionable, each cell carrying one **Push** and one **Pull** button that run a whole [Chain Sync](#chain-sync). It is additive to, and independent of, the per-branch repo/branch matrix that performs single-edge syncs.
+
 ### Mirrors Organization
 A dedicated, system-wide Gitea organization named `mirrors` hosting harness-wide Mirror repositories for external Git repositories configured across Seamus agents.
 
