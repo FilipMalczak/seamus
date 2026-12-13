@@ -4,6 +4,7 @@ import json
 import logging
 import re
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, cast
 from uuid import UUID
@@ -21,7 +22,7 @@ from seamus.config.models import (
     WebSearchImplementation,
 )
 from seamus.config.settings import get_system_settings_store, resolve_skill_path
-from seamus.domain.entities import AgentStatus, Thread
+from seamus.domain.entities import Agent, AgentStatus, Session, Thread
 from seamus.domain.modes import ALL_HARNESS_TOOLS, resolve_available_harness_tools
 from seamus.domain.resolution import resolve_session, resolve_thread
 from seamus.harness.artifacts import PlanBuilder
@@ -63,6 +64,19 @@ logger = logging.getLogger(__name__)
 SANDBOX_TOOL_NAMES = frozenset(
     {"ls", "read_file", "write_file", "edit_file", "delete", "glob", "grep", "execute"}
 )
+
+
+@dataclass(frozen=True)
+class InspectDirs:
+    """Workspace directories to read when the caller restores them itself.
+
+    Archived sessions live in a read-only clone cache with different paths, so inspection
+    accepts explicit directories instead of deriving them from the workspace manager.
+    """
+
+    data_dir: Path
+    artifacts_dir: Path
+    projects_dir: Path | None = None
 
 
 class ToolLabelInfo(BaseModel):
@@ -1041,6 +1055,8 @@ def extract_session_skills(
     repositories: Sequence[ExternalRepositoryConfig] | None = None,
     active_skill_names: Sequence[str] | None = None,
     artifacts_implementation: ArtifactsImplementation = ArtifactsImplementation.SEAMUS,
+    data_dir: Path | None = None,
+    projects_dir: Path | None = None,
 ) -> list[SkillInspectInfo]:
     """Discover skills across workspace, mounted projects, and system directories."""
     skills = discover_session_skills(
@@ -1050,6 +1066,8 @@ def extract_session_skills(
         repositories=repositories,
         active_skill_names=active_skill_names,
         artifacts_implementation=artifacts_implementation,
+        data_dir=data_dir,
+        projects_dir=projects_dir,
     )
     return [
         SkillInspectInfo(
@@ -1141,33 +1159,42 @@ def _build_chat_supervisor_info(runner: Any) -> ChatSupervisorInspectInfo | None
     )
 
 
-def build_agent_inspect_report(
-    agent_identifier: str,
-    session_identifier: str,
-    thread_identifier: str | None = None,
+def build_inspect_report(
+    *,
+    agent: Agent,
+    session: Session,
+    thread: Thread | None,
     usage: UsageInspectInfo | None = None,
+    read_only: bool = False,
+    dirs: "InspectDirs | None" = None,
+    git_meta: dict[str, str | None] | None = None,
+    gitea_org: str | None = None,
 ) -> AgentInspectReport:
-    """Build a complete AgentInspectReport for the requested agent, session, and thread."""
-    store = get_harness_store()
-    agent = store.resolve_agent(agent_identifier)
-    session = resolve_session(agent, session_identifier)
+    """Build a complete AgentInspectReport from explicit entities.
 
-    if thread_identifier is not None:
-        thread = resolve_thread(session, thread_identifier)
-    else:
-        thread = session.get_open_thread()
+    Live callers pass store-resolved entities and leave the overrides unset, which keeps the
+    existing behavior. Archived callers pass frozen SQL-rebuilt entities, ``read_only=True``,
+    restored clone directories, and precomputed git metadata. Read-only mode never consults
+    the runner registry, the credential resolver, or the steerable registry.
+    """
+    if thread is None:
+        msg = "Session has no threads to inspect."
+        raise ValueError(msg)
 
     ws_mgr = get_workspace_manager()
     persist_settings = ws_mgr.settings
 
     # Git Provenance
-    git_meta = ws_mgr.get_session_git_info(agent.id, session.id)
+    if git_meta is None:
+        git_meta = ws_mgr.get_session_git_info(agent.id, session.id)
     session_repo_name = ws_mgr.get_session_repo_name(session.id)
     gitea_url: str | None = None
     if persist_settings.enabled and persist_settings.gitea_external_url:
+        if gitea_org is None:
+            gitea_org = f"archived-agent-{agent.id.hex}" if read_only else f"agent-{agent.id.hex}"
         gitea_url = (
             f"{persist_settings.gitea_external_url.rstrip('/')}/"
-            f"agent-{agent.id.hex}/{session_repo_name}/src/branch/main"
+            f"{gitea_org}/{session_repo_name}/src/branch/main"
         )
 
     git_info = GitInspectInfo(
@@ -1186,15 +1213,23 @@ def build_agent_inspect_report(
         from seamus.credentials import CredentialType, get_credential_resolver, get_credential_store
 
         cred_obj = get_credential_store().get(cred_id)
-        cred_status, cred_reason = get_credential_resolver().check_status_sync(
-            cred_id, expected_type=CredentialType.API_TOKEN
-        )
-        cred_info = CredentialInspectInfo(
-            id=cred_id,
-            type=cred_obj.type.value if cred_obj is not None else "unknown",
-            status=cred_status.value,
-            reason=cred_reason,
-        )
+        if read_only:
+            cred_info = CredentialInspectInfo(
+                id=cred_id,
+                type=cred_obj.type.value if cred_obj is not None else "unknown",
+                status="unknown",
+                reason="Not resolved for archived sessions.",
+            )
+        else:
+            cred_status, cred_reason = get_credential_resolver().check_status_sync(
+                cred_id, expected_type=CredentialType.API_TOKEN
+            )
+            cred_info = CredentialInspectInfo(
+                id=cred_id,
+                type=cred_obj.type.value if cred_obj is not None else "unknown",
+                status=cred_status.value,
+                reason=cred_reason,
+            )
     inference_info = InferenceInspectInfo(
         model_name=session.config.model_name,
         format=session.config.inference.format.value,
@@ -1222,21 +1257,27 @@ def build_agent_inspect_report(
         thread_message_overlap=session.config.thread_message_overlap,
     )
     custom_prompt = (session.config.system_prompt or "").strip()
-    data_dir = ws_mgr.get_session_data_dir(agent.id, session.id)
-    artifacts_dir = ws_mgr.get_session_artifacts_dir(agent.id, session.id)
+    if dirs is not None:
+        data_dir = dirs.data_dir
+        artifacts_dir = dirs.artifacts_dir
+        projects_dir = dirs.projects_dir
+    else:
+        data_dir = ws_mgr.get_session_data_dir(agent.id, session.id)
+        artifacts_dir = ws_mgr.get_session_artifacts_dir(agent.id, session.id)
+        projects_dir = None
 
     # Runner & Tools
-    registry = get_runner_registry()
-    session_key = str(session.id)
-    runner: SessionAgentRunner | None = registry._runners.get(session_key)
-
-    if runner is None and session.config.is_complete():
-        try:
-            runner = registry.get_runner(session, agent)
-        except Exception:
-            logger.debug(
-                "Could not instantiate runner for session %s during inspection", session.id
-            )
+    runner: SessionAgentRunner | None = None
+    if not read_only:
+        registry = get_runner_registry()
+        runner = registry._runners.get(str(session.id))
+        if runner is None and session.config.is_complete():
+            try:
+                runner = registry.get_runner(session, agent)
+            except Exception:
+                logger.debug(
+                    "Could not instantiate runner for session %s during inspection", session.id
+                )
 
     skills = extract_session_skills(
         agent.id,
@@ -1245,15 +1286,17 @@ def build_agent_inspect_report(
         repositories=session.config.repositories,
         active_skill_names=thread.active_skills if thread else None,
         artifacts_implementation=session.config.artifacts_implementation,
+        data_dir=dirs.data_dir if dirs is not None else None,
+        projects_dir=dirs.projects_dir if dirs is not None else None,
     )
 
     if runner is not None:
         base_composite_prompt = runner.build_effective_system_prompt(thread=thread)
     else:
-        ws_mgr = get_workspace_manager()
-        ext_mgr = get_external_repo_manager()
-        data_dir = ws_mgr.get_session_data_dir(agent.id, session.id)
-        projects_dir = ext_mgr.get_session_projects_dir(agent.id, session.id)
+        if projects_dir is None:
+            projects_dir = get_external_repo_manager().get_session_projects_dir(
+                agent.id, session.id
+            )
         discovered_ctx = discover_context_files(
             workspace_data_dir=data_dir,
             repositories=session.config.repositories,
@@ -1423,7 +1466,9 @@ def build_agent_inspect_report(
         ws_mgr = get_workspace_manager()
         ext_mgr = get_external_repo_manager()
         mount_paths = calculate_mount_paths(session.config.repositories)
-        agent_org = f"agent-{agent.id.hex}"
+        agent_org = gitea_org or (
+            f"archived-agent-{agent.id.hex}" if read_only else f"agent-{agent.id.hex}"
+        )
         for repo in session.config.repositories:
             mount_name = mount_paths.get(repo.id, "repo")
             p_id = derive_project_id(repo.url)
@@ -1439,13 +1484,21 @@ def build_agent_inspect_report(
                 from seamus.credentials import get_credential_resolver, get_credential_store
 
                 r_cred_obj = get_credential_store().get(repo_cred_id)
-                r_status, r_reason = get_credential_resolver().check_status_sync(repo_cred_id)
-                repo_cred_info = CredentialInspectInfo(
-                    id=repo_cred_id,
-                    type=r_cred_obj.type.value if r_cred_obj is not None else "unknown",
-                    status=r_status.value,
-                    reason=r_reason,
-                )
+                if read_only:
+                    repo_cred_info = CredentialInspectInfo(
+                        id=repo_cred_id,
+                        type=r_cred_obj.type.value if r_cred_obj is not None else "unknown",
+                        status="unknown",
+                        reason="Not resolved for archived sessions.",
+                    )
+                else:
+                    r_status, r_reason = get_credential_resolver().check_status_sync(repo_cred_id)
+                    repo_cred_info = CredentialInspectInfo(
+                        id=repo_cred_id,
+                        type=r_cred_obj.type.value if r_cred_obj is not None else "unknown",
+                        status=r_status.value,
+                        reason=r_reason,
+                    )
             mounted_repositories.append(
                 MountedRepoInspectInfo(
                     id=repo.id,
@@ -1481,7 +1534,7 @@ def build_agent_inspect_report(
             known_tools=list(instance.known_tools),
             responses=list(instance.responses),
         )
-        for instance in get_steerable_registry().list_for_session(session.id)
+        for instance in ([] if read_only else get_steerable_registry().list_for_session(session.id))
     ]
 
     sandbox_warning: str | None = None
@@ -1559,3 +1612,22 @@ def build_agent_inspect_report(
         health=health_snapshot,
         chat_supervision=chat_supervision,
     )
+
+
+def build_agent_inspect_report(
+    agent_identifier: str,
+    session_identifier: str,
+    thread_identifier: str | None = None,
+    usage: UsageInspectInfo | None = None,
+) -> AgentInspectReport:
+    """Build a complete AgentInspectReport for live (store-registered) entities."""
+    store = get_harness_store()
+    agent = store.resolve_agent(agent_identifier)
+    session = resolve_session(agent, session_identifier)
+
+    if thread_identifier is not None:
+        thread = resolve_thread(session, thread_identifier)
+    else:
+        thread = session.get_open_thread()
+
+    return build_inspect_report(agent=agent, session=session, thread=thread, usage=usage)

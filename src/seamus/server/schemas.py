@@ -42,6 +42,8 @@ __all__ = [
     "AgentInspectReport",
     "AgentSummaryResponse",
     "AgentUpdateRequest",
+    "ArchiveSessionDetailResponse",
+    "ArchiveWorkspaceState",
     "BranchSessionRequest",
     "ConfigTemplateResponse",
     "GitInspectInfo",
@@ -321,6 +323,21 @@ class SessionDetailResponse(BaseModel):
     runnability: RunnabilityStatus = Field(default_factory=RunnabilityStatus)
 
 
+class ArchiveWorkspaceState(BaseModel):
+    """Availability of restored read-only workspace files for an archived session."""
+
+    available: bool = False
+    materialized: bool = False
+    reason: str | None = None
+
+
+class ArchiveSessionDetailResponse(SessionDetailResponse):
+    """Archived session details; always flagged read-only."""
+
+    archived: bool = True
+    workspace: ArchiveWorkspaceState = Field(default_factory=ArchiveWorkspaceState)
+
+
 class AgentSummaryResponse(BaseModel):
     """Summary response model for an agent."""
 
@@ -363,6 +380,7 @@ class TreeSessionResponse(BaseModel):
     threads: list[ThreadResponse]
     runnability: RunnabilityStatus = Field(default_factory=RunnabilityStatus)
     cost_usd: float | None = None
+    archived: bool = False
 
 
 class AgentTreeResponse(BaseModel):
@@ -376,6 +394,7 @@ class AgentTreeResponse(BaseModel):
     sessions: list[TreeSessionResponse]
     cost_usd: float | None = None
     total_cost_usd: float | None = None
+    archived: bool = False
 
 
 class SystemLogfireInfo(BaseModel):
@@ -512,6 +531,8 @@ class SessionDiffResponse(BaseModel):
     compare_url: str | None = None
     diff: str = ""
     mounted_repos: list[MountedRepoDiffInfo] = Field(default_factory=list)
+    available: bool = True
+    note: str | None = None
 
 
 class GitDetailsSandboxBranch(BaseModel):

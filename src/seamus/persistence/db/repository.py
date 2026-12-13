@@ -8,7 +8,7 @@ from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import and_, case, delete, func, insert, select, update
+from sqlalchemy import and_, case, delete, func, insert, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -570,11 +570,72 @@ class SqlPersistenceRepository:
             ]
             return agents_rows, sessions_rows, threads_rows
 
+    async def load_archived_entities(
+        self,
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+        """Load archived sessions, their threads, and the owning agent rows.
+
+        The agent rows include archived agents and active agents that still own archived
+        sessions; each row's ``archived`` flag distinguishes them.
+        """
+        async with self.db.connection() as conn:
+            archived_session_agent_ids = select(sessions_table.c.agent_id).where(
+                sessions_table.c.archived
+            )
+            agents_rows = [
+                dict(r._mapping)
+                for r in await conn.execute(
+                    select(agents_table)
+                    .where(
+                        or_(
+                            agents_table.c.archived,
+                            agents_table.c.id.in_(archived_session_agent_ids),
+                        )
+                    )
+                    .order_by(agents_table.c.created_at)
+                )
+            ]
+            sessions_rows = [
+                dict(r._mapping)
+                for r in await conn.execute(
+                    select(sessions_table)
+                    .where(sessions_table.c.archived)
+                    .order_by(sessions_table.c.created_at)
+                )
+            ]
+            session_ids = [sr["id"] for sr in sessions_rows]
+            threads_rows: list[dict[str, Any]] = []
+            if session_ids:
+                threads_rows = [
+                    dict(r._mapping)
+                    for r in await conn.execute(
+                        select(threads_table)
+                        .where(threads_table.c.session_id.in_(session_ids))
+                        .order_by(threads_table.c.created_at)
+                    )
+                ]
+            return agents_rows, sessions_rows, threads_rows
+
     async def load_all_active_attempts(self) -> list[dict[str, Any]]:
         """Load all attempts ordered by session_id, index, created_at."""
         async with self.db.connection() as conn:
             res = await conn.execute(
                 select(attempts_table).order_by(
+                    attempts_table.c.index,
+                    attempts_table.c.created_at,
+                )
+            )
+            return [dict(r._mapping) for r in res]
+
+    async def load_attempts_for_sessions(self, session_ids: Sequence[UUID]) -> list[dict[str, Any]]:
+        """Load attempts of the given sessions ordered by session_id, index, created_at."""
+        if not session_ids:
+            return []
+        async with self.db.connection() as conn:
+            res = await conn.execute(
+                select(attempts_table)
+                .where(attempts_table.c.session_id.in_(list(session_ids)))
+                .order_by(
                     attempts_table.c.index,
                     attempts_table.c.created_at,
                 )
