@@ -632,6 +632,7 @@ def test_prompt_artifacts_implementation_none() -> None:
 
 def test_prompt_orders_static_sections_before_volatile_sections() -> None:
     """INV-027 / 0096: static prompt sections precede volatile skills, plan, and dynamic_context."""
+    from seamus.domain.pull_requests import PullRequestPromptRepo
     from seamus.harness.prompt import (
         AvailableSkillPromptItem,
         DiscoveredContextItem,
@@ -647,17 +648,76 @@ def test_prompt_orders_static_sections_before_volatile_sections() -> None:
             available_skills=[AvailableSkillPromptItem(name="demo", description="demo skill")]
         ),
         plan="1. (abcd) [WIP] Step one",
+        pull_requests=[
+            PullRequestPromptRepo(
+                mount_name="widgets", repo_id="repo1", layers=[], edges={}, clone_elements=[]
+            )
+        ],
         include_dynamic_context=True,
         session_id="sess-1",
         agent_id="agent-1",
     )
 
     static_tail_tags = ["<toolchain_catalog>", "<discovered_context>", "<custom_instructions>"]
-    volatile_tags = ["<skills>", "<plan>", "<dynamic_context>"]
+    volatile_tags = ["<skills>", "<plan>", "<pull_requests>", "<dynamic_context>"]
     for s_tag in static_tail_tags:
         for v_tag in volatile_tags:
             assert prompt.index(s_tag) < prompt.index(v_tag)
-    assert prompt.index("<skills>") < prompt.index("<plan>") < prompt.index("<dynamic_context>")
+    assert (
+        prompt.index("<skills>")
+        < prompt.index("<plan>")
+        < prompt.index("<pull_requests>")
+        < prompt.index("<dynamic_context>")
+    )
+
+
+def test_prompt_omits_pull_requests_section_when_empty() -> None:
+    """INV-088: the pull request section disappears unless a repo has an external PR."""
+    from seamus.domain.pull_requests import (
+        PullRequestEdgeStatus,
+        PullRequestElementKind,
+        PullRequestLayer,
+        PullRequestPromptElement,
+        PullRequestPromptLayer,
+        PullRequestPromptRepo,
+    )
+
+    assert "<pull_requests>" not in build_effective_system_prompt(plan="1. step")
+
+    repo = PullRequestPromptRepo(
+        mount_name="widgets",
+        repo_id="repo1",
+        layers=[
+            PullRequestPromptLayer(
+                layer=PullRequestLayer.MIRROR,
+                number=4,
+                url="https://example.test/pr/4",
+                state="open",
+                head="agent:fork:main",
+                base="main",
+                ahead=1,
+                behind=0,
+            )
+        ],
+        edges={
+            "mirror_fork": PullRequestEdgeStatus(ahead=1, behind=0, can_push=True, can_pull=True)
+        },
+        clone_elements=[
+            PullRequestPromptElement(
+                kind=PullRequestElementKind.COMMENT,
+                lineage_id="agent:abc",
+                body="multi\nline " + "x" * 900,
+            )
+        ],
+    )
+    with_pr = build_effective_system_prompt(plan="1. step", pull_requests=[repo])
+    assert "<pull_requests>" in with_pr
+    assert with_pr.index("<plan>") < with_pr.index("<pull_requests>")
+    assert "mirror=#4 open" in with_pr
+    assert "ahead=1 behind=0" in with_pr
+    # Bodies are collapsed to one line and capped so LMXML stays compact.
+    assert "multi line" in with_pr
+    assert "x" * 900 not in with_pr
 
 
 def test_runner_freezes_timestamp_within_turn(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -24,6 +24,7 @@ from seamus.domain.modes import (
     normalize_mode_and_phase,
     resolve_available_harness_tools,
 )
+from seamus.domain.pull_requests import PullRequestPromptRepo
 from seamus.harness.toolchains import (
     SandboxToolInfo,
     ToolchainCatalog,
@@ -189,7 +190,71 @@ class SystemPromptDocument(BaseModel):
     custom_instructions: str | None = None
     skills: SkillsPromptDocument | None = None
     plan: str | None = None
+    pull_requests: list[str] | None = None
     dynamic_context: DynamicContext | None = None
+
+
+PULL_REQUEST_PROMPT_GUIDANCE = (
+    "Pull requests: each mounted repository may expose one external PR across layers "
+    "`upstream` -> `mirror` -> `fork` -> `clone`. `clone` is virtual: it holds only your own "
+    "recorded comments and thread replies until they are pushed to the fork. The conversation is "
+    "write-ahead only: append via `pr_comment`, `pr_reply_thread`, `pr_start_thread`; never "
+    "rewrite or delete existing elements. `ahead` counts elements only on the right layer, "
+    "`behind` counts elements (including edits) only on the left. Use `pr_list_elements` for the "
+    "full stored conversation; pushing or pulling elements also syncs the PR head and base "
+    "branches."
+)
+
+_PULL_REQUEST_BODY_CAP = 600
+
+
+def _one_line(text: str, cap: int = _PULL_REQUEST_BODY_CAP) -> str:
+    """Collapse whitespace and truncate a body so each LMXML line stays single-line."""
+    collapsed = " ".join(text.split())
+    if len(collapsed) <= cap:
+        return collapsed
+    return f"{collapsed[:cap].rstrip()}..."
+
+
+def render_pull_request_section(
+    repos: Sequence[PullRequestPromptRepo] | None,
+) -> list[str] | None:
+    """Render the `<pull_requests>` section as compact single-line entries."""
+    if not repos:
+        return None
+
+    lines = [PULL_REQUEST_PROMPT_GUIDANCE]
+    for repo in repos:
+        layer_parts = []
+        for layer in repo.layers:
+            if layer.number is None:
+                layer_parts.append(f"{layer.layer}=local")
+                continue
+            counters = ""
+            if layer.ahead is not None or layer.behind is not None:
+                counters = f" ahead={layer.ahead} behind={layer.behind}"
+            layer_parts.append(
+                f"{layer.layer}=#{layer.number} {layer.state}"
+                f" head={layer.head} base={layer.base}{counters}"
+            )
+        edge_parts = [
+            f"{name}: ahead={status.ahead} behind={status.behind}"
+            f" push={'yes' if status.can_push else 'no'}"
+            f" pull={'yes' if status.can_pull else 'no'}"
+            for name, status in repo.edges.items()
+        ]
+        lines.append(
+            f"{repo.mount_name} (repo {repo.repo_id}): "
+            + "; ".join(layer_parts)
+            + (f" | edges {'; '.join(edge_parts)}" if edge_parts else "")
+        )
+        for element in repo.clone_elements:
+            parent = f" parent={element.parent_lineage_id}" if element.parent_lineage_id else ""
+            lines.append(
+                f"clone {element.kind.value} {element.lineage_id}{parent}: "
+                f"{_one_line(element.body)}"
+            )
+    return lines
 
 
 def _is_coder_persona(persona: str = "coder") -> bool:
@@ -987,6 +1052,7 @@ def build_effective_system_prompt(
     discovered_context: Sequence[DiscoveredContextItem] | None = None,
     skills: SkillsPromptDocument | None = None,
     plan: str | None = None,
+    pull_requests: Sequence[PullRequestPromptRepo] | None = None,
     artifacts_implementation: ArtifactsImplementation = ArtifactsImplementation.SEAMUS,
     persona: str = "coder",
     toolchain_catalog: ToolchainCatalog | None = None,
@@ -1048,6 +1114,7 @@ def build_effective_system_prompt(
         custom_instructions=custom_text,
         skills=skills,
         plan=plan_text,
+        pull_requests=render_pull_request_section(pull_requests),
         dynamic_context=dynamic_ctx,
     )
     dumped = doc.model_dump(mode="json", exclude_none=True)

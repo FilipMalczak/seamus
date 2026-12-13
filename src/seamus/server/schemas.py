@@ -575,6 +575,44 @@ class GitDetailsMatrixRow(BaseModel):
     fork_sandbox: GitDetailsMatrixEdgeStatus = Field(default_factory=GitDetailsMatrixEdgeStatus)
 
 
+class GitDetailsPullRequestLayer(BaseModel):
+    """External pull request identity and element counters for one repository layer."""
+
+    layer: str
+    number: int | None = None
+    url: str | None = None
+    state: str | None = None
+    head: str | None = None
+    base: str | None = None
+    ahead: int | None = None
+    behind: int | None = None
+
+
+class GitDetailsPullRequestEdge(BaseModel):
+    """Element counters and push/pull availability for one pull request layer edge."""
+
+    edge: str
+    left: str
+    right: str
+    ahead: int | None = None
+    behind: int | None = None
+    can_push: bool = False
+    can_pull: bool = False
+
+
+class GitDetailsPullRequest(BaseModel):
+    """Layered external pull request state for the GIT details Pull Requests card."""
+
+    id: UUID | None = None
+    state: str | None = None
+    head_branch: str | None = None
+    base_branch: str | None = None
+    available: bool = False
+    error: str | None = None
+    layers: list[GitDetailsPullRequestLayer] = Field(default_factory=list)
+    edges: list[GitDetailsPullRequestEdge] = Field(default_factory=list)
+
+
 class MountedRepoGitDetails(BaseModel):
     """Full Git remote, branch, divergence, and sync metadata for a mounted repository."""
 
@@ -601,6 +639,7 @@ class MountedRepoGitDetails(BaseModel):
     sandbox_branches: list[GitDetailsSandboxBranch] = Field(default_factory=list)
     gitea_branches: list[GitDetailsGiteaBranch] = Field(default_factory=list)
     branch_matrix: list[GitDetailsMatrixRow] = Field(default_factory=list)
+    pull_request: GitDetailsPullRequest | None = None
 
 
 class SessionGitDetailsResponse(BaseModel):

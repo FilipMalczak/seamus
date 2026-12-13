@@ -88,6 +88,7 @@ from seamus.domain.modes import (
     normalize_mode_and_phase,
     resolve_available_harness_tools,
 )
+from seamus.domain.pull_requests import PullRequestPromptRepo
 from seamus.domain.resolution import resolve_attempt
 from seamus.harness.artifacts import (
     ArtifactBuilder,
@@ -198,6 +199,10 @@ from seamus.persistence import (
     normalize_event_type_name,
     serialize_event_for_storage,
     subagent_run_id_of,
+)
+from seamus.persistence.external_pr import (
+    ExternalPullRequestManager,
+    get_external_pr_manager,
 )
 from seamus.vault import get_default_vault_client
 
@@ -972,6 +977,38 @@ class DiscardInput(BaseModel):
     """Input schema for the discard() tool across Plan mode phases."""
 
 
+class PrCommentInput(BaseModel):
+    """Input schema for the pr_comment tool."""
+
+    repo_id: str = Field(description="Mounted repository ID owning the external pull request.")
+    body: str = Field(description="Pull-request-level comment body (Markdown).")
+
+
+class PrReplyThreadInput(BaseModel):
+    """Input schema for the pr_reply_thread tool."""
+
+    repo_id: str = Field(description="Mounted repository ID owning the external pull request.")
+    thread_id: str = Field(
+        description="Thread lineage ID (or forge thread ID) copied from `<pull_requests>`."
+    )
+    body: str = Field(description="Reply body (Markdown) appended to the thread.")
+
+
+class PrStartThreadInput(BaseModel):
+    """Input schema for the pr_start_thread tool."""
+
+    repo_id: str = Field(description="Mounted repository ID owning the external pull request.")
+    body: str = Field(description="Review thread body (Markdown).")
+    path: str = Field(description="Repository-relative file path the thread is anchored to.")
+    line: int = Field(description="Line number in `path` the thread is anchored to.")
+
+
+class PrListElementsInput(BaseModel):
+    """Input schema for the pr_list_elements tool."""
+
+    repo_id: str = Field(description="Mounted repository ID owning the external pull request.")
+
+
 class SeamusTodoListMiddleware(TodoListMiddleware):
     """TodoListMiddleware providing resilient argument normalization and JSON schema guidance."""
 
@@ -1022,6 +1059,7 @@ class SessionAgentRunner:
         self.checkpointer: GitCheckpointSaver | None = getattr(agent, "checkpointer", None)
         self._turn_created_artifact_ids: set[str] = set()
         self._turn_timestamp: datetime | None = None
+        self._pr_prompt_snapshot: list[PullRequestPromptRepo] | None = None
         self._pending_phase_transition: tuple[str, str | None, bool] | None = None
         self._pending_retained_skills: list[str] | None = None
         self._pending_attempt_resume: tuple[Thread, UserMessage | None] | None = None
@@ -1570,6 +1608,46 @@ class SessionAgentRunner:
             args_schema=DiscardInput,
         )
 
+        pr_comment_tool = StructuredTool.from_function(
+            name="pr_comment",
+            description=(
+                "Record a pull-request-level comment on the virtual clone layer. Comments are "
+                "write-ahead only: they reach the fork when the PR elements are pushed."
+            ),
+            func=self.handle_pr_comment,
+            args_schema=PrCommentInput,
+        )
+
+        pr_reply_thread_tool = StructuredTool.from_function(
+            name="pr_reply_thread",
+            description=(
+                "Reply inside an existing pull request review thread on the clone layer. "
+                "Never rewrite existing thread content; only append."
+            ),
+            func=self.handle_pr_reply_thread,
+            args_schema=PrReplyThreadInput,
+        )
+
+        pr_start_thread_tool = StructuredTool.from_function(
+            name="pr_start_thread",
+            description=(
+                "Start a new pull request review thread anchored to a file path and line on the "
+                "clone layer."
+            ),
+            func=self.handle_pr_start_thread,
+            args_schema=PrStartThreadInput,
+        )
+
+        pr_list_elements_tool = StructuredTool.from_function(
+            name="pr_list_elements",
+            description=(
+                "List the stored pull request layers, edges, counters, and conversation elements "
+                "for one mounted repository."
+            ),
+            func=self.handle_pr_list_elements,
+            args_schema=PrListElementsInput,
+        )
+
         if self.session.config.artifacts_implementation == ArtifactsImplementation.NONE:
             artifact_tools = [
                 plan_tool,
@@ -1588,6 +1666,16 @@ class SessionAgentRunner:
                 edit_plan_tool,
                 discard_tool,
             ]
+
+        # Pull request tools need an external PR to act on; they are filtered per mode below.
+        artifact_tools.extend(
+            [
+                pr_comment_tool,
+                pr_reply_thread_tool,
+                pr_start_thread_tool,
+                pr_list_elements_tool,
+            ]
+        )
 
         if self.session.config.web_search == WebSearchImplementation.DUCKDUCKGO:
             artifact_tools.extend(get_web_search_tools())
@@ -2738,6 +2826,7 @@ class SessionAgentRunner:
             discovered_context=discovered,
             skills=skills_doc,
             plan=plan_str,
+            pull_requests=self._pr_prompt_snapshot,
             artifacts_implementation=self.session.config.artifacts_implementation,
             persona=self.session.config.persona,
             toolchain_catalog=(
@@ -2749,6 +2838,92 @@ class SessionAgentRunner:
             todo_implementation=self.session.config.todo_implementation,
             thread_message_overlap=self.session.config.thread_message_overlap,
             include_supervisory_messages=self._should_include_supervisory_prompt(target_thread),
+        )
+
+    def _refresh_pr_prompt_snapshot(self) -> None:
+        """Rebuild the DB-only pull request snapshot used by the system prompt.
+
+        The snapshot is cached for the whole turn so repeated prompt builds stay byte-identical
+        and never block on forge HTTP; PR tools invalidate it after mutating state.
+        """
+        self._pr_prompt_snapshot = None
+        if not self.session.config.repositories:
+            return
+        try:
+            self._pr_prompt_snapshot = get_external_pr_manager().build_prompt_snapshot(self.session)
+        except Exception:
+            logger.debug("Failed to build pull request prompt snapshot", exc_info=True)
+
+    def _pr_manager(self) -> ExternalPullRequestManager:
+        return get_external_pr_manager()
+
+    def _pr_repo_config(self, repo_id: str) -> Any:
+        for repo_cfg in self.session.config.repositories:
+            if repo_cfg.id == repo_id:
+                return repo_cfg
+        raise ValueError(
+            f"Mounted repository '{repo_id}' not found on this session. "
+            "Use one of: " + ", ".join(r.id for r in self.session.config.repositories)
+        )
+
+    def _run_pr_tool(self, repo_id: str, action: Any) -> str:
+        """Run one PR tool action, refreshing the prompt snapshot on success."""
+        repo_cfg = self._pr_repo_config(repo_id)
+        try:
+            message = action(repo_cfg)
+        except (ValueError, RuntimeError) as exc:
+            return f"Pull request action failed: {exc}"
+        self._refresh_pr_prompt_snapshot()
+        return message
+
+    def _require_pr_capability(self, capability: str, action: str) -> str | None:
+        """Return an actionable message when the forge cannot express `capability`."""
+        capabilities = self._pr_manager().gitea_forge.capabilities
+        if getattr(capabilities, capability, False):
+            return None
+        return f"Pull request action failed: this forge cannot {action}."
+
+    def handle_pr_comment(self, repo_id: str, body: str) -> str:
+        """Record a clone-layer PR comment; it reaches the fork on an explicit push."""
+        if not body.strip():
+            return "Pull request action failed: comment body cannot be empty."
+        blocked = self._require_pr_capability("comments", "post pull request comments")
+        if blocked is not None:
+            return blocked
+        return self._run_pr_tool(
+            repo_id, lambda cfg: self._pr_manager().add_comment(self.session, cfg, body)
+        )
+
+    def handle_pr_reply_thread(self, repo_id: str, thread_id: str, body: str) -> str:
+        """Append a clone-layer reply to an existing review thread."""
+        if not body.strip():
+            return "Pull request action failed: reply body cannot be empty."
+        blocked = self._require_pr_capability("thread_replies", "reply to review threads")
+        if blocked is not None:
+            return blocked
+        return self._run_pr_tool(
+            repo_id,
+            lambda cfg: self._pr_manager().reply_to_thread(self.session, cfg, thread_id, body),
+        )
+
+    def handle_pr_start_thread(self, repo_id: str, body: str, path: str, line: int) -> str:
+        """Start a clone-layer review thread anchored to a file location."""
+        if not body.strip():
+            return "Pull request action failed: thread body cannot be empty."
+        blocked = self._require_pr_capability("review_threads", "start review threads")
+        if blocked is not None:
+            return blocked
+        return self._run_pr_tool(
+            repo_id,
+            lambda cfg: self._pr_manager().start_thread(
+                self.session, cfg, body=body, path=path, line=line
+            ),
+        )
+
+    def handle_pr_list_elements(self, repo_id: str) -> str:
+        """Return the stored pull request conversation for one mounted repository."""
+        return self._run_pr_tool(
+            repo_id, lambda cfg: self._pr_manager().list_elements(self.session, cfg)
         )
 
     def _should_include_supervisory_prompt(self, thread: Thread | None) -> bool:
@@ -4665,6 +4840,7 @@ class SessionAgentRunner:
 
         self._turn_finishing = False
         self._turn_timestamp = datetime.now(UTC)
+        self._refresh_pr_prompt_snapshot()
         self._turn_created_artifact_ids.clear()
         self._pending_phase_transition = None
         self._active_usage_thread_id = thread.id
@@ -5047,6 +5223,7 @@ class SessionAgentRunner:
                     finally:
                         self._current_run_control = None
                         self._turn_timestamp = None
+                        self._pr_prompt_snapshot = None
                         was_drained = bool(getattr(request_agent, "_was_drained", False))
                         pending_transition = self._pending_phase_transition
                         pending_skills = self._pending_retained_skills

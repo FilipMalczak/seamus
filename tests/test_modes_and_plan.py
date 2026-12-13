@@ -124,25 +124,26 @@ def test_available_harness_tools_resolution() -> None:
 
 def test_available_harness_tools_resolution_artifacts_none() -> None:
     # When artifacts_implementation is NONE, all artifact tools and wait_for_click are removed
+    pr_tools = {"pr_comment", "pr_reply_thread", "pr_start_thread", "pr_list_elements"}
     chat_tools = resolve_available_harness_tools(
         "chat", artifacts_implementation=ArtifactsImplementation.NONE
     )
-    assert chat_tools == set()
+    assert chat_tools - pr_tools == set()
 
     disc_tools = resolve_available_harness_tools(
         "plan", "discuss", artifacts_implementation=ArtifactsImplementation.NONE
     )
-    assert disc_tools == {"plan", "discard"}
+    assert disc_tools - pr_tools == {"plan", "discard"}
 
     make_tools_no_plan = resolve_available_harness_tools(
         "plan", "make", has_active_plan=False, artifacts_implementation=ArtifactsImplementation.NONE
     )
-    assert make_tools_no_plan == {"start_executing", "discard"}
+    assert make_tools_no_plan - pr_tools == {"start_executing", "discard"}
 
     make_tools_with_plan = resolve_available_harness_tools(
         "plan", "make", has_active_plan=True, artifacts_implementation=ArtifactsImplementation.NONE
     )
-    assert make_tools_with_plan == {"start_executing", "discard"}
+    assert make_tools_with_plan - pr_tools == {"start_executing", "discard"}
 
     assert "start_executing" not in chat_tools
     assert "start_executing" not in disc_tools
@@ -150,7 +151,8 @@ def test_available_harness_tools_resolution_artifacts_none() -> None:
     exec_tools = resolve_available_harness_tools(
         "plan", "execute", artifacts_implementation=ArtifactsImplementation.NONE
     )
-    assert exec_tools == {"discard"}
+    assert exec_tools - pr_tools == {"discard"}
+    assert pr_tools <= exec_tools
 
     # When artifacts_implementation is SEAMUS, start_executing is never exposed
     assert "start_executing" not in resolve_available_harness_tools(

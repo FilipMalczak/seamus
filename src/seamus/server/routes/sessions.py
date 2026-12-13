@@ -11,10 +11,14 @@ from uuid import UUID
 from fastapi import APIRouter, Body, HTTPException, Query, Request, status
 from fastapi.responses import Response, StreamingResponse
 
-from seamus.config.models import InferenceFormat, SteerableEmptyQueueStrategy
+from seamus.config.models import (
+    ExternalRepositoryConfig,
+    InferenceFormat,
+    SteerableEmptyQueueStrategy,
+)
 from seamus.config.settings import get_system_settings_store
 from seamus.credentials import CredentialResolutionError, get_credential_resolver
-from seamus.domain.entities import Attempt, AttemptTrigger
+from seamus.domain.entities import Attempt, AttemptTrigger, Session
 from seamus.domain.resolution import (
     EntityNotFoundError,
     resolve_attempt,
@@ -51,6 +55,9 @@ from seamus.server.schemas import (
     AttemptDetailResponse,
     AttemptSummaryResponse,
     BranchSessionRequest,
+    GitDetailsPullRequest,
+    GitDetailsPullRequestEdge,
+    GitDetailsPullRequestLayer,
     InspectorToolToggleRequest,
     MountedRepoBranchInfo,
     MountedRepoCommitInfo,
@@ -1666,6 +1673,47 @@ async def commit_mounted_repo_all(
     return {"status": "committed", "repo_id": repo_id, "output": output}
 
 
+def _pull_request_details(
+    session: Session,
+    repo_cfg: ExternalRepositoryConfig,
+) -> GitDetailsPullRequest | None:
+    """Read the stored external pull request view, degrading to an error note on failure."""
+    from seamus.persistence.external_pr import get_external_pr_manager
+
+    try:
+        view = get_external_pr_manager().build_view(session, repo_cfg)
+    except Exception as exc:  # the GIT panel must still render when PR state is unreadable
+        return GitDetailsPullRequest(available=False, error=str(exc))
+    if view is None:
+        return None
+    return GitDetailsPullRequest(
+        id=view.id,
+        state=view.state,
+        head_branch=view.head_branch,
+        base_branch=view.base_branch,
+        available=view.available,
+        layers=[GitDetailsPullRequestLayer(**layer.model_dump()) for layer in view.layers],
+        edges=[GitDetailsPullRequestEdge(**edge.model_dump()) for edge in view.edges],
+    )
+
+
+def _mounted_repo_details(
+    session: Session,
+    repo_cfg: ExternalRepositoryConfig,
+    mount_name: str,
+) -> dict[str, Any] | None:
+    """Collect Git topology and external pull request state for one mounted repository."""
+    from seamus.persistence.external_repo import get_external_repo_manager
+
+    details = get_external_repo_manager().get_git_details(
+        session.agent_id, session.id, repo_cfg, mount_name
+    )
+    if details is None:
+        return None
+    details["pull_request"] = _pull_request_details(session, repo_cfg)
+    return details
+
+
 @router.get(
     "/{session_identifier}/git-details",
     response_model=SessionGitDetailsResponse,
@@ -1684,19 +1732,14 @@ async def get_session_git_details(
 
     repositories: list[MountedRepoGitDetails] = []
     if session.config.repositories:
-        from seamus.persistence.external_repo import (
-            calculate_mount_paths,
-            get_external_repo_manager,
-        )
+        from seamus.persistence.external_repo import calculate_mount_paths
 
-        ext_mgr = get_external_repo_manager()
         mount_paths = calculate_mount_paths(session.config.repositories)
         details_list = await asyncio.gather(
             *(
                 asyncio.to_thread(
-                    ext_mgr.get_git_details,
-                    session.agent_id,
-                    session.id,
+                    _mounted_repo_details,
+                    session,
                     repo_cfg,
                     mount_paths.get(repo_cfg.id, "repo"),
                 )
@@ -1874,4 +1917,135 @@ async def sync_mounted_repo_matrix_edge(
         "direction": direction,
         "branch": branch,
         "output": output,
+    }
+
+
+def _session_repo(session: Session, repo_id: str) -> ExternalRepositoryConfig:
+    repo_cfg = next((r for r in session.config.repositories if r.id == repo_id), None)
+    if repo_cfg is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Mounted repository '{repo_id}' not found on session.",
+        )
+    return repo_cfg
+
+
+@router.post("/{session_identifier}/repositories/{repo_id}/pull-request")
+async def create_mounted_repo_pull_request(
+    agent_identifier: str,
+    session_identifier: str,
+    repo_id: str,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    """Create the session pull request from the fork into the mirror repository."""
+    store = get_harness_store()
+    try:
+        agent = store.resolve_agent(agent_identifier)
+        session = resolve_session(agent, session_identifier)
+    except EntityNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    from seamus.persistence.external_pr import get_external_pr_manager
+
+    repo_cfg = _session_repo(session, repo_id)
+    commit_uncommitted = bool(payload.get("commit_uncommitted", False))
+    try:
+        result = await asyncio.to_thread(
+            get_external_pr_manager().create_pull_request,
+            session,
+            repo_cfg,
+            commit_uncommitted=commit_uncommitted,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Pull request creation failed: {exc}",
+        ) from exc
+
+    return {
+        "status": "created",
+        "repo_id": repo_id,
+        "message": result.message,
+        "errors": result.errors,
+        "pull_request": result.view.model_dump(mode="json"),
+    }
+
+
+@router.post("/{session_identifier}/repositories/{repo_id}/pull-request/sync")
+async def sync_mounted_repo_pull_request(
+    agent_identifier: str,
+    session_identifier: str,
+    repo_id: str,
+) -> dict[str, Any]:
+    """Refresh every pull request layer from its own forge."""
+    store = get_harness_store()
+    try:
+        agent = store.resolve_agent(agent_identifier)
+        session = resolve_session(agent, session_identifier)
+    except EntityNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    from seamus.persistence.external_pr import get_external_pr_manager
+
+    repo_cfg = _session_repo(session, repo_id)
+    try:
+        result = await asyncio.to_thread(get_external_pr_manager().sync, session, repo_cfg)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Pull request sync failed: {exc}",
+        ) from exc
+
+    return {
+        "status": "synced",
+        "repo_id": repo_id,
+        "message": result.message,
+        "errors": result.errors,
+        "pull_request": result.view.model_dump(mode="json"),
+    }
+
+
+@router.post("/{session_identifier}/repositories/{repo_id}/pull-request/edge")
+async def sync_mounted_repo_pull_request_edge(
+    agent_identifier: str,
+    session_identifier: str,
+    repo_id: str,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    """Push or pull pull request elements across one adjacent repository edge."""
+    store = get_harness_store()
+    try:
+        agent = store.resolve_agent(agent_identifier)
+        session = resolve_session(agent, session_identifier)
+    except EntityNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    from seamus.persistence.external_pr import get_external_pr_manager
+
+    repo_cfg = _session_repo(session, repo_id)
+    edge = str(payload.get("edge") or "")
+    direction = str(payload.get("direction") or "")
+    try:
+        result = await asyncio.to_thread(
+            get_external_pr_manager().sync_edge, session, repo_cfg, edge, direction
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Pull request edge sync failed: {exc}",
+        ) from exc
+
+    return {
+        "status": "synced",
+        "repo_id": repo_id,
+        "edge": edge,
+        "direction": direction,
+        "message": result.message,
+        "pull_request": result.view.model_dump(mode="json"),
     }
