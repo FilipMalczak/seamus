@@ -410,6 +410,13 @@ test("REQ-018: the inference panel reports the model and the Git boundary", asyn
   await unmount();
 });
 
+/** The Planning section header whose label contains the given text. */
+function planningSection(container, label) {
+  return Array.from(container.querySelectorAll(".planning-section-header")).find((button) =>
+    button.textContent.includes(label)
+  );
+}
+
 test("REQ-029: the active todos are listed on the Planning tab", async () => {
   const { container, unmount } = await renderInspector();
   await settle();
@@ -421,14 +428,56 @@ test("REQ-029: the active todos are listed on the Planning tab", async () => {
   await unmount();
 });
 
-test("REQ-029: the workspace plan document is rendered as Markdown", async () => {
+test("REQ-029: a populated todo list starts expanded and toggles", async () => {
+  const { container, unmount } = await renderInspector();
+  await settle();
+
+  await click(tab(container, "Planning"));
+
+  const header = planningSection(container, "Todos");
+  assert.ok(header, "expected the Todos section header");
+  assert.equal(header.getAttribute("aria-expanded"), "true");
+  assert.match(container.textContent, /Read the code/);
+
+  await click(header);
+
+  assert.equal(header.getAttribute("aria-expanded"), "false");
+  assert.equal(container.querySelector(".todos-list"), null);
+
+  await click(header);
+
+  assert.equal(header.getAttribute("aria-expanded"), "true");
+  assert.match(container.textContent, /Read the code/);
+
+  await unmount();
+});
+
+test("REQ-029: empty todos and an absent plan are both collapsed", async () => {
+  const { container, unmount } = await renderInspector({
+    report: makeReport({ todos: [] }),
+  });
+  await settle();
+
+  await click(tab(container, "Planning"));
+
+  assert.equal(planningSection(container, "Todos").getAttribute("aria-expanded"), "false");
+  assert.equal(
+    planningSection(container, "Plan Document").getAttribute("aria-expanded"),
+    "false"
+  );
+
+  await unmount();
+});
+
+test("REQ-029: the todo and plan sections collapse independently", async () => {
   const { container, unmount } = await renderInspector({
     report: makeReport({
+      todos: [],
       plan_document: {
         path: "/workspace/plan.md",
         format: "markdown",
         content: "# Plan\n\nDo the thing",
-        truncated: false,
+        oversized: false,
       },
     }),
   });
@@ -436,10 +485,35 @@ test("REQ-029: the workspace plan document is rendered as Markdown", async () =>
 
   await click(tab(container, "Planning"));
 
-  const section = container.querySelector(".plan-document-section");
-  assert.ok(section, "expected the plan document section");
-  assert.match(section.textContent, /Do the thing/);
-  assert.match(section.textContent, /\/workspace\/plan\.md/);
+  assert.equal(planningSection(container, "Todos").getAttribute("aria-expanded"), "false");
+  assert.equal(
+    planningSection(container, "Plan Document").getAttribute("aria-expanded"),
+    "true"
+  );
+  assert.ok(container.querySelector(".plan-markdown-body"));
+
+  await unmount();
+});
+
+test("REQ-029: the workspace plan document is rendered in full as Markdown", async () => {
+  const { container, unmount } = await renderInspector({
+    report: makeReport({
+      plan_document: {
+        path: "/workspace/plan.md",
+        format: "markdown",
+        content: "# Plan\n\nDo the thing",
+        oversized: false,
+      },
+    }),
+  });
+  await settle();
+
+  await click(tab(container, "Planning"));
+
+  const body = container.querySelector(".plan-markdown-body");
+  assert.ok(body, "expected the plan document body");
+  assert.match(body.textContent, /Do the thing/);
+  assert.match(container.textContent, /\/workspace\/plan\.md/);
 
   await unmount();
 });
@@ -451,7 +525,7 @@ test("REQ-029: a plain-text plan document is rendered verbatim", async () => {
         path: "/workspace/plan.txt",
         format: "text",
         content: "1. Do the thing",
-        truncated: true,
+        oversized: false,
       },
     }),
   });
@@ -462,18 +536,70 @@ test("REQ-029: a plain-text plan document is rendered verbatim", async () => {
   const pre = container.querySelector(".plan-text-body");
   assert.ok(pre, "expected the plain-text plan body");
   assert.match(pre.textContent, /1\. Do the thing/);
-  assert.match(container.textContent, /Truncated for display/);
 
   await unmount();
 });
 
-test("REQ-029: no plan document section is rendered without a plan file", async () => {
+test("REQ-029: an oversized plan document shows a notice instead of a body", async () => {
+  const { container, unmount } = await renderInspector({
+    report: makeReport({
+      plan_document: {
+        path: "/workspace/plan.md",
+        format: "markdown",
+        content: null,
+        oversized: true,
+        size_bytes: 3145728,
+      },
+    }),
+  });
+  await settle();
+
+  await click(tab(container, "Planning"));
+
+  assert.match(container.textContent, /too large to display/i);
+  assert.match(container.textContent, /3\.0 MB/);
+  assert.equal(container.querySelector(".plan-markdown-body"), null);
+
+  await unmount();
+});
+
+test("REQ-029: the plan section is collapsed and empty without a plan file", async () => {
   const { container, unmount } = await renderInspector();
   await settle();
 
   await click(tab(container, "Planning"));
 
-  assert.equal(container.querySelector(".plan-document-section"), null);
+  const header = planningSection(container, "Plan Document");
+  assert.ok(header, "expected the Plan Document section header");
+  assert.equal(header.getAttribute("aria-expanded"), "false");
+  assert.match(header.textContent, /No plan document/);
+  assert.equal(container.querySelector(".plan-markdown-body"), null);
+  assert.equal(container.querySelector(".plan-text-body"), null);
+
+  await unmount();
+});
+
+test("REQ-029: the plan body does not impose a nested scroll viewport", async () => {
+  const { container, unmount } = await renderInspector({
+    report: makeReport({
+      plan_document: {
+        path: "/workspace/plan.md",
+        format: "markdown",
+        content: "# Plan\n\nDo the thing",
+        oversized: false,
+      },
+    }),
+  });
+  await settle();
+
+  await click(tab(container, "Planning"));
+
+  const body = container.querySelector(".plan-markdown-body");
+  assert.ok(body, "expected the plan document body");
+  assert.ok(
+    !body.classList.contains("skill-markdown-body"),
+    "skill-markdown-body would cap the plan at 320px"
+  );
 
   await unmount();
 });

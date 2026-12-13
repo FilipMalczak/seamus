@@ -15,6 +15,7 @@ from seamus.config.models import (
     WebSearchImplementation,
 )
 from seamus.config.template import ConfigTemplateStore, reset_config_template_store
+from seamus.harness.artifacts import PlanBuilder
 from seamus.harness.inspector import (
     build_agent_inspect_report,
     get_default_tools_inspect_info,
@@ -172,8 +173,9 @@ def test_inspect_report_renders_markdown_plan_document() -> None:
     assert report.plan_document is not None
     assert report.plan_document.path == "/workspace/plan.md"
     assert report.plan_document.format == "markdown"
+    assert report.plan_document.content is not None
     assert "Do the thing." in report.plan_document.content
-    assert report.plan_document.truncated is False
+    assert report.plan_document.oversized is False
 
 
 def test_inspect_report_prefers_markdown_over_text_plan() -> None:
@@ -191,6 +193,7 @@ def test_inspect_report_prefers_markdown_over_text_plan() -> None:
     assert report.plan_document is not None
     assert report.plan_document.format == "markdown"
     assert report.plan_document.path == "/workspace/plan.md"
+    assert report.plan_document.content is not None
     assert "Markdown plan" in report.plan_document.content
 
 
@@ -211,6 +214,7 @@ def test_inspect_report_renders_text_plan_document() -> None:
     assert report.plan_document is not None
     assert report.plan_document.format == "text"
     assert report.plan_document.path == "/workspace/plan.txt"
+    assert report.plan_document.content is not None
     assert "Do the thing." in report.plan_document.content
 
 
@@ -226,24 +230,107 @@ def test_inspect_report_omits_absent_plan_document() -> None:
     assert report.plan_document is None
 
 
-def test_inspect_report_truncates_large_plan_document() -> None:
-    """Verify oversized plan documents are truncated with a marker."""
+def test_inspect_report_marks_oversized_plan_document() -> None:
+    """Verify a plan document above the byte ceiling is reported, not silently clipped."""
     store = HarnessStore()
     reset_harness_store(store)
-    agent = store.create_agent(config=_plan_test_config(), name="plan-truncation-agent")
+    agent = store.create_agent(config=_plan_test_config(), name="plan-oversized-agent")
     session = list(agent.sessions.values())[0]
+    body = "x" * (2 * 1024 * 1024 + 10)
     _write_plan_file(
         get_workspace_manager().get_session_data_dir(agent.id, session.id),
         "plan.md",
-        "x" * 25000,
+        body,
     )
 
     report = build_agent_inspect_report(str(agent.id), str(session.id))
 
     assert report.plan_document is not None
-    assert report.plan_document.truncated is True
-    assert report.plan_document.content.endswith("... [truncated]")
-    assert len(report.plan_document.content) < 25000
+    assert report.plan_document.oversized is True
+    assert report.plan_document.content is None
+    assert report.plan_document.size_bytes == len(body.encode("utf-8"))
+
+
+def test_inspect_report_renders_plan_document_untrimmed() -> None:
+    """Verify a long plan is rendered in full, without a truncation marker."""
+    store = HarnessStore()
+    reset_harness_store(store)
+    agent = store.create_agent(config=_plan_test_config(), name="plan-untrimmed-agent")
+    session = list(agent.sessions.values())[0]
+    body = "# Plan\n\n" + ("step\n" * 5000) + "END-OF-PLAN-MARKER"
+    _write_plan_file(
+        get_workspace_manager().get_session_data_dir(agent.id, session.id),
+        "plan.md",
+        body,
+    )
+
+    report = build_agent_inspect_report(str(agent.id), str(session.id))
+
+    assert report.plan_document is not None
+    assert report.plan_document.content == body
+    assert report.plan_document.oversized is False
+    assert "... [truncated]" not in report.plan_document.content
+
+
+def test_inspect_report_reads_active_plan_artifact() -> None:
+    """Verify the active plan artifact is surfaced when no workspace plan exists."""
+    store = HarnessStore()
+    reset_harness_store(store)
+    agent = store.create_agent(config=_plan_test_config(), name="plan-artifact-agent")
+    session = list(agent.sessions.values())[0]
+    session.active_plan_id = "plan-1"
+    artifacts_dir = get_workspace_manager().get_session_artifacts_dir(agent.id, session.id)
+    PlanBuilder.create_plan(artifacts_dir, "plan-1", "# Artifact plan\n\nShip it.", title="T")
+
+    report = build_agent_inspect_report(str(agent.id), str(session.id))
+
+    assert report.plan_document is not None
+    assert report.plan_document.path == "/artifacts/plans/plan-1/plan.md (T)"
+    assert report.plan_document.format == "markdown"
+    assert report.plan_document.content is not None
+    assert "Ship it." in report.plan_document.content
+
+
+def test_inspect_report_prefers_workspace_plan_over_artifact() -> None:
+    """Verify /workspace/plan.md wins over an approved plan artifact."""
+    store = HarnessStore()
+    reset_harness_store(store)
+    agent = store.create_agent(config=_plan_test_config(), name="plan-precedence-agent")
+    session = list(agent.sessions.values())[0]
+    session.active_plan_id = "plan-2"
+    artifacts_dir = get_workspace_manager().get_session_artifacts_dir(agent.id, session.id)
+    PlanBuilder.create_plan(artifacts_dir, "plan-2", "ARTIFACT-MARKER", title="T")
+    _write_plan_file(
+        get_workspace_manager().get_session_data_dir(agent.id, session.id),
+        "plan.md",
+        "WORKSPACE-MARKER",
+    )
+
+    report = build_agent_inspect_report(str(agent.id), str(session.id))
+
+    assert report.plan_document is not None
+    assert report.plan_document.path == "/workspace/plan.md"
+    assert report.plan_document.content is not None
+    assert "WORKSPACE-MARKER" in report.plan_document.content
+    assert "ARTIFACT-MARKER" not in report.plan_document.content
+
+
+def test_inspect_report_skips_blank_plan_md_for_plan_txt() -> None:
+    """Verify a blank plan.md falls through to plan.txt."""
+    store = HarnessStore()
+    reset_harness_store(store)
+    agent = store.create_agent(config=_plan_test_config(), name="plan-blank-fallthrough-agent")
+    session = list(agent.sessions.values())[0]
+    data_dir = get_workspace_manager().get_session_data_dir(agent.id, session.id)
+    _write_plan_file(data_dir, "plan.md", "\n\n")
+    _write_plan_file(data_dir, "plan.txt", "real plan")
+
+    report = build_agent_inspect_report(str(agent.id), str(session.id))
+
+    assert report.plan_document is not None
+    assert report.plan_document.path == "/workspace/plan.txt"
+    assert report.plan_document.format == "text"
+    assert report.plan_document.content == "real plan"
 
 
 def test_inspect_endpoint_http(client: TestClient) -> None:
@@ -334,7 +421,7 @@ def test_inspect_endpoint_returns_plan_document(client: TestClient) -> None:
     assert plan_document["path"] == "/workspace/plan.md"
     assert plan_document["format"] == "markdown"
     assert "Approved plan" in plan_document["content"]
-    assert plan_document["truncated"] is False
+    assert plan_document["oversized"] is False
 
 
 def test_inspect_extracts_todos_from_workspace() -> None:

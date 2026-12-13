@@ -424,6 +424,11 @@ Persistent record of work intentionally left outstanding across the project, mai
 
 ## Technical debt
 
+### Whole Plan Document Rides on Every Inspect Response
+- **Current Problem**: The Inspector's `plan_document` is reported untrimmed ([INV-088](./invariants.md#inv-088-plan-documents-are-read-from-workspace-and-archived-out-of-it)), so `GET .../inspect` now serializes the entire plan on every fetch and every refresh — up to the 2 MB ceiling — even when the operator is looking at an unrelated inspector tab and never opens the Planning section. The document is read from disk on each report build with no dedicated route, caching, or conditional-request support.
+- **Improvement**: Split the plan document out of the inspect report into its own endpoint, or serve it conditionally (`ETag`/`If-None-Match`, or a size/mtime fingerprint) so an unchanged plan is not re-serialized on refresh; the Planning tab then fetches the body only when its section is expanded.
+- **Provenance**: [INV-088](./invariants.md#inv-088-plan-documents-are-read-from-workspace-and-archived-out-of-it), `src/seamus/harness/inspector.py` (`_read_plan_document`), `ui/src/components/AgentInspector.tsx`.
+
 ### Timing-Sensitive Status Assertion in `test_wait_for_click_nonexistent_fresh_and_button_filter`
 - **Current Problem**: `tests/test_artifacts.py::test_wait_for_click_nonexistent_fresh_and_button_filter` asserts a thread status of `WAITING_USER` but intermittently observes `EXECUTING_TOOL` instead, depending on scheduling. Observed at roughly 2/10 passing runs on feature branch `0112` versus 10/10 on `master` at the same commit base; the failing invocation took ~9.7s against ~1.7s when passing, pointing to a race rather than a deterministic difference. The test exercises artifact click-dispatch and touches no plan-archival or inspector code, so the cause is unconfirmed and possibly machine-load dependent. It was left unresolved deliberately rather than chased further.
 - **Improvement**: Determine whether the status is genuinely racy (e.g. status set before/after an awaited dispatch) and make the assertion deterministic — assert on the settled status after awaiting the dispatch, or wait for the expected status with a bounded poll — so the test cannot fail from timing.

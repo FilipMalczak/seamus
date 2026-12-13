@@ -24,6 +24,7 @@ from seamus.config.settings import get_system_settings_store, resolve_skill_path
 from seamus.domain.entities import AgentStatus, Thread
 from seamus.domain.modes import ALL_HARNESS_TOOLS, resolve_available_harness_tools
 from seamus.domain.resolution import resolve_session, resolve_thread
+from seamus.harness.artifacts import PlanBuilder
 from seamus.harness.health import HealthSnapshot, SessionHealthSupervisor
 from seamus.harness.prompt import (
     ActiveSkillPromptItem,
@@ -248,12 +249,13 @@ class WorkspaceInspectInfo(BaseModel):
 
 
 class PlanDocumentInspectInfo(BaseModel):
-    """Workspace plan document rendered for the Planning inspector tab."""
+    """Plan document rendered for the Planning inspector tab."""
 
     path: str
     format: Literal["markdown", "text"]
-    content: str
-    truncated: bool = False
+    content: str | None = None
+    oversized: bool = False
+    size_bytes: int | None = None
 
 
 class SteerableInspectInfo(BaseModel):
@@ -951,47 +953,85 @@ def _parse_skill_markdown(raw_text: str, default_name: str) -> tuple[str, str, s
     return name, desc, body
 
 
-_PLAN_DOCUMENT_MAX_CHARS = 24000
+# Ceiling only to keep a single inspect response from becoming pathological; the plan is
+# otherwise rendered untrimmed so the operator can read the document they approved.
+_PLAN_DOCUMENT_MAX_BYTES = 2 * 1024 * 1024
 
 
-def _read_workspace_plan_document(
-    data_dir: Path, operational_dir: str
+def _plan_info_from_text(
+    content: str, label: str, fmt: Literal["markdown", "text"]
 ) -> PlanDocumentInspectInfo | None:
-    """Read /workspace/plan.md (preferred) or /workspace/plan.txt for the Planning tab."""
-    try:
-        candidates = [p for p in data_dir.iterdir() if p.is_file()]
-    except OSError:
-        return None
-
-    by_suffix: dict[str, Path] = {}
-    for p in candidates:
-        if p.stem.lower() != "plan":
-            continue
-        suffix = p.suffix.lower()
-        if suffix in (".md", ".txt") and suffix not in by_suffix:
-            by_suffix[suffix] = p
-
-    selected = by_suffix.get(".md") or by_suffix.get(".txt")
-    if selected is None:
-        return None
-
-    try:
-        content = selected.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return None
+    """Build plan info from already-read text, keeping the document verbatim."""
     if not content.strip():
         return None
-
-    truncated = len(content) > _PLAN_DOCUMENT_MAX_CHARS
-    if truncated:
-        content = content[:_PLAN_DOCUMENT_MAX_CHARS] + " ... [truncated]"
-
+    size = len(content.encode("utf-8"))
+    if size > _PLAN_DOCUMENT_MAX_BYTES:
+        return PlanDocumentInspectInfo(
+            path=label, format=fmt, content=None, oversized=True, size_bytes=size
+        )
     return PlanDocumentInspectInfo(
-        path=f"{operational_dir}/{selected.name}",
-        format="markdown" if selected.suffix.lower() == ".md" else "text",
-        content=content,
-        truncated=truncated,
+        path=label, format=fmt, content=content, oversized=False, size_bytes=size
     )
+
+
+def _plan_info_from_file(
+    path: Path, label: str, fmt: Literal["markdown", "text"]
+) -> PlanDocumentInspectInfo | None:
+    """Read a plan file, checking size first so an oversized file is never slurped."""
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return None
+    if size > _PLAN_DOCUMENT_MAX_BYTES:
+        return PlanDocumentInspectInfo(
+            path=label, format=fmt, content=None, oversized=True, size_bytes=size
+        )
+    try:
+        content = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    return _plan_info_from_text(content, label, fmt)
+
+
+def _read_plan_document(
+    data_dir: Path,
+    artifacts_dir: Path,
+    active_plan_id: str | None,
+    artifacts_implementation: ArtifactsImplementation,
+    operational_dir: str,
+) -> PlanDocumentInspectInfo | None:
+    """Resolve the session's plan document for the Planning tab.
+
+    Precedence: ``/workspace/plan.md``, then ``/workspace/plan.txt``, then the active plan
+    artifact. A blank workspace file falls through to the next candidate; an oversized one
+    is returned as-is because it is the document to report.
+    """
+    workspace_candidates: tuple[tuple[str, Literal["markdown", "text"]], ...] = (
+        ("plan.md", "markdown"),
+        ("plan.txt", "text"),
+    )
+    for name, fmt in workspace_candidates:
+        info = _plan_info_from_file(data_dir / name, f"{operational_dir}/{name}", fmt)
+        if info is not None:
+            return info
+
+    if artifacts_implementation != ArtifactsImplementation.NONE and active_plan_id:
+        try:
+            content, title = PlanBuilder.read_plan(artifacts_dir, active_plan_id)
+        except Exception:
+            logger.debug(
+                "Could not read active plan artifact %s for the inspector",
+                active_plan_id,
+                exc_info=True,
+            )
+        else:
+            info = _plan_info_from_text(
+                content, f"/artifacts/plans/{active_plan_id}/plan.md ({title})", "markdown"
+            )
+            if info is not None:
+                return info
+
+    return None
 
 
 def extract_session_skills(
@@ -1370,7 +1410,13 @@ def build_agent_inspect_report(
         operational_dir=sandbox_settings.workdir,
         files=files,
     )
-    plan_document = _read_workspace_plan_document(data_dir, sandbox_settings.workdir)
+    plan_document = _read_plan_document(
+        data_dir,
+        artifacts_dir,
+        session.active_plan_id,
+        session.config.artifacts_implementation,
+        sandbox_settings.workdir,
+    )
 
     mounted_repositories: list[MountedRepoInspectInfo] = []
     if session.config.repositories:
