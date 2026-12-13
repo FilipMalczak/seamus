@@ -299,6 +299,72 @@ Index(
     git_outbox_table.c.status,
 )
 
+external_pull_requests_table = Table(
+    "external_pull_requests",
+    metadata,
+    Column("id", Uuid(as_uuid=True), primary_key=True),
+    Column(
+        "session_id",
+        Uuid(as_uuid=True),
+        ForeignKey("sessions.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    ),
+    Column("repo_id", Text, nullable=False),
+    Column("mount_name", Text, nullable=False),
+    Column("forge_kind", Text, nullable=False),
+    Column("head_branch", Text, nullable=False),
+    Column("base_branch", Text, nullable=False),
+    Column("state", Text, nullable=False, server_default="open"),
+    Column("numbers_json", JSONVariant, nullable=False),
+    Column("urls_json", JSONVariant, nullable=False),
+    Column("head_refs_json", JSONVariant, nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+)
+# INV-088: at most one open external pull request per session and mounted repository.
+Index(
+    "ix_external_pr_open_session_repo",
+    external_pull_requests_table.c.session_id,
+    external_pull_requests_table.c.repo_id,
+    unique=True,
+    postgresql_where=external_pull_requests_table.c.state == "open",
+    sqlite_where=external_pull_requests_table.c.state == "open",
+)
+
+external_pr_elements_table = Table(
+    "external_pr_elements",
+    metadata,
+    Column("id", BigIntPK, primary_key=True, autoincrement=True),
+    Column(
+        "pr_id",
+        Uuid(as_uuid=True),
+        ForeignKey("external_pull_requests.id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column("layer", Text, nullable=False),
+    Column("kind", Text, nullable=False),
+    Column("lineage_id", Text, nullable=False),
+    Column("external_id", Text, nullable=True),
+    Column("parent_lineage_id", Text, nullable=True),
+    Column("body", Text, nullable=False, server_default=""),
+    Column("author", Text, nullable=False, server_default=""),
+    Column("updated_at", DateTime(timezone=True), nullable=True),
+    Column("deleted", Boolean, nullable=False, server_default=sql.false()),
+)
+Index(
+    "ix_external_pr_elements_layer_lineage",
+    external_pr_elements_table.c.pr_id,
+    external_pr_elements_table.c.layer,
+    external_pr_elements_table.c.lineage_id,
+    unique=True,
+)
+Index(
+    "ix_external_pr_elements_pr_layer",
+    external_pr_elements_table.c.pr_id,
+    external_pr_elements_table.c.layer,
+)
+
 diff_cache_table = Table(
     "diff_cache",
     metadata,

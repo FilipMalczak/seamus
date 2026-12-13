@@ -19,6 +19,8 @@ from seamus.persistence.db.tables import (
     agents_table,
     attempts_table,
     diff_cache_table,
+    external_pr_elements_table,
+    external_pull_requests_table,
     git_outbox_table,
     git_sync_state_table,
     lg_blob_data_table,
@@ -1327,6 +1329,155 @@ class SqlPersistenceRepository:
                     error_message=error_message[:2000],
                 )
             )
+
+    # ------------------------------------------------------------------
+    # External Pull Requests
+    # ------------------------------------------------------------------
+
+    async def upsert_external_pr(
+        self,
+        conn: AsyncConnection,
+        *,
+        pr_id: UUID,
+        session_id: UUID,
+        repo_id: str,
+        mount_name: str,
+        forge_kind: str,
+        head_branch: str,
+        base_branch: str,
+        state: str,
+        numbers_json: dict[str, Any],
+        urls_json: dict[str, Any],
+        head_refs_json: dict[str, Any],
+        created_at: datetime,
+        updated_at: datetime,
+    ) -> None:
+        stmt = _dialect_upsert(conn, external_pull_requests_table).values(
+            id=pr_id,
+            session_id=session_id,
+            repo_id=repo_id,
+            mount_name=mount_name,
+            forge_kind=forge_kind,
+            head_branch=head_branch,
+            base_branch=base_branch,
+            state=state,
+            numbers_json=numbers_json,
+            urls_json=urls_json,
+            head_refs_json=head_refs_json,
+            created_at=created_at,
+            updated_at=updated_at,
+        )
+        stmt = stmt.on_conflict_do_update(
+            index_elements=[external_pull_requests_table.c.id],
+            set_={
+                "head_branch": stmt.excluded.head_branch,
+                "base_branch": stmt.excluded.base_branch,
+                "state": stmt.excluded.state,
+                "numbers_json": stmt.excluded.numbers_json,
+                "urls_json": stmt.excluded.urls_json,
+                "head_refs_json": stmt.excluded.head_refs_json,
+                "updated_at": stmt.excluded.updated_at,
+            },
+        )
+        await conn.execute(stmt)
+
+    async def get_external_pr(self, session_id: UUID, repo_id: str) -> dict[str, Any] | None:
+        """Return the newest external PR row for a session repository (open preferred)."""
+        async with self.db.connection() as conn:
+            res = await conn.execute(
+                select(external_pull_requests_table)
+                .where(
+                    and_(
+                        external_pull_requests_table.c.session_id == session_id,
+                        external_pull_requests_table.c.repo_id == repo_id,
+                    )
+                )
+                .order_by(
+                    case((external_pull_requests_table.c.state == "open", 0), else_=1),
+                    external_pull_requests_table.c.updated_at.desc(),
+                )
+                .limit(1)
+            )
+            row = res.first()
+            return dict(row._mapping) if row is not None else None
+
+    async def set_external_pr_state(self, pr_id: UUID, state: str, updated_at: datetime) -> None:
+        async with self.db.transaction() as conn:
+            await conn.execute(
+                update(external_pull_requests_table)
+                .where(external_pull_requests_table.c.id == pr_id)
+                .values(state=state, updated_at=updated_at)
+            )
+
+    async def upsert_pr_elements(
+        self,
+        conn: AsyncConnection,
+        pr_id: UUID,
+        elements: Sequence[dict[str, Any]],
+    ) -> None:
+        """Insert or refresh one layer's persisted PR elements."""
+        if not elements:
+            return
+        table = external_pr_elements_table
+        for el in elements:
+            stmt = _dialect_upsert(conn, table).values(
+                pr_id=pr_id,
+                layer=el["layer"],
+                kind=el["kind"],
+                lineage_id=el["lineage_id"],
+                external_id=el.get("external_id"),
+                parent_lineage_id=el.get("parent_lineage_id"),
+                body=el.get("body") or "",
+                author=el.get("author") or "",
+                updated_at=el.get("updated_at"),
+                deleted=bool(el.get("deleted", False)),
+            )
+            stmt = stmt.on_conflict_do_update(
+                index_elements=[table.c.pr_id, table.c.layer, table.c.lineage_id],
+                set_={
+                    "kind": stmt.excluded.kind,
+                    "external_id": stmt.excluded.external_id,
+                    "parent_lineage_id": stmt.excluded.parent_lineage_id,
+                    "body": stmt.excluded.body,
+                    "author": stmt.excluded.author,
+                    "updated_at": stmt.excluded.updated_at,
+                    "deleted": stmt.excluded.deleted,
+                },
+            )
+            await conn.execute(stmt)
+
+    async def list_pr_elements(self, pr_id: UUID) -> list[dict[str, Any]]:
+        async with self.db.connection() as conn:
+            res = await conn.execute(
+                select(external_pr_elements_table)
+                .where(external_pr_elements_table.c.pr_id == pr_id)
+                .order_by(
+                    external_pr_elements_table.c.updated_at.asc(),
+                    external_pr_elements_table.c.id.asc(),
+                )
+            )
+            return [dict(row._mapping) for row in res]
+
+    async def mark_pr_elements_deleted(
+        self,
+        conn: AsyncConnection,
+        pr_id: UUID,
+        layer: str,
+        lineage_ids: Sequence[str],
+    ) -> None:
+        if not lineage_ids:
+            return
+        await conn.execute(
+            update(external_pr_elements_table)
+            .where(
+                and_(
+                    external_pr_elements_table.c.pr_id == pr_id,
+                    external_pr_elements_table.c.layer == layer,
+                    external_pr_elements_table.c.lineage_id.in_(list(lineage_ids)),
+                )
+            )
+            .values(deleted=True)
+        )
 
     # ------------------------------------------------------------------
     # Diff Cache & System State

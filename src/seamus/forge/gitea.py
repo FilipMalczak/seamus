@@ -52,8 +52,10 @@ class GiteaForge(Forge):
 
     @staticmethod
     def _pull_request_ref(data: dict[str, Any]) -> ForgePullRequestRef:
-        head = data.get("head") if isinstance(data.get("head"), dict) else {}
-        base = data.get("base") if isinstance(data.get("base"), dict) else {}
+        raw_head = data.get("head")
+        raw_base = data.get("base")
+        head: dict[str, Any] = raw_head if isinstance(raw_head, dict) else {}
+        base: dict[str, Any] = raw_base if isinstance(raw_base, dict) else {}
         return ForgePullRequestRef(
             number=int(data.get("number") or 0),
             url=str(data.get("html_url") or ""),
@@ -77,15 +79,11 @@ class GiteaForge(Forge):
             body=str(item.get("body") or ""),
             author=self._author(item),
             updated_at=parse_forge_timestamp(item.get("updated_at") or item.get("created_at")),
-            external_url=(
-                str(item["html_url"]) if isinstance(item.get("html_url"), str) else None
-            ),
+            external_url=(str(item["html_url"]) if isinstance(item.get("html_url"), str) else None),
         )
 
     def get_pull_request(self, repo: RepositoryRef, number: int) -> ForgePullRequestRef:
-        data = self._call(
-            self._client.get_pull_request, repo.name, number, owner=repo.owner
-        )
+        data = self._call(self._client.get_pull_request, repo.name, number, owner=repo.owner)
         return self._pull_request_ref(data)
 
     def create_pull_request(
@@ -109,15 +107,11 @@ class GiteaForge(Forge):
         return self._pull_request_ref(data)
 
     def get_description(self, repo: RepositoryRef, number: int) -> ForgeElement:
-        data = self._call(
-            self._client.get_pull_request, repo.name, number, owner=repo.owner
-        )
+        data = self._call(self._client.get_pull_request, repo.name, number, owner=repo.owner)
         return self._element("description", data, "description")
 
     def list_comments(self, repo: RepositoryRef, number: int) -> list[ForgeElement]:
-        items = self._call(
-            self._client.list_issue_comments, repo.name, number, owner=repo.owner
-        )
+        items = self._call(self._client.list_issue_comments, repo.name, number, owner=repo.owner)
         return [self._element("comment", item, str(item.get("id"))) for item in items]
 
     def create_comment(self, repo: RepositoryRef, number: int, body: str) -> ForgeElement:
@@ -156,9 +150,7 @@ class GiteaForge(Forge):
                         review.get("submitted_at") or review.get("updated_at")
                     ),
                     external_url=(
-                        str(review["html_url"])
-                        if isinstance(review.get("html_url"), str)
-                        else None
+                        str(review["html_url"]) if isinstance(review.get("html_url"), str) else None
                     ),
                     messages=messages,
                 )
