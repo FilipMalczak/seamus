@@ -74,7 +74,8 @@ export function EnvironmentContextSection({
         <div className="config-help-text">
           External Git repositories mounted under <code>/projects/&lt;name&gt;</code>. Assign a{" "}
           <code>login_password</code> or <code>ssh_key</code> credential to enable private mirrors
-          and UI upstream pushes.
+          and UI upstream pushes, or an <code>api_token</code> credential to also create and sync
+          external pull requests on GitHub or Gitea.
         </div>
         {Array.isArray(draft.repositories) && draft.repositories.length > 0 ? (
           <div className="config-item-list">
@@ -129,7 +130,7 @@ export function EnvironmentContextSection({
                   <div className="config-item-subdivider">
                     <CredentialPicker
                       credential={repo.credential ?? null}
-                      allowedTypes={["login_password", "ssh_key"]}
+                      allowedTypes={["login_password", "ssh_key", "api_token"]}
                       label="Git Credential (optional)"
                       placeholder="-- Anonymous (public repo) --"
                       onChangeCredential={(val) =>

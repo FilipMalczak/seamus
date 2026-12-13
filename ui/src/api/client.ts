@@ -13,6 +13,9 @@ import type {
   CredentialItem,
   CredentialListResponse,
   CredentialType,
+  GitDetailsPullRequest,
+  GitDetailsPullRequestDirection,
+  GitDetailsPullRequestEdge,
   HealthInspectInfo,
   HealthMode,
   PaginatedMessagesResponse,
@@ -1255,5 +1258,56 @@ export async function syncMountedRepoMatrix(
   return handleResponse(res);
 }
 
+export type PullRequestMutationResponse = {
+  status: string;
+  repo_id: string;
+  message: string;
+  errors?: Record<string, string>;
+  pull_request: GitDetailsPullRequest;
+};
 
+export async function createMountedRepoPullRequest(
+  agentId: string,
+  sessionId: string,
+  repoId: string,
+  payload: { commit_uncommitted?: boolean } = {}
+): Promise<PullRequestMutationResponse> {
+  const res = await fetch(
+    `${BASE_URL}/agent/${encodeURIComponent(agentId)}/session/${encodeURIComponent(sessionId)}/repositories/${encodeURIComponent(repoId)}/pull-request`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }
+  );
+  return handleResponse(res);
+}
 
+export async function syncMountedRepoPullRequest(
+  agentId: string,
+  sessionId: string,
+  repoId: string
+): Promise<PullRequestMutationResponse> {
+  const res = await fetch(
+    `${BASE_URL}/agent/${encodeURIComponent(agentId)}/session/${encodeURIComponent(sessionId)}/repositories/${encodeURIComponent(repoId)}/pull-request/sync`,
+    { method: "POST" }
+  );
+  return handleResponse(res);
+}
+
+export async function syncMountedRepoPullRequestEdge(
+  agentId: string,
+  sessionId: string,
+  repoId: string,
+  payload: { edge: GitDetailsPullRequestEdge; direction: GitDetailsPullRequestDirection }
+): Promise<Omit<PullRequestMutationResponse, "errors">> {
+  const res = await fetch(
+    `${BASE_URL}/agent/${encodeURIComponent(agentId)}/session/${encodeURIComponent(sessionId)}/repositories/${encodeURIComponent(repoId)}/pull-request/edge`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }
+  );
+  return handleResponse(res);
+}

@@ -703,6 +703,42 @@ export type GitDetailsMatrixRow = {
   fork_sandbox: GitDetailsMatrixEdgeStatus;
 };
 
+export type GitDetailsPullRequestEdge = "upstream_mirror" | "mirror_fork" | "fork_clone";
+
+export type GitDetailsPullRequestDirection = "push" | "pull";
+
+export type GitDetailsPullRequestLayer = {
+  layer: string;
+  number: number | null;
+  url: string | null;
+  state: string | null;
+  head: string | null;
+  base: string | null;
+  ahead: number | null;
+  behind: number | null;
+};
+
+export type GitDetailsPullRequestEdgeStatus = {
+  edge: GitDetailsPullRequestEdge;
+  left: string;
+  right: string;
+  ahead: number | null;
+  behind: number | null;
+  can_push: boolean;
+  can_pull: boolean;
+};
+
+export type GitDetailsPullRequest = {
+  id: string | null;
+  state: string | null;
+  head_branch: string | null;
+  base_branch: string | null;
+  available: boolean;
+  error?: string | null;
+  layers: GitDetailsPullRequestLayer[];
+  edges: GitDetailsPullRequestEdgeStatus[];
+};
+
 export type MountedRepoGitDetails = {
   attachment_id: string;
   mount_name: string;
@@ -727,6 +763,7 @@ export type MountedRepoGitDetails = {
   sandbox_branches: GitDetailsSandboxBranch[];
   gitea_branches: GitDetailsGiteaBranch[];
   branch_matrix?: GitDetailsMatrixRow[];
+  pull_request?: GitDetailsPullRequest | null;
 };
 
 export type SessionGitDetailsResponse = {

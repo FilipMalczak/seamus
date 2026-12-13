@@ -18,19 +18,25 @@ import {
 } from "lucide-react";
 import {
   commitMountedRepoAll,
+  createMountedRepoPullRequest,
   getSessionGitDetails,
   fetchMountedRepoUpstream,
   pullMountedRepoFromGitea,
   pushMountedRepoToGitea,
   syncMountedRepoMatrix,
+  syncMountedRepoPullRequest,
+  syncMountedRepoPullRequestEdge,
 } from "../api/client";
 import type {
   GitDetailsMatrixDirection,
   GitDetailsMatrixEdge,
+  GitDetailsPullRequestDirection,
+  GitDetailsPullRequestEdge,
   MountedRepoGitDetails,
   PeerSyncStatus,
 } from "../api/types";
 import { BranchSyncMatrix } from "./BranchSyncMatrix";
+import { PullRequestCard } from "./PullRequestCard";
 import { PushToGitPopover } from "./PushToGitPopover";
 
 interface GitDetailsViewProps {
@@ -231,6 +237,122 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
       setActionMsg((prev) => ({
         ...prev,
         [repo.attachment_id]: { ok: false, text: err?.message || "Matrix sync failed." },
+      }));
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handlePullRequestCreate = async (
+    repo: MountedRepoGitDetails,
+    commitUncommitted: boolean
+  ) => {
+    if (!agentId || !sessionId) return;
+    const key = `${repo.attachment_id}:pr:create`;
+    setBusyKey(key);
+    setActionMsg((prev) => {
+      const next = { ...prev };
+      delete next[repo.attachment_id];
+      return next;
+    });
+    try {
+      const res = await createMountedRepoPullRequest(agentId, sessionId, repo.attachment_id, {
+        commit_uncommitted: commitUncommitted,
+      });
+      const failures = Object.entries(res.errors ?? {});
+      setActionMsg((prev) => ({
+        ...prev,
+        [repo.attachment_id]: {
+          ok: failures.length === 0,
+          text:
+            failures.length === 0
+              ? res.message || "Pull request created."
+              : `${res.message} ${failures.map(([layer, err]) => `${layer}: ${err}`).join("; ")}`,
+        },
+      }));
+      await loadDetails();
+    } catch (err: any) {
+      setActionMsg((prev) => ({
+        ...prev,
+        [repo.attachment_id]: {
+          ok: false,
+          text: err?.message || "Pull request creation failed.",
+        },
+      }));
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handlePullRequestSync = async (repo: MountedRepoGitDetails) => {
+    if (!agentId || !sessionId) return;
+    const key = `${repo.attachment_id}:pr:sync`;
+    setBusyKey(key);
+    setActionMsg((prev) => {
+      const next = { ...prev };
+      delete next[repo.attachment_id];
+      return next;
+    });
+    try {
+      const res = await syncMountedRepoPullRequest(agentId, sessionId, repo.attachment_id);
+      const failures = Object.entries(res.errors ?? {});
+      setActionMsg((prev) => ({
+        ...prev,
+        [repo.attachment_id]: {
+          ok: failures.length === 0,
+          text:
+            failures.length === 0
+              ? res.message || "Synchronized pull request."
+              : `${res.message} ${failures.map(([layer, err]) => `${layer}: ${err}`).join("; ")}`,
+        },
+      }));
+      await loadDetails();
+    } catch (err: any) {
+      setActionMsg((prev) => ({
+        ...prev,
+        [repo.attachment_id]: {
+          ok: false,
+          text: err?.message || "Pull request sync failed.",
+        },
+      }));
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handlePullRequestEdgeSync = async (
+    repo: MountedRepoGitDetails,
+    edge: GitDetailsPullRequestEdge,
+    direction: GitDetailsPullRequestDirection
+  ) => {
+    if (!agentId || !sessionId) return;
+    const key = `${repo.attachment_id}:pr:${edge}:${direction}`;
+    setBusyKey(key);
+    setActionMsg((prev) => {
+      const next = { ...prev };
+      delete next[repo.attachment_id];
+      return next;
+    });
+    try {
+      const res = await syncMountedRepoPullRequestEdge(agentId, sessionId, repo.attachment_id, {
+        edge,
+        direction,
+      });
+      setActionMsg((prev) => ({
+        ...prev,
+        [repo.attachment_id]: {
+          ok: true,
+          text: res.message || "Synchronized pull request elements.",
+        },
+      }));
+      await loadDetails();
+    } catch (err: any) {
+      setActionMsg((prev) => ({
+        ...prev,
+        [repo.attachment_id]: {
+          ok: false,
+          text: err?.message || "Pull request edge sync failed.",
+        },
       }));
     } finally {
       setBusyKey(null);
@@ -982,6 +1104,18 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
                         attachmentId={repo.attachment_id}
                         onSync={(edge, direction, branch, force) =>
                           void handleMatrixSync(repo, edge, direction, branch, force)
+                        }
+                      />
+
+                      <PullRequestCard
+                        repo={repo}
+                        busyKey={busyKey}
+                        onCreate={(target, commitUncommitted) =>
+                          void handlePullRequestCreate(target, commitUncommitted)
+                        }
+                        onSync={(target) => void handlePullRequestSync(target)}
+                        onEdgeSync={(target, edge, direction) =>
+                          void handlePullRequestEdgeSync(target, edge, direction)
                         }
                       />
                     </>

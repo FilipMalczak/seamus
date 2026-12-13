@@ -71,6 +71,10 @@ export function CredentialPicker({
       const payload: Record<string, unknown> = { id: trimmedId, type: createType };
       if (createType === "api_token") {
         payload.token = mainLeaf;
+        const username = usernameValue.trim();
+        if (username) {
+          payload.username = { $literal: username };
+        }
       } else if (createType === "login_password") {
         payload.username = { $literal: usernameValue.trim() || "git" };
         payload.password = mainLeaf;
@@ -187,11 +191,15 @@ export function CredentialPicker({
             value={newId}
             onChange={(e) => setNewId(e.target.value)}
           />
-          {createType === "login_password" && (
+          {(createType === "login_password" || createType === "api_token") && (
             <input
               type="text"
               className="config-input"
-              placeholder="Username (e.g. git or x-access-token)"
+              placeholder={
+                createType === "api_token"
+                  ? "Username for Git pushes (optional, e.g. x-access-token)"
+                  : "Username (e.g. git or x-access-token)"
+              }
               value={usernameValue}
               onChange={(e) => setUsernameValue(e.target.value)}
             />
