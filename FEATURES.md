@@ -29,6 +29,8 @@ Seamus is an open, self-hosted, deep agent execution harness and developer works
    - [14. Steerable Model Provider & Inspector Queue Editor](#14-steerable-model-provider--inspector-queue-editor)
    - [15. LLM Usage & Cost Tracking](#15-llm-usage--cost-tracking)
    - [16. Installation State Dump & Restore](#16-installation-state-dump--restore)
+   - [17. Session Health Monitoring & Stall Recovery](#17-session-health-monitoring--stall-recovery)
+   - [18. Archived Agents & Sessions Browser](#18-archived-agents--sessions-browser)
 3. [Every Goddamn Flag (Exhaustive Configuration & Reference Manual)](#every-goddamn-flag-exhaustive-configuration--reference-manual)
    - [CLI Flags & Scripts (`run.sh`)](#cli-flags--scripts-runsh)
    - [State Archive Scripts (`scripts/dump_state.py`, `scripts/restore_state.py`)](#state-archive-scripts-scriptsdump_statepy-scriptsrestore_statepy)
@@ -417,6 +419,18 @@ Detect non-fatal agentic loops, stagnation, empty terminal stops, and transient 
   - Inline **Trigger → Fix** `HealthEventCard` messages in chat, filterable via the top-right `[H]` stream toggle (`showHealth` persisted in `localStorage` and `include_health` query parameter).
   - **Config → Session Health & Recovery** collapsible settings section (`HealthSection`) managing static detectors/budgets plus the **Final-Fallback LLM Health Judge (Tier N)** (`enabled`, `model`, custom `provider`, `invoke_on_ambiguous_error`, `invoke_before_pause`, `max_judge_interventions_per_session`), alongside **Inspector → Health** (`score`, live mode buttons, seed/reseed controls, retry & judge budgets, active guidance/bans management, and incident ledger).
   - Ready-to-import deterministic steerable showcase queues under `examples/steerable/session-health/` (`01` through `07`), plus subagent delegation queues under `examples/steerable/subagents/` (`01` through `04`: single delegation, sequential child tool calls, parallel lanes, and a subagent error).
+
+### 18. Archived Agents & Sessions Browser
+
+Archiving is a soft delete — SQL rows, events, checkpoints, and renamed Gitea repositories all survive — but archived entities are absent from the live store, so the UI used to have no way to reach finished work. A strictly **read-only** browsing mode now makes it inspectable ([0114](./decisions/0114-archived-agents-and-sessions-browser.md), [REQ-074](./knowledge/requirements.md#req-074-read-only-browsing-and-inspection-of-archived-agents-and-sessions), [INV-090](./knowledge/invariants.md#inv-090-archived-state-isolation-read-only-surface-and-fabrication-free-thread-resolution)):
+
+- **Sidebar `Active | Archived` toggle**: A segmented control (`role="tablist"`) switches the navigation tree between the live `GET /tree` and `GET /archive/tree`, with independent expansion state per mode (`...expandedAgents.archived`) and a read-only hint line. Archived agents and archived sessions of still-active agents both appear; deep links keep `?agent=...&session=...&thread=...&tab=...` and add `archive=1`.
+- **Frozen per-request catalog**: Archived `Agent`/`Session`/`Attempt`/`Thread` graphs are rebuilt from SQL on every request. They are never registered in `HarnessStore`, never handed to a runner, the steerable registry, or the credential resolver, and never hydrated through the cold-thread LRU. The display thread is resolved explicitly (identifier → head attempt's newest thread → session's newest thread → none) rather than via `get_open_thread()`, which would fabricate a thread.
+- **Transcript, artifacts and plans**: The archived session renders through the same chat pipeline and renderer as live sessions — paginated messages, per-thread messages, the Markdown transcript export (`preset`/`include_*`/`max_message_chars`), and rendered A2UI artifacts and plan documents, all read-only.
+- **Read-only Inspector**: `build_inspect_report(..., read_only=True)` renders composite/scaffold prompts, tools, todos, inference parameters, attempts, and workspace file listings with runner, credential, and steerable lookups skipped (credential status reported as `unknown`). Health/tool toggles, reseed, and lift-ban controls are hidden.
+- **Best-effort workspace & diff**: Archived workspace files are restored lazily into read-only clones under `<workspace_root>/_archive/<agent.hex>/<session.id>` and `.../_agent` — three levels deep, so `sync_unpushed_local_commits` (depth ≤ 2) can never push them. The Changes tab shows a best-effort diff against the archived agent baseline and reports `available=false` with a note when the clones cannot be restored (including when Git persistence is disabled, in which case the SQL-backed views still work).
+- **No mutation surface**: No branching, retry, unarchive, move, terminal, GIT details, pause/kill, mode switch, or artifact submission exists in archived mode — the tabs are removed and, as defense in depth, the stream hook drops every write path.
+- **Identifier resolution**: UUIDs first, then unique archived slugs; an ambiguous archived slug answers `409` instead of guessing.
 
 ---
 
@@ -834,6 +848,23 @@ The backend exposes a clean, typed REST API under prefix `/api/v-alpha/`:
 - `POST /api/v-alpha/agents/{agent_id}/sessions/{session_id}/artifacts/{family}/{uuid}/submit`: Submits input responses for an artifact.
 - `POST /api/v-alpha/agents/{agent_id}/sessions/{session_id}/artifacts/{family}/{uuid}/proceed`: Authorizes an implementation plan, advancing session from `plan/make` to `plan/execute`.
 - `POST /api/v-alpha/agents/{agent_id}/sessions/{session_id}/artifacts/{family}/{uuid}/comments`: Records section-level inline review comments on a plan artifact.
+
+#### Archived Agents & Sessions (Read-Only)
+
+All archived routes live under `/api/v-alpha/archive/` and accept an agent and session identifier resolved by UUID first, then by unique archived slug (`409` when an archived slug is ambiguous). Every route is read-only except `POST .../refresh`, which only re-fetches local clones; no route mutates entity state.
+
+- `GET /api/v-alpha/archive/tree`: Returns the archived navigation tree (archived agents, archived sessions, and archived sessions of active agents) with `attempt_count` and `archived` flags.
+- `GET /api/v-alpha/archive/agent/{agent_identifier}/session/{session_identifier}`: Returns archived session detail, including the resolved display thread, attempts, and `workspace` state (`available`, `materialized`, `reason`).
+- `GET /api/v-alpha/archive/agent/{agent_identifier}/session/{session_identifier}/attempts`: Lists archived `Attempt` records for the session.
+- `GET /api/v-alpha/archive/agent/{agent_identifier}/session/{session_identifier}/attempts/{attempt_identifier}`: Returns one archived `Attempt` with its threads (UUID or 1-based index).
+- `GET /api/v-alpha/archive/agent/{agent_identifier}/session/{session_identifier}/messages`: Paginated aggregated archived session messages (`limit`, `before_id`, `after_id`, `around_id`, `tail`, `include_reasoning`, `include_tool_calls`, `include_health`, optional `attempt_id`, optional `thread_id`).
+- `GET /api/v-alpha/archive/agent/{agent_identifier}/session/{session_identifier}/thread/{thread_identifier}/messages`: Paginated aggregated messages for one archived thread.
+- `GET /api/v-alpha/archive/agent/{agent_identifier}/session/{session_identifier}/transcript`: Returns the archived session's merged timeline as `text/markdown` (same `preset`, `include_*`, and `max_message_chars` controls as the live transcript).
+- `GET /api/v-alpha/archive/agent/{agent_identifier}/session/{session_identifier}/inspect`: Returns the read-only `AgentInspectReport` (prompts, tools, todos, attempts, workspace listings) without runner, credential, or steerable resolution.
+- `GET /api/v-alpha/archive/agent/{agent_identifier}/session/{session_identifier}/artifact`: Lists archived artifacts from the restored session clone.
+- `GET /api/v-alpha/archive/agent/{agent_identifier}/session/{session_identifier}/artifact/{kind}/{name}`: Retrieves one archived artifact's manifest, body, and state.
+- `GET /api/v-alpha/archive/agent/{agent_identifier}/session/{session_identifier}/diff`: Returns the best-effort archived diff over `data/` and `artifacts/`, degrading to `available=false` with a `note` when the restored clones are missing.
+- `POST /api/v-alpha/archive/agent/{agent_identifier}/session/{session_identifier}/refresh`: Re-runs the read-only clone cache so the operator can re-fetch archived workspace files; it persists no entity state and prunes nothing.
 
 #### Secrets Vault
 

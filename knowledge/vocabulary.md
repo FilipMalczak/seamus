@@ -102,6 +102,22 @@ The operational state of a thread's agent:
 The frontend hierarchical sidebar component displaying Agents, their child Sessions (with `N att` attempt-count badges when `attempt_count > 1`), and constituent Threads of the head `Attempt` with lifecycle and operational status indicators. Its agent/session expand/collapse shape persists in browser `localStorage` ([0107-composer-drafts-and-tree-expansion-persistence.md](../decisions/0107-composer-drafts-and-tree-expansion-persistence.md)).
 
 
+### Archived Entity
+An agent or session whose archival is recorded in SQL (agents with `archived_at`, sessions with `archived_at`) but whose rows and Gitea repositories survive; the Gitea organization is renamed to `archived-agent-{hex}` and the entities disappear from the live `HarnessStore`. Archived entities are soft-deleted, not removed: archiving is reversible in principle, while hard deletion (`DELETE`) is not.
+
+
+### Archived Catalog
+The per-request, read-only reconstruction of archived `Agent`/`Session`/`Attempt`/`Thread` graphs from SQL (`load_archived_entities`, `build_archive_graph`, `ArchiveIndex`) that serves the archive browser. A catalog entity is a frozen snapshot: it is never registered in `HarnessStore`, never handed to a runner, the steerable registry, or the credential resolver, and never hydrated through the cold-thread LRU. Because it is rebuilt on every request it cannot go stale, and because it is frozen it cannot be mutated by accident. See [0114-archived-agents-and-sessions-browser.md](../decisions/0114-archived-agents-and-sessions-browser.md) and [INV-090](./invariants.md#inv-090-archived-state-isolation-read-only-surface-and-fabrication-free-thread-resolution).
+
+
+### Archive Workspace Cache
+The lazy, process-wide cache of read-only Git clones of archived repositories, materialized under `<workspace_root>/_archive/<agent.hex>/<session.id>` (session deliverables) and `<workspace_root>/_archive/<agent.hex>/_agent` (agent baseline). Three levels below the workspace root is deliberate: `sync_unpushed_local_commits` only walks depth 2, so an archived clone can never be pushed back. `ensure` is idempotent, clones are per-path serialized, and the only refresh entry point is `POST /api/v-alpha/archive/.../refresh`; nothing prunes stale clones (see [backlog.md](./backlog.md)).
+
+
+### Display Thread (Archived)
+The thread an archived session is shown with, resolved by `resolve_display_thread`: an explicit thread identifier when given, else the head attempt's most recently created thread, else the session's most recent thread, else none. `Session.get_open_thread()` must never be used for an archived session because it *creates* a thread when an `ACTIVE` session has none — that would fabricate transcript history the session never had.
+
+
 ### Composer Draft & Draft Space
 A **Composer Draft** is the unsent text currently held by the `ChatArea` message composer, retained per entity in browser `localStorage` and never transmitted to the backend unless the user sends it. A draft is stored as `{ text, expiresAt }` and expires 72h after its last text edit; viewing or restoring a draft does not extend that lifetime, and expired drafts are ignored and swept. A **Draft Space** is the identity a draft is keyed against: the session view and that session's open thread share one space (`session:<sessionId>`), while a closed thread viewed on its own has its own space (`thread:<threadId>`). Navigation swaps drafts between spaces; a successful send clears the space, a failed send keeps it. Tabs showing the same draft space share edits live, last write wins. See [0107-composer-drafts-and-tree-expansion-persistence.md](../decisions/0107-composer-drafts-and-tree-expansion-persistence.md) and [INV-085](./invariants.md#inv-085-draft-space-scoping-single-write-path-clearing--idempotent-expansion-persistence).
 
@@ -392,6 +408,7 @@ The nested transcript block rendered inside a parent `task` tool card for one de
 - [0099-session-health-and-recovery.md](../decisions/0099-session-health-and-recovery.md)
 - [0102-agent-supervision-middleware.md](../decisions/0102-agent-supervision-middleware.md)
 - [0103-subagent-visibility.md](../decisions/0103-subagent-visibility.md)
+- [0114-archived-agents-and-sessions-browser.md](../decisions/0114-archived-agents-and-sessions-browser.md)
 - [artifacts.md](./artifacts.md)
 - [threads_modes_personas.md](./threads_modes_personas.md)
 - [architecture.md](./architecture.md)

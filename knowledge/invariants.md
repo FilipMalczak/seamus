@@ -557,6 +557,19 @@ Properties and rules that must always hold across the repository.
 
 
 
+### INV-090: Archived State Isolation, Read-Only Surface, and Fabrication-Free Thread Resolution
+- **Statement**:
+  1. **Frozen Graphs**: Archived `Agent`/`Session`/`Attempt`/`Thread` objects are rebuilt from SQL on every request and never registered in `HarnessStore`, never handed to a runner, the steerable registry, the credential resolver, or a health-supervisor mutation path, and never hydrated through `ensure_thread_events_loaded` (which touches the cold-thread LRU); archive event hydration goes through `get_thread_events` + `parse_stored_event` on the frozen graphs.
+  2. **No Fabricated Thread**: The archived display thread is resolved by `resolve_display_thread` — explicit identifier, else the head attempt's most recent thread by `created_at`, else the session's most recent thread, else `None`. `Session.get_open_thread()` must never be called for an archived session, because it creates a thread when an `ACTIVE` session has none.
+  3. **Clone Cache Below Depth 2**: Restored clones live at `<workspace_root>/_archive/<agent.hex>/<session.id>` and `<workspace_root>/_archive/<agent.hex>/_agent`, deeper than the depth-2 trees `sync_unpushed_local_commits` walks, so archived clones can never be pushed. Clone creation is blocking work pushed through `asyncio.to_thread` and serialized per path by an `asyncio.Lock`.
+  4. **Owner Resolution**: Sessions of an archived agent resolve their Gitea owner as `archived-agent-{hex}`; archived sessions of an active agent stay under `agent-{hex}`. `get_agent_org_name` always yields `agent-{hex}`, so the archive module computes the owner itself.
+  5. **Read-Only Surface**: Every `/api/v-alpha/archive` route is GET except `POST .../refresh`, which only re-runs the local clone cache and mutates no entity state. Identifier resolution is UUID first and then a unique archived slug; an ambiguous archived slug answers 409. The UI renders no branching, retry, unarchive, move, terminal, GIT-details, pause/kill, mode-switch, or artifact-submit affordance, and `useThreadStream` drops user input, artifact clicks, and artifact submits whenever `archived` is set.
+  6. **Degradation Over Failure**: With Git persistence disabled or a failed clone, the SQL-backed archive views still work and workspace views report an explicit reason; the diff answers `available=false` with a note when either clone is missing.
+- **Rationale**: Archived entities are soft-deleted rows, not runtime participants; letting them into the live store or a runner would blur the archived/live boundary, and `get_open_thread()` would silently invent history that never happened.
+- **Justification**: [REQ-074](./requirements.md#req-074-read-only-browsing-and-inspection-of-archived-agents-and-sessions), [0114-archived-agents-and-sessions-browser.md](../decisions/0114-archived-agents-and-sessions-browser.md), [0087-session-attempt-layer.md](../decisions/0087-session-attempt-layer.md).
+- **Enforcement**: `src/seamus/harness/archive.py` (`resolve_display_thread`, `ArchiveWorkspaceCache`, `load_thread_events`), `src/seamus/harness/inspector.py` (`build_inspect_report` with `read_only=True`), `src/seamus/server/routes/archive.py`, `src/seamus/persistence/db/repository.py` (`load_archived_entities`), `tests/test_archive.py`, `ui/tests/archiveBrowser.test.mjs`.
+
+
 ## Cross-References
 - [backlog.md](./backlog.md)
 - [requirements.md](./requirements.md)
@@ -633,4 +646,5 @@ Properties and rules that must always hold across the repository.
 - [0105-plan-execute-supervision-and-health.md](../decisions/0105-plan-execute-supervision-and-health.md)
 - [0107-composer-drafts-and-tree-expansion-persistence.md](../decisions/0107-composer-drafts-and-tree-expansion-persistence.md)
 - [0111-session-transcript-export.md](../decisions/0111-session-transcript-export.md)
+- [0114-archived-agents-and-sessions-browser.md](../decisions/0114-archived-agents-and-sessions-browser.md)
 - [persistence.md](./persistence.md)
