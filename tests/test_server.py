@@ -2,6 +2,7 @@
 
 from pathlib import Path
 from unittest.mock import patch
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
@@ -997,3 +998,103 @@ def test_tree_exposes_usage_costs_and_usage_updated_is_non_persisted(
     assert target_sess["cost_usd"] == pytest.approx(0.0125)
     target_thread = next(t for t in target_sess["threads"] if t["id"] == str(thread_id))
     assert target_thread["cost_usd"] == pytest.approx(0.0075)
+
+
+@pytest.mark.asyncio
+async def test_session_move_and_order_endpoints(client: TestClient) -> None:
+    """POST .../move relocates a session and POST .../sessions/order persists the tree order."""
+    import asyncio
+    from unittest.mock import MagicMock
+
+    from seamus.harness.runner import get_runner_registry
+    from seamus.harness.store import get_harness_store
+
+    source = client.post("/api/v-alpha/agents", json={"name": "move-src"}).json()
+    target = client.post("/api/v-alpha/agents", json={"name": "move-dst"}).json()
+    session = client.post(
+        f"/api/v-alpha/agent/{source['id']}/session", json={"name": "movable"}
+    ).json()
+
+    mock_ws = MagicMock()
+    mock_ws.move_session_between_agents.side_effect = lambda session, **_kw: (
+        Path("/nonexistent") / str(_kw["target_agent"].id) / str(session.id)
+    )
+    mock_ws.get_session_workspace_path.side_effect = lambda a_id, s_id: (
+        Path("/nonexistent") / str(a_id) / str(s_id)
+    )
+
+    with patch("seamus.harness.store.get_workspace_manager", return_value=mock_ws):
+        # Same-agent move is rejected as a bad request.
+        same_res = client.post(
+            f"/api/v-alpha/agent/{source['id']}/session/{session['id']}/move",
+            json={"target_agent_id": source["id"]},
+        )
+        assert same_res.status_code == 400
+
+        # Busy sessions are refused with the pause-or-kill explanation.
+        store = get_harness_store()
+        source_agent = store.resolve_agent(source["id"])
+        session_obj = source_agent.sessions[UUID(session["id"])]
+        runner = get_runner_registry().get_runner(session_obj, agent=source_agent)
+        busy_task = asyncio.create_task(asyncio.sleep(10))
+        runner._active_task = busy_task
+        busy_res = client.post(
+            f"/api/v-alpha/agent/{source['id']}/session/{session['id']}/move",
+            json={"target_agent_id": target["id"]},
+        )
+        assert busy_res.status_code == 409
+        assert "pause or kill" in busy_res.json()["detail"]
+        busy_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await busy_task
+        runner._active_task = None
+
+        move_res = client.post(
+            f"/api/v-alpha/agent/{source['id']}/session/{session['id']}/move",
+            json={"target_agent_id": target["id"]},
+        )
+        assert move_res.status_code == 200
+        moved = move_res.json()
+        assert moved["agent_id"] == target["id"]
+        assert moved["id"] == session["id"]
+
+        unknown_res = client.post(
+            f"/api/v-alpha/agent/{source['id']}/session/{session['id']}/move",
+            json={"target_agent_id": str(uuid4())},
+        )
+        assert unknown_res.status_code == 404
+
+    # Duplicate names in the target agent are auto-suffixed rather than rejected.
+    duplicate = client.post(
+        f"/api/v-alpha/agent/{source['id']}/session", json={"name": "movable"}
+    ).json()
+    with patch("seamus.harness.store.get_workspace_manager", return_value=mock_ws):
+        dup_res = client.post(
+            f"/api/v-alpha/agent/{source['id']}/session/{duplicate['id']}/move",
+            json={"target_agent_id": target["id"]},
+        )
+    assert dup_res.status_code == 200
+    assert dup_res.json()["name"] == "movable1"
+
+    # Manual ordering: reverse the target agent's sessions and read them back from /tree.
+    target_detail = client.get(f"/api/v-alpha/agent/{target['id']}").json()
+    ordered = [s["id"] for s in target_detail["sessions"]]
+    # The target agent starts with its own unnamed session, then receives the two moves.
+    assert ordered[1:] == [session["id"], duplicate["id"]]
+    reversed_ids = list(reversed(ordered))
+    order_res = client.post(
+        f"/api/v-alpha/agent/{target['id']}/sessions/order",
+        json={"session_ids": reversed_ids},
+    )
+    assert order_res.status_code == 204
+
+    tree = client.get("/api/v-alpha/tree").json()
+    target_node = next(a for a in tree if a["id"] == target["id"])
+    assert [s["id"] for s in target_node["sessions"]] == reversed_ids
+    assert [s["position"] for s in target_node["sessions"]] == [0, 1, 2]
+
+    bad_order = client.post(
+        f"/api/v-alpha/agent/{target['id']}/sessions/order",
+        json={"session_ids": reversed_ids[:1]},
+    )
+    assert bad_order.status_code == 400

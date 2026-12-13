@@ -18,6 +18,7 @@ from seamus.server.schemas import (
     AgentSummaryResponse,
     AgentTreeResponse,
     AgentUpdateRequest,
+    SessionOrderRequest,
     SessionSummaryResponse,
     TreeSessionResponse,
 )
@@ -28,7 +29,7 @@ logger = logging.getLogger(__name__)
 
 def _to_agent_detail(agent: Agent) -> AgentDetailResponse:
     sessions = []
-    for s in sorted(agent.sessions.values(), key=lambda s: s.created_at):
+    for s in agent.ordered_sessions():
         attempts = [attempt_to_summary(a) for a in s.ordered_attempts()]
         sessions.append(
             SessionSummaryResponse(
@@ -40,6 +41,7 @@ def _to_agent_detail(agent: Agent) -> AgentDetailResponse:
                 config=s.config,
                 status=s.status,
                 paused=s.paused,
+                position=s.position,
                 active_plan_id=s.active_plan_id,
                 provenance=s.provenance,
                 lineage=s.lineage,
@@ -84,7 +86,7 @@ async def get_agents_tree() -> list[AgentTreeResponse]:
     trees: list[AgentTreeResponse] = []
     for agent in agents:
         tree_sessions: list[TreeSessionResponse] = []
-        for s in sorted(agent.sessions.values(), key=lambda s: s.created_at):
+        for s in agent.ordered_sessions():
             attempts = [attempt_to_summary(a) for a in s.ordered_attempts()]
             s_cost = session_costs.get(s.id)
             tree_sessions.append(
@@ -98,6 +100,7 @@ async def get_agents_tree() -> list[AgentTreeResponse]:
                     config=None,
                     status=s.status,
                     paused=s.paused,
+                    position=s.position,
                     active_plan_id=s.active_plan_id,
                     provenance=s.provenance,
                     lineage=s.lineage,
@@ -217,6 +220,18 @@ async def update_agent(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
     return _to_agent_detail(agent)
+
+
+@router.post("/agent/{agent_identifier}/sessions/order", status_code=status.HTTP_204_NO_CONTENT)
+async def reorder_sessions(agent_identifier: str, payload: SessionOrderRequest) -> None:
+    """Persist the manual display order of an agent's non-archived sessions."""
+    store = get_harness_store()
+    try:
+        await store.reorder_sessions_async(agent_identifier, payload.session_ids)
+    except EntityNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
 
 @router.post("/agent/{agent_identifier}/archive", status_code=status.HTTP_204_NO_CONTENT)
