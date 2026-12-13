@@ -778,6 +778,11 @@ def test_pr_preset_is_the_default_and_keeps_only_events() -> None:
     assert not pr.include_reasoning
     assert not pr.include_tool_calls
     assert not pr.include_timestamps
+    # Daemon answers are harness audit output, not what the agent did.
+    assert not pr.include_daemons
+    assert not PRESETS["minimal"].include_daemons
+    assert PRESETS["showcase"].include_daemons
+    assert PRESETS["audit"].include_daemons
 
 
 def test_route_preset_and_explicit_override(client: TestClient) -> None:
@@ -794,6 +799,28 @@ def test_route_preset_and_explicit_override(client: TestClient) -> None:
         "?preset=minimal&include_header=true"
     )
     assert "### Session" in override.text
+
+
+def test_route_include_daemons_override(client: TestClient) -> None:
+    agent, session = _seed_session()
+    thread = session.get_open_thread()
+    for event in _daemon_message():
+        thread.append_event(event)
+    base = f"/api/v-alpha/agent/{agent.id}/session/{session.id}/transcript"
+
+    # `pr` excludes them, but an explicit override wins in both directions.
+    default = client.get(base)
+    assert default.status_code == 200
+    assert "thread-naming-answer" not in default.text
+
+    included = client.get(f"{base}?preset=pr&include_daemons=true")
+    assert included.status_code == 200
+    assert "# Thread Naming daemon" in included.text
+    assert "thread-naming-answer" in included.text
+
+    excluded = client.get(f"{base}?preset=showcase&include_daemons=false")
+    assert excluded.status_code == 200
+    assert "thread-naming-answer" not in excluded.text
 
 
 def test_route_rejects_unknown_preset_and_missing_session(client: TestClient) -> None:
@@ -816,3 +843,39 @@ def test_route_joins_artifact_titles(client: TestClient, tmp_path: Path) -> None
     assert res.status_code == 200
     # No artifact directory on disk here, so the uuid is the fallback title.
     assert "- Artifact: forms “uuid-9”" in res.text
+
+
+def _daemon_message() -> list[dict[str, Any]]:
+    metadata = {"daemon": {"kind": "naming", "label": "Thread Naming", "scope": "thread"}}
+    return [
+        {
+            "type": "TEXT_MESSAGE_START",
+            "message_id": "d1",
+            "role": "system",
+            "metadata": metadata,
+        },
+        {
+            "type": "TEXT_MESSAGE_CONTENT",
+            "message_id": "d1",
+            "delta": "thread-naming-answer",
+            "metadata": metadata,
+        },
+        {"type": "TEXT_MESSAGE_END", "message_id": "d1", "metadata": metadata},
+    ]
+
+
+def test_daemon_answers_render_and_are_filterable() -> None:
+    messages = aggregate_events_to_chat_messages([*_turn("u1", "go"), *_daemon_message()])
+    items = _timeline_from_messages(messages)
+
+    text = render_transcript(items, PRESETS["showcase"], None)
+    assert "# Thread Naming daemon" in text
+    assert "thread-naming-answer" in text
+
+    # Minimal and PR presets are for pasting: daemon audits stay out.
+    for preset in ("pr", "minimal"):
+        preset_text = render_transcript(items, PRESETS[preset], None)
+        assert "thread-naming-answer" not in preset_text
+
+    filtered = render_transcript(items, TranscriptOptions(include_daemons=False), None)
+    assert "thread-naming-answer" not in filtered

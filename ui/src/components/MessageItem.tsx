@@ -10,6 +10,7 @@ import {
   ChevronRight,
   Clock,
   Copy,
+  Cpu,
   FileText,
   GitFork,
   HeartPulse,
@@ -34,10 +35,12 @@ import {
 import { formatBubbleTime, formatFullDate } from "../utils/sequence";
 import { isBackendGapRegionMessage, type CompactGap } from "../utils/sequence";
 import { ArtifactRenderer } from "./ArtifactRenderer";
+import { DaemonMessageBlock } from "./DaemonMessageBlock";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import { ToolCallItem } from "./ToolCallItem";
 
 export { formatBubbleTime, formatFullDate };
+export { DaemonMessageBlock };
 
 export function SupervisoryMessageBlock({ text }: { text: string }) {
   const [isOpen, setIsOpen] = useState(false);
@@ -1031,10 +1034,14 @@ export function MessageItem({
   const isSupervisory = Boolean(
     message.text?.startsWith(SUPERVISORY_MESSAGE_INDICATOR)
   );
+  const isDaemon = Boolean(message.daemon);
   const isPlatformMessage = isSynthetic || isSupervisory;
-  const isUser = message.role === "user" && !isPlatformMessage;
+  const isUser = message.role === "user" && !isPlatformMessage && !isDaemon;
   const hasParts =
-    !isUser && !isPlatformMessage && Boolean(message.parts && message.parts.length > 0);
+    !isUser &&
+    !isPlatformMessage &&
+    !isDaemon &&
+    Boolean(message.parts && message.parts.length > 0);
   const groupedParts = hasParts
     ? groupMessageParts(message.parts!, showReasoning, showToolCalls)
     : [];
@@ -1099,7 +1106,7 @@ export function MessageItem({
     return { reasoningCount, toolCount, pixels };
   };
 
-  if (!isUser && !isPlatformMessage) {
+  if (!isUser && !isPlatformMessage && !isDaemon) {
     if (hasParts) {
       const hasVisiblePart = groupedParts.some((item) => {
         if (item.type === "tool_group") return true;
@@ -1225,27 +1232,33 @@ export function MessageItem({
   return (
     <div
       className={`message-row ${
-        isSupervisory
-          ? "synthetic-row supervisory-row"
-          : isSynthetic
-            ? "synthetic-row"
-            : isUser
-              ? "user-row"
-              : "assistant-row"
+        isDaemon
+          ? "daemon-row"
+          : isSupervisory
+            ? "synthetic-row supervisory-row"
+            : isSynthetic
+              ? "synthetic-row"
+              : isUser
+                ? "user-row"
+                : "assistant-row"
       }`}
     >
       <div
         className={`message-avatar ${
-          isSupervisory
-            ? "supervisory-avatar"
-            : isSynthetic
-              ? "synthetic-avatar"
-              : isUser
-                ? "user-avatar"
-                : "assistant-avatar"
+          isDaemon
+            ? "daemon-avatar"
+            : isSupervisory
+              ? "supervisory-avatar"
+              : isSynthetic
+                ? "synthetic-avatar"
+                : isUser
+                  ? "user-avatar"
+                  : "assistant-avatar"
         }`}
       >
-        {isSupervisory ? (
+        {isDaemon ? (
+          <Cpu className="size-4 text-emerald-400" />
+        ) : isSupervisory ? (
           <ShieldAlert className="size-4 text-violet-400" />
         ) : isSynthetic ? (
           <Zap className="size-4 text-amber-400" />
@@ -1267,20 +1280,29 @@ export function MessageItem({
             </span>
           )}
           <span className="message-sender">
-            {isSupervisory
-              ? "Supervisor"
-              : isSynthetic
-                ? "System Event"
-                : isUser
-                  ? "You"
-                  : "Seamus Agent"}
+            {isDaemon
+              ? message.daemon?.label
+              : isSupervisory
+                ? "Supervisor"
+                : isSynthetic
+                  ? "System Event"
+                  : isUser
+                    ? "You"
+                    : "Seamus Agent"}
           </span>
           <span className="message-time" title={fullTimestamp}>
             {formattedTime}
           </span>
         </div>
 
-        {isPlatformMessage ? (
+        {isDaemon ? (
+          <div className="bubble-row daemon-bubble-row">
+            <DaemonMessageBlock
+              info={message.daemon!}
+              text={message.text || ""}
+            />
+          </div>
+        ) : isPlatformMessage ? (
           (() => {
             const synthProvs = getProvsFor([message.id]);
             const synthBefore = synthProvs.filter(

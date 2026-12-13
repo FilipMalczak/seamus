@@ -2106,6 +2106,100 @@ body {
   line-height: 1.45;
 }
 
+/* Daemon Answer Message Card */
+.daemon-message-card {
+  background: var(--bg-secondary);
+  border: 1px solid rgba(16, 185, 129, 0.35);
+  border-radius: 8px;
+  overflow: hidden;
+  font-size: 0.82rem;
+  max-width: 100%;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
+}
+
+.daemon-card-header {
+  width: 100%;
+  background: rgba(16, 185, 129, 0.1);
+  border: none;
+  padding: 8px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  color: var(--text-secondary);
+  cursor: pointer;
+  text-align: left;
+  transition: all 0.15s ease;
+}
+
+.daemon-card-header:hover {
+  background: rgba(16, 185, 129, 0.18);
+  color: var(--text-primary);
+}
+
+.daemon-card-title {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-width: 0;
+}
+
+.daemon-badge {
+  font-size: 0.68rem;
+  text-transform: uppercase;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(16, 185, 129, 0.22);
+  color: #6ee7b7;
+  border: 1px solid rgba(16, 185, 129, 0.4);
+  flex-shrink: 0;
+}
+
+.daemon-meta {
+  font-size: 0.7rem;
+  color: var(--text-secondary);
+  opacity: 0.85;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.daemon-card-body {
+  padding: 10px 12px;
+  background: rgba(0, 0, 0, 0.3);
+  border-top: 1px solid rgba(16, 185, 129, 0.22);
+  font-size: 0.82rem;
+  line-height: 1.45;
+}
+
+.daemon-json {
+  margin: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.76rem;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--text-secondary);
+}
+
+.daemon-row {
+  margin-left: auto;
+  flex-direction: row-reverse;
+}
+
+.daemon-avatar {
+  background: rgba(16, 185, 129, 0.12);
+  border: 1px solid rgba(16, 185, 129, 0.4);
+  color: #34d399;
+}
+
+.daemon-bubble-row {
+  justify-content: flex-end;
+  max-width: 100%;
+}
+
 /* Tool Calls */
 .tool-calls-container {
   display: flex;

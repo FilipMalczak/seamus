@@ -1035,3 +1035,104 @@ test("REQ-061 / INV-075: Pause toggle sits left of Kill Session, renders paused 
 
   await pausedHandle.unmount();
 });
+
+
+test("REQ-073: hiding daemon answers leaves bubble counts and sequence untouched", async () => {
+  const onMessages = () =>
+    new Response(
+      JSON.stringify({
+        messages: [
+          {
+            id: "u-1",
+            role: "user",
+            text: "name it",
+            timestamp: "2026-01-01T00:00:00Z",
+          },
+          {
+            id: "d-1",
+            role: "system",
+            text: "daemon-answer-text",
+            timestamp: "2026-01-01T00:00:01Z",
+            daemon: { kind: "naming", label: "Thread Naming", scope: "thread" },
+          },
+        ],
+        total_bubbles: 2,
+        has_more_before: false,
+        has_more_after: false,
+        oldest_bubble_id: "u-1",
+        newest_bubble_id: "d-1",
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } }
+    );
+
+  const stub = installFetchStub({ onMessages });
+  const makeEl = (showDaemons) =>
+    React.createElement(ChatArea, {
+      agentId: AGENT_ID,
+      agentName: "agent",
+      sessionId: SESSION_ID,
+      sessionName: "session",
+      sessionStatus: "ACTIVE",
+      thread: {
+        id: THREAD_ID,
+        name: "thread",
+        created_at: "2026-01-01T00:00:00Z",
+        last_touched_at: "2026-01-01T00:00:00Z",
+        is_open: true,
+        status: "AWAITING_USER",
+      },
+      showDaemons,
+    });
+
+  const handle = await renderComponent(makeEl(true));
+  await settleInAct(40);
+  assert.match(handle.container.textContent, /Thread Naming/);
+
+  const daemonBubblesVisible = handle.container.querySelectorAll(".daemon-row").length;
+  assert.equal(daemonBubblesVisible, 1);
+
+  await handle.rerender(makeEl(false));
+  await settleInAct(40);
+  // The daemon row disappears, but the user bubble stays and, crucially, the
+  // toggle never refetches: daemon bubbles remain in memory and in the sequence.
+  assert.equal(handle.container.querySelectorAll(".daemon-row").length, 0);
+  assert.match(handle.container.textContent, /name it/);
+  assert.equal(
+    stub.calls.filter((c) => c.url.includes("/messages")).length,
+    1,
+    "the daemon toggle is presentation-only and must not refetch"
+  );
+
+  await handle.rerender(makeEl(true));
+  await settleInAct(40);
+  assert.equal(handle.container.querySelectorAll(".daemon-row").length, 1);
+  assert.equal(
+    stub.calls.filter((c) => c.url.includes("/messages")).length,
+    1,
+    "re-showing must render from memory"
+  );
+
+  await handle.unmount();
+});
+
+test("REQ-073: App persists showDaemons and wires it to both toggle surfaces", async () => {
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const appSource = fs.readFileSync(
+    path.resolve(import.meta.dirname, "../src/App.tsx"),
+    "utf8"
+  );
+
+  // Persisted, defaulting to visible: hiding daemon answers is the opt-in action.
+  assert.match(appSource, /const SHOW_DAEMONS_STORAGE_KEY = "seamus\.chat\.showDaemons";/);
+  assert.match(appSource, /readBooleanStorage\(SHOW_DAEMONS_STORAGE_KEY, true\)/);
+  assert.match(appSource, /writeBooleanStorage\(SHOW_DAEMONS_STORAGE_KEY, next\)/);
+
+  // Both surfaces are wired: the toggle that flips it and the stream that honours it.
+  assert.match(appSource, /onToggleDaemons=\{applyShowDaemons\}/);
+  assert.match(appSource, /showDaemons=\{showDaemons\}/);
+  assert.ok(
+    (appSource.match(/showDaemons=\{showDaemons\}/g) || []).length >= 2,
+    "ChatArea and ChatStreamToggles must both receive showDaemons"
+  );
+});

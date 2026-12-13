@@ -455,3 +455,57 @@ def test_messages_expose_nested_subagent_block_without_extra_bubbles(client: Tes
 
     # Lane text never leaks into a top-level message.
     assert all("Looking around" not in (msg["text"] or "") for msg in data["messages"])
+
+
+def test_daemon_bubbles_are_returned_and_counted(client: TestClient) -> None:
+    store = get_harness_store()
+    cfg = AgentConfig(
+        inference=InferenceConfig(
+            format=InferenceFormat.OPENAI,
+            base_url="https://openrouter.ai/api/v1",
+            credential="test-api-key",
+        ),
+        model_name="openai/gpt-oss-120b",
+    )
+    agent = store.create_agent(config=cfg, name="test-agent")
+    session = store.create_session(str(agent.id), name="test-session")
+    thread = session.get_open_thread()
+
+    thread.append_event({"type": "USER_MESSAGE", "id": "u1", "content": "Name this"})
+    metadata = {"daemon": {"kind": "naming", "label": "Thread Naming", "scope": "thread"}}
+    thread.append_event(
+        {
+            "type": "TEXT_MESSAGE_START",
+            "message_id": "d1",
+            "role": "system",
+            "metadata": metadata,
+        }
+    )
+    thread.append_event(
+        {
+            "type": "TEXT_MESSAGE_CONTENT",
+            "message_id": "d1",
+            "delta": "daemon-answer",
+            "metadata": metadata,
+        }
+    )
+    thread.append_event({"type": "TEXT_MESSAGE_END", "message_id": "d1", "metadata": metadata})
+
+    thread_res = client.get(
+        f"/api/v-alpha/agent/{agent.id}/session/{session.id}/thread/{thread.id}/messages"
+    )
+    assert thread_res.status_code == 200
+    thread_data = thread_res.json()
+    assert thread_data["total_bubbles"] == 2
+    daemon_msgs = [m for m in thread_data["messages"] if m.get("daemon")]
+    assert len(daemon_msgs) == 1
+    assert daemon_msgs[0]["role"] == "system"
+    assert daemon_msgs[0]["text"] == "daemon-answer"
+    assert daemon_msgs[0]["daemon"]["kind"] == "naming"
+    assert daemon_msgs[0]["daemon"]["label"] == "Thread Naming"
+
+    session_res = client.get(f"/api/v-alpha/agent/{agent.id}/session/{session.id}/messages")
+    assert session_res.status_code == 200
+    session_data = session_res.json()
+    assert session_data["total_bubbles"] == 2
+    assert any(m.get("daemon") for m in session_data["messages"])

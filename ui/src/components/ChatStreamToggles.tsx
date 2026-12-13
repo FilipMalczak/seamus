@@ -1,4 +1,4 @@
-import { Bot, Brain, HeartPulse, MoreHorizontal, Wrench } from "lucide-react";
+import { Bot, Brain, Cpu, HeartPulse, MoreHorizontal, Wrench } from "lucide-react";
 
 interface ChatStreamTogglesProps {
   showReasoning: boolean;
@@ -6,11 +6,13 @@ interface ChatStreamTogglesProps {
   compact: boolean;
   showHealth?: boolean;
   showSubagents?: boolean;
+  showDaemons?: boolean;
   onToggleReasoning: (next: boolean) => void;
   onToggleTools: (next: boolean) => void;
   onToggleCompact: (next: boolean) => void;
   onToggleHealth?: (next: boolean) => void;
   onToggleSubagents?: (next: boolean) => void;
+  onToggleDaemons?: (next: boolean) => void;
 }
 
 export function ChatStreamToggles({
@@ -19,11 +21,13 @@ export function ChatStreamToggles({
   compact,
   showHealth = true,
   showSubagents = true,
+  showDaemons = true,
   onToggleReasoning,
   onToggleTools,
   onToggleCompact,
   onToggleHealth,
   onToggleSubagents,
+  onToggleDaemons,
 }: ChatStreamTogglesProps) {
   const handleToggleReasoning = () => {
     onToggleReasoning(!showReasoning);
@@ -126,6 +130,24 @@ export function ChatStreamToggles({
           }
         >
           <HeartPulse className="size-3.5" />
+        </button>
+      )}
+      {onToggleDaemons && (
+        <button
+          type="button"
+          className={`chat-stream-toggle toggle-daemons ${showDaemons ? "active" : "inactive"}`}
+          onClick={() => onToggleDaemons(!showDaemons)}
+          aria-pressed={showDaemons}
+          aria-label={
+            showDaemons ? "Hide daemon answers" : "Show daemon answers"
+          }
+          title={
+            showDaemons
+              ? "Daemon answers visible (click to hide)"
+              : "Daemon answers hidden (click to show)"
+          }
+        >
+          <Cpu className="size-3.5" />
         </button>
       )}
     </>

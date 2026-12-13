@@ -599,3 +599,38 @@ async def test_plan_execute_supervisor_skips_when_transition_pending() -> None:
     assert res.directive is None
     assert res.record["skipped"] == "pending_phase_transition"
     assert called is False
+
+
+@pytest.mark.asyncio
+async def test_plan_execute_supervisor_emits_daemon_bubble(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from seamus.domain.entities import Session
+    from seamus.harness.daemon_messages import daemon_info_from_event
+    from seamus.harness.runner import SessionAgentRunner
+
+    cfg = AgentConfig(
+        inference={"credential": "test-key"},  # type: ignore[arg-type]
+        plan_execute_supervision={"enabled": True, "model": "openai/gpt-oss-120b"},  # type: ignore[arg-type]
+    )
+    session = Session(agent_id=uuid4(), config=cfg)
+    thread = session.create_thread()
+    runner = SessionAgentRunner(session=session)
+
+    seen: list[object] = []
+
+    async def fake_broadcast(event: object) -> None:
+        seen.append(event)
+
+    async def fake_invoke_daemon(**kwargs: object) -> str:
+        return "PLAN ANSWER"
+
+    runner.broadcaster.broadcast = fake_broadcast  # type: ignore[method-assign]
+    monkeypatch.setattr("seamus.harness.daemons.engine.invoke_daemon", fake_invoke_daemon)
+
+    result = await runner._invoke_plan_execute_supervisor("instructions", "payload")
+    assert result == "PLAN ANSWER"
+
+    infos = [daemon_info_from_event(ev) for ev in seen]
+    assert any(info and info["kind"] == "plan_execute_supervisor" for info in infos)
+    assert any(daemon_info_from_event(ev) is not None for ev in thread.events)

@@ -7,6 +7,7 @@ import re
 from typing import Any
 
 from seamus.domain.artifacts import SUPERVISORY_MESSAGE_INDICATOR, SYNTHETIC_MESSAGE_INDICATOR
+from seamus.harness.daemon_messages import daemon_info_from_event
 
 SYNTHETIC_CLICK_RE = re.compile(
     rf"{re.escape(SYNTHETIC_MESSAGE_INDICATOR)}\s*"
@@ -97,6 +98,10 @@ def format_thread_history(events: list[Any], max_chars: int = 4000) -> str:
         current_artifacts = []
 
     for ev in events:
+        if daemon_info_from_event(ev) is not None:
+            # Daemon answers are audit artifacts, not conversation turns: feeding
+            # them back into naming/health prompts would poison their transcripts.
+            continue
         ev_type = _normalize_event_type(ev)
 
         if ev_type in ("TEXT_MESSAGE_START", "MESSAGE_START"):

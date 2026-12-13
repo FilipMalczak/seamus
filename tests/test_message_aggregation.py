@@ -1,5 +1,7 @@
 """Unit tests for event-to-bubble aggregation, bubble extraction, and pagination."""
 
+from typing import Any
+
 from seamus.domain.artifacts import SUPERVISORY_MESSAGE_INDICATOR
 from seamus.harness.messages import (
     aggregate_events_to_chat_messages,
@@ -980,3 +982,134 @@ def test_subagent_lane_step_started_does_not_split_parent_tool_group() -> None:
     a = next(tc for m in messages for tc in (m.toolCalls or []) if tc.id == "a")
     b = next(tc for m in messages for tc in (m.toolCalls or []) if tc.id == "b")
     assert a.groupId == b.groupId
+
+
+def _daemon_events(message_id: str = "d1", text: str = "my-slug") -> list[dict[str, Any]]:
+    metadata = {"daemon": {"kind": "naming", "label": "Thread Naming", "scope": "thread"}}
+    return [
+        {
+            "type": "TEXT_MESSAGE_START",
+            "message_id": message_id,
+            "role": "system",
+            "metadata": metadata,
+        },
+        {
+            "type": "TEXT_MESSAGE_CONTENT",
+            "message_id": message_id,
+            "delta": text,
+            "metadata": metadata,
+        },
+        {"type": "TEXT_MESSAGE_END", "message_id": message_id, "metadata": metadata},
+    ]
+
+
+def test_daemon_events_build_single_system_message_without_touching_assistant() -> None:
+    events = [
+        {"type": "USER_MESSAGE", "id": "u1", "content": "name this thread"},
+        {"type": "RUN_STARTED", "run_id": "r1"},
+        {"type": "TEXT_MESSAGE_START", "message_id": "a1", "role": "assistant"},
+        {"type": "TEXT_MESSAGE_CONTENT", "message_id": "a1", "delta": "Sure."},
+        {"type": "TEXT_MESSAGE_END", "message_id": "a1"},
+        *_daemon_events(),
+        {"type": "RUN_FINISHED", "run_id": "r1"},
+    ]
+    messages = aggregate_events_to_chat_messages(events)
+
+    daemons = [m for m in messages if m.daemon is not None]
+    assert len(daemons) == 1
+    daemon = daemons[0]
+    assert daemon.id == "d1"
+    assert daemon.role == "system"
+    assert daemon.text == "my-slug"
+    assert daemon.daemon is not None
+    assert daemon.daemon.kind == "naming"
+    assert daemon.daemon.label == "Thread Naming"
+    assert daemon.daemon.scope == "thread"
+
+    # The daemon text stayed out of the assistant message and its parts.
+    assistant = next(m for m in messages if m.role == "assistant")
+    assert assistant.text == "Sure."
+    assert [p.content for p in (assistant.parts or []) if p.type == "text"] == ["Sure."]
+
+    # A genuine run that produced assistant text must not gain a stopped marker.
+    assert all(m.inferenceStopped is None for m in messages)
+
+
+def test_daemon_bubbles_are_one_kind_and_paginate() -> None:
+    events = [
+        {"type": "USER_MESSAGE", "id": "u1", "content": "go"},
+        *_daemon_events(),
+        *_daemon_events("d2", "second answer"),
+    ]
+    messages = aggregate_events_to_chat_messages(events)
+
+    from seamus.harness.messages import extract_typed_bubbles
+
+    kinds = [(b_id, kind) for b_id, _, kind in extract_typed_bubbles(messages)]
+    assert kinds == [("u1", "user"), ("d1", "daemon"), ("d2", "daemon")]
+
+    page = paginate_chat_messages(messages, limit=10, tail=True)
+    assert page.total_bubbles == 3
+    assert [m.id for m in page.messages] == ["u1", "d1", "d2"]
+    assert page.messages[1].daemon is not None
+    assert page.messages[2].text == "second answer"
+
+    hidden_only = paginate_chat_messages(
+        messages,
+        limit=10,
+        include_reasoning=False,
+        include_tool_calls=False,
+        include_daemons=False,
+    )
+    assert hidden_only.total_bubbles == 1
+    assert [m.id for m in hidden_only.messages] == ["u1"]
+
+
+def test_daemon_bubble_is_a_hidden_gap_boundary() -> None:
+    from seamus.harness.messages import compute_hidden_before_map
+
+    events = [
+        {"type": "USER_MESSAGE", "id": "u1", "content": "go"},
+        {"type": "REASONING_START", "message_id": "r1"},
+        {"type": "REASONING_MESSAGE_CONTENT", "message_id": "r1", "delta": "hidden thought"},
+        {"type": "REASONING_END", "message_id": "r1"},
+        *_daemon_events(),
+        {"type": "TEXT_MESSAGE_START", "message_id": "a1", "role": "assistant"},
+        {"type": "TEXT_MESSAGE_CONTENT", "message_id": "a1", "delta": "done"},
+        {"type": "TEXT_MESSAGE_END", "message_id": "a1"},
+    ]
+    messages = aggregate_events_to_chat_messages(events)
+    hidden, trailing = compute_hidden_before_map(
+        messages, include_reasoning=False, include_tool_calls=False
+    )
+    # The daemon answer resets the gap, so the assistant text after it reports
+    # nothing hidden even though a reasoning block precedes the daemon bubble.
+    assert hidden["a1"].reasoningCount == 0
+    assert trailing.reasoningCount == 0
+
+    without_daemon = [ev for ev in events if "metadata" not in ev]
+    control, _ = compute_hidden_before_map(
+        aggregate_events_to_chat_messages(without_daemon),
+        include_reasoning=False,
+        include_tool_calls=False,
+    )
+    assert control["a1"].reasoningCount == 1
+
+
+def test_daemon_events_do_not_become_branchable_bubbles() -> None:
+    events = [
+        {"type": "USER_MESSAGE", "id": "u1", "content": "go"},
+        {"type": "TEXT_MESSAGE_START", "message_id": "a1", "role": "assistant"},
+        {"type": "TEXT_MESSAGE_CONTENT", "message_id": "a1", "delta": "partial"},
+        *_daemon_events(),
+        {"type": "TEXT_MESSAGE_CONTENT", "message_id": "a1", "delta": " tail"},
+        {"type": "TEXT_MESSAGE_END", "message_id": "a1"},
+    ]
+    bubbles = extract_branchable_bubbles(events)
+    assert [b.item_type for b in bubbles] == ["user_message", "bot_message", "bot_message"]
+    # The daemon event terminates the assistant span it interrupts and is never
+    # part of one: no span carries daemon text and none is attributed to its id.
+    assert all(b.rep_id != "d1" for b in bubbles)
+    assert all("my-slug" not in b.user_text for b in bubbles)
+    assert bubbles[1].end_idx < events.index(events[3])
+    assert bubbles[2].start_idx > events.index(events[4])

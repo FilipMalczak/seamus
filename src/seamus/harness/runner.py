@@ -111,6 +111,10 @@ from seamus.harness.chat_supervision import (
     ChatSupervisionSupervisor,
     is_chat_supervision_active,
 )
+from seamus.harness.daemon_messages import (
+    build_daemon_answer_events,
+    daemon_info_from_event,
+)
 from seamus.harness.daemons.formatter import format_thread_history
 from seamus.harness.execution_context import (
     collect_repo_git_snapshot,
@@ -1715,6 +1719,13 @@ class SessionAgentRunner:
                     provider=provider,
                 ),
             )
+            if res:
+                await self._emit_daemon_answer(
+                    daemon_kind=daemon_kind,
+                    text=res,
+                    thread=thread,
+                    model=cfg.model,
+                )
             return res or ""
         finally:
             await flush_runner_usage(self)
@@ -1768,6 +1779,13 @@ class SessionAgentRunner:
                     provider=provider,
                 ),
             )
+            if res:
+                await self._emit_daemon_answer(
+                    daemon_kind="plan_execute_supervisor",
+                    text=res,
+                    thread=thread,
+                    model=cfg.model,
+                )
             return res or ""
         finally:
             await flush_runner_usage(self)
@@ -1999,6 +2017,40 @@ class SessionAgentRunner:
         for ev in events:
             thread.append_event(ev)
         await self._flush_unpersisted_events_to_sql(thread)
+        for ev in events:
+            await self.broadcaster.broadcast(ev)
+
+    async def _emit_daemon_answer(
+        self,
+        *,
+        daemon_kind: str,
+        text: str,
+        thread: Thread | None = None,
+        scope: str = "thread",
+        name: str | None = None,
+        model: str | None = None,
+    ) -> None:
+        """Transport a daemon model answer to the UI as a dedicated daemon chat bubble.
+
+        Emission is explicit at each call site: daemon answers must never inherit
+        callbacks from the surrounding graph, or they would leak into the assistant
+        stream as ordinary text.
+        """
+        target_thread = thread or self.session.get_open_thread()
+        if target_thread is None:
+            return
+        events = build_daemon_answer_events(
+            text=text,
+            kind=daemon_kind,
+            scope=scope,
+            name=name,
+            model=model,
+        )
+        if not events:
+            return
+        for ev in events:
+            target_thread.append_event(ev)
+        await self._flush_unpersisted_events_to_sql(target_thread)
         for ev in events:
             await self.broadcaster.broadcast(ev)
 
@@ -5608,6 +5660,11 @@ class SessionAgentRunner:
 
     def _update_status_from_event(self, thread: Thread, event: Any) -> None:
         """Update thread status based on AG-UI event type."""
+        if daemon_info_from_event(event) is not None:
+            # Post-turn daemons stream into the thread, but their bubbles are not
+            # part of a turn: flipping an idle thread back to AWAITING_LLM would
+            # strand the UI in a "thinking" state.
+            return
         event_type = getattr(event, "type", None)
         if event_type == EventType.RUN_STARTED:
             thread.status = AgentStatus.AWAITING_LLM

@@ -38,6 +38,7 @@ const SHOW_REASONING_STORAGE_KEY = "seamus.chat.showReasoning";
 const SHOW_TOOL_CALLS_STORAGE_KEY = "seamus.chat.showToolCalls";
 const SHOW_HEALTH_STORAGE_KEY = "seamus.chat.showHealth";
 const SHOW_SUBAGENTS_STORAGE_KEY = "seamus.chat.showSubagents";
+const SHOW_DAEMONS_STORAGE_KEY = "seamus.chat.showDaemons";
 const COMPACT_MODE_STORAGE_KEY = "seamus.chat.compactMode";
 
 function readBooleanStorage(key: string, fallback: boolean): boolean {
@@ -96,6 +97,9 @@ export function App() {
   const [showSubagents, setShowSubagents] = useState<boolean>(() =>
     readBooleanStorage(SHOW_SUBAGENTS_STORAGE_KEY, true)
   );
+  const [showDaemons, setShowDaemons] = useState<boolean>(() =>
+    readBooleanStorage(SHOW_DAEMONS_STORAGE_KEY, true)
+  );
   const [compactMode, setCompactMode] = useState<boolean>(() =>
     readBooleanStorage(COMPACT_MODE_STORAGE_KEY, false)
   );
@@ -118,6 +122,11 @@ export function App() {
   const applyShowSubagents = useCallback((next: boolean) => {
     writeBooleanStorage(SHOW_SUBAGENTS_STORAGE_KEY, next);
     setShowSubagents(next);
+  }, []);
+
+  const applyShowDaemons = useCallback((next: boolean) => {
+    writeBooleanStorage(SHOW_DAEMONS_STORAGE_KEY, next);
+    setShowDaemons(next);
   }, []);
 
   const applyCompactMode = useCallback((next: boolean) => {
@@ -749,11 +758,13 @@ export function App() {
                 compact={compactMode}
                 showHealth={showHealth}
                 showSubagents={showSubagents}
+                showDaemons={showDaemons}
                 onToggleReasoning={applyShowReasoning}
                 onToggleTools={applyShowToolCalls}
                 onToggleCompact={applyCompactMode}
                 onToggleHealth={applyShowHealth}
                 onToggleSubagents={applyShowSubagents}
+                onToggleDaemons={applyShowDaemons}
               />
             </div>
           </div>
@@ -841,6 +852,7 @@ export function App() {
                 showToolCalls={showToolCalls && !compactMode}
                 showSubagents={showSubagents}
                 showHealth={showHealth}
+                showDaemons={showDaemons}
                 compactMode={compactMode}
                 sessionHealthConfig={activeSession?.config?.health ?? null}
                 onChangeHealthMode={async (nextMode: HealthMode) => {

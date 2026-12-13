@@ -311,3 +311,81 @@ test("extractBubblesFromMessages treats runError and inferenceStopped as always-
   });
   assert.equal(indices.size, 0);
 });
+
+
+function daemonMessage(id, label = "Thread Naming") {
+  return {
+    id,
+    role: "system",
+    text: "raw answer",
+    timestamp: "2026-01-02T03:04:05.000Z",
+    daemon: { kind: "naming", label, scope: "thread" },
+  };
+}
+
+
+test("extractBubblesFromMessages treats a daemon answer as one boundary bubble", () => {
+  const bubbles = sequence.extractBubblesFromMessages([
+    userMessage("u-1"),
+    daemonMessage("d-1"),
+    assistantTextMessage("a-1"),
+  ]);
+  assert.deepEqual(
+    bubbles.map((b) => b.key),
+    ["u-1", "d-1", "a-1-text"]
+  );
+  assert.equal(bubbles[1].role, "boundary");
+});
+
+
+test("a daemon answer breaks an indexed assistant streak", () => {
+  const messages = [];
+  for (let i = 0; i < 4; i++) {
+    messages.push(assistantTextMessage(`a-${i}`));
+  }
+  messages.push(daemonMessage("d-1"));
+  for (let i = 4; i < 8; i++) {
+    messages.push(assistantTextMessage(`a-${i}`));
+  }
+  const indices = sequence.computeBubbleSequenceIndices(messages, 5);
+  // The daemon boundary splits the run into two 4-bubble streaks, both below
+  // the threshold; without it the same 8 assistant bubbles would be indexed.
+  assert.equal(indices.size, 0);
+  const control = messages.filter((m) => !m.daemon);
+  assert.ok(
+    sequence.computeBubbleSequenceIndices(control, 5).size > 0,
+    "the unbroken streak must be indexed"
+  );
+});
+
+
+test("computeCompactGaps resets hidden content at a daemon answer", () => {
+  const messages = [
+    {
+      id: "a-1",
+      role: "assistant",
+      text: "",
+      timestamp: "2026-01-02T03:04:05.000Z",
+      parts: [
+        { type: "reasoning", id: "r-1", content: "hidden thought" },
+        { type: "text", id: "a-1-text", content: "before" },
+      ],
+    },
+    daemonMessage("d-1"),
+    {
+      id: "a-2",
+      role: "assistant",
+      text: "",
+      timestamp: "2026-01-02T03:04:05.000Z",
+      parts: [
+        { type: "reasoning", id: "r-2", content: "hidden thought" },
+        { type: "text", id: "a-2-text", content: "after" },
+      ],
+    },
+  ];
+  const gaps = sequence.computeCompactGaps(messages, null);
+  // Reasoning immediately before each text bubble belongs to that bubble's gap;
+  // the daemon bubble is a visible boundary exactly like a synthetic card.
+  assert.equal(gaps.get("a-1-text").reasoningCount, 1);
+  assert.equal(gaps.get("a-2-text").reasoningCount, 1);
+});

@@ -124,6 +124,7 @@ interface ChatAreaProps {
   showToolCalls?: boolean;
   showSubagents?: boolean;
   showHealth?: boolean;
+  showDaemons?: boolean;
   compactMode?: boolean;
   sessionHealthConfig?: SessionHealthConfig | null;
   onChangeHealthMode?: (mode: HealthMode) => Promise<void>;
@@ -172,6 +173,7 @@ export function ChatArea({
   showToolCalls = true,
   showSubagents = true,
   showHealth = true,
+  showDaemons = true,
   compactMode = false,
   sessionHealthConfig = null,
   onChangeHealthMode,
@@ -429,7 +431,9 @@ export function ChatArea({
 
   // Determine active rendered slice of messages (at most uiBatchSize bubbles before & after anchor)
   const renderedMessages = useMemo(() => {
-    const visibleBase = showHealth ? messages : messages.filter((m) => !m.healthEvent);
+    const visibleBase = messages.filter(
+      (m) => (showHealth || !m.healthEvent) && (showDaemons || !m.daemon)
+    );
     if (allBubbles.length <= uiBatchSize * 2) {
       return visibleBase;
     }
@@ -487,7 +491,7 @@ export function ChatArea({
       }
     }
     return result;
-  }, [messages, allBubbles, anchorBubbleId, uiBatchSize, showHealth]);
+  }, [messages, allBubbles, anchorBubbleId, uiBatchSize, showHealth, showDaemons]);
 
   // Compute 1-based index for each bubble if part of a streak exceeding the threshold
   const sequenceIndices = useMemo(() => {
@@ -617,7 +621,7 @@ export function ChatArea({
       }
       pendingAnchorRestoreRef.current = null;
     }
-  }, [messages, renderedMessages, loadingOlder, syncingVisibility, showReasoning, showToolCalls, showHealth]);
+  }, [messages, renderedMessages, loadingOlder, syncingVisibility, showReasoning, showToolCalls, showHealth, showDaemons]);
 
   // When reasoning/tool/health visibility toggles change, refetch around the current anchor or tail
   useEffect(() => {
@@ -1318,6 +1322,7 @@ export function ChatArea({
               }
 
               const isToolsPaused = sessionStatus === "ACTIVE" && sessionPaused && !isBusy;
+              if (msg.daemon && !showDaemons) return null;
               return (
                 <div
                   key={msg.id}

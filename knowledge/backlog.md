@@ -421,6 +421,12 @@ Persistent record of work intentionally left outstanding across the project, mai
 - **Revisit Trigger**: When Chat supervision becomes a default-on user-facing feature or when cost/perf data shows the prep daemon dominating daemon spend.
 - **Provenance**: [0110-chat-mode-supervision.md](../decisions/0110-chat-mode-supervision.md), `src/seamus/harness/chat_supervision.py`, `src/seamus/config/models.py`.
 
+### Backend `include_daemons` Fetch Pruning for `/messages`
+- **Description**: Add an `include_daemons` query parameter to the paginated `/messages` endpoints so a client with `showDaemons` off can omit daemon answer bubbles from the payload instead of receiving and discarding them, mirroring how `include_reasoning` / `include_tool_calls` prune hidden categories and how the omitted-bubble upfetch path restores them.
+- **Why Deferred**: [0113-daemon-answer-bubbles.md](../decisions/0113-daemon-answer-bubbles.md) ships `showDaemons` as a strictly presentation-only toggle, which keeps bubble counts, `hiddenBefore` maps, and sequence indexes invariant and requires no backend change. Fetch pruning would make the toggle participate in pagination accounting and needs its own `hiddenBefore`/upfetch story, so it is deliberately left out of the first cut.
+- **Revisit Trigger**: When daemon answers dominate a long session's payload or an operator asks to stop transferring them, or when a general "hidden category pruning" refactor covers daemons alongside reasoning/tool calls.
+- **Provenance**: [0113-daemon-answer-bubbles.md](../decisions/0113-daemon-answer-bubbles.md), [REQ-073](./requirements.md#req-073-daemon-answer-visibility-in-chat), `ui/src/components/ChatArea.tsx`, `src/seamus/server/routes/sessions.py`.
+
 
 ## Technical debt
 
@@ -523,6 +529,30 @@ Persistent record of work intentionally left outstanding across the project, mai
 - **Provenance**: [0071-paginated-chat-scroll-and-memory-limits.md](../decisions/0071-paginated-chat-scroll-and-memory-limits.md), `src/seamus/harness/messages.py`, `ui/src/hooks/useThreadStream.ts`.
 
 ## TODO
+
+### Branchable Daemon Answer Bubbles
+- **Description**: Let the operator branch a session at a daemon answer bubble (or retry the daemon from that point), instead of only at user/assistant/tool bubbles. This requires a defined rewind/reseed meaning for a daemon answer, since the answer is derived output rather than conversation content.
+- **Rationale**: [0113-daemon-answer-bubbles.md](../decisions/0113-daemon-answer-bubbles.md) deliberately excludes daemon bubbles from `extract_branchable_bubbles` so a branch can never anchor on derived text; restoring the affordance needs an explicit semantic first (re-run the daemon with the same inputs vs. branch the conversation after it).
+- **Provenance**: [0113-daemon-answer-bubbles.md](../decisions/0113-daemon-answer-bubbles.md), [INV-089](./invariants.md#inv-089-daemon-answer-single-bubble-boundary-and-presentation-only-visibility), `src/seamus/harness/messages.py` (`extract_branchable_bubbles`).
+
+
+### Per-Kind Daemon Answer Toggles
+- **Description**: Replace the single `showDaemons` switch with per-kind controls (for example hide health-judge verdicts while keeping naming answers), likely as a small popover behind the `Cpu` toggle.
+- **Rationale**: A single toggle keeps the first cut small, but the kinds differ in noise level: naming fires rarely and is short, while health-judge JSON and supervision verdicts can be verbose during a long autonomous run.
+- **Provenance**: [0113-daemon-answer-bubbles.md](../decisions/0113-daemon-answer-bubbles.md), [REQ-073](./requirements.md#req-073-daemon-answer-visibility-in-chat), `ui/src/components/ChatStreamToggles.tsx`.
+
+
+### Retroactive Backfill of Historical Daemon Answers
+- **Description**: Recover or synthesize daemon answer bubbles for sessions recorded before [0113-daemon-answer-bubbles.md](../decisions/0113-daemon-answer-bubbles.md). Historical events carry no `metadata.daemon`, so replaying an old session shows no daemon cards; the derived name in a `THREAD_NAMED` / `SESSION_NAMED` event is the only recoverable fragment today.
+- **Rationale**: Without a backfill, the feature looks inconsistent across the session list: older sessions show the resulting names but not the answers that produced them. A faithful backfill needs either a replay of daemon inputs or an accepted partial reconstruction, and both are separate design work.
+- **Provenance**: [0113-daemon-answer-bubbles.md](../decisions/0113-daemon-answer-bubbles.md), `src/seamus/harness/daemon_messages.py`, `src/seamus/harness/daemons/naming.py`.
+
+
+### Residual `SteerableChatModel` Daemon Callback-Leak Investigation
+- **Description**: Finish diagnosing the underlying callback plumbing that once let daemon text surface as ordinary assistant output. `tests/test_chat_supervision.py` now asserts that no `role="assistant"` `TEXT_MESSAGE_START` is emitted while chat prep, chat supervisor, plan-execute supervisor, health judge, or naming daemons run, which covers the observed symptom but does not prove `SteerableChatModel` itself cannot pass callbacks through a nested invocation.
+- **Rationale**: The regression test guards the symptom at the harness boundary; a future daemon invoked on a different path could leak the same way without tripping it. Confirming (or removing) the leak at the model layer would close the class of bug rather than one instance.
+- **Provenance**: [0113-daemon-answer-bubbles.md](../decisions/0113-daemon-answer-bubbles.md), [conventions.md](./conventions.md#event--stream-handling-conventions), `src/seamus/harness/steerable.py`, `src/seamus/harness/daemons/engine.py`, `tests/test_chat_supervision.py`.
+
 
 ### Steerable Chat-Supervision Showcase and Prompt-Payload Snapshots
 - **Description**: Add a steerable demo under `examples/steerable/` that scripts both Chat supervision daemons (greeting → `needs_more_context` → user restates the goal → `ready` → drift → directive) so the zero-cost idle path and the re-arm path can be observed end-to-end without a live provider. Also add golden-snapshot tests for the `ChatPromptPrepSupervisor` and `ChatSupervisionSupervisor` payload strings.

@@ -259,14 +259,27 @@ async def test_execute_thread_naming_single_thread_session() -> None:
     with patch(
         "seamus.harness.daemons.naming.invoke_daemon",
         new=AsyncMock(return_value="fix-docker-timeout"),
-    ):
+    ) as invoke:
         slug = await execute_thread_naming(mock_runner, thread)
 
     assert slug == "fix-docker-timeout"
     assert thread.daemon_name == "fix-docker-timeout"
     # Single-thread session mirrors thread slug
     assert session.daemon_name == "fix-docker-timeout"
+    # Slug parsing moved out of the engine: the daemon must be asked for raw output.
+    assert invoke.await_args is not None
+    assert invoke.await_args.kwargs["raw"] is True
+    mock_runner._emit_daemon_answer.assert_awaited_once_with(
+        daemon_kind="naming",
+        text="fix-docker-timeout",
+        thread=thread,
+        scope="thread",
+        name="fix-docker-timeout",
+        model="openai/gpt-4o-mini",
+    )
+    # Only THREAD_NAMED reaches the wire: bubble events belong to _emit_daemon_answer.
     mock_runner.broadcaster.broadcast.assert_called_once()
+    assert mock_runner.broadcaster.broadcast.await_args.args[0]["type"] == "THREAD_NAMED"
 
 
 @pytest.mark.asyncio
@@ -297,12 +310,23 @@ async def test_execute_session_naming_multi_thread() -> None:
     with patch(
         "seamus.harness.daemons.naming.invoke_daemon",
         new=AsyncMock(return_value="infrastructure-setup"),
-    ):
+    ) as invoke:
         slug = await execute_session_naming(mock_runner)
 
     assert slug == "infrastructure-setup"
     assert session.daemon_name == "infrastructure-setup"
+    assert invoke.await_args is not None
+    assert invoke.await_args.kwargs["raw"] is True
+    mock_runner._emit_daemon_answer.assert_awaited_once_with(
+        daemon_kind="naming",
+        text="infrastructure-setup",
+        thread=session.get_open_thread(),
+        scope="session",
+        name="infrastructure-setup",
+        model="openai/gpt-4o-mini",
+    )
     mock_runner.broadcaster.broadcast.assert_called_once()
+    assert mock_runner.broadcaster.broadcast.await_args.args[0]["type"] == "SESSION_NAMED"
 
 
 @pytest.mark.asyncio
@@ -955,3 +979,54 @@ def test_find_last_successful_bubble_handles_multiple_errors_and_forked_threads(
         session, start_attempt=att2_empty
     )
     assert found_from_older == (str(att2_empty.id), "u-older", "user_message")
+
+
+@pytest.mark.asyncio
+async def test_invoke_health_judge_emits_answer_bubble(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = Session(
+        agent_id=uuid4(),
+        config=AgentConfig(
+            health=SessionHealthConfig(
+                judge=HealthJudgeConfig(enabled=True, model="openai/gpt-oss-120b")
+            )
+        ),
+    )
+    thread = session.create_thread()
+    thread.events = [{"type": "USER_INPUT", "message_id": "u1", "content": "hello"}]
+
+    mock_runner = MagicMock()
+    mock_runner.session = session
+    mock_runner._llm = None
+    mock_runner._loaded_secret_versions = {}
+    mock_runner.health_supervisor = SessionHealthSupervisor(
+        session_id=session.id,
+        config=session.config.health,
+    )
+    mock_runner._emit_daemon_answer = AsyncMock()
+
+    answer = (
+        '{"action": "pause_consult", "reason": "needs info", '
+        '"guidance_note": null, "delay_seconds": 0}'
+    )
+    monkeypatch.setattr(
+        "seamus.harness.health_judge.invoke_daemon",
+        AsyncMock(return_value=answer),
+    )
+
+    await invoke_health_judge(
+        runner=mock_runner,
+        thread=thread,
+        entry_point="crash",
+        exc=RuntimeError("boom"),
+        err_event={"message": "boom"},
+        disposition=ErrorDisposition.AMBIGUOUS,
+    )
+
+    mock_runner._emit_daemon_answer.assert_awaited_once_with(
+        daemon_kind="health_judge",
+        text=answer,
+        thread=thread,
+        model="openai/gpt-oss-120b",
+    )

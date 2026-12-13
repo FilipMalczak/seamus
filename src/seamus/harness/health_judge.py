@@ -8,6 +8,7 @@ import re
 from typing import TYPE_CHECKING, Any, Literal
 
 from seamus.domain.artifacts import SUPERVISORY_MESSAGE_INDICATOR, SYNTHETIC_MESSAGE_INDICATOR
+from seamus.harness.daemon_messages import daemon_info_from_event
 from seamus.harness.daemons.engine import flush_runner_usage, invoke_daemon
 from seamus.harness.daemons.formatter import format_thread_history
 from seamus.harness.execution_context import (
@@ -124,6 +125,10 @@ def find_last_successful_bubble(
     for idx, ev in enumerate(events):
         e_type = str(ev_attr(ev, "type") or "").upper()
         role = str(ev_attr(ev, "role") or "").lower()
+        if daemon_info_from_event(ev) is not None:
+            # Daemon answers are audit-only: they never anchor a retry and never
+            # terminate an open user record.
+            continue
         is_user_start = (
             e_type in ("USER_INPUT",)
             or (role == "user" and e_type in ("TEXT_MESSAGE_START",))
@@ -193,6 +198,9 @@ def find_last_successful_bubble(
         e_type = str(ev_attr(ev, "type") or "").upper()
         role = str(ev_attr(ev, "role") or "").lower()
         mid = str(ev_attr(ev, "message_id") or ev_attr(ev, "id") or "")
+        if daemon_info_from_event(ev) is not None:
+            # Daemon text is system-role and must not extend a bot-text record.
+            continue
         if role == "assistant" and "TEXT_MESSAGE" in e_type:
             mid_str = mid or f"asst-text-{len(bot_text_records)}"
             if curr_bot is not None and curr_bot["message_id"] != mid_str:
@@ -544,6 +552,18 @@ async def invoke_health_judge(
         )
     finally:
         await flush_runner_usage(runner)
+
+    try:
+        await runner._emit_daemon_answer(
+            daemon_kind="health_judge",
+            text=raw_response or "",
+            thread=thread,
+            model=judge_cfg.model,
+        )
+    except Exception:
+        # Surfacing the answer is presentation-only: triage must not fail because
+        # the bubble could not be persisted or broadcast.
+        logger.debug("Failed emitting health judge daemon answer", exc_info=True)
 
     sup.judge_interventions_this_session += 1
     decision = parse_health_judge_decision(raw_response, entry_point=entry_point)
