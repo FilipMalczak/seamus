@@ -789,25 +789,37 @@ class GitWorkspaceManager:
         session_repo_name = self.get_session_repo_name(session.id)
         agent_repo_name = self.get_agent_repo_name(agent.id)
 
-        parent_session_id = None
+        parent_session_id: UUID | None = None
+        parent_agent_id: UUID | None = None
         if session.provenance and session.provenance.parent_session_id:
             parent_session_id = session.provenance.parent_session_id
+            parent_agent_id = session.provenance.parent_agent_id
 
         # Check if session repo exists in Gitea org
         session_repo = self.client.get_repo(session_repo_name, owner=org_name)
         if not session_repo:
             # Fork from parent session if branched, otherwise from agent baseline repo
+            source_owner = org_name
             if parent_session_id:
                 parent_repo_name = self.get_session_repo_name(parent_session_id)
                 if self.client.get_repo(parent_repo_name, owner=org_name):
                     source_repo = parent_repo_name
                 else:
-                    source_repo = agent_repo_name
+                    # The parent may have been moved to another agent's org, so look there
+                    # before degrading to the local agent baseline.
+                    moved_owner = self._find_session_repo_org(
+                        parent_repo_name, parent_agent_id=parent_agent_id
+                    )
+                    if moved_owner is not None:
+                        source_owner = moved_owner
+                        source_repo = parent_repo_name
+                    else:
+                        source_repo = agent_repo_name
             else:
                 source_repo = agent_repo_name
 
             self.client.fork_repo(
-                source_owner=org_name,
+                source_owner=source_owner,
                 source_repo=source_repo,
                 target_org=org_name,
                 fork_name=session_repo_name,
@@ -820,15 +832,17 @@ class GitWorkspaceManager:
         if not (session_dir / ".git").exists():
             session_dir.parent.mkdir(parents=True, exist_ok=True)
             # If the remote repository was created empty (e.g. 409 multi-fork fallback),
-            # seed it first
-            source_dir = (
-                self.get_session_workspace_path(session.agent_id, parent_session_id)
-                if parent_session_id
-                and (
-                    self.get_session_workspace_path(session.agent_id, parent_session_id) / ".git"
-                ).exists()
-                else self.get_agent_workspace_path(session.agent_id)
-            )
+            # seed it first. The parent may live under a different agent after a move.
+            source_dir = self.get_agent_workspace_path(session.agent_id)
+            if parent_session_id is not None:
+                candidates = [self.get_session_workspace_path(session.agent_id, parent_session_id)]
+                if parent_agent_id is not None:
+                    candidates.insert(
+                        0, self.get_session_workspace_path(parent_agent_id, parent_session_id)
+                    )
+                source_dir = next(
+                    (path for path in candidates if (path / ".git").exists()), source_dir
+                )
             if (source_dir / ".git").exists():
                 with contextlib.suppress(GitWorkspaceError):
                     self._run_git(source_dir, ["push", clone_url, "main:main"])
@@ -881,6 +895,210 @@ class GitWorkspaceManager:
                 self._run_git(session_dir, ["push", "origin", active_branch])
 
         return session_dir
+
+    def _find_session_repo_org(
+        self,
+        session_repo_name: str,
+        *,
+        parent_agent_id: UUID | None,
+    ) -> str | None:
+        """Locate the agent org that currently owns a session repo (branches across moves)."""
+        if parent_agent_id is not None:
+            candidate = self.get_agent_org_name(parent_agent_id)
+            if self.client.get_repo(session_repo_name, owner=candidate):
+                return candidate
+        try:
+            orgs = self.client.list_orgs()
+        except Exception:
+            logger.warning("Failed to scan Gitea orgs for %s", session_repo_name)
+            return None
+        for org in orgs:
+            org_name = str(org.get("username") or org.get("name") or "")
+            if not org_name.startswith("agent-"):
+                continue
+            if self.client.get_repo(session_repo_name, owner=org_name):
+                return org_name
+        return None
+
+    def move_session_between_agents(
+        self,
+        session: Session,
+        *,
+        source_agent: Agent,
+        target_agent: Agent,
+    ) -> Path:
+        """Relocate a session's workspace and Gitea repos to another agent.
+
+        Must run before ``session.agent_id`` is mutated: every Sync PR helper derives the org
+        from the session, so the move is expressed explicitly via ``source_agent``/``target_agent``.
+        """
+        src_dir = self.get_session_workspace_path(source_agent.id, session.id)
+        dst_dir = self.get_session_workspace_path(target_agent.id, session.id)
+
+        if not self.settings.enabled:
+            self._relocate_session_dir(src_dir, dst_dir)
+            return dst_dir
+
+        with contextlib.suppress(Exception):
+            self.close_sync_pr(session, source_agent)
+
+        self._relocate_session_dir(src_dir, dst_dir)
+
+        source_org = self.get_agent_org_name(source_agent.id)
+        target_org = self.get_agent_org_name(target_agent.id)
+        try:
+            self.client.get_or_create_org(
+                org_name=target_org,
+                full_name=f"Agent {target_agent.id}",
+                description=f"Seamus organization for agent {target_agent.id}",
+            )
+            repo_names = self.get_movable_session_repos(source_org, session.id)
+            project_copies = self._project_copies_by_repo_name(dst_dir)
+            for repo_name in repo_names:
+                if not self.client.transfer_repo(repo_name, owner=source_org, new_owner=target_org):
+                    self._copy_repo_between_orgs(
+                        repo_name,
+                        source_org,
+                        target_org,
+                        dst_dir,
+                        project_mount=project_copies.get(repo_name),
+                    )
+            self._rewrite_moved_remotes(session, dst_dir, target_org)
+        except Exception:
+            self._rollback_session_dir(dst_dir, src_dir)
+            raise
+        return dst_dir
+
+    def _relocate_session_dir(self, src_dir: Path, dst_dir: Path) -> None:
+        if dst_dir.exists() and src_dir.exists():
+            msg = f"Both {src_dir} and {dst_dir} exist; refusing to nest directories"
+            raise GitWorkspaceError(msg)
+        if src_dir.exists():
+            dst_dir.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(src_dir), str(dst_dir))
+
+    @staticmethod
+    def _rollback_session_dir(dst_dir: Path, src_dir: Path) -> None:
+        if not dst_dir.exists() or src_dir.exists():
+            return
+        try:
+            src_dir.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(dst_dir), str(src_dir))
+        except Exception:
+            logger.warning("Failed to roll back relocated session workspace %s", dst_dir)
+
+    def get_movable_session_repos(self, org_name: str, session_id: UUID) -> list[str]:
+        """Return the session repo plus this session's external-repo forks in ``org_name``."""
+        repo_names = [self.get_session_repo_name(session_id)]
+        suffix = f"-{session_id.hex[:8]}"
+        try:
+            repos = self.client.list_org_repos(org_name)
+        except Exception:
+            logger.warning("Failed to list repos in %s while moving %s", org_name, session_id)
+            return repo_names
+        repo_names.extend(
+            str(repo.get("name"))
+            for repo in repos
+            if str(repo.get("name", "")).startswith("project-")
+            and str(repo.get("name", "")).endswith(suffix)
+        )
+        return repo_names
+
+    def _project_copies_by_repo_name(self, session_dir: Path) -> dict[str, str]:
+        """Map every local project fork's origin repo name to its mount directory name."""
+        projects_dir = session_dir / "projects"
+        if not projects_dir.is_dir():
+            return {}
+        mapping: dict[str, str] = {}
+        for working_copy in projects_dir.iterdir():
+            if not (working_copy / ".git").exists():
+                continue
+            res = self._run_git(working_copy, ["config", "--get", "remote.origin.url"], check=False)
+            repo_name = res.stdout.strip().rstrip("/").rsplit("/", 1)[-1]
+            if repo_name.endswith(".git"):
+                repo_name = repo_name[: -len(".git")]
+            if repo_name:
+                mapping[repo_name] = working_copy.name
+        return mapping
+
+    def _copy_repo_between_orgs(
+        self,
+        repo_name: str,
+        source_org: str,
+        target_org: str,
+        session_dir: Path,
+        project_mount: str | None = None,
+    ) -> None:
+        """Fallback for transfers Gitea refuses: create in target, push all refs, delete source."""
+        self.client.get_or_create_repo(repo_name, owner=target_org)
+        working_copy = (
+            session_dir if project_mount is None else session_dir / "projects" / (project_mount)
+        )
+        if project_mount is None:
+            self._run_git(
+                working_copy,
+                [
+                    "remote",
+                    "set-url",
+                    "origin",
+                    self.client.get_authenticated_clone_url(repo_name, owner=target_org),
+                ],
+            )
+            self._run_git(working_copy, ["push", "--all", "--force", "origin"])
+            self._run_git(
+                working_copy,
+                ["push", "--force", "origin", "refs/seamus/*:refs/seamus/*"],
+                check=False,
+            )
+        else:
+            from seamus.persistence.external_repo import get_external_repo_manager
+
+            ext_mgr = get_external_repo_manager()
+            ext_mgr._run_git(
+                working_copy,
+                [
+                    "remote",
+                    "set-url",
+                    "origin",
+                    self.client.get_credential_free_clone_url(repo_name, owner=target_org),
+                ],
+            )
+            ext_mgr._run_git_with_gitea_auth(working_copy, ["push", "--all", "--force", "origin"])
+            ext_mgr._run_git_with_gitea_auth(
+                working_copy,
+                ["push", "--force", "origin", "refs/seamus/*:refs/seamus/*"],
+                check=False,
+            )
+        self.client.delete_repo(repo_name, owner=source_org)
+
+    def _rewrite_moved_remotes(self, session: Session, session_dir: Path, target_org: str) -> None:
+        """Point the relocated session clone (and project forks) at the target org."""
+        session_repo_name = self.get_session_repo_name(session.id)
+        if (session_dir / ".git").exists():
+            self._run_git(
+                session_dir,
+                [
+                    "remote",
+                    "set-url",
+                    "origin",
+                    self.client.get_authenticated_clone_url(session_repo_name, owner=target_org),
+                ],
+                check=False,
+            )
+        # Resolve repo names before rewriting so a mount directory whose name differs from the
+        # repository name still gets a correct target-org URL.
+        project_copies = self._project_copies_by_repo_name(session_dir)
+        if not project_copies:
+            return
+        from seamus.persistence.external_repo import get_external_repo_manager
+
+        ext_mgr = get_external_repo_manager()
+        for repo_name, mount_name in project_copies.items():
+            working_copy = session_dir / "projects" / mount_name
+            ext_mgr._strip_git_remote_credentials(
+                working_copy,
+                clean_url=self.client.get_credential_free_clone_url(repo_name, owner=target_org),
+            )
 
     def sync_session_workspace(self, session: Session) -> bool:
         """Synchronize the local session working tree with its remote Gitea repository.
