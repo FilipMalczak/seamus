@@ -13,9 +13,7 @@ from fastapi.testclient import TestClient
 from seamus.config.models import AgentConfig, ExternalRepositoryConfig, InferenceConfig
 from seamus.credentials import (
     ApiTokenCredential,
-    CredentialResolutionError,
     CredentialsFile,
-    CredentialStatus,
     CredentialStore,
     LiteralLeaf,
     LoginPasswordCredential,
@@ -73,9 +71,12 @@ def test_git_credential_resolution_type_enforcement() -> None:
     sk, _ = resolver.resolve_git_credential_sync("gh-ssh")
     assert sk["type"] == "ssh_key"
 
-    with pytest.raises(CredentialResolutionError) as exc_info:
-        resolver.resolve_git_credential_sync("tok")
-    assert exc_info.value.status == CredentialStatus.TYPE_MISMATCH
+    # 0113: an api_token also authenticates Git-over-HTTPS so one credential covers the
+    # forge REST API and the clone/push transport.
+    tok, _ = resolver.resolve_git_credential_sync("tok")
+    assert tok["type"] == "api_token"
+    assert tok["username"] == "x-access-token"
+    assert tok["token"] == "abc"
 
     with pytest.raises(ValueError, match="not permitted"):
         ExternalRepositoryConfig(
