@@ -31,6 +31,7 @@ import {
 } from "lucide-react";
 import {
   getAgentInspection,
+  getArchivedInspection,
   reseedSession,
   toggleInspectorTool,
   updateSessionHealth,
@@ -70,6 +71,9 @@ interface AgentInspectorProps {
   sessionName?: string | null;
   requestedSubTab?: InspectorSubTab | null;
   onConsumeRequestedSubTab?: () => void;
+  /** Archived sessions read a read-only report from the /archive surface. */
+  source?: "live" | "archive";
+  readOnly?: boolean;
 }
 
 type SubTab = InspectorSubTab;
@@ -83,6 +87,8 @@ export function AgentInspector({
   sessionName,
   requestedSubTab,
   onConsumeRequestedSubTab,
+  source = "live",
+  readOnly = false,
 }: AgentInspectorProps) {
   const [report, setReport] = useState<AgentInspectReport | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
@@ -148,7 +154,10 @@ export function AgentInspector({
     setError(null);
 
     try {
-      const data = await getAgentInspection(agentId, sessionId, threadId);
+      const data =
+        source === "archive"
+          ? await getArchivedInspection(agentId, sessionId, threadId)
+          : await getAgentInspection(agentId, sessionId, threadId);
       setReport(data);
     } catch (err: any) {
       setError(err?.message || "Failed to load agent inspection report");
@@ -160,7 +169,7 @@ export function AgentInspector({
 
   useEffect(() => {
     fetchReport();
-  }, [agentId, sessionId, threadId]);
+  }, [agentId, sessionId, threadId, source]);
 
   const toggleToolExpand = (toolName: string) => {
     setExpandedTools((prev) => ({
@@ -375,7 +384,14 @@ export function AgentInspector({
         <div className="inspector-hero-left">
           <div className="inspector-title-row">
             <h2 className="inspector-title">DeepAgent Inspector</h2>
-            {isNextTurnTab ? (
+            {readOnly ? (
+              <span
+                className="badge-semi-live"
+                title="Archived sessions are frozen; this report is read-only."
+              >
+                Archived (read-only)
+              </span>
+            ) : isNextTurnTab ? (
               <span
                 className="badge-semi-live badge-next-turn"
                 title="This tab reflects the live session configuration and workspace state for the next inference turn."
@@ -715,7 +731,7 @@ export function AgentInspector({
                           type="checkbox"
                           className="tool-enable-checkbox"
                           checked={isEnabled}
-                          disabled={isToggling}
+                          disabled={isToggling || readOnly}
                           onChange={() => void handleToggleTool(tool.name, !isEnabled)}
                           aria-label={`Enable ${tool.name}`}
                           title={isEnabled ? "Disable tool for next turn" : "Enable tool for next turn"}
@@ -1416,7 +1432,12 @@ export function AgentInspector({
                           {report.health.status}
                         </span>
                       </div>
-                      <div className="health-inspector-mode-group" role="group" aria-label="Session Health Mode">
+                      <div
+                        className="health-inspector-mode-group"
+                        role="group"
+                        aria-label="Session Health Mode"
+                        hidden={readOnly}
+                      >
                         {(
                           [
                             { id: "observe", label: "Observe only" },
@@ -1498,17 +1519,19 @@ export function AgentInspector({
                         </span>
                       </div>
                     </div>
-                    <div className="mt-3">
-                      <button
-                        type="button"
-                        className="btn-secondary btn-sm"
-                        disabled={healthBusy || report.status === "AWAITING_LLM" || report.status === "EXECUTING_TOOL"}
-                        onClick={() => void handleManualReseed()}
-                      >
-                        <RotateCcw className="size-3.5" />
-                        <span>Reseed &amp; Retry from Clean Point</span>
-                      </button>
-                    </div>
+                    {!readOnly && (
+                      <div className="mt-3">
+                        <button
+                          type="button"
+                          className="btn-secondary btn-sm"
+                          disabled={healthBusy || report.status === "AWAITING_LLM" || report.status === "EXECUTING_TOOL"}
+                          onClick={() => void handleManualReseed()}
+                        >
+                          <RotateCcw className="size-3.5" />
+                          <span>Reseed &amp; Retry from Clean Point</span>
+                        </button>
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -1527,14 +1550,16 @@ export function AgentInspector({
                             {report.health.temporary_disabled_tools.map((toolName) => (
                               <span key={toolName} className="health-ban-chip">
                                 <code>{toolName}</code>
-                                <button
-                                  type="button"
-                                  className="health-ban-lift-btn"
-                                  disabled={healthBusy}
-                                  onClick={() => void handleLiftToolBan(toolName)}
-                                >
-                                  Lift ban
-                                </button>
+                                {!readOnly && (
+                                  <button
+                                    type="button"
+                                    className="health-ban-lift-btn"
+                                    disabled={healthBusy}
+                                    onClick={() => void handleLiftToolBan(toolName)}
+                                  >
+                                    Lift ban
+                                  </button>
+                                )}
                               </span>
                             ))}
                           </div>
@@ -1546,14 +1571,16 @@ export function AgentInspector({
                             <span className="health-detail-label">
                               Active health directives:
                             </span>
-                            <button
-                              type="button"
-                              className="config-clear-btn"
-                              disabled={healthBusy}
-                              onClick={() => void handleClearHealthGuidance()}
-                            >
-                              Clear guidance
-                            </button>
+                            {!readOnly && (
+                              <button
+                                type="button"
+                                className="config-clear-btn"
+                                disabled={healthBusy}
+                                onClick={() => void handleClearHealthGuidance()}
+                              >
+                                Clear guidance
+                              </button>
+                            )}
                           </div>
                           <ul className="health-guidance-list">
                             {report.health.active_guidance_notes.map((note, idx) => (

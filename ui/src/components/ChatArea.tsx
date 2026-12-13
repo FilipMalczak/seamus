@@ -133,6 +133,9 @@ interface ChatAreaProps {
   threadCostUsd?: number | null;
   sessionCostUsd?: number | null;
   onUsageUpdate?: (event: UsageUpdatedEvent) => void;
+  /** Archived sessions render read-only against the /archive API surface. */
+  archived?: boolean;
+  onRefreshArchive?: () => Promise<void>;
 }
 
 export function ChatArea({
@@ -182,6 +185,8 @@ export function ChatArea({
   threadCostUsd = null,
   sessionCostUsd = null,
   onUsageUpdate,
+  archived = false,
+  onRefreshArchive,
 }: ChatAreaProps) {
   const draftKey = composerDraftKey({
     sessionId,
@@ -274,7 +279,8 @@ export function ChatArea({
       showToolCalls,
       showHealth,
       attemptId: isSessionView ? selectedAttemptId : null,
-      isHistoricalAttempt: isViewingHistoricalAttempt,
+      isHistoricalAttempt: isViewingHistoricalAttempt || archived,
+      archived,
       onAttemptTransition,
       onSessionPausedChange,
       onUsageUpdate,
@@ -305,8 +311,12 @@ export function ChatArea({
   });
 
   const isSessionTerminal = sessionStatus !== "ACTIVE";
+  // Archived sessions are frozen: nothing can be sent even when the stored thread is open.
   const isOpen =
-    (thread?.is_open ?? false) && !isSessionTerminal && !isViewingHistoricalAttempt;
+    !archived &&
+    (thread?.is_open ?? false) &&
+    !isSessionTerminal &&
+    !isViewingHistoricalAttempt;
   const isBusy = isOpen && status !== "AWAITING_USER" && status !== "ERROR";
 
   const selectedAttempt = useMemo(
@@ -1354,6 +1364,7 @@ export function ChatArea({
                     compactMode={compactMode}
                     compactGaps={compactGaps ?? undefined}
                     isSessionPaused={isToolsPaused}
+                    readOnly={archived}
                   />
                 </div>
               );
@@ -1484,7 +1495,28 @@ export function ChatArea({
         </div>
       )}
 
-      {!isOpen && !isSessionTerminal && !isViewingHistoricalAttempt && (
+      {archived && (
+        <div className="closed-thread-notice">
+          <Clock className="size-4" />
+          <span>
+            Archived session — read-only. Branching, retrying and messaging are unavailable.
+          </span>
+          {onRefreshArchive && (
+            <button
+              type="button"
+              className="btn-secondary btn-sm"
+              onClick={() => {
+                void onRefreshArchive();
+              }}
+            >
+              Refresh archived workspace files
+            </button>
+          )}
+        </div>
+      )}
+
+
+      {!archived && !isOpen && !isSessionTerminal && !isViewingHistoricalAttempt && (
         <div className="closed-thread-notice">
           <Clock className="size-4" />
           <span>This thread is closed. New messages cannot be sent to closed threads. Select the active open thread to continue.</span>
@@ -1517,7 +1549,9 @@ export function ChatArea({
             ref={textareaRef}
             className="composer-textarea"
             placeholder={
-              isViewingHistoricalAttempt
+              archived
+                ? "Archived session (read-only)."
+                : isViewingHistoricalAttempt
                 ? "Viewing historical Attempt (read-only). Return to the live Attempt to send messages."
                 : sessionStatus === "KILLED"
                   ? "This session was killed. Branch off any message above to continue."
@@ -1591,6 +1625,7 @@ export function ChatArea({
           agentId={agentId}
           sessionId={sessionId}
           sessionName={sessionName}
+          source={archived ? "archive" : "live"}
           onClose={() => setTranscriptOpen(false)}
         />
       )}

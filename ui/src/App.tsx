@@ -4,6 +4,7 @@ import {
   getConfigTemplate,
   getSystemInfo,
   getSystemSettings,
+  refreshArchivedWorkspace,
   reseedSession,
   retrySessionAttempt,
   updateConfigTemplate,
@@ -62,6 +63,14 @@ function writeBooleanStorage(key: string, value: boolean): void {
   }
 }
 
+/**
+ * Tabs that remain meaningful for archived entities. Terminal and GIT details are live-only
+ * surfaces, so archived mode redirects them to Chat.
+ */
+function isTabAllowedInArchive(tab: string): boolean {
+  return tab === "chat" || tab === "inspector" || tab === "changes" || tab.startsWith("artifact:");
+}
+
 function parseTabFromSearch(search: string): string {
   const params = new URLSearchParams(search);
   const tab = params.get("tab");
@@ -84,6 +93,11 @@ export function App() {
   const [systemInfo, setSystemInfo] = useState<SystemInfoResponse | null>(null);
   const [activeMainTab, setActiveMainTab] = useState<string>(() =>
     typeof window !== "undefined" ? parseTabFromSearch(window.location.search) : "chat"
+  );
+  const [archiveMode, setArchiveMode] = useState<boolean>(
+    () =>
+      typeof window !== "undefined" &&
+      new URLSearchParams(window.location.search).get("archive") === "1"
   );
   const [showReasoning, setShowReasoning] = useState<boolean>(() =>
     readBooleanStorage(SHOW_REASONING_STORAGE_KEY, true)
@@ -331,7 +345,7 @@ export function App() {
     updateAgentConfig,
     updateSessionConfig,
     refreshTree,
-  } = useAgentsTree();
+  } = useAgentsTree(archiveMode ? "archived" : "active");
 
   const [liveCostDeltas, setLiveCostDeltas] = useState<{
     agents: Record<string, number>;
@@ -479,13 +493,27 @@ export function App() {
     loadSettings();
   }, []);
 
-  // Synchronize activeMainTab when user navigates browser Back/Forward
+  // Synchronize activeMainTab and the archived flag when the user navigates Back/Forward
   useEffect(() => {
     const handlePopState = () => {
       setActiveMainTab(parseTabFromSearch(window.location.search));
+      setArchiveMode(new URLSearchParams(window.location.search).get("archive") === "1");
     };
     window.addEventListener("popstate", handlePopState);
     return () => window.removeEventListener("popstate", handlePopState);
+  }, []);
+
+  // Archived entities expose no terminal or GIT-details surface; leave the user on Chat.
+  useEffect(() => {
+    if (archiveMode && !isTabAllowedInArchive(activeMainTab)) {
+      setActiveMainTab("chat");
+    }
+  }, [archiveMode, activeMainTab]);
+
+  const handleChangeArchiveMode = useCallback((next: boolean) => {
+    setArchiveMode(next);
+    setActiveMainTab("chat");
+    setSelectedAttemptId(null);
   }, []);
 
   const [selectedAttemptId, setSelectedAttemptId] = useState<string | null>(null);
@@ -506,6 +534,9 @@ export function App() {
       params.set("thread", activeThread?.name || selectedThreadId);
     }
     params.set("tab", activeMainTab);
+    if (archiveMode) {
+      params.set("archive", "1");
+    }
 
     const nextSearch = `?${params.toString()}`;
     if (window.location.search !== nextSearch) {
@@ -525,6 +556,7 @@ export function App() {
     activeSession?.name,
     activeThread?.name,
     activeMainTab,
+    archiveMode,
   ]);
 
   // Refresh sidebar tree when an active turn completes or errors, and poll while busy
@@ -642,6 +674,9 @@ export function App() {
           onDeleteAgent={deleteAgent}
           onArchiveSession={archiveSession}
           onDeleteSession={deleteSession}
+          mode={archiveMode ? "archived" : "active"}
+          onChangeMode={(next) => handleChangeArchiveMode(next === "archived")}
+          readOnly={archiveMode}
         />
 
         <div
@@ -674,7 +709,11 @@ export function App() {
             >
               <Eye className="size-4" />
               <span>Inspector</span>
-              {selectedSessionId && <span className="main-tab-badge">Semi-Live</span>}
+              {selectedSessionId && (
+                <span className="main-tab-badge">
+                  {archiveMode ? "Archived" : "Semi-Live"}
+                </span>
+              )}
             </button>
             <button
               type="button"
@@ -684,23 +723,27 @@ export function App() {
               <GitPullRequest className="size-4" />
               <span>Changes</span>
             </button>
-            <button
-              type="button"
-              className={`main-tab ${activeMainTab === "git-details" ? "active" : ""}`}
-              onClick={() => setActiveMainTab("git-details")}
-            >
-              <GitBranch className="size-4" />
-              <span>GIT details</span>
-            </button>
-            <button
-              type="button"
-              className={`main-tab ${activeMainTab === "terminal" ? "active" : ""}`}
-              onClick={() => setActiveMainTab("terminal")}
-            >
-              <TerminalIcon className="size-4" />
-              <span>Terminal</span>
-              {selectedSessionId && <span className="main-tab-badge">Live</span>}
-            </button>
+            {!archiveMode && (
+              <button
+                type="button"
+                className={`main-tab ${activeMainTab === "git-details" ? "active" : ""}`}
+                onClick={() => setActiveMainTab("git-details")}
+              >
+                <GitBranch className="size-4" />
+                <span>GIT details</span>
+              </button>
+            )}
+            {!archiveMode && (
+              <button
+                type="button"
+                className={`main-tab ${activeMainTab === "terminal" ? "active" : ""}`}
+                onClick={() => setActiveMainTab("terminal")}
+              >
+                <TerminalIcon className="size-4" />
+                <span>Terminal</span>
+                {selectedSessionId && <span className="main-tab-badge">Live</span>}
+              </button>
+            )}
             {openTabbedArtifacts.map((art) => {
               const tabKey = `artifact:${art.kind}:${art.name}`;
               const tabTitle =
@@ -778,7 +821,7 @@ export function App() {
                 flexDirection: "column",
               }}
             >
-              {activeSession?.runnability && !activeSession.runnability.ok && (
+              {!archiveMode && activeSession?.runnability && !activeSession.runnability.ok && (
                 <div
                   role="alert"
                   className="mx-3 mt-2 px-3 py-2 rounded border border-amber-700/60 bg-amber-950/40 text-amber-200 text-xs flex items-center justify-between gap-3"
@@ -812,9 +855,10 @@ export function App() {
                 selectedAttemptId={selectedAttemptId}
                 onSelectAttempt={setSelectedAttemptId}
                 onAttemptTransition={async () => {
+                  if (archiveMode) return;
                   await refreshTree();
                 }}
-                onRetryMessage={async (
+                onRetryMessage={archiveMode ? undefined : async (
                   targetId: string,
                   options?: {
                     position?: "before" | "after";
@@ -855,14 +899,14 @@ export function App() {
                 showDaemons={showDaemons}
                 compactMode={compactMode}
                 sessionHealthConfig={activeSession?.config?.health ?? null}
-                onChangeHealthMode={async (nextMode: HealthMode) => {
+                onChangeHealthMode={archiveMode ? undefined : async (nextMode: HealthMode) => {
                   if (!selectedAgentId || !selectedSessionId) return;
                   await updateSessionHealth(selectedAgentId, selectedSessionId, {
                     mode: nextMode,
                   });
                   await refreshTree();
                 }}
-                onReseedSession={async () => {
+                onReseedSession={archiveMode ? undefined : async () => {
                   if (!selectedAgentId || !selectedSessionId) return;
                   const attempt = await reseedSession(selectedAgentId, selectedSessionId);
                   setSelectedAttemptId(null);
@@ -885,20 +929,21 @@ export function App() {
                 onSelectThread={selectThread}
                 onStatusChange={setActiveStatus}
                 onOpenArtifactTab={handleOpenArtifactTab}
-                onKillSession={async () => {
+                onKillSession={archiveMode ? undefined : async () => {
                   if (selectedAgentId && selectedSessionId) {
                     await killSession(selectedAgentId, selectedSessionId);
                   }
                 }}
-                onTogglePauseSession={async () => {
+                onTogglePauseSession={archiveMode ? undefined : async () => {
                   if (selectedAgentId && selectedSessionId) {
                     await togglePauseSession(selectedAgentId, selectedSessionId);
                   }
                 }}
                 onSessionPausedChange={() => {
+                  if (archiveMode) return;
                   refreshTree();
                 }}
-                onSwitchMode={async (mode) => {
+                onSwitchMode={archiveMode ? undefined : async (mode) => {
                   if (selectedAgentId && selectedSessionId) {
                     const updated = await switchSessionMode(
                       selectedAgentId,
@@ -917,16 +962,24 @@ export function App() {
                   }
                 }}
                 onThreadTransition={async (toThreadId) => {
+                  if (archiveMode) return;
                   await refreshTree();
                   if (selectedAgentId && selectedSessionId && toThreadId && selectedThreadId) {
                     selectThread(selectedAgentId, selectedSessionId, toThreadId);
                   }
                 }}
-                onNamed={async () => {
+                archived={archiveMode}
+                onRefreshArchive={async () => {
+                  if (!selectedAgentId || !selectedSessionId) return;
+                  await refreshArchivedWorkspace(selectedAgentId, selectedSessionId);
                   await refreshTree();
                 }}
-                onArtifactsSync={handleArtifactsSync}
-                onBranchMessage={async (
+                onNamed={async () => {
+                  if (archiveMode) return;
+                  await refreshTree();
+                }}
+                onArtifactsSync={archiveMode ? undefined : handleArtifactsSync}
+                onBranchMessage={archiveMode ? undefined : async (
                   targetId: string,
                   options?: {
                     position?: "before" | "after";
@@ -966,6 +1019,8 @@ export function App() {
                 sessionName={activeSession?.name || null}
                 requestedSubTab={requestedInspectorSubTab}
                 onConsumeRequestedSubTab={() => setRequestedInspectorSubTab(null)}
+                source={archiveMode ? "archive" : "live"}
+                readOnly={archiveMode}
               />
             )}
 
@@ -977,7 +1032,9 @@ export function App() {
                 sessionName={activeSession?.name || null}
                 thread={activeThread || null}
                 agentStatus={activeStatus}
-                onAcceptThread={async () => {
+                source={archiveMode ? "archive" : "live"}
+                readOnly={archiveMode}
+                onAcceptThread={archiveMode ? undefined : async () => {
                   if (selectedAgentId && selectedSessionId && activeThread) {
                     const newThread = await acceptThread(selectedAgentId, selectedSessionId, activeThread.id);
                     if (selectedThreadId && newThread?.id) {
@@ -989,7 +1046,7 @@ export function App() {
               />
             )}
 
-            {activeMainTab === "git-details" && (
+            {!archiveMode && activeMainTab === "git-details" && (
               <GitDetailsView
                 agentId={selectedAgentId}
                 sessionId={selectedSessionId}
@@ -998,7 +1055,7 @@ export function App() {
 
             <div
               style={{
-                display: activeMainTab === "terminal" ? "flex" : "none",
+                display: !archiveMode && activeMainTab === "terminal" ? "flex" : "none",
                 height: "100%",
                 width: "100%",
                 flexDirection: "column",
@@ -1020,14 +1077,18 @@ export function App() {
                   <div className="artifact-tab-container">
                     <ArtifactRenderer
                       artifact={art}
-                      readOnly={Boolean(art.is_closed)}
+                      readOnly={archiveMode || Boolean(art.is_closed)}
                       isSubmitting={submittingArtifactId === art.name}
-                      onSubmit={async (data) => {
-                        if (submitArtifactRef.current) {
-                          await submitArtifactRef.current(art, data);
-                          await refreshTree();
-                        }
-                      }}
+                      onSubmit={
+                        archiveMode
+                          ? undefined
+                          : async (data) => {
+                              if (submitArtifactRef.current) {
+                                await submitArtifactRef.current(art, data);
+                                await refreshTree();
+                              }
+                            }
+                      }
                     />
                   </div>
                 </div>

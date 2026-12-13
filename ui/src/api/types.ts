@@ -321,6 +321,14 @@ export type SessionDetail = {
   threads: ThreadInfo[];
   runnability?: RunnabilityStatus;
   cost_usd?: number | null;
+  archived?: boolean;
+  workspace?: ArchiveWorkspaceState;
+};
+
+export type ArchiveWorkspaceState = {
+  available: boolean;
+  materialized?: boolean;
+  reason?: string | null;
 };
 
 export type AgentSummary = {
@@ -331,6 +339,7 @@ export type AgentSummary = {
   config?: AgentConfig | null;
   cost_usd?: number | null;
   total_cost_usd?: number | null;
+  archived?: boolean;
 };
 
 export type AgentDetail = {
@@ -652,6 +661,8 @@ export type SessionDiffResponse = {
   compare_url?: string | null;
   diff: string;
   mounted_repos?: MountedRepoDiffInfo[];
+  available?: boolean;
+  note?: string | null;
 };
 
 export type PeerSyncStatus = "ok" | "needs_sync" | "missing";

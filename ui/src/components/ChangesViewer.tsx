@@ -31,7 +31,12 @@ import {
 } from "lucide-react";
 import { parsePatchFiles, type FileDiffMetadata } from "@pierre/diffs";
 import { FileDiff } from "@pierre/diffs/react";
-import { getSessionDiff, listArtifacts } from "../api/client";
+import {
+  getArchivedSessionDiff,
+  getSessionDiff,
+  listArchivedArtifacts,
+  listArtifacts,
+} from "../api/client";
 import type {
   AgentStatus,
   ArtifactInfo,
@@ -49,6 +54,9 @@ interface ChangesViewerProps {
   thread: ThreadInfo | null;
   agentStatus?: AgentStatus;
   onAcceptThread?: () => Promise<void>;
+  /** Archived sessions diff the restored read-only clones instead of the live workspace. */
+  source?: "live" | "archive";
+  readOnly?: boolean;
 }
 
 interface FileTreeNode {
@@ -165,6 +173,8 @@ export function ChangesViewer({
   thread,
   agentStatus,
   onAcceptThread,
+  source = "live",
+  readOnly = false,
 }: ChangesViewerProps) {
   const [diffData, setDiffData] = useState<SessionDiffResponse | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
@@ -206,8 +216,13 @@ export function ChangesViewer({
       setError(null);
       try {
         const [data, arts] = await Promise.all([
-          getSessionDiff(agentId, sessionId),
-          listArtifacts(agentId, sessionId).catch(() => []),
+          source === "archive"
+            ? getArchivedSessionDiff(agentId, sessionId)
+            : getSessionDiff(agentId, sessionId),
+          (source === "archive"
+            ? listArchivedArtifacts(agentId, sessionId)
+            : listArtifacts(agentId, sessionId)
+          ).catch(() => []),
         ]);
         setDiffData(data);
         setArtifactsList(arts);
@@ -221,7 +236,7 @@ export function ChangesViewer({
         }
       }
     },
-    [agentId, sessionId]
+    [agentId, sessionId, source]
   );
 
   useEffect(() => {
@@ -234,9 +249,10 @@ export function ChangesViewer({
     void fetchDiff({ silent: true });
   }, [agentId, sessionId, currentStatus, fetchDiff]);
 
-  // Poll diff while agent turn is actively executing and browser tab is visible
+  // Poll diff while agent turn is actively executing and browser tab is visible.
+  // Archived sessions never change, so they are fetched once.
   useEffect(() => {
-    if (!agentId || !sessionId || !isRunning) return;
+    if (!agentId || !sessionId || !isRunning || source === "archive") return;
     const interval = window.setInterval(() => {
       if (typeof document !== "undefined" && document.hidden) return;
       void fetchDiff({ silent: true });
@@ -245,7 +261,7 @@ export function ChangesViewer({
   }, [agentId, sessionId, isRunning, fetchDiff]);
 
   const handleAccept = async () => {
-    if (!isOpen || isBusy || accepting || !onAcceptThread) return;
+    if (readOnly || !isOpen || isBusy || accepting || !onAcceptThread) return;
     setAccepting(true);
     try {
       await onAcceptThread();
@@ -992,7 +1008,7 @@ export function ChangesViewer({
           </button>
 
           {/* Accept Button */}
-          {onAcceptThread && (
+          {!readOnly && onAcceptThread && (
             <button
               type="button"
               className={`btn-accept ${

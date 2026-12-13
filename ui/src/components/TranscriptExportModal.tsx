@@ -1,7 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
 import { Check, Copy, Download, X } from "lucide-react";
 
-import { getSessionTranscript, type TranscriptExportOptions } from "../api/client";
+import {
+  getArchivedTranscript,
+  getSessionTranscript,
+  type TranscriptExportOptions,
+} from "../api/client";
 import { copyText } from "../utils/clipboard";
 
 export type TranscriptPreset = "pr" | "showcase" | "audit" | "minimal";
@@ -166,6 +170,8 @@ export interface TranscriptExportModalProps {
   agentId: string;
   sessionId: string;
   sessionName: string | null;
+  /** Archived sessions read their transcript from the read-only /archive surface. */
+  source?: "live" | "archive";
   onClose: () => void;
 }
 
@@ -173,6 +179,7 @@ export function TranscriptExportModal({
   agentId,
   sessionId,
   sessionName,
+  source = "live",
   onClose,
 }: TranscriptExportModalProps) {
   const [options, setOptions] = useState<TranscriptOptionsState>(readStoredOptions);
@@ -213,7 +220,10 @@ export function TranscriptExportModal({
     setGenerating(true);
     setError(null);
     try {
-      const text = await getSessionTranscript(agentId, sessionId, buildRequest(options));
+      const text =
+        source === "archive"
+          ? await getArchivedTranscript(agentId, sessionId, buildRequest(options))
+          : await getSessionTranscript(agentId, sessionId, buildRequest(options));
       setTranscript(text);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));

@@ -1,10 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   clickArtifact,
+  getArchivedArtifact,
+  getArchivedSessionMessages,
+  getArchivedThreadMessages,
   getArtifact,
   getSessionMessages,
   getThreadMessages,
   getThreadStatus,
+  listArchivedArtifacts,
   listArtifacts,
   postUserInput,
   submitArtifact,
@@ -357,6 +361,7 @@ export function useThreadStream(
     showHealth?: boolean;
     attemptId?: string | null;
     isHistoricalAttempt?: boolean;
+    archived?: boolean;
     onAttemptTransition?: (event: any) => void;
     onSessionPausedChange?: (event: any) => void;
     onUsageUpdate?: (event: UsageUpdatedEvent) => void;
@@ -365,6 +370,14 @@ export function useThreadStream(
 ) {
   const attemptId = visibility?.attemptId ?? null;
   const isHistoricalAttempt = Boolean(visibility?.isHistoricalAttempt);
+  // Archived sessions read from the read-only /archive surface and never write.
+  const archived = Boolean(visibility?.archived);
+
+  // Archived sessions read artifacts from the restored read-only clone instead of the live store.
+  const readArtifact = (kind: string, name: string) =>
+    archived && agentId && sessionId
+      ? getArchivedArtifact(agentId, sessionId, kind, name)
+      : getArtifact(agentId as string, sessionId as string, kind, name);
   const onAttemptTransition = visibility?.onAttemptTransition;
   const onSessionPausedChange = visibility?.onSessionPausedChange;
   const onUsageUpdate = visibility?.onUsageUpdate;
@@ -573,7 +586,9 @@ export function useThreadStream(
   const refreshArtifacts = useCallback(async () => {
     if (!agentId || !sessionId) return [];
     try {
-      const list = await listArtifacts(agentId, sessionId);
+      const list = archived
+        ? await listArchivedArtifacts(agentId, sessionId)
+        : await listArtifacts(agentId, sessionId);
       setArtifacts(list);
       for (const art of list) {
         if (art.manifest?.exposition !== "tabbed") {
@@ -584,7 +599,7 @@ export function useThreadStream(
     } catch {
       return [];
     }
-  }, [agentId, sessionId, attachArtifactToMessages]);
+  }, [agentId, sessionId, archived, attachArtifactToMessages]);
 
   useEffect(() => {
     if (!agentId || !sessionId) {
@@ -596,7 +611,8 @@ export function useThreadStream(
 
   // Poll status occasionally or fetch initial status
   useEffect(() => {
-    if (!agentId || !sessionId || !threadId) return;
+    // Archived sessions are frozen; their stored status is authoritative, so no polling.
+    if (!agentId || !sessionId || !threadId || archived) return;
 
     let mounted = true;
     getThreadStatus(agentId, sessionId, threadId)
@@ -674,8 +690,12 @@ export function useThreadStream(
           ...(attemptId && !threadId ? { attemptId } : {}),
         };
         const res = threadId
-          ? await getThreadMessages(agentId, sessionId, threadId, queryOpts)
-          : await getSessionMessages(agentId, sessionId, queryOpts);
+          ? archived
+            ? await getArchivedThreadMessages(agentId, sessionId, threadId, queryOpts)
+            : await getThreadMessages(agentId, sessionId, threadId, queryOpts)
+          : archived
+            ? await getArchivedSessionMessages(agentId, sessionId, queryOpts)
+            : await getSessionMessages(agentId, sessionId, queryOpts);
         if (!active) return;
         hasOmittedReasoningRef.current = !queryOpts.includeReasoning;
         hasOmittedToolCallsRef.current = !queryOpts.includeToolCalls;
@@ -844,7 +864,7 @@ export function useThreadStream(
           const artId = event.artifact_id || event.artifactId;
           const kind = event.kind || "questionnaires";
           if (artId && agentId && sessionId) {
-            getArtifact(agentId, sessionId, kind, artId)
+            readArtifact(kind, artId)
               .then((art) => {
                 setArtifacts((prev) => {
                   const idx = prev.findIndex((a) => (a.uuid === artId || a.name === artId));
@@ -867,7 +887,7 @@ export function useThreadStream(
           const artId = event.artifact_id || event.artifactId || event.name;
           const kind = event.kind || "plans";
           if (artId && agentId && sessionId) {
-            getArtifact(agentId, sessionId, kind, artId)
+            readArtifact(kind, artId)
               .then((art) => {
                 setArtifacts((prev) => {
                   const idx = prev.findIndex((a) => a.kind === kind && a.name === artId);
@@ -902,7 +922,7 @@ export function useThreadStream(
                 a.kind === kind && a.name === artId ? { ...a, is_closed: true } : a
               )
             );
-            getArtifact(agentId, sessionId, kind, artId)
+            readArtifact(kind, artId)
               .then((art) => {
                 setArtifacts((prev) =>
                   prev.map((a) => (a.kind === kind && a.name === artId ? art : a))
@@ -914,7 +934,7 @@ export function useThreadStream(
           const artId = event.artifact_id || event.artifactId || event.name;
           const kind = event.kind || "questionnaires";
           if (artId && agentId && sessionId) {
-            getArtifact(agentId, sessionId, kind, artId)
+            readArtifact(kind, artId)
               .then((art) => {
                 setArtifacts((prev) =>
                   prev.map((a) => (a.kind === kind && a.name === artId ? art : a))
@@ -2339,7 +2359,7 @@ export function useThreadStream(
       });
     };
 
-    if (isHistoricalAttempt) {
+    if (isHistoricalAttempt || archived) {
       return () => {
         active = false;
       };
@@ -2384,8 +2404,12 @@ export function useThreadStream(
         ...(attemptId && !threadId ? { attemptId } : {}),
       };
       const res = threadId
-        ? await getThreadMessages(agentId, sessionId, threadId, queryOpts)
-        : await getSessionMessages(agentId, sessionId, queryOpts);
+        ? archived
+          ? await getArchivedThreadMessages(agentId, sessionId, threadId, queryOpts)
+          : await getThreadMessages(agentId, sessionId, threadId, queryOpts)
+        : archived
+          ? await getArchivedSessionMessages(agentId, sessionId, queryOpts)
+          : await getSessionMessages(agentId, sessionId, queryOpts);
 
       if (!queryOpts.includeReasoning) {
         hasOmittedReasoningRef.current = true;
@@ -2435,8 +2459,12 @@ export function useThreadStream(
         ...(attemptId && !threadId ? { attemptId } : {}),
       };
       const res = threadId
-        ? await getThreadMessages(agentId, sessionId, threadId, queryOpts)
-        : await getSessionMessages(agentId, sessionId, queryOpts);
+        ? archived
+          ? await getArchivedThreadMessages(agentId, sessionId, threadId, queryOpts)
+          : await getThreadMessages(agentId, sessionId, threadId, queryOpts)
+        : archived
+          ? await getArchivedSessionMessages(agentId, sessionId, queryOpts)
+          : await getSessionMessages(agentId, sessionId, queryOpts);
 
       if (!queryOpts.includeReasoning) {
         hasOmittedReasoningRef.current = true;
@@ -2483,8 +2511,12 @@ export function useThreadStream(
         ...(attemptId && !threadId ? { attemptId } : {}),
       };
       const res = threadId
-        ? await getThreadMessages(agentId, sessionId, threadId, queryOpts)
-        : await getSessionMessages(agentId, sessionId, queryOpts);
+        ? archived
+          ? await getArchivedThreadMessages(agentId, sessionId, threadId, queryOpts)
+          : await getThreadMessages(agentId, sessionId, threadId, queryOpts)
+        : archived
+          ? await getArchivedSessionMessages(agentId, sessionId, queryOpts)
+          : await getSessionMessages(agentId, sessionId, queryOpts);
 
       hasOmittedReasoningRef.current = !queryOpts.includeReasoning;
       hasOmittedToolCallsRef.current = !queryOpts.includeToolCalls;
@@ -2677,6 +2709,7 @@ export function useThreadStream(
 
   const sendMessage = useCallback(
     async (text: string) => {
+      if (archived) return;
       if (!agentId || !sessionId || !text.trim()) return;
 
       if (status !== "AWAITING_USER") {
@@ -2726,6 +2759,8 @@ export function useThreadStream(
 
   const submitArtifactHandler = useCallback(
     async (artifact: ArtifactInfo, data: Record<string, unknown>) => {
+      // Archived sessions must never persist artifact state.
+      if (archived) return;
       if (!agentId || !sessionId) return;
       const {
         button_id,
@@ -2756,11 +2791,12 @@ export function useThreadStream(
         });
       } catch (err) {
         console.warn("clickArtifact failed, attempting fallback to submitArtifact:", err);
+        if (archived) return;
         await submitArtifact(agentId, sessionId, family, uuid, rest);
       }
 
       try {
-        const updated = await getArtifact(agentId, sessionId, family, uuid);
+        const updated = await readArtifact(family, uuid);
         setArtifacts((prev) =>
           prev.map((a) =>
             (a.family === family && a.uuid === uuid) || (a.kind === family && a.name === uuid)

@@ -35,6 +35,8 @@ import {
   type ExpansionMap,
 } from "../utils/treeExpansion";
 
+export type SidebarMode = "active" | "archived";
+
 interface SidebarProps {
   style?: React.CSSProperties;
   agents: FullAgentNode[];
@@ -42,6 +44,8 @@ interface SidebarProps {
   selectedSessionId: string | null;
   selectedThreadId: string | null;
   activeStatus?: AgentStatus;
+  mode?: SidebarMode;
+  onChangeMode?: (mode: SidebarMode) => void;
   systemInfo?: SystemInfoResponse | null;
   onSelectAgent?: (agentId: string) => void;
   onSelectSession?: (agentId: string, sessionId: string) => void;
@@ -61,6 +65,7 @@ interface SidebarProps {
   ) => void;
   enableDelete?: boolean;
   showTreeCosts?: boolean;
+  readOnly?: boolean;
   onArchiveAgent?: (agentId: string) => Promise<void>;
   onDeleteAgent?: (agentId: string) => Promise<void>;
   onArchiveSession?: (agentId: string, sessionId: string) => Promise<void>;
@@ -74,6 +79,8 @@ export function Sidebar({
   selectedSessionId,
   selectedThreadId,
   activeStatus,
+  mode = "active",
+  onChangeMode,
   systemInfo,
   onSelectAgent,
   onSelectSession,
@@ -88,17 +95,30 @@ export function Sidebar({
   onEditConfig,
   enableDelete,
   showTreeCosts = true,
+  readOnly = false,
   onArchiveAgent,
   onDeleteAgent,
   onArchiveSession,
   onDeleteSession,
 }: SidebarProps) {
+  const expandedAgentsKey =
+    mode === "archived" ? `${TREE_EXPANDED_AGENTS_KEY}.archived` : TREE_EXPANDED_AGENTS_KEY;
+  const expandedSessionsKey =
+    mode === "archived" ? `${TREE_EXPANDED_SESSIONS_KEY}.archived` : TREE_EXPANDED_SESSIONS_KEY;
+
   const [expandedAgents, setExpandedAgents] = useState<ExpansionMap>(() =>
-    readExpansionMap(TREE_EXPANDED_AGENTS_KEY)
+    readExpansionMap(expandedAgentsKey)
   );
   const [expandedSessions, setExpandedSessions] = useState<ExpansionMap>(() =>
-    readExpansionMap(TREE_EXPANDED_SESSIONS_KEY)
+    readExpansionMap(expandedSessionsKey)
   );
+
+  // Expansion state is per mode: switching Active/Archived reloads the stored map so the two
+  // trees never share collapse state.
+  useEffect(() => {
+    setExpandedAgents(readExpansionMap(expandedAgentsKey));
+    setExpandedSessions(readExpansionMap(expandedSessionsKey));
+  }, [expandedAgentsKey, expandedSessionsKey]);
 
   // Inline editing state
   const [editingKey, setEditingKey] = useState<string | null>(null);
@@ -191,12 +211,12 @@ export function Sidebar({
   };
 
   useEffect(() => {
-    writeExpansionMap(TREE_EXPANDED_AGENTS_KEY, expandedAgents);
-  }, [expandedAgents]);
+    writeExpansionMap(expandedAgentsKey, expandedAgents);
+  }, [expandedAgents, expandedAgentsKey]);
 
   useEffect(() => {
-    writeExpansionMap(TREE_EXPANDED_SESSIONS_KEY, expandedSessions);
-  }, [expandedSessions]);
+    writeExpansionMap(expandedSessionsKey, expandedSessions);
+  }, [expandedSessions, expandedSessionsKey]);
 
   const toggleAgent = (agentId: string) => {
     setExpandedAgents((prev) => toggleExpansion(prev, agentId));
@@ -296,10 +316,15 @@ export function Sidebar({
       : null);
 
   const activeAgentHex = activeAgentId ? activeAgentId.replace(/-/g, "") : "";
+  // A session's repos live under its owning agent's org, so archived sessions of a live
+  // agent keep the live prefix.
+  const activeAgentArchived =
+    agents.find((a) => a.id === activeAgentId)?.archived ?? mode === "archived";
+  const agentOrgPrefix = activeAgentArchived ? "archived-agent" : "agent";
 
   const agentBranchUrl =
     systemInfo?.gitea?.enabled && systemInfo.gitea.url && activeAgentId
-      ? `${systemInfo.gitea.url}/agent-${activeAgentHex}/agent/src/branch/main`
+      ? `${systemInfo.gitea.url}/${agentOrgPrefix}-${activeAgentHex}/agent/src/branch/main`
       : null;
 
   const sessionBranchUrl =
@@ -307,7 +332,7 @@ export function Sidebar({
     systemInfo.gitea.url &&
     activeAgentId &&
     selectedSessionId
-      ? `${systemInfo.gitea.url}/agent-${activeAgentHex}/session-${selectedSessionId}/src/branch/main`
+      ? `${systemInfo.gitea.url}/${agentOrgPrefix}-${activeAgentHex}/session-${selectedSessionId}/src/branch/main`
       : null;
 
   return (
@@ -317,29 +342,65 @@ export function Sidebar({
           <span>Agent Tree</span>
           <span className="badge-count">{agents.length}</span>
         </div>
-        <button
-          type="button"
-          className="btn-create-agent"
-          onClick={handleCreateAgent}
-          title="Create a new agent"
-        >
-          <Plus className="size-4" />
-          <span>New Agent</span>
-        </button>
+        {onChangeMode && (
+          <div className="sidebar-mode-toggle" role="tablist" aria-label="Agent tree mode">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === "active"}
+              className={mode === "active" ? "active" : ""}
+              onClick={() => onChangeMode("active")}
+            >
+              Active
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === "archived"}
+              className={mode === "archived" ? "active" : ""}
+              onClick={() => onChangeMode("archived")}
+            >
+              Archived
+            </button>
+          </div>
+        )}
+        {!readOnly && (
+          <button
+            type="button"
+            className="btn-create-agent"
+            onClick={handleCreateAgent}
+            title="Create a new agent"
+          >
+            <Plus className="size-4" />
+            <span>New Agent</span>
+          </button>
+        )}
       </div>
+
+      {readOnly && (
+        <div className="sidebar-readonly-hint" role="note">
+          Archived view — read-only. Branching, retrying and messaging are unavailable.
+        </div>
+      )}
 
       <div className="sidebar-tree">
         {agents.length === 0 ? (
           <div className="tree-empty">
-            <p>No agents created yet.</p>
-            <button
-              type="button"
-              className="btn-secondary btn-sm"
-              onClick={handleCreateAgent}
-            >
-              <Plus className="size-3.5" />
-              <span>Create First Agent</span>
-            </button>
+            {readOnly ? (
+              <p>No archived agents or sessions.</p>
+            ) : (
+              <>
+                <p>No agents created yet.</p>
+                <button
+                  type="button"
+                  className="btn-secondary btn-sm"
+                  onClick={handleCreateAgent}
+                >
+                  <Plus className="size-3.5" />
+                  <span>Create First Agent</span>
+                </button>
+              </>
+            )}
           </div>
         ) : (
           agents.map((agent) => {
@@ -408,60 +469,64 @@ export function Sidebar({
                   )}
 
                   <div className="node-actions">
-                    <button
-                      type="button"
-                      className="icon-action-btn"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        if (isEditingAgent) {
-                          handleSaveAgent(agent.id);
-                        } else {
-                          startEditing(`agent:${agent.id}`, agent.name);
-                        }
-                      }}
-                      title={isEditingAgent ? "Accept Name" : "Edit Agent Name"}
-                    >
-                      {isEditingAgent ? (
-                        <Check className="size-3 text-emerald-400" />
-                      ) : (
-                        <Pencil className="size-3" />
-                      )}
-                    </button>
-                    <button
-                      type="button"
-                      className="icon-action-btn"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        promptArchiveAgent(agent);
-                      }}
-                      title="Archive Agent"
-                    >
-                      <Archive className="size-3" />
-                    </button>
-                    {enableDelete && (
-                      <button
-                        type="button"
-                        className="icon-action-btn text-rose-400 hover:text-rose-300"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          promptDeleteAgent(agent);
-                        }}
-                        title="Delete Agent"
-                      >
-                        <Trash2 className="size-3" />
-                      </button>
+                    {!readOnly && (
+                      <>
+                        <button
+                          type="button"
+                          className="icon-action-btn"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (isEditingAgent) {
+                              handleSaveAgent(agent.id);
+                            } else {
+                              startEditing(`agent:${agent.id}`, agent.name);
+                            }
+                          }}
+                          title={isEditingAgent ? "Accept Name" : "Edit Agent Name"}
+                        >
+                          {isEditingAgent ? (
+                            <Check className="size-3 text-emerald-400" />
+                          ) : (
+                            <Pencil className="size-3" />
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-action-btn"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            promptArchiveAgent(agent);
+                          }}
+                          title="Archive Agent"
+                        >
+                          <Archive className="size-3" />
+                        </button>
+                        {enableDelete && (
+                          <button
+                            type="button"
+                            className="icon-action-btn text-rose-400 hover:text-rose-300"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              promptDeleteAgent(agent);
+                            }}
+                            title="Delete Agent"
+                          >
+                            <Trash2 className="size-3" />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="icon-action-btn"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleCreateSession(agent.id);
+                          }}
+                          title="New Session"
+                        >
+                          <Plus className="size-3.5" />
+                        </button>
+                      </>
                     )}
-                    <button
-                      type="button"
-                      className="icon-action-btn"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleCreateSession(agent.id);
-                      }}
-                      title="New Session"
-                    >
-                      <Plus className="size-3.5" />
-                    </button>
                     <button
                       type="button"
                       className="icon-action-btn"
@@ -491,13 +556,15 @@ export function Sidebar({
                     {sessions.length === 0 ? (
                       <div className="tree-sub-empty">
                         <span>No sessions yet.</span>
-                        <button
-                          type="button"
-                          className="link-btn"
-                          onClick={() => handleCreateSession(agent.id)}
-                        >
-                          + Add session
-                        </button>
+                        {!readOnly && (
+                          <button
+                            type="button"
+                            className="link-btn"
+                            onClick={() => handleCreateSession(agent.id)}
+                          >
+                            + Add session
+                          </button>
+                        )}
                       </div>
                     ) : (
                       sessions.map((session) => {
@@ -608,48 +675,57 @@ export function Sidebar({
                               </span>
 
                               <div className="node-actions">
-                                <button
-                                  type="button"
-                                  className="icon-action-btn"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    if (isEditingSession) {
-                                      handleSaveSession(agent.id, session.id);
-                                    } else {
-                                      startEditing(`session:${session.id}`, session.name);
-                                    }
-                                  }}
-                                  title={isEditingSession ? "Accept Name" : "Edit Session Name"}
-                                >
-                                  {isEditingSession ? (
-                                    <Check className="size-3 text-emerald-400" />
-                                  ) : (
-                                    <Pencil className="size-3" />
-                                  )}
-                                </button>
-                                <button
-                                  type="button"
-                                  className="icon-action-btn"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    promptArchiveSession(agent.id, session);
-                                  }}
-                                  title="Archive Session"
-                                >
-                                  <Archive className="size-3" />
-                                </button>
-                                {enableDelete && (
-                                  <button
-                                    type="button"
-                                    className="icon-action-btn text-rose-400 hover:text-rose-300"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      promptDeleteSession(agent.id, session);
-                                    }}
-                                    title="Delete Session"
-                                  >
-                                    <Trash2 className="size-3" />
-                                  </button>
+                                {!readOnly && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      className="icon-action-btn"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        if (isEditingSession) {
+                                          handleSaveSession(agent.id, session.id);
+                                        } else {
+                                          startEditing(
+                                            `session:${session.id}`,
+                                            session.name
+                                          );
+                                        }
+                                      }}
+                                      title={
+                                        isEditingSession ? "Accept Name" : "Edit Session Name"
+                                      }
+                                    >
+                                      {isEditingSession ? (
+                                        <Check className="size-3 text-emerald-400" />
+                                      ) : (
+                                        <Pencil className="size-3" />
+                                      )}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="icon-action-btn"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        promptArchiveSession(agent.id, session);
+                                      }}
+                                      title="Archive Session"
+                                    >
+                                      <Archive className="size-3" />
+                                    </button>
+                                    {enableDelete && (
+                                      <button
+                                        type="button"
+                                        className="icon-action-btn text-rose-400 hover:text-rose-300"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          promptDeleteSession(agent.id, session);
+                                        }}
+                                        title="Delete Session"
+                                      >
+                                        <Trash2 className="size-3" />
+                                      </button>
+                                    )}
+                                  </>
                                 )}
                                 <button
                                   type="button"
@@ -789,6 +865,7 @@ export function Sidebar({
                                         </button>
 
                                         <div className="thread-right-actions">
+                                          {!readOnly && (
                                           <button
                                             type="button"
                                             className="icon-action-btn"
@@ -815,6 +892,7 @@ export function Sidebar({
                                               <Pencil className="size-2.5" />
                                             )}
                                           </button>
+                                          )}
                                           {(thread.attempt_count ?? 1) > 1 && (
                                             <span
                                               className="thread-attempts-badge"

@@ -192,6 +192,43 @@ body {
   letter-spacing: 0.05em;
 }
 
+/* Active | Archived segmented control in the sidebar header. */
+.sidebar-mode-toggle {
+  display: inline-flex;
+  border: 1px solid var(--border-color);
+  border-radius: 5px;
+  overflow: hidden;
+}
+
+.sidebar-mode-toggle button {
+  background: transparent;
+  border: none;
+  color: var(--text-secondary);
+  font-size: 0.72rem;
+  font-weight: 500;
+  padding: 3px 8px;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+
+.sidebar-mode-toggle button:hover {
+  color: var(--text-primary);
+}
+
+.sidebar-mode-toggle button.active {
+  background: var(--accent-subtle);
+  color: var(--accent-primary);
+}
+
+.sidebar-readonly-hint {
+  padding: 0.5rem 0.85rem;
+  border-bottom: 1px solid var(--border-color);
+  background: var(--bg-secondary);
+  color: var(--text-muted);
+  font-size: 0.72rem;
+  line-height: 1.35;
+}
+
 .badge-count {
   background: var(--bg-tertiary);
   color: var(--text-muted);
