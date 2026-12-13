@@ -162,6 +162,10 @@ The mount path inside an agent's execution sandbox container where the session's
 ### Agent Inspector
 An introspection subsystem (accessible via the `GET .../inspect` endpoint and the UI `[Inspector]` tab) surfacing the full runtime manifest of an agent as of its latest inference run: decomposed system prompt layers, registered tool parameter schemas, execution backend bindings, inference configuration with credential masking, Gitea repository/commit provenance, and message trajectory.
 
+### Plan Document
+The plan document the Inspector's **Planning** tab reports as `plan_document`: `/workspace/plan.md` (Markdown), falling back to `/workspace/plan.txt` (verbatim), and finally to the session's active plan artifact when artifacts are enabled. It is rendered untrimmed — distinct from the size-bounded, truncated plan text quoted into prompts by `read_active_plan_text` — and above a 2 MB ceiling it is replaced by an explicit *oversized* report rather than a partial body.
+
+
 ### Composite System Prompt
 The effective prompt received by the language model assembled dynamically per-inference in structured LMXML from base scaffolding (`build_scaffold_prompt`), dynamic runtime context (timestamps, workspace path, session/agent identifiers), and user-configured custom instructions.
 

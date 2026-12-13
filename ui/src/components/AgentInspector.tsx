@@ -101,6 +101,9 @@ export function AgentInspector({
   const [copiedPrompt, setCopiedPrompt] = useState<boolean>(false);
   const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({});
   const [expandedSkills, setExpandedSkills] = useState<Record<string, boolean>>({});
+  const [openPlanningSections, setOpenPlanningSections] = useState<
+    Partial<Record<"todos" | "plan", boolean>>
+  >({});
   const [togglingTools, setTogglingTools] = useState<Record<string, boolean>>({});
   const [selectedToolCategory, setSelectedToolCategory] = useState<string>("All");
   const [includeDaemons, setIncludeDaemons] = useState<boolean>(true);
@@ -170,6 +173,18 @@ export function AgentInspector({
     setExpandedSkills((prev) => ({
       ...prev,
       [skillKey]: !prev[skillKey],
+    }));
+  };
+
+  const togglePlanningSection = (
+    key: "todos" | "plan",
+    present: boolean
+  ) => {
+    // Toggle the effective visibility so the first click always flips what is on screen,
+    // even when the section is still showing its default (expanded-when-present) state.
+    setOpenPlanningSections((prev) => ({
+      ...prev,
+      [key]: !(prev[key] ?? present),
     }));
   };
 
@@ -337,6 +352,11 @@ export function AgentInspector({
   }
 
   if (!report) return null;
+
+  const planDocument = report.plan_document ?? null;
+  const todosPresent = (report.todos?.length ?? 0) > 0;
+  const todosOpen = openPlanningSections.todos ?? todosPresent;
+  const planOpen = openPlanningSections.plan ?? planDocument !== null;
 
   const currentPromptText =
     promptLayer === "composite"
@@ -955,105 +975,154 @@ export function AgentInspector({
                   {report.todo_implementation || "none"}
                 </span>
               </div>
-              {report.todos && report.todos.length > 0 && (
-                <span className="text-xs text-neutral-400">
-                  {report.todos.length} item{report.todos.length === 1 ? "" : "s"}
+            </div>
+
+            <div className="planning-section">
+              <button
+                type="button"
+                className="planning-section-header"
+                aria-expanded={todosOpen}
+                onClick={() => togglePlanningSection("todos", todosPresent)}
+              >
+                <span className="planning-section-title">
+                  {todosOpen ? (
+                    <ChevronDown className="size-3.5" />
+                  ) : (
+                    <ChevronRight className="size-3.5" />
+                  )}
+                  <ListTodo className="size-4 text-sky-400" />
+                  <span className="text-xs text-neutral-400 font-medium">Todos</span>
                 </span>
+                <span className="text-xs text-neutral-400">
+                  {report.todos?.length ?? 0} item{(report.todos?.length ?? 0) === 1 ? "" : "s"}
+                </span>
+              </button>
+
+              {todosOpen && (
+                <div className="planning-section-body">
+                  {!report.todos || report.todos.length === 0 ? (
+                    <div className="inspector-empty-state">
+                      <ListTodo className="size-8 text-neutral-500 mb-2" />
+                      {report.todo_implementation === "none" ? (
+                        <>
+                          <p>
+                            Task planning is disabled (<code>todo_implementation: none</code>).
+                          </p>
+                          <span className="text-xs text-neutral-400">
+                            Configure <code>todo_implementation</code> in session settings to
+                            enable planning tools.
+                          </span>
+                        </>
+                      ) : report.todo_implementation === "deepagents" ? (
+                        <>
+                          <p>No active plan recorded for this thread yet.</p>
+                          <span className="text-xs text-neutral-400">
+                            When the agent creates or updates tasks using <code>write_todos</code>,
+                            items will appear here.
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <p>No active plan recorded for this thread yet.</p>
+                          <span className="text-xs text-neutral-400">
+                            When the agent creates or updates plan tasks, items will appear here.
+                          </span>
+                        </>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="todos-list">
+                      {report.todos.map((todo, idx) => (
+                        <div
+                          key={idx}
+                          className={`todo-item-card status-${todo.status}`}
+                          style={todo.depth ? { marginLeft: `${todo.depth * 16}px` } : undefined}
+                        >
+                          <div className="todo-item-header">
+                            <span className={`todo-status-badge status-${todo.status}`}>
+                              {(todo.status === "completed" || todo.status === "done") && (
+                                <CheckCircle2 className="size-3.5" />
+                              )}
+                              {(todo.status === "in_progress" || todo.status === "wip") && (
+                                <Loader2 className="size-3.5 animate-spin" />
+                              )}
+                              {todo.status === "pending" && <AlertCircle className="size-3.5" />}
+                              {todo.status === "abandoned" && <MinusCircle className="size-3.5" />}
+                              <span>
+                                {todo.status === "done"
+                                  ? "DONE"
+                                  : todo.status === "wip"
+                                  ? "WIP"
+                                  : todo.status === "pending"
+                                  ? "TODO"
+                                  : todo.status.toUpperCase()}
+                              </span>
+                            </span>
+                            <div className="flex items-center gap-2">
+                              {todo.id && (
+                                <span className="font-mono text-[11px] text-neutral-400 bg-neutral-800 px-1.5 py-0.5 rounded border border-neutral-700">
+                                  {todo.id}
+                                </span>
+                              )}
+                              <span className="todo-index">{todo.path || `#${idx + 1}`}</span>
+                            </div>
+                          </div>
+                          <div className="todo-content">{todo.content}</div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
               )}
             </div>
 
-            {!report.todos || report.todos.length === 0 ? (
-              <div className="inspector-empty-state">
-                <ListTodo className="size-8 text-neutral-500 mb-2" />
-                {report.todo_implementation === "none" ? (
-                  <>
-                    <p>Task planning is disabled (<code>todo_implementation: none</code>).</p>
-                    <span className="text-xs text-neutral-400">
-                      Configure <code>todo_implementation</code> in session settings to enable planning tools.
-                    </span>
-                  </>
-                ) : report.todo_implementation === "deepagents" ? (
-                  <>
-                    <p>No active plan recorded for this thread yet.</p>
-                    <span className="text-xs text-neutral-400">
-                      When the agent creates or updates tasks using <code>write_todos</code>, items will appear here.
-                    </span>
-                  </>
-                ) : (
-                  <>
-                    <p>No active plan recorded for this thread yet.</p>
-                    <span className="text-xs text-neutral-400">
-                      When the agent creates or updates plan tasks, items will appear here.
-                    </span>
-                  </>
-                )}
-              </div>
-            ) : (
-              <div className="todos-list">
-                {report.todos.map((todo, idx) => (
-                  <div
-                    key={idx}
-                    className={`todo-item-card status-${todo.status}`}
-                    style={todo.depth ? { marginLeft: `${todo.depth * 16}px` } : undefined}
-                  >
-                    <div className="todo-item-header">
-                      <span className={`todo-status-badge status-${todo.status}`}>
-                        {(todo.status === "completed" || todo.status === "done") && (
-                          <CheckCircle2 className="size-3.5" />
-                        )}
-                        {(todo.status === "in_progress" || todo.status === "wip") && (
-                          <Loader2 className="size-3.5 animate-spin" />
-                        )}
-                        {todo.status === "pending" && <AlertCircle className="size-3.5" />}
-                        {todo.status === "abandoned" && <MinusCircle className="size-3.5" />}
-                        <span>
-                          {todo.status === "done"
-                            ? "DONE"
-                            : todo.status === "wip"
-                            ? "WIP"
-                            : todo.status === "pending"
-                            ? "TODO"
-                            : todo.status.toUpperCase()}
-                        </span>
-                      </span>
-                      <div className="flex items-center gap-2">
-                        {todo.id && (
-                          <span className="font-mono text-[11px] text-neutral-400 bg-neutral-800 px-1.5 py-0.5 rounded border border-neutral-700">
-                            {todo.id}
-                          </span>
-                        )}
-                        <span className="todo-index">
-                          {todo.path || `#${idx + 1}`}
-                        </span>
-                      </div>
-                    </div>
-                    <div className="todo-content">{todo.content}</div>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            {report.plan_document && (
-              <div className="plan-document-section">
-                <div className="todos-panel-header">
+            <div className="planning-section">
+              <button
+                type="button"
+                className="planning-section-header"
+                aria-expanded={planOpen}
+                onClick={() => togglePlanningSection("plan", planDocument !== null)}
+              >
+                <span className="planning-section-title">
+                  {planOpen ? (
+                    <ChevronDown className="size-3.5" />
+                  ) : (
+                    <ChevronRight className="size-3.5" />
+                  )}
                   <span className="text-xs text-neutral-400 font-medium">Plan Document</span>
-                  <span className="plan-document-path">{report.plan_document.path}</span>
+                </span>
+                <span className="plan-document-path">
+                  {planDocument ? planDocument.path : "No plan document"}
+                </span>
+              </button>
+
+              {planOpen && (
+                <div className="planning-section-body">
+                  {planDocument === null ? (
+                    <div className="inspector-empty-state">
+                      <FileCode className="size-8 text-neutral-500 mb-2" />
+                      <p>No plan document exists for this session.</p>
+                      <span className="text-xs text-neutral-400">
+                        In <code>plan</code> and <code>make</code> modes the agent writes{" "}
+                        <code>/workspace/plan.md</code>.
+                      </span>
+                    </div>
+                  ) : planDocument.oversized ? (
+                    <div className="plan-oversized-notice">
+                      Plan document is too large to display (
+                      {((planDocument.size_bytes ?? 0) / 1048576).toFixed(1)} MB). Open it in the
+                      terminal to review it.
+                    </div>
+                  ) : planDocument.format === "markdown" ? (
+                    <div className="plan-markdown-body">
+                      <MarkdownRenderer content={planDocument.content ?? ""} variant="assistant" />
+                    </div>
+                  ) : (
+                    <pre className="plan-text-body">{planDocument.content ?? ""}</pre>
+                  )}
                 </div>
-                {report.plan_document.format === "markdown" ? (
-                  <div className="skill-markdown-body plan-markdown-body">
-                    <MarkdownRenderer
-                      content={report.plan_document.content}
-                      variant="assistant"
-                    />
-                  </div>
-                ) : (
-                  <pre className="plan-text-body">{report.plan_document.content}</pre>
-                )}
-                {report.plan_document.truncated && (
-                  <span className="text-xs text-neutral-400">Truncated for display.</span>
-                )}
-              </div>
-            )}
+              )}
+            </div>
           </div>
         )}
 

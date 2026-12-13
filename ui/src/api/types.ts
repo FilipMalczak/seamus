@@ -818,8 +818,9 @@ export interface WorkspaceInspectInfo {
 export interface PlanDocumentInspectInfo {
   path: string;
   format: "markdown" | "text";
-  content: string;
-  truncated: boolean;
+  content: string | null;
+  oversized: boolean;
+  size_bytes?: number | null;
 }
 
 export interface TodoInspectItem {

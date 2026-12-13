@@ -3612,7 +3612,38 @@ body {
   word-break: break-word;
 }
 
-.plan-document-section {
+.planning-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.planning-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  width: 100%;
+  padding: 0.625rem 1rem;
+  text-align: left;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.planning-section-header:hover {
+  background: var(--bg-tertiary);
+}
+
+.planning-section-title {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.planning-section-body {
   display: flex;
   flex-direction: column;
   gap: 0.5rem;
@@ -3626,8 +3657,6 @@ body {
 
 .plan-markdown-body {
   padding: 0.75rem 0.9rem;
-  max-height: 480px;
-  overflow-y: auto;
   font-size: 0.82rem;
 }
 
@@ -3637,12 +3666,19 @@ body {
   background: var(--bg-secondary);
   border: 1px solid var(--border-color);
   border-radius: 6px;
-  max-height: 480px;
-  overflow: auto;
   font-family: var(--font-mono);
   font-size: 0.75rem;
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+.plan-oversized-notice {
+  padding: 0.75rem 0.9rem;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  font-size: 0.8rem;
+  color: var(--text-muted);
 }
 
 /* Inference Panel */
