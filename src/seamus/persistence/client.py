@@ -696,6 +696,165 @@ class GiteaClient:
         )
         raise GiteaAPIError(msg)
 
+    def list_issue_comments(
+        self,
+        repo_name: str,
+        index: int,
+        owner: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """List pull request conversation comments (Gitea models PRs as issues)."""
+        repo_owner = owner or self.settings.gitea_admin_user
+        res = self._request(
+            "GET",
+            f"{self.base_url}/api/v1/repos/{repo_owner}/{repo_name}/issues/{index}/comments",
+            params={"limit": 50},
+        )
+        if res.status_code == 200:
+            data = res.json()
+            return [c for c in data if isinstance(c, dict)] if isinstance(data, list) else []
+        msg = (
+            f"Failed to list comments for '{repo_owner}/{repo_name}' issue #{index}: "
+            f"status={res.status_code} body={res.text}"
+        )
+        raise GiteaAPIError(msg)
+
+    def create_issue_comment(
+        self,
+        repo_name: str,
+        index: int,
+        body: str,
+        owner: str | None = None,
+    ) -> dict[str, Any]:
+        """Append a pull request conversation comment."""
+        repo_owner = owner or self.settings.gitea_admin_user
+        res = self._request(
+            "POST",
+            f"{self.base_url}/api/v1/repos/{repo_owner}/{repo_name}/issues/{index}/comments",
+            json={"body": body},
+        )
+        if res.status_code in (200, 201):
+            data = res.json()
+            return data if isinstance(data, dict) else {}
+        msg = (
+            f"Failed to comment on '{repo_owner}/{repo_name}' issue #{index}: "
+            f"status={res.status_code} body={res.text}"
+        )
+        raise GiteaAPIError(msg)
+
+    def list_reviews(
+        self,
+        repo_name: str,
+        index: int,
+        owner: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """List reviews attached to a pull request."""
+        repo_owner = owner or self.settings.gitea_admin_user
+        res = self._request(
+            "GET",
+            f"{self.base_url}/api/v1/repos/{repo_owner}/{repo_name}/pulls/{index}/reviews",
+            params={"limit": 50},
+        )
+        if res.status_code == 200:
+            data = res.json()
+            return [r for r in data if isinstance(r, dict)] if isinstance(data, list) else []
+        msg = (
+            f"Failed to list reviews for '{repo_owner}/{repo_name}' PR #{index}: "
+            f"status={res.status_code} body={res.text}"
+        )
+        raise GiteaAPIError(msg)
+
+    def create_review(
+        self,
+        repo_name: str,
+        index: int,
+        *,
+        body: str = "",
+        comments: list[dict[str, Any]] | None = None,
+        event: str = "COMMENT",
+        owner: str | None = None,
+    ) -> dict[str, Any]:
+        """Create a review, optionally carrying inline thread comments."""
+        repo_owner = owner or self.settings.gitea_admin_user
+        payload: dict[str, Any] = {"event": event, "body": body}
+        if comments:
+            payload["comments"] = comments
+        res = self._request(
+            "POST",
+            f"{self.base_url}/api/v1/repos/{repo_owner}/{repo_name}/pulls/{index}/reviews",
+            json=payload,
+        )
+        if res.status_code in (200, 201):
+            data = res.json()
+            return data if isinstance(data, dict) else {}
+        msg = (
+            f"Failed to create review on '{repo_owner}/{repo_name}' PR #{index}: "
+            f"status={res.status_code} body={res.text}"
+        )
+        raise GiteaAPIError(msg)
+
+    def list_review_comments(
+        self,
+        repo_name: str,
+        index: int,
+        review_id: int,
+        owner: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """List inline comments belonging to one review thread."""
+        repo_owner = owner or self.settings.gitea_admin_user
+        res = self._request(
+            "GET",
+            f"{self.base_url}/api/v1/repos/{repo_owner}/{repo_name}/pulls/{index}"
+            f"/reviews/{review_id}/comments",
+            params={"limit": 50},
+        )
+        if res.status_code == 200:
+            data = res.json()
+            return [c for c in data if isinstance(c, dict)] if isinstance(data, list) else []
+        msg = (
+            f"Failed to list review comments for '{repo_owner}/{repo_name}' PR #{index} "
+            f"review {review_id}: status={res.status_code} body={res.text}"
+        )
+        raise GiteaAPIError(msg)
+
+    def reply_review_comment(
+        self,
+        repo_name: str,
+        index: int,
+        review_id: int,
+        body: str,
+        owner: str | None = None,
+    ) -> dict[str, Any]:
+        """Append a message to an existing review thread.
+
+        Gitea exposes thread replies as additional review comments; instances that reject the
+        nested route fall back to a pull-request-level comment so the conversation is preserved.
+        """
+        repo_owner = owner or self.settings.gitea_admin_user
+        res = self._request(
+            "POST",
+            f"{self.base_url}/api/v1/repos/{repo_owner}/{repo_name}/pulls/{index}"
+            f"/reviews/{review_id}/comments",
+            json={"body": body},
+        )
+        if res.status_code in (200, 201):
+            data = res.json()
+            return data if isinstance(data, dict) else {}
+        if res.status_code in (404, 405):
+            logger.debug(
+                "Gitea review reply route unavailable for %s/%s PR #%d review %d; "
+                "falling back to an issue comment",
+                repo_owner,
+                repo_name,
+                index,
+                review_id,
+            )
+            return self.create_issue_comment(repo_name, index, body, owner=repo_owner)
+        msg = (
+            f"Failed to reply to review {review_id} on '{repo_owner}/{repo_name}' PR #{index}: "
+            f"status={res.status_code} body={res.text}"
+        )
+        raise GiteaAPIError(msg)
+
     def get_authenticated_clone_url(self, repo_name: str, owner: str | None = None) -> str:
         """Construct authenticated git clone URL with credentials embedded."""
         parsed = urlparse(self.base_url)
