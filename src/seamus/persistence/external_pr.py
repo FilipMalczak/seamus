@@ -559,7 +559,7 @@ class ExternalPullRequestManager:
         """Return `(can_push, can_pull)` for one edge using stored forge identities only.
 
         Pushing mirror elements upstream would require creating a cross-fork PR on the origin
-        forge, which is deliberately deferred (see decision 0111), so that direction stays
+        forge, which is deliberately deferred (see decision 0113), so that direction stays
         disabled until the upstream layer already owns a pull request.
         """
         left_number = record.number_at(left)

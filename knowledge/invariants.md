@@ -542,6 +542,19 @@ Properties and rules that must always hold across the repository.
 - **Enforcement**: `_read_workspace_plan_document()` (`src/seamus/harness/inspector.py`), `GitWorkspaceManager.archive_session_plan_files()` (`src/seamus/persistence/workspace.py`), `tests/test_inspector.py`, `tests/test_modes_and_plan.py`, `tests/e2e/test_session_lifecycle.py`, `ui/tests/agentInspector.test.mjs`.
 
 
+### INV-089: Pull Request Layer Identity, Unique Open PR, Counter Semantics, and Prompt Stability
+- **Statement**:
+  1. **Layer identity is `(layer, forge_kind)`**: mirror and fork may resolve to the same Gitea pull request and must then share element lineages as twins, while `clone` is virtual and may never hold a remote number or URL.
+  2. **One open pull request per `(session, repo)`**: the partial unique index on open rows must hold, so creating a second open PR is impossible and a stored closed PR does not block a new one.
+  3. **Lineage stability**: an element's `lineage_id` must survive being written to another layer; a re-pushed element must be recognized by it and never duplicated, and deletions must be tombstoned (`deleted`) rather than removed.
+  4. **Counter semantics**: `ahead` counts elements present only on the right layer; `behind` counts elements present only on the left layer plus every element whose `body` or `updated_at` differs. Tombstoned elements are excluded from both counts.
+  5. **Sync never fails as a whole**: `sync()` must record an unreachable layer or forge in `PullRequestSyncResult.errors` and still refresh the remaining layers, and upstream discovery must degrade to a warning (or silence) when the working copy cannot prove the head branch exists.
+  6. **Prompt stability and ordering**: `<pull_requests>` renders only between `<plan>` and `<dynamic_context>`, only when at least one repository has a stored pull request, with bodies collapsed to a single line and capped; the snapshot is rebuilt at the start of every turn and after each successful PR tool call, and cleared when the turn ends.
+- **Rationale**: The four layers describe one logical conversation; without stable lineages and twin-aware identity a sync would duplicate every comment, and without tombstone-awareness a deletion would resurface as new content. Per-layer error tolerance keeps the GIT panel usable when one forge is down, and a bounded, ordered prompt section keeps LMXML small while guaranteeing the agent sees the current view.
+- **Justification**: [REQ-073](./requirements.md#req-073-external-pull-request-sync-across-repository-layers), [0113-external-pull-request-sync.md](../decisions/0113-external-pull-request-sync.md).
+- **Enforcement**: `src/seamus/domain/pull_requests.py` (`LAYER_ORDER`, `PULL_REQUEST_EDGES`, `compute_edge_counts`), `src/seamus/persistence/external_pr.py` (`_merge_layer`, `_copy_elements`, `sync`, `build_view`), `src/seamus/persistence/db/tables.py` (`ix_external_pr_open_session_repo`), `src/seamus/harness/prompt.py` (`render_pull_request_section`), `tests/test_pull_requests.py`, `tests/test_prompt.py`.
+
+
 ## Cross-References
 - [backlog.md](./backlog.md)
 - [requirements.md](./requirements.md)
@@ -617,5 +630,6 @@ Properties and rules that must always hold across the repository.
 - [0104-supervisory-message-marker-and-health-directives.md](../decisions/0104-supervisory-message-marker-and-health-directives.md)
 - [0105-plan-execute-supervision-and-health.md](../decisions/0105-plan-execute-supervision-and-health.md)
 - [0107-composer-drafts-and-tree-expansion-persistence.md](../decisions/0107-composer-drafts-and-tree-expansion-persistence.md)
+- [0113-external-pull-request-sync.md](../decisions/0113-external-pull-request-sync.md)
 - [0111-session-transcript-export.md](../decisions/0111-session-transcript-export.md)
 - [persistence.md](./persistence.md)

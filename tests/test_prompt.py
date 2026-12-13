@@ -672,7 +672,7 @@ def test_prompt_orders_static_sections_before_volatile_sections() -> None:
 
 
 def test_prompt_omits_pull_requests_section_when_empty() -> None:
-    """INV-088: the pull request section disappears unless a repo has an external PR."""
+    """INV-089: the pull request section disappears unless a repo has an external PR."""
     from seamus.domain.pull_requests import (
         PullRequestEdgeStatus,
         PullRequestElementKind,

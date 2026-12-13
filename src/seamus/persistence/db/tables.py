@@ -322,7 +322,7 @@ external_pull_requests_table = Table(
     Column("created_at", DateTime(timezone=True), nullable=False),
     Column("updated_at", DateTime(timezone=True), nullable=False),
 )
-# INV-088: at most one open external pull request per session and mounted repository.
+# INV-089: at most one open external pull request per session and mounted repository.
 Index(
     "ix_external_pr_open_session_repo",
     external_pull_requests_table.c.session_id,

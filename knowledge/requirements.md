@@ -458,6 +458,13 @@ Requirements, rationale, provenance, and stable IDs.
 - **Linked Invariants**: [INV-087](./invariants.md#inv-087-transcript-derivation-from-the-authoritative-event-stream).
 
 
+### REQ-073: External Pull Request Sync Across Repository Layers
+- **Description**: A session's mounted repository must expose the *conversation* of its external pull request, not only its Git refs. A forge-neutral `seamus.forge` boundary (GitHub and Gitea implementations selected from the upstream URL host, with an explicit kind override and cached per `(url, token)`) must read a pull request's description, comments and review threads, and write comments, thread starts and thread replies when its `ForgeCapabilities` allow it. The manager must persist one row per `(session, repo)` in `external_pull_requests` — with a partial unique index enforcing at most one *open* pull request — plus its flattened conversation in `external_pr_elements`, identified across layers by a stable `lineage_id` with tombstoned deletions. The view must report the four layers `upstream | mirror | fork | clone` (`clone` virtual, never owning a remote PR), per-edge `ahead`/`behind` element counters, and push/pull availability per edge; `sync()` must refresh every known layer and report per-layer errors without aborting; `sync_edge(edge, direction)` must copy writable elements source→target and then move the head branch through the existing matrix machinery. `POST .../repositories/{repo_id}/pull-request` (with `commit_uncommitted`), `POST .../pull-request/sync` and `POST .../pull-request/edge` must expose these, `git-details` must carry the same view, and the GIT details tab must render it as a Pull Requests card. `api_token` credentials must additionally authenticate Git-over-HTTPS (`username:token` Basic auth, default username `x-access-token`, optional configured username), and the agent must receive a compact `<pull_requests>` prompt section plus the `pr_comment`, `pr_reply_thread`, `pr_start_thread` and `pr_list_elements` tools in chat mode and all plan phases.
+- **Rationale**: Reviewer feedback lives on the forge, so a harness that only moves commits forces the user to relay it by hand and leaves the agent blind to the very review it is meant to address. Keeping the forge boundary neutral and the layers explicit lets one GitHub-hosted upstream and the harness's own Gitea mirror/fork coexist without special-casing either.
+- **Provenance**: [0113-external-pull-request-sync.md](../decisions/0113-external-pull-request-sync.md), `src/seamus/forge/`, `src/seamus/domain/pull_requests.py`, `src/seamus/persistence/external_pr.py`, `src/seamus/credentials/models.py`, `src/seamus/harness/prompt.py`, `src/seamus/harness/runner.py`, `src/seamus/domain/modes.py`, `src/seamus/server/routes/sessions.py`, `src/seamus/server/schemas.py`, `ui/src/components/PullRequestCard.tsx`, `tests/test_forge.py`, `tests/test_pull_requests.py`.
+- **Linked Invariants**: [INV-089](./invariants.md#inv-088-pull-request-layer-identity-unique-open-pr-counter-semantics-and-prompt-stability).
+
+
 ## Cross-References
 - [backlog.md](./backlog.md)
 - [invariants.md](./invariants.md)
@@ -531,5 +538,6 @@ Requirements, rationale, provenance, and stable IDs.
 - [0104-supervisory-message-marker-and-health-directives.md](../decisions/0104-supervisory-message-marker-and-health-directives.md)
 - [0105-plan-execute-supervision-and-health.md](../decisions/0105-plan-execute-supervision-and-health.md)
 - [0107-composer-drafts-and-tree-expansion-persistence.md](../decisions/0107-composer-drafts-and-tree-expansion-persistence.md)
+- [0113-external-pull-request-sync.md](../decisions/0113-external-pull-request-sync.md)
 - [0111-session-transcript-export.md](../decisions/0111-session-transcript-export.md)
 - [persistence.md](./persistence.md)
