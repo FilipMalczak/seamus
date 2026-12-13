@@ -35,12 +35,14 @@ a different one on the Gitea mirror/fork pair, and the sandbox has no PR at all.
    `ExternalPullRequestManager._cached_forge` memoizes by `(url, token)` because `GitHubForge` owns a
    pooled `httpx` client and rebuilding it per operation would churn sockets on every sync.
 
-3. **Four persistent layers, distinguished by `(layer, forge_kind)`.** `PullRequestLayer` is
+3. **Four persistent layers, each owning its own pull request.** `PullRequestLayer` is
    `upstream | mirror | fork | clone`, `LAYER_ORDER` fixes their left-to-right order, and
-   `PULL_REQUEST_EDGES` fixes `upstream_mirror`, `mirror_fork`, `fork_clone`. Mirror and fork usually
-   resolve to the *same* Gitea PR (a cross-fork PR is visible from both sides), which the merge step
-   handles by treating their element lineages as twins; upstream is a distinct PR with its own
-   number, and the **clone** layer is virtual: it has elements but can never own a remote PR.
+   `PULL_REQUEST_EDGES` fixes `upstream_mirror`, `mirror_fork`, `fork_clone`. Mirror and fork are
+   **distinct repositories** on the same Gitea instance, so each holds its own pull request with its
+   own index; a number from one repository is meaningless in the other, and elements are
+   layer-scoped rather than shared as twins. Every PR is scoped the same way: the session's feature
+   branch into the configured base branch, inside that layer's own repository. The **clone** layer
+   is virtual: it has elements but can never own a remote PR.
 
 4. **Elements are the unit of divergence, not comments.** A `PullRequestElement` has a stable
    `lineage_id` (the identity used to recognize the same element on another layer), an optional
@@ -68,11 +70,13 @@ a different one on the Gitea mirror/fork pair, and the sandbox has no PR at all.
    warning when the working copy has no `.git`, recording that there is nothing to prove the head
    branch exists yet.
 
-8. **Per-edge push/pull copies elements, then branches.** `sync_edge(session, repo_cfg, edge,
-   direction)` copies writable elements (`comment`, `thread`, `thread_message`) from source to target
-   layer via the forge, then moves the head branch through the existing
-   `ExternalRepositoryManager.sync_matrix_edge` mapping (`fork_clone → fork_sandbox`). Threads are
-   written before their replies so parents always exist first.
+8. **Per-edge push/pull syncs one repository's PR with its neighbor's.** `sync_edge(session,
+   repo_cfg, edge, direction)` copies writable elements (`comment`, `thread`, `thread_message`) from
+   the source layer's pull request into the target layer's pull request, then moves the branch
+   through the existing `ExternalRepositoryManager.sync_matrix_edge` mapping (`fork_clone →
+   fork_sandbox`). Threads are written before their replies so parents always exist first. A number
+   recorded for the wrong repository, or a deleted PR, is dropped and re-adopted by discovery
+   instead of failing the layer forever.
 
 9. **`api_token` credentials are dual-use.** `ApiTokenCredential` gained an optional
    `username: CredentialLeaf`. `resolve_git_credential_sync()` now accepts it and yields
@@ -109,6 +113,10 @@ a different one on the Gitea mirror/fork pair, and the sandbox has no PR at all.
   reach the real PR only when the user pushes the clone edge.
 - Counters are directional in a way that does not model right-side edits; that is accepted because
   the agent is write-ahead only.
+- Opening one PR per layer means the same change is represented by several PRs, one per repository;
+  keeping them converged is explicit user work (the per-edge push/pull controls), not an invariant.
+- The upstream layer is usually *discovered*, not created: a contributor normally opens that PR by
+  hand, so creation adopts an existing matching PR and only fails when none exists.
 - Scope deliberately left out and recorded in [backlog.md](../knowledge/backlog.md): labels and
   assignees, pushing an upstream element *toward* the mirror (cross-fork PR creation on the origin
   forge), a configurable default base branch, exposing the harness's own Sync PR in the same prompt

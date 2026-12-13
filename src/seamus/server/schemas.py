@@ -579,6 +579,7 @@ class GitDetailsPullRequestLayer(BaseModel):
     """External pull request identity and element counters for one repository layer."""
 
     layer: str
+    repo: str | None = None
     number: int | None = None
     url: str | None = None
     state: str | None = None

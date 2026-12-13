@@ -36,21 +36,21 @@ const EDGES: Array<{
   {
     key: "upstream_mirror",
     title: "Upstream ← Mirror",
-    subtitle: "(push comments to upstream, pull from upstream)",
+    subtitle: "(push comments into the upstream PR, pull from it)",
     leftLabel: "Upstream",
     rightLabel: "Mirror",
   },
   {
     key: "mirror_fork",
     title: "Mirror ← Fork",
-    subtitle: "(push comments to mirror, pull from mirror)",
+    subtitle: "(push comments into the mirror PR, pull from it)",
     leftLabel: "Mirror",
     rightLabel: "Fork",
   },
   {
     key: "fork_clone",
     title: "Fork ← Sandbox",
-    subtitle: "(push comments to fork, pull from fork)",
+    subtitle: "(push comments into the fork PR, pull from it)",
     leftLabel: "Fork",
     rightLabel: "Sandbox",
   },
@@ -93,6 +93,11 @@ function renderLayer(layer: GitDetailsPullRequest["layers"][number]) {
         <span className="git-pr-layer-number git-pr-layer-absent">no PR</span>
       )}
       {layer.state && <span className="git-pr-layer-state">{layer.state}</span>}
+      {layer.repo && (
+        <span className="git-pr-layer-repo" title="Repository that owns this pull request">
+          {layer.repo}
+        </span>
+      )}
       {layer.head && (
         <span className="git-pr-layer-refs" title="head → base">
           {layer.head}

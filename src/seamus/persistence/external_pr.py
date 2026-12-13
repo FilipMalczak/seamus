@@ -37,6 +37,8 @@ from seamus.forge import (
     ForgeCapabilityError,
     ForgeElement,
     ForgeError,
+    ForgeNotFound,
+    ForgePullRequestRef,
     ForgeThread,
     RepositoryRef,
     get_forge,
@@ -55,7 +57,6 @@ logger = logging.getLogger(__name__)
 EDGE_ORDER: tuple[str, ...] = ("upstream_mirror", "mirror_fork", "fork_clone")
 
 _PROMPT_CLONE_ELEMENT_CAP = 40
-_GITEA_LAYERS = frozenset({PullRequestLayer.MIRROR.value, PullRequestLayer.FORK.value})
 _WRITABLE_KINDS = frozenset(
     {
         PullRequestElementKind.COMMENT,
@@ -69,6 +70,7 @@ class PullRequestLayerView(BaseModel):
     """Per-layer pull request identity plus element counters from its left neighbor."""
 
     layer: str
+    repo: str | None = None
     number: int | None = None
     url: str | None = None
     state: str | None = None
@@ -225,8 +227,8 @@ class ExternalPullRequestManager:
                     number=numbers.get(PullRequestLayer.UPSTREAM.value),
                 )
 
-        # Fork and mirror share one Gitea pull request: the cross-fork PR lives on the mirror
-        # repository and cannot exist as a self-PR on the fork.
+        # Mirror and fork are distinct repositories on the same Gitea instance, so each owns its
+        # own pull request; neither can address the other's PR index.
         targets[PullRequestLayer.MIRROR] = _LayerTarget(
             layer=PullRequestLayer.MIRROR,
             forge_kind=ForgeKind.GITEA.value,
@@ -243,18 +245,16 @@ class ExternalPullRequestManager:
         )
         return targets
 
+    @staticmethod
     def _write_target(
-        self, targets: dict[PullRequestLayer, _LayerTarget], layer: PullRequestLayer
+        targets: dict[PullRequestLayer, _LayerTarget], layer: PullRequestLayer
     ) -> _LayerTarget | None:
-        """Return the forge target that owns the conversation object for `layer`."""
-        target = targets.get(layer)
-        if target is None:
-            return None
-        if layer is PullRequestLayer.FORK:
-            mirror = targets.get(PullRequestLayer.MIRROR)
-            if mirror is not None and mirror.number is not None:
-                return mirror
-        return target
+        """Return the forge target that owns the conversation object for `layer`.
+
+        Each layer's pull request lives in that layer's own repository, so an element written to a
+        layer must be created on that layer's forge and repository, never on a neighbor's.
+        """
+        return targets.get(layer)
 
     # ------------------------------------------------------------------
     # Persistence helpers
@@ -415,22 +415,17 @@ class ExternalPullRequestManager:
         forge_kind: str,
         remote: dict[str, Any],
     ) -> None:
-        """Upsert one layer's remote elements, reusing lineages from twin forge layers."""
+        """Upsert one layer's remote elements, reusing that layer's existing lineages."""
         rows = self._load_rows(pr.id)
-        sibling_layers = {
-            str(row["layer"])
-            for row in rows
-            if str(row["layer"]) != layer.value
-            and self._layer_kind_matches(pr, str(row["layer"]), forge_kind)
-        }
 
+        # Lineages are layer-scoped: the same comment is a different forge object in every
+        # repository, and the copy step is what links the two.
         lineage_by_external: dict[tuple[str, str], str] = {}
         for row in rows:
-            if str(row["layer"]) == layer.value or str(row["layer"]) in sibling_layers:
-                if row.get("external_id") is not None:
-                    lineage_by_external[(str(row["kind"]), str(row["external_id"]))] = str(
-                        row["lineage_id"]
-                    )
+            if str(row["layer"]) == layer.value and row.get("external_id") is not None:
+                lineage_by_external[(str(row["kind"]), str(row["external_id"]))] = str(
+                    row["lineage_id"]
+                )
 
         layer_rows: list[dict[str, Any]] = []
         for key, element in remote.items():
@@ -474,12 +469,6 @@ class ExternalPullRequestManager:
         ]
         self._tombstone(pr.id, layer, vanished)
 
-    @staticmethod
-    def _layer_kind_matches(pr: ExternalPullRequest, layer: str, forge_kind: str) -> bool:
-        if layer in _GITEA_LAYERS:
-            return forge_kind == ForgeKind.GITEA.value
-        return forge_kind == pr.forge_kind
-
     # ------------------------------------------------------------------
     # Public reads
     # ------------------------------------------------------------------
@@ -506,11 +495,14 @@ class ExternalPullRequestManager:
             element = self._element_from_row(row)
             elements_by_layer.setdefault(element.layer.value, []).append(element)
 
+        targets = self._layer_targets(session, repo_cfg, record.numbers)
         layer_views: dict[str, PullRequestLayerView] = {}
         for layer in LAYER_ORDER:
             number = record.number_at(layer)
+            target = targets.get(layer)
             layer_views[layer.value] = PullRequestLayerView(
                 layer=layer.value,
+                repo=target.repo.slug if target is not None else None,
                 number=number,
                 url=record.url_at(layer),
                 state=record.state if number is not None else None,
@@ -556,21 +548,19 @@ class ExternalPullRequestManager:
         left: PullRequestLayer,
         right: PullRequestLayer,
     ) -> tuple[bool, bool]:
-        """Return `(can_push, can_pull)` for one edge using stored forge identities only.
+        """Return `(can_push, can_pull)` from the pull requests that actually exist.
 
-        Pushing mirror elements upstream would require creating a cross-fork PR on the origin
-        forge, which is deliberately deferred (see decision 0113), so that direction stays
-        disabled until the upstream layer already owns a pull request.
+        Every layer owns a separate pull request in its own repository, so a direction is only
+        available when the repository it writes into already has one.
         """
-        left_number = record.number_at(left)
-        right_number = record.number_at(right)
-        if left is PullRequestLayer.CLONE:
-            return right_number is not None, right_number is not None
         if right is PullRequestLayer.CLONE:
-            return left_number is not None, left_number is not None
-        if right is PullRequestLayer.UPSTREAM:
-            return left_number is not None and right_number is not None, left_number is not None
-        return left_number is not None and right_number is not None, left_number is not None
+            # The clone layer has no forge object: both directions write into the sandbox copy.
+            has_fork = record.number_at(left) is not None
+            return has_fork, has_fork
+        return (
+            record.number_at(right) is not None,
+            record.number_at(left) is not None,
+        )
 
     # ------------------------------------------------------------------
     # Create
@@ -583,80 +573,135 @@ class ExternalPullRequestManager:
         *,
         commit_uncommitted: bool = False,
     ) -> PullRequestSyncResult:
-        """Create the session's external PR from the fork into the mirror."""
+        """Create one pull request per repository layer, each feature branch -> base branch.
+
+        Every layer owns a pull request *in its own repository*: the session fork and the mirror
+        are distinct repositories, so a PR in one is not a PR in the other. Sync then copies the
+        conversation between those PRs instead of pretending they are one object.
+        """
         if not self.ext_mgr.settings.enabled:
             raise ValueError("Gitea persistence is disabled; cannot create pull requests.")
 
         mount_name = self._mount_name(session, repo_cfg)
         existing = self.get_pull_request(session, repo_cfg)
-        if existing is not None and existing.state == "open":
+        if existing is not None and existing.state == "open" and self._has_all_layer_prs(existing):
             return PullRequestSyncResult(
                 view=self.build_view(session, repo_cfg) or PullRequestView(),
                 message="Pull request already exists.",
             )
 
-        head_branch = repo_cfg.branch
+        base_branch = repo_cfg.branch
+        head_branch = self._current_branch(session, repo_cfg, mount_name) or base_branch
         if commit_uncommitted:
             try:
                 self.ext_mgr.commit_all(session.agent_id, session.id, mount_name, "Seamus: PR prep")
             except ValueError as exc:
                 if "No uncommitted changes" not in str(exc):
                     raise
-        # Publish the sandbox head regardless of whether we just committed: a PR against a stale
-        # fork branch would be empty or point at the wrong commit.
-        self._sync_branches(session, repo_cfg, mount_name, "fork_clone", "push", head_branch)
 
+        # Publish the feature branch along the chain, otherwise a layer's PR would compare the
+        # base branch against itself and Gitea would reject it as having no changes.
+        self._sync_branches(session, repo_cfg, mount_name, "fork_clone", "push", head_branch)
         mirror_name = self.ext_mgr.ensure_mirror_in_gitea(repo_cfg)
         fork_name = self.ext_mgr.ensure_session_fork_in_gitea(
             session.agent_id, session.id, repo_cfg
         )
         self._sync_branches(session, repo_cfg, mount_name, "mirror_fork", "push", head_branch)
 
+        errors: dict[str, str] = {}
+        try:
+            self._sync_branches(
+                session, repo_cfg, mount_name, "upstream_mirror", "push", head_branch
+            )
+        except (ValueError, RuntimeError) as exc:
+            # Publishing to the origin forge needs push rights; the other layers still work.
+            errors[PullRequestLayer.UPSTREAM.value] = str(exc)
+
         agent_org = f"agent-{session.agent_id.hex}"
-        gitea_forge = self.gitea_forge
-        # Gitea parses `head` as `<owner>[/<repo>]:<branch>`, splitting on the first colon only, so
-        # the fork coordinates must be slash-separated.
-        ref = gitea_forge.create_pull_request(
-            RepositoryRef(owner=MIRRORS_ORG_NAME, name=mirror_name),
-            title=f"{mirror_name}: {head_branch}",
-            head=f"{agent_org}/{fork_name}:{head_branch}",
-            base=head_branch,
-            body="",
-        )
+        targets: dict[PullRequestLayer, tuple[Forge, RepositoryRef]] = {
+            PullRequestLayer.FORK: (
+                self.gitea_forge,
+                RepositoryRef(owner=agent_org, name=fork_name),
+            ),
+            PullRequestLayer.MIRROR: (
+                self.gitea_forge,
+                RepositoryRef(owner=MIRRORS_ORG_NAME, name=mirror_name),
+            ),
+        }
+        token, username = self._api_token(repo_cfg)
+        upstream_ref = repo_ref_from_url(repo_cfg.url)
+        if upstream_ref is not None:
+            try:
+                targets[PullRequestLayer.UPSTREAM] = (
+                    self._cached_forge(repo_cfg.url, token, username),
+                    upstream_ref,
+                )
+            except ForgeError as exc:
+                errors[PullRequestLayer.UPSTREAM.value] = str(exc)
+
+        title = f"{head_branch} -> {base_branch}"
+        numbers: dict[str, int | None] = {layer.value: None for layer in LAYER_ORDER}
+        urls: dict[str, str | None] = {layer.value: None for layer in LAYER_ORDER}
+        head_refs: dict[str, str | None] = {layer.value: None for layer in LAYER_ORDER}
+        state = "open"
+        for layer, (forge, repo_ref) in targets.items():
+            ref: ForgePullRequestRef | None
+            try:
+                ref = forge.create_pull_request(
+                    repo_ref, title=title, head=head_branch, base=base_branch, body=""
+                )
+            except ForgeError as exc:
+                # An existing pull request on the origin forge is the normal case there, so fall
+                # back to adopting it instead of reporting the layer as failed.
+                errors[layer.value] = str(exc)
+                try:
+                    ref = forge.find_pull_request(repo_ref, branch=head_branch)
+                except ForgeError:
+                    ref = None
+                if ref is None:
+                    continue
+                errors.pop(layer.value, None)
+            numbers[layer.value] = ref.number
+            urls[layer.value] = ref.url
+            head_refs[layer.value] = head_branch
+            if layer is PullRequestLayer.FORK:
+                state = ref.state or "open"
+
+        # The sandbox is not a repository on the forge; its branch name is recorded for clarity.
+        head_refs[PullRequestLayer.CLONE.value] = head_branch
+        if numbers[PullRequestLayer.FORK.value] is None:
+            raise RuntimeError(
+                "Could not create the pull request in the session fork: "
+                + "; ".join(f"{k}: {v}" for k, v in errors.items() or {"fork": "unknown"}.items())
+            )
+
         record = ExternalPullRequest(
-            id=uuid4(),
+            # Reuse a previous closed or partial record so one session repository keeps exactly one
+            # pull request row, with every layer's identity reconciled in place.
+            id=existing.id if existing is not None else uuid4(),
             session_id=session.id,
             repo_id=repo_cfg.id,
             mount_name=mount_name,
             forge_kind=ForgeKind.GITEA.value,
             head_branch=head_branch,
-            base_branch=head_branch,
-            state=ref.state or "open",
-            numbers={
-                PullRequestLayer.UPSTREAM.value: None,
-                PullRequestLayer.MIRROR.value: ref.number,
-                PullRequestLayer.FORK.value: ref.number,
-                PullRequestLayer.CLONE.value: None,
-            },
-            urls={
-                PullRequestLayer.UPSTREAM.value: None,
-                PullRequestLayer.MIRROR.value: ref.url,
-                PullRequestLayer.FORK.value: ref.url,
-                PullRequestLayer.CLONE.value: None,
-            },
-            head_refs={
-                PullRequestLayer.UPSTREAM.value: head_branch,
-                PullRequestLayer.MIRROR.value: f"{agent_org}/{fork_name}:{head_branch}",
-                PullRequestLayer.FORK.value: head_branch,
-                PullRequestLayer.CLONE.value: head_branch,
-            },
-            created_at=datetime.now(UTC),
+            base_branch=base_branch,
+            state=state,
+            numbers=numbers,
+            urls=urls,
+            head_refs=head_refs,
+            created_at=existing.created_at if existing is not None else datetime.now(UTC),
             updated_at=datetime.now(UTC),
         )
         self._persist_pr(record)
+        created = [layer for layer in LAYER_ORDER if numbers[layer.value] is not None]
         return PullRequestSyncResult(
             view=self.build_view(session, repo_cfg) or PullRequestView(),
-            message=f"Created pull request #{ref.number}.",
+            message="Created pull request"
+            + ("s" if len(created) > 1 else "")
+            + " on "
+            + ", ".join(layer.value for layer in created)
+            + f" ({head_branch} -> {base_branch}).",
+            errors=errors,
         )
 
     # ------------------------------------------------------------------
@@ -682,9 +727,12 @@ class ExternalPullRequestManager:
         errors: dict[str, str] = {}
         state = record.state
 
-        upstream_warning = self._promote_upstream(session, repo_cfg, record, targets, numbers, urls)
-        if upstream_warning is not None:
-            errors[PullRequestLayer.UPSTREAM.value] = upstream_warning
+        for layer in LAYER_ORDER:
+            if layer is PullRequestLayer.CLONE or numbers.get(layer.value) is not None:
+                continue
+            warning = self._discover_layer_pr(record, targets, layer, numbers, urls)
+            if warning is not None:
+                errors[layer.value] = warning
 
         for layer in LAYER_ORDER:
             if layer is PullRequestLayer.CLONE:
@@ -695,6 +743,22 @@ class ExternalPullRequestManager:
                 continue
             try:
                 remote = self._flatten_remote(target.forge, target.repo, number)
+            except ForgeNotFound:
+                # A number recorded for the wrong repository (or a deleted pull request) must not
+                # wedge the layer forever: forget it, then try to re-adopt a live PR below.
+                numbers[layer.value] = None
+                urls[layer.value] = None
+                warning = self._discover_layer_pr(record, targets, layer, numbers, urls)
+                if warning is not None:
+                    errors[layer.value] = warning
+                elif numbers[layer.value] is None:
+                    errors[layer.value] = (
+                        f"No pull request found on {layer.value} for '{record.head_branch}'."
+                    )
+                else:
+                    number = numbers[layer.value]
+                    assert number is not None
+                    remote = self._flatten_remote(target.forge, target.repo, number)
             except Exception as exc:  # forge failures degrade per layer, never abort the sync
                 errors[layer.value] = str(exc)
                 continue
@@ -720,41 +784,31 @@ class ExternalPullRequestManager:
             errors=errors,
         )
 
-    def _promote_upstream(
+    def _discover_layer_pr(
         self,
-        session: Session,
-        repo_cfg: ExternalRepositoryConfig,
         record: ExternalPullRequest,
         targets: dict[PullRequestLayer, _LayerTarget],
+        layer: PullRequestLayer,
         numbers: dict[str, int | None],
         urls: dict[str, str | None],
     ) -> str | None:
-        """Best-effort discovery of an equivalent PR on the upstream forge.
+        """Adopt an existing pull request found on `layer`'s forge for the head branch.
 
-        Upstream is the origin forge, so the head branch must already exist there. Failures are
-        returned as a warning instead of aborting the whole sync.
+        Creating a pull request is impossible when the layer already has one — typically the origin
+        repository, where a contributor opened the PR by hand — so discovery is the only way that
+        layer can enter the model. A missing match is not an error: the layer simply has none yet.
         """
-        target = targets.get(PullRequestLayer.UPSTREAM)
-        if target is None or numbers.get(PullRequestLayer.UPSTREAM.value) is not None:
-            return None
-        branch = record.head_branch
-        workdir = self.ext_mgr.get_working_copy_path(
-            session.agent_id, session.id, record.mount_name
-        )
-        if not (workdir / ".git").exists():
-            # Without a working copy there are no upstream refs to prove the branch exists.
+        target = targets.get(layer)
+        if target is None:
             return None
         try:
-            refs = self.ext_mgr._collect_ref_prefix(workdir, "refs/remotes/seamus_upstream/")
-        except Exception as exc:
-            return f"upstream lookup failed: {exc}"
-        if branch not in refs:
+            found = target.forge.find_pull_request(target.repo, branch=record.head_branch)
+        except ForgeError as exc:
+            return str(exc)
+        if found is None:
             return None
-        result = target.forge.find_pull_request(target.repo, branch=branch)
-        if result is None:
-            return None
-        numbers[PullRequestLayer.UPSTREAM.value] = result.number
-        urls[PullRequestLayer.UPSTREAM.value] = result.url
+        numbers[layer.value] = found.number
+        urls[layer.value] = found.url
         return None
 
     # ------------------------------------------------------------------
@@ -827,15 +881,6 @@ class ExternalPullRequestManager:
             return
 
         write_target = self._write_target(targets, target)
-        twin_layers: list[PullRequestLayer] = [target]
-        if target in (PullRequestLayer.MIRROR, PullRequestLayer.FORK) and record.number_at(
-            PullRequestLayer.MIRROR
-        ) == record.number_at(PullRequestLayer.FORK):
-            twin_layers.append(
-                PullRequestLayer.FORK
-                if target is PullRequestLayer.MIRROR
-                else PullRequestLayer.MIRROR
-            )
 
         for element in ordered:
             existing = target_els.get(element.lineage_id)
@@ -861,10 +906,7 @@ class ExternalPullRequestManager:
                 write_target, write_target.number, element, external_by_lineage
             )
             external_by_lineage[element.lineage_id] = created.external_id
-            for write_layer in twin_layers:
-                self._persist_elements(
-                    record.id, [self._row_for(element, write_layer, created.external_id)]
-                )
+            self._persist_elements(record.id, [self._row_for(element, target, created.external_id)])
 
     def _create_element(
         self,
@@ -971,6 +1013,33 @@ class ExternalPullRequestManager:
                     raise
                 warnings.append(f"{branch}: {exc}")
         return " ".join(outputs + warnings)
+
+    @staticmethod
+    def _has_all_layer_prs(record: ExternalPullRequest) -> bool:
+        """Return whether every forge layer already owns a pull request.
+
+        A record created before each layer owned its own PR can be missing the fork or mirror
+        entry, so creation must stay available to repair it instead of reporting a false conflict.
+        """
+        # Upstream is discovered rather than created (the contributor usually opened that PR), so
+        # it must not keep creation available forever.
+        return all(
+            record.number_at(layer) is not None
+            for layer in (PullRequestLayer.FORK, PullRequestLayer.MIRROR)
+        )
+
+    def _current_branch(
+        self, session: Session, repo_cfg: ExternalRepositoryConfig, mount_name: str
+    ) -> str | None:
+        """Return the branch checked out in the sandbox working copy, if it exists."""
+        workdir = self.ext_mgr.get_working_copy_path(session.agent_id, session.id, mount_name)
+        if not (workdir / ".git").exists():
+            return None
+        proc = self.ext_mgr._run_git(workdir, ["symbolic-ref", "--short", "HEAD"], check=False)
+        if proc.returncode != 0:
+            return None
+        branch = proc.stdout.strip()
+        return branch or None
 
     @staticmethod
     def _mount_name(session: Session, repo_cfg: ExternalRepositoryConfig) -> str:

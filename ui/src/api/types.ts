@@ -709,6 +709,7 @@ export type GitDetailsPullRequestDirection = "push" | "pull";
 
 export type GitDetailsPullRequestLayer = {
   layer: string;
+  repo?: string | null;
   number: number | null;
   url: string | null;
   state: string | null;

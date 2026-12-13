@@ -23,6 +23,7 @@ from seamus.forge.base import (
     ForgeCapabilities,
     ForgeElement,
     ForgeKind,
+    ForgeNotFound,
     ForgePullRequestRef,
     ForgeThread,
     RepositoryRef,
@@ -123,7 +124,19 @@ class FakeForge(Forge):
 
     def get_pull_request(self, repo: RepositoryRef, number: int) -> ForgePullRequestRef:
         del repo
-        return self.pull_requests[number]
+        ref = self.pull_requests.get(number)
+        if ref is None:
+            raise ForgeNotFound(f"pull request #{number} not found")
+        return ref
+
+    def find_pull_request(
+        self, repo: RepositoryRef, *, branch: str, head_owner: str | None = None
+    ) -> ForgePullRequestRef | None:
+        del repo, head_owner
+        for ref in self.pull_requests.values():
+            if ref.head == branch:
+                return ref
+        return None
 
     def create_pull_request(
         self, repo: RepositoryRef, *, title: str, head: str, base: str, body: str = ""
@@ -360,17 +373,14 @@ def _manager(
     return manager
 
 
-def test_sync_merge_promotes_lineages_across_twin_gitea_layers(
+def test_sync_keeps_each_layers_pull_request_and_elements_separate(
     repository: SqlPersistenceRepository, session: Session, tmp_path: Any
 ) -> None:
-    mirror = FakeForge()
-    mirror.seed_pull_request(7)
-    mirror.add_comment(7, "reviewer note")
-    fork = FakeForge(kind=ForgeKind.GITEA)
-    # Fork view exposes the same mirror-hosted PR number.
-    fork.seed_pull_request(7)
-    fork.add_comment(7, "reviewer note")
-    manager = _manager(repository, tmp_path, mirror_forge=mirror, fork_forge=mirror)
+    """Mirror and fork are different repositories, so their PRs and elements stay distinct."""
+    forge = FakeForge(kind=ForgeKind.GITEA)
+    forge.seed_pull_request(7)
+    forge.add_comment(7, "reviewer note")
+    manager = _manager(repository, tmp_path, mirror_forge=forge, fork_forge=forge)
 
     record = ExternalPullRequest(
         id=uuid4(),
@@ -380,9 +390,9 @@ def test_sync_merge_promotes_lineages_across_twin_gitea_layers(
         forge_kind=ForgeKind.GITEA.value,
         head_branch="main",
         base_branch="main",
-        numbers={"mirror": 7, "fork": 7},
-        urls={"mirror": "https://example.test/pr/7", "fork": "https://example.test/pr/7"},
-        head_refs={"mirror": "agent:fork-repo:main", "fork": "main"},
+        numbers={"mirror": 7},
+        urls={"mirror": "https://example.test/pr/7"},
+        head_refs={"mirror": "main"},
         created_at=datetime.now(UTC),
         updated_at=datetime.now(UTC),
     )
@@ -394,35 +404,72 @@ def test_sync_merge_promotes_lineages_across_twin_gitea_layers(
     fork_rows = [r for r in rows if r["layer"] == PullRequestLayer.FORK.value]
 
     assert result.errors == {}
-    assert {r["lineage_id"] for r in mirror_rows} == {r["lineage_id"] for r in fork_rows}
+    # Only the mirror owns a pull request, so only the mirror gains elements.
+    assert {r["body"] for r in mirror_rows} >= {"reviewer note"}
+    assert fork_rows == []
     assert result.view is not None
     assert result.view.layers[1].number == 7
+    assert result.view.layers[2].number is None
 
 
-def test_create_pull_request_uses_cross_fork_head(
+def test_create_pull_request_opens_one_pr_per_layer(
     repository: SqlPersistenceRepository, session: Session, tmp_path: Any
 ) -> None:
-    mirror = FakeForge()
-    manager = _manager(repository, tmp_path, mirror_forge=mirror, fork_forge=mirror)
+    forge = FakeForge(kind=ForgeKind.GITEA)
+    manager = _manager(repository, tmp_path, mirror_forge=forge, fork_forge=forge)
 
     result = manager.create_pull_request(session, session.config.repositories[0])
 
-    assert mirror.created_pull_requests == [
-        {
-            "repo": "mirrors/mirror-repo",
-            "title": "mirror-repo: main",
-            "head": f"agent-{session.agent_id.hex}/fork-repo:main",
-            "base": "main",
-        }
+    # Each layer owns a pull request inside its own repository: no cross-fork head is needed,
+    # because the fork's PR lives in the fork repository. `_manager` wires the upstream URL to the
+    # mirror fake, so the upstream layer creates its own PR in its own repository too.
+    agent_org = f"agent-{session.agent_id.hex}"
+    assert forge.created_pull_requests == [
+        {"repo": f"{agent_org}/fork-repo", "title": "main -> main", "head": "main", "base": "main"},
+        {"repo": "mirrors/mirror-repo", "title": "main -> main", "head": "main", "base": "main"},
+        {"repo": "acme/widgets", "title": "main -> main", "head": "main", "base": "main"},
     ]
     assert result.view is not None
-    assert result.view.layers[1].number == 1
-    # The sandbox head is published before the cross-fork PR is opened, even without a commit,
-    # so the PR can never point at a stale fork branch.
+    assert result.view.layers[2].number is not None
+    assert result.view.layers[1].number is not None
+    assert forge.created_pull_requests[0] != forge.created_pull_requests[1]
     assert _ext(manager).branch_syncs == [
         ("fork_sandbox", "push", "main"),
         ("mirror_fork", "push", "main"),
+        ("upstream_mirror", "push", "main"),
     ]
+
+
+def test_sync_replaces_a_number_recorded_for_the_wrong_repository(
+    repository: SqlPersistenceRepository, session: Session, tmp_path: Any
+) -> None:
+    """A fork number pointing at the mirror's PR must be dropped and re-adopted, not fatal."""
+    forge = FakeForge(kind=ForgeKind.GITEA)
+    forge.seed_pull_request(9)
+    forge.pull_requests[9] = forge.pull_requests[9].model_copy(update={"head": "main"})
+    manager = _manager(repository, tmp_path, mirror_forge=forge, fork_forge=forge)
+
+    record = ExternalPullRequest(
+        id=uuid4(),
+        session_id=session.id,
+        repo_id="repo1",
+        mount_name="widgets",
+        forge_kind=ForgeKind.GITEA.value,
+        head_branch="main",
+        base_branch="master",
+        numbers={"mirror": 9, "fork": 1},
+        urls={"mirror": "https://example.test/pr/9"},
+        head_refs={"mirror": "main", "fork": "main"},
+        created_at=datetime.now(UTC),
+        updated_at=datetime.now(UTC),
+    )
+    manager._persist_pr(record)
+
+    result = manager.sync(session, session.config.repositories[0])
+
+    assert "status=404" not in str(result.errors.get("fork", ""))
+    assert result.view is not None
+    assert result.view.layers[2].number == 9
 
 
 def test_sync_edge_pushes_clone_comment_to_fork(

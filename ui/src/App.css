@@ -8360,6 +8360,13 @@ a.changes-pr-badge:hover {
   overflow-wrap: anywhere;
 }
 
+.git-pr-layer-repo {
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
 .git-pr-layer-counts {
   margin-left: auto;
   font-size: 0.68rem;
