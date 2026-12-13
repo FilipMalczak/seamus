@@ -7,7 +7,7 @@ from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from langchain_core.runnables import RunnableConfig
@@ -757,3 +757,135 @@ async def test_pre_0087_additive_sql_migration_and_multi_attempt_roundtrip(
         assert t_id not in s2.threads
     finally:
         await upgraded_db.close()
+
+
+async def test_session_position_additive_migration_backfills_once(tmp_path: Path) -> None:
+    """A legacy schema gains ``position`` seeded from creation order exactly once."""
+    import json
+
+    from seamus.persistence.db.tables import sessions_table
+
+    legacy_db_url = f"sqlite+aiosqlite:///{tmp_path}/position.db"
+    cfg = {"model_name": "legacy-model"}
+    a_id = uuid4()
+    s_ids = [uuid4() for _ in range(3)]
+    created = [datetime(2024, 1, day, tzinfo=UTC) for day in (1, 2, 3)]
+
+    legacy_db = DatabaseManager(DatabaseSettings(database_url=legacy_db_url))
+    async with legacy_db.engine.begin() as conn:
+        await conn.exec_driver_sql(
+            """
+            CREATE TABLE sessions (
+                id CHAR(32) PRIMARY KEY,
+                agent_id CHAR(32) NOT NULL,
+                custom_name TEXT,
+                daemon_name TEXT,
+                config_json JSON NOT NULL,
+                status TEXT NOT NULL,
+                active_plan_id TEXT,
+                provenance_json JSON,
+                lineage_json JSON NOT NULL,
+                total_exchange_count INTEGER NOT NULL DEFAULT 0,
+                archived BOOLEAN NOT NULL DEFAULT 0,
+                created_at DATETIME NOT NULL,
+                touched_at DATETIME NOT NULL
+            )
+            """
+        )
+        # Insert in reverse creation order so the backfill cannot accidentally rely on rowid.
+        for s_id, created_at in reversed(list(zip(s_ids, created, strict=True))):
+            await conn.exec_driver_sql(
+                "INSERT INTO sessions (id, agent_id, custom_name, daemon_name, config_json, "
+                "status, active_plan_id, provenance_json, lineage_json, total_exchange_count, "
+                "archived, created_at, touched_at) "
+                "VALUES (?, ?, ?, NULL, ?, 'ACTIVE', NULL, NULL, '[]', 0, 0, ?, ?)",
+                (
+                    s_id.hex,
+                    a_id.hex,
+                    f"legacy-{s_id.hex[:4]}",
+                    json.dumps(cfg),
+                    created_at.isoformat(),
+                    created_at.isoformat(),
+                ),
+            )
+    await legacy_db.close()
+
+    upgraded_db = DatabaseManager(DatabaseSettings(database_url=legacy_db_url))
+    await upgraded_db.init_schema()
+
+    async def _positions(db: DatabaseManager) -> dict[str, int]:
+        async with db.connection() as conn:
+            res = await conn.execute(sessions_table.select())
+            return {str(row.id): int(row.position) for row in res.all()}
+
+    first = await _positions(upgraded_db)
+    assert [first[str(sid)] for sid in s_ids] == [0, 1, 2]
+
+    # Manual ordering written afterwards must survive future boots untouched.
+    async with upgraded_db.transaction() as conn:
+        await conn.exec_driver_sql("UPDATE sessions SET position = 7 WHERE id = ?", (s_ids[0].hex,))
+    await upgraded_db.close()
+
+    reopened_db = DatabaseManager(DatabaseSettings(database_url=legacy_db_url))
+    await reopened_db.init_schema()
+    final = await _positions(reopened_db)
+    await reopened_db.close()
+
+    assert final[str(s_ids[0])] == 7
+    assert final[str(s_ids[1])] == 1
+    assert final[str(s_ids[2])] == 2
+
+
+async def test_upsert_session_position_round_trip_and_default_guard(
+    sql_repo: SqlPersistenceRepository,
+) -> None:
+    """``position`` round-trips, orders loads, and is never reset by a caller that omits it."""
+    agent_id = uuid4()
+    session_a = uuid4()
+    session_b = uuid4()
+    now = datetime.now(UTC)
+
+    async def _upsert(session_id: UUID, created_at: datetime, position: int | None) -> None:
+        async with sql_repo.db.transaction() as conn:
+            await sql_repo.upsert_session(
+                conn,
+                session_id=session_id,
+                agent_id=agent_id,
+                custom_name=None,
+                daemon_name=None,
+                config_json={"model_name": "gpt-4o"},
+                status="ACTIVE",
+                active_plan_id=None,
+                provenance_json=None,
+                lineage_json=[],
+                total_exchange_count=0,
+                archived=False,
+                created_at=created_at,
+                touched_at=created_at,
+                position=position,
+            )
+
+    async with sql_repo.db.transaction() as conn:
+        await sql_repo.upsert_agent(
+            conn,
+            agent_id=agent_id,
+            custom_name=None,
+            generated_name="position-agent",
+            config_json={"model_name": "gpt-4o"},
+            archived=False,
+            created_at=now,
+            updated_at=now,
+        )
+
+    # session_b is created later but ordered first.
+    await _upsert(session_a, now, 1)
+    await _upsert(session_b, now, 0)
+
+    _agents, sessions_rows, _threads = await sql_repo.load_all_active_entities()
+    assert [r["id"] for r in sessions_rows] == [session_b, session_a]
+
+    # Upserting again without ``position`` must not reset ordering to the column default.
+    await _upsert(session_a, now, None)
+    _agents, sessions_rows, _threads = await sql_repo.load_all_active_entities()
+    assert [r["id"] for r in sessions_rows] == [session_b, session_a]
+    assert {r["id"]: r["position"] for r in sessions_rows}[session_a] == 1

@@ -109,6 +109,7 @@ class SqlPersistenceRepository:
         touched_at: datetime,
         head_attempt_id: UUID | None = None,
         paused: bool = False,
+        position: int | None = None,
     ) -> None:
         stmt = _dialect_upsert(conn, sessions_table).values(
             id=session_id,
@@ -118,6 +119,7 @@ class SqlPersistenceRepository:
             config_json=config_json,
             status=status,
             paused=paused,
+            position=0 if position is None else position,
             active_plan_id=active_plan_id,
             provenance_json=provenance_json,
             lineage_json=lineage_json,
@@ -127,24 +129,31 @@ class SqlPersistenceRepository:
             created_at=created_at,
             touched_at=touched_at,
         )
+        # Ownership (agent_id) is deliberately write-once here: only the dedicated move update
+        # may reassign a session, so a stale writer cannot resurrect it under its old agent.
+        # position joins the conflict set only when supplied, so a caller that forgets it cannot
+        # silently reset manual ordering to the column default.
+        update_values: dict[str, Any] = {
+            "custom_name": stmt.excluded.custom_name,
+            "daemon_name": stmt.excluded.daemon_name,
+            "config_json": stmt.excluded.config_json,
+            "status": stmt.excluded.status,
+            "paused": stmt.excluded.paused,
+            "active_plan_id": stmt.excluded.active_plan_id,
+            "provenance_json": stmt.excluded.provenance_json,
+            "lineage_json": stmt.excluded.lineage_json,
+            "head_attempt_id": func.coalesce(
+                stmt.excluded.head_attempt_id, sessions_table.c.head_attempt_id
+            ),
+            "total_exchange_count": stmt.excluded.total_exchange_count,
+            "archived": stmt.excluded.archived,
+            "touched_at": stmt.excluded.touched_at,
+        }
+        if position is not None:
+            update_values["position"] = stmt.excluded.position
         stmt = stmt.on_conflict_do_update(
             index_elements=[sessions_table.c.id],
-            set_={
-                "custom_name": stmt.excluded.custom_name,
-                "daemon_name": stmt.excluded.daemon_name,
-                "config_json": stmt.excluded.config_json,
-                "status": stmt.excluded.status,
-                "paused": stmt.excluded.paused,
-                "active_plan_id": stmt.excluded.active_plan_id,
-                "provenance_json": stmt.excluded.provenance_json,
-                "lineage_json": stmt.excluded.lineage_json,
-                "head_attempt_id": func.coalesce(
-                    stmt.excluded.head_attempt_id, sessions_table.c.head_attempt_id
-                ),
-                "total_exchange_count": stmt.excluded.total_exchange_count,
-                "archived": stmt.excluded.archived,
-                "touched_at": stmt.excluded.touched_at,
-            },
+            set_=update_values,
         )
         await conn.execute(stmt)
 
@@ -161,6 +170,76 @@ class SqlPersistenceRepository:
             .where(sessions_table.c.id == session_id)
             .values(paused=paused, touched_at=touched_at)
         )
+
+    async def update_session_positions(
+        self,
+        conn: AsyncConnection,
+        assignments: Sequence[tuple[UUID, int]],
+    ) -> None:
+        """Persist manual session ordering as one UPDATE per session."""
+        for session_id, position in assignments:
+            await conn.execute(
+                update(sessions_table)
+                .where(sessions_table.c.id == session_id)
+                .values(position=position)
+            )
+
+    async def reassign_session_agent_sql(
+        self,
+        conn: AsyncConnection,
+        *,
+        session_id: UUID,
+        target_agent_id: UUID,
+        custom_name: str | None,
+        position: int,
+        repo_path: str,
+        touched_at: datetime,
+    ) -> None:
+        """Reassign a session (and its dependants) to another agent inside one transaction."""
+        await conn.execute(
+            update(sessions_table)
+            .where(sessions_table.c.id == session_id)
+            .values(
+                agent_id=target_agent_id,
+                custom_name=custom_name,
+                position=position,
+                touched_at=touched_at,
+            )
+        )
+        await conn.execute(
+            update(llm_usage_table)
+            .where(llm_usage_table.c.session_id == session_id)
+            .values(agent_id=target_agent_id)
+        )
+        repo_key = f"session:{session_id}"
+        await conn.execute(
+            update(git_sync_state_table)
+            .where(git_sync_state_table.c.repo_key == repo_key)
+            .values(repo_path=repo_path, sync_pr_number=None)
+        )
+        pending_rows = (
+            await conn.execute(
+                select(git_outbox_table.c.id, git_outbox_table.c.payload_json).where(
+                    and_(
+                        (git_outbox_table.c.session_id == session_id)
+                        | (git_outbox_table.c.repo_key == repo_key),
+                        git_outbox_table.c.status == "PENDING",
+                    )
+                )
+            )
+        ).all()
+        for row_id, payload in pending_rows:
+            if not isinstance(payload, dict):
+                continue
+            rewritten = dict(payload)
+            rewritten["agent_id"] = str(target_agent_id)
+            if "repo_path" in rewritten:
+                rewritten["repo_path"] = repo_path
+            await conn.execute(
+                update(git_outbox_table)
+                .where(git_outbox_table.c.id == row_id)
+                .values(payload_json=rewritten)
+            )
 
     async def upsert_attempt(
         self,
@@ -559,7 +638,7 @@ class SqlPersistenceRepository:
                 for r in await conn.execute(
                     select(sessions_table)
                     .where(~sessions_table.c.archived)
-                    .order_by(sessions_table.c.created_at)
+                    .order_by(sessions_table.c.position, sessions_table.c.created_at)
                 )
             ]
             threads_rows = [
@@ -1569,11 +1648,11 @@ class SqlPersistenceRepository:
             )
             agent_active_buckets = await self._query_usage_scope_buckets(
                 conn,
-                and_(u.c.agent_id == agent_id, ~sessions_table.c.archived),
+                and_(sessions_table.c.agent_id == agent_id, ~sessions_table.c.archived),
                 join_sessions=True,
             )
             agent_all_buckets = await self._query_usage_scope_buckets(
-                conn, u.c.agent_id == agent_id
+                conn, sessions_table.c.agent_id == agent_id, join_sessions=True
             )
 
             by_model_res = await conn.execute(
@@ -1627,9 +1706,9 @@ class SqlPersistenceRepository:
         total_cost_expr = func.sum(u.c.cost_usd)
         async with self.db.connection() as conn:
             res = await conn.execute(
-                select(u.c.agent_id, active_cost_expr, total_cost_expr)
+                select(sessions_table.c.agent_id, active_cost_expr, total_cost_expr)
                 .select_from(u.join(sessions_table, u.c.session_id == sessions_table.c.id))
-                .group_by(u.c.agent_id)
+                .group_by(sessions_table.c.agent_id)
             )
             totals: dict[UUID, tuple[Decimal | None, Decimal | None]] = {}
             for row in res.all():

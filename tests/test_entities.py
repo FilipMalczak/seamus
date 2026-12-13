@@ -512,3 +512,29 @@ def test_resolve_thread_root_id_plain_and_fallback() -> None:
     # Unknown IDs resolve to themselves
     unknown = uuid4()
     assert session.resolve_thread_root_id(unknown) == unknown
+
+
+def test_session_positions_append_and_order() -> None:
+    """New sessions append; ``ordered_sessions`` honors injected positions deterministically."""
+    agent = Agent(
+        config=AgentConfig(
+            inference=InferenceConfig(credential="test-key"),
+            model_name="test-model",
+            mode="plan",
+        ),
+        name="ordering-agent",
+    )
+    first = agent.create_session(name="first")
+    second = agent.create_session(name="second")
+    third = agent.create_session(name="third")
+
+    assert [first.position, second.position, third.position] == [0, 1, 2]
+    assert agent.next_session_position() == 3
+    assert agent.ordered_sessions() == [first, second, third]
+
+    # Manual reordering is authoritative over creation order.
+    third.position = 0
+    second.position = 1
+    first.position = 2
+    assert agent.ordered_sessions() == [third, second, first]
+    assert agent.next_session_position() == 3

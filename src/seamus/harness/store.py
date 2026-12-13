@@ -427,6 +427,7 @@ class HarnessStore:
                     daemon_name=sr["daemon_name"],
                     status=session_status,
                     paused=bool(sr.get("paused", False)),
+                    position=int(sr.get("position") or 0),
                     provenance=prov,
                     lineage=lineage,
                     attempts=hydrated_attempts,
@@ -1002,6 +1003,7 @@ class HarnessStore:
                 config_json=session.config.model_dump(mode="json"),
                 status=session.status.value,
                 paused=session.paused,
+                position=session.position,
                 active_plan_id=session.active_plan_id,
                 provenance_json=(
                     session.provenance.model_dump(mode="json") if session.provenance else None
@@ -1087,6 +1089,7 @@ class HarnessStore:
                 config_json=session.config.model_dump(mode="json"),
                 status=session.status.value,
                 paused=session.paused,
+                position=session.position,
                 active_plan_id=session.active_plan_id,
                 provenance_json=(
                     session.provenance.model_dump(mode="json") if session.provenance else None
@@ -3074,6 +3077,7 @@ class HarnessStore:
                 config_json=session.config.model_dump(mode="json"),
                 status=session.status.value,
                 paused=session.paused,
+                position=session.position,
                 active_plan_id=session.active_plan_id,
                 provenance_json=(
                     session.provenance.model_dump(mode="json") if session.provenance else None
@@ -3594,6 +3598,7 @@ class HarnessStore:
                 config_json=session.config.model_dump(mode="json"),
                 status=session.status.value,
                 paused=session.paused,
+                position=session.position,
                 active_plan_id=session.active_plan_id,
                 provenance_json=(
                     session.provenance.model_dump(mode="json") if session.provenance else None
