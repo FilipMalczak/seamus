@@ -2866,11 +2866,11 @@ class SessionAgentRunner:
             "Use one of: " + ", ".join(r.id for r in self.session.config.repositories)
         )
 
-    def _run_pr_tool(self, repo_id: str, action: Any) -> str:
+    def _run_pr_tool(self, repo_id: str, action: Callable[[Any], str]) -> str:
         """Run one PR tool action, refreshing the prompt snapshot on success."""
         repo_cfg = self._pr_repo_config(repo_id)
         try:
-            message = action(repo_cfg)
+            message: str = action(repo_cfg)
         except (ValueError, RuntimeError) as exc:
             return f"Pull request action failed: {exc}"
         self._refresh_pr_prompt_snapshot()

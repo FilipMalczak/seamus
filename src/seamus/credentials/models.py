@@ -235,17 +235,17 @@ class RunnabilityStatus(BaseModel):
 def iter_credential_leaves(cred: Credential) -> list[tuple[str, CredentialLeaf]]:
     """Return `(field_name, leaf)` pairs for all non-None leaves of a credential."""
     if isinstance(cred, ApiTokenCredential):
-        leaves: list[tuple[str, CredentialLeaf]] = [("token", cred.token)]
+        token_leaves: list[tuple[str, CredentialLeaf]] = [("token", cred.token)]
         if cred.username is not None:
-            leaves.append(("username", cred.username))
-        return leaves
+            token_leaves.append(("username", cred.username))
+        return token_leaves
     if isinstance(cred, LoginPasswordCredential):
         return [("username", cred.username), ("password", cred.password)]
     if isinstance(cred, SshKeyCredential):
-        leaves: list[tuple[str, CredentialLeaf]] = [("private_key", cred.private_key)]
+        key_leaves: list[tuple[str, CredentialLeaf]] = [("private_key", cred.private_key)]
         if cred.passphrase is not None:
-            leaves.append(("passphrase", cred.passphrase))
-        return leaves
+            key_leaves.append(("passphrase", cred.passphrase))
+        return key_leaves
     return []
 
 
