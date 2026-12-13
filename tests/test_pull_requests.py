@@ -411,13 +411,18 @@ def test_create_pull_request_uses_cross_fork_head(
         {
             "repo": "mirrors/mirror-repo",
             "title": "mirror-repo: main",
-            "head": f"agent-{session.agent_id.hex}:fork-repo:main",
+            "head": f"agent-{session.agent_id.hex}/fork-repo:main",
             "base": "main",
         }
     ]
     assert result.view is not None
     assert result.view.layers[1].number == 1
-    assert _ext(manager).branch_syncs == [("mirror_fork", "push", "main")]
+    # The sandbox head is published before the cross-fork PR is opened, even without a commit,
+    # so the PR can never point at a stale fork branch.
+    assert _ext(manager).branch_syncs == [
+        ("fork_sandbox", "push", "main"),
+        ("mirror_fork", "push", "main"),
+    ]
 
 
 def test_sync_edge_pushes_clone_comment_to_fork(

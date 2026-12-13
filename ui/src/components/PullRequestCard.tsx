@@ -121,6 +121,8 @@ export function PullRequestCard({
   const createKey = `${repo.attachment_id}:pr:create`;
   const syncKey = `${repo.attachment_id}:pr:sync`;
   const canCreate = repo.gitea_enabled;
+  // A clean working copy makes the commit choice meaningless: the sandbox head is pushed as-is.
+  const isDirty = repo.has_uncommitted_changes;
   const title = canCreate
     ? "External pull request across upstream, mirror, fork, and sandbox"
     : "Gitea persistence is disabled; external pull requests need Gitea enabled.";
@@ -169,11 +171,12 @@ export function PullRequestCard({
       {confirming && (
         <div className="git-pr-confirm">
           <span className="git-pr-confirm-text">
-            {repo.has_uncommitted_changes
+            {isDirty
               ? `${repo.uncommitted_files_count} uncommitted ${
                   repo.uncommitted_files_count === 1 ? "file" : "files"
-                } in the sandbox. Commit before creating the pull request?`
-              : "Create the pull request from the fork into the mirror?"}
+                } in the sandbox. Commit them into the pull request branch?`
+              : "Create the pull request from this session's fork into the mirror? The sandbox " +
+                "head is pushed first, so the PR reflects your latest commit."}
           </span>
           <div className="git-pr-confirm-actions">
             <button
@@ -182,25 +185,27 @@ export function PullRequestCard({
               disabled={busyKey !== null}
               onClick={() => {
                 setConfirming(false);
-                onCreate(repo, true);
+                onCreate(repo, isDirty);
               }}
             >
               {busyKey === createKey ? (
                 <Loader2 className="git-icon-xs animate-spin" />
               ) : null}
-              <span>Yes, commit &amp; create</span>
+              <span>{isDirty ? "Yes, commit & create" : "Create pull request"}</span>
             </button>
-            <button
-              type="button"
-              className="changes-gitea-link-pill"
-              disabled={busyKey !== null}
-              onClick={() => {
-                setConfirming(false);
-                onCreate(repo, false);
-              }}
-            >
-              <span>Create without committing</span>
-            </button>
+            {isDirty && (
+              <button
+                type="button"
+                className="changes-gitea-link-pill"
+                disabled={busyKey !== null}
+                onClick={() => {
+                  setConfirming(false);
+                  onCreate(repo, false);
+                }}
+              >
+                <span>Create without committing</span>
+              </button>
+            )}
             <button
               type="button"
               className="changes-gitea-link-pill"

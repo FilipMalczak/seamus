@@ -602,9 +602,9 @@ class ExternalPullRequestManager:
             except ValueError as exc:
                 if "No uncommitted changes" not in str(exc):
                     raise
-            self.ext_mgr.push_to_gitea(
-                session.agent_id, session.id, mount_name, branches=[head_branch]
-            )
+        # Publish the sandbox head regardless of whether we just committed: a PR against a stale
+        # fork branch would be empty or point at the wrong commit.
+        self._sync_branches(session, repo_cfg, mount_name, "fork_clone", "push", head_branch)
 
         mirror_name = self.ext_mgr.ensure_mirror_in_gitea(repo_cfg)
         fork_name = self.ext_mgr.ensure_session_fork_in_gitea(
@@ -614,10 +614,12 @@ class ExternalPullRequestManager:
 
         agent_org = f"agent-{session.agent_id.hex}"
         gitea_forge = self.gitea_forge
+        # Gitea parses `head` as `<owner>[/<repo>]:<branch>`, splitting on the first colon only, so
+        # the fork coordinates must be slash-separated.
         ref = gitea_forge.create_pull_request(
             RepositoryRef(owner=MIRRORS_ORG_NAME, name=mirror_name),
             title=f"{mirror_name}: {head_branch}",
-            head=f"{agent_org}:{fork_name}:{head_branch}",
+            head=f"{agent_org}/{fork_name}:{head_branch}",
             base=head_branch,
             body="",
         )
@@ -644,7 +646,7 @@ class ExternalPullRequestManager:
             },
             head_refs={
                 PullRequestLayer.UPSTREAM.value: head_branch,
-                PullRequestLayer.MIRROR.value: f"{agent_org}:{fork_name}:{head_branch}",
+                PullRequestLayer.MIRROR.value: f"{agent_org}/{fork_name}:{head_branch}",
                 PullRequestLayer.FORK.value: head_branch,
                 PullRequestLayer.CLONE.value: head_branch,
             },
