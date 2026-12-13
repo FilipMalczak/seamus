@@ -6,13 +6,21 @@ If you are Seamus-driven agent, this file takes precedence over AGENTS.md.
 
 ## Task numbering
 
-when working with branches and decision entries, you pick a task number. 
+When working with branches and decision entries, you pick a task number. 
 Seamus is unlike other and work very well driving multiple agents over the same repo without conflicts. 
 It won't prevent agents making the same number choice, though. That means that you often need to rebase before your work can be merged.
 
-**New rule**: Pick actual number late into development, use a placeholder suring most of your work. 
+**New rule**: Pick actual number late into development, use a placeholder during most of your work. 
 
 **New rule**: Before you report work done, pull the initial branch from which you branched off and rebase your feature branch if needed. 
+
+## Preparing examples
+
+I often do manual testing of your work, per feature branch. I find using steerable model very useful for that - I can prepare a script of agent actions to bring harness to specific state in which I can confirm some behaviours and capabilities.
+
+**New rule**: Whenever working on a new feature, consider if there are steerable model scenarios that could be prepared to simplify manual testing. If so, include them in the implementation and advise on their usage.
+
+> Grouping the examples in a subdirectory of `<repo>/examples` directory and adding per-subdirectory README.md explaining their usage is a common and tested pattern.
 
 # Overwrites
 
