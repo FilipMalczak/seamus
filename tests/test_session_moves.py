@@ -140,8 +140,9 @@ async def test_move_refuses_busy_session_but_allows_paused(store: HarnessStore) 
             await task
 
     # A finished task no longer marks the session busy.
-    runner._active_task = asyncio.get_running_loop().create_future()
-    runner._active_task.set_result(None)
+    finished = asyncio.get_running_loop().create_task(asyncio.sleep(0))
+    await finished
+    runner._active_task = finished
     ws_mgr = get_workspace_manager()
     with patch.object(
         type(ws_mgr), "move_session_between_agents", return_value=Path("/nonexistent/x")
