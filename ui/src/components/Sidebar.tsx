@@ -26,6 +26,7 @@ import {
 import { getAgent, getSession } from "../api/client";
 import type { AgentConfig, AgentStatus, SystemInfoResponse } from "../api/types";
 import type { FullAgentNode } from "../hooks/useAgentsTree";
+import { RowActionGroup } from "./RowActionGroup";
 import { formatCost } from "../utils/formatCost";
 import {
   TREE_EXPANDED_AGENTS_KEY,
@@ -599,84 +600,101 @@ export function Sidebar({
 
                   <div className="node-actions">
                     {!readOnly && (
-                      <>
-                        <button
-                          type="button"
-                          className="icon-action-btn"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            if (isEditingAgent) {
-                              handleSaveAgent(agent.id);
-                            } else {
-                              startEditing(`agent:${agent.id}`, agent.name);
-                            }
-                          }}
-                          title={isEditingAgent ? "Accept Name" : "Edit Agent Name"}
-                        >
-                          {isEditingAgent ? (
-                            <Check className="size-3 text-emerald-400" />
-                          ) : (
-                            <Pencil className="size-3" />
+                      <button
+                        type="button"
+                        className="icon-action-btn"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleCreateSession(agent.id);
+                        }}
+                        title="New Session"
+                      >
+                        <Plus className="size-3.5" />
+                      </button>
+                    )}
+                    <RowActionGroup
+                      actions={
+                        <>
+                          {!readOnly && !isEditingAgent && (
+                            <button
+                              type="button"
+                              className="icon-action-btn"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                startEditing(`agent:${agent.id}`, agent.name);
+                              }}
+                              title="Edit Agent Name"
+                            >
+                              <Pencil className="size-3" />
+                            </button>
                           )}
-                        </button>
-                        <button
-                          type="button"
-                          className="icon-action-btn"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            promptArchiveAgent(agent);
-                          }}
-                          title="Archive Agent"
-                        >
-                          <Archive className="size-3" />
-                        </button>
-                        {enableDelete && (
+                          {!readOnly && (
+                            <>
+                              <button
+                                type="button"
+                                className="icon-action-btn"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  promptArchiveAgent(agent);
+                                }}
+                                title="Archive Agent"
+                              >
+                                <Archive className="size-3" />
+                              </button>
+                              {enableDelete && (
+                                <button
+                                  type="button"
+                                  className="icon-action-btn text-rose-400 hover:text-rose-300"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    promptDeleteAgent(agent);
+                                  }}
+                                  title="Delete Agent"
+                                >
+                                  <Trash2 className="size-3" />
+                                </button>
+                              )}
+                            </>
+                          )}
                           <button
                             type="button"
-                            className="icon-action-btn text-rose-400 hover:text-rose-300"
+                            className="icon-action-btn"
+                            onClick={async (e) => {
+                              e.stopPropagation();
+                              const cfg = agent.config ?? (await getAgent(agent.id)).config;
+                              onEditConfig(
+                                `Agent Config (${agentDisplay})`,
+                                cfg,
+                                async (updated) => {
+                                  if (onUpdateAgentConfig) {
+                                    await onUpdateAgentConfig(agent.id, updated);
+                                  }
+                                },
+                                agent.id
+                              );
+                            }}
+                            title="View / Edit Agent Config"
+                          >
+                            <Settings className="size-3.5" />
+                          </button>
+                        </>
+                      }
+                      pinned={
+                        !readOnly && isEditingAgent ? (
+                          <button
+                            type="button"
+                            className="icon-action-btn"
                             onClick={(e) => {
                               e.stopPropagation();
-                              promptDeleteAgent(agent);
+                              handleSaveAgent(agent.id);
                             }}
-                            title="Delete Agent"
+                            title="Accept Name"
                           >
-                            <Trash2 className="size-3" />
+                            <Check className="size-3 text-emerald-400" />
                           </button>
-                        )}
-                        <button
-                          type="button"
-                          className="icon-action-btn"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleCreateSession(agent.id);
-                          }}
-                          title="New Session"
-                        >
-                          <Plus className="size-3.5" />
-                        </button>
-                      </>
-                    )}
-                    <button
-                      type="button"
-                      className="icon-action-btn"
-                      onClick={async (e) => {
-                        e.stopPropagation();
-                        const cfg = agent.config ?? (await getAgent(agent.id)).config;
-                        onEditConfig(
-                          `Agent Config (${agentDisplay})`,
-                          cfg,
-                          async (updated) => {
-                            if (onUpdateAgentConfig) {
-                              await onUpdateAgentConfig(agent.id, updated);
-                            }
-                          },
-                          agent.id
-                        );
-                      }}
-                      title="View / Edit Agent Config"
-                    >
-                      <Settings className="size-3.5" />
-                    </button>
+                        ) : undefined
+                      }
+                    />
                   </div>
                 </div>
 
@@ -836,95 +854,112 @@ export function Sidebar({
                               </span>
 
                               <div className="node-actions">
-                                {!readOnly && (
-                                  <>
-                                    <button
-                                      type="button"
-                                      className="icon-action-btn"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        if (isEditingSession) {
-                                          handleSaveSession(agent.id, session.id);
-                                        } else {
-                                          startEditing(
-                                            `session:${session.id}`,
-                                            session.name
-                                          );
-                                        }
-                                      }}
-                                      title={
-                                        isEditingSession ? "Accept Name" : "Edit Session Name"
-                                      }
-                                    >
-                                      {isEditingSession ? (
-                                        <Check className="size-3 text-emerald-400" />
-                                      ) : (
-                                        <Pencil className="size-3" />
+                                <RowActionGroup
+                                  actions={
+                                    <>
+                                      {!readOnly && !isEditingSession && (
+                                        <button
+                                          type="button"
+                                          className="icon-action-btn"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            startEditing(
+                                              `session:${session.id}`,
+                                              session.name
+                                            );
+                                          }}
+                                          title="Edit Session Name"
+                                        >
+                                          <Pencil className="size-3" />
+                                        </button>
                                       )}
-                                    </button>
-                                    <button
-                                      type="button"
-                                      className="icon-action-btn"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        promptArchiveSession(agent.id, session);
-                                      }}
-                                      title="Archive Session"
-                                    >
-                                      <Archive className="size-3" />
-                                    </button>
-                                    {enableDelete && (
+                                      {!readOnly && (
+                                        <>
+                                          <button
+                                            type="button"
+                                            className="icon-action-btn"
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              promptArchiveSession(agent.id, session);
+                                            }}
+                                            title="Archive Session"
+                                          >
+                                            <Archive className="size-3" />
+                                          </button>
+                                          {enableDelete && (
+                                            <button
+                                              type="button"
+                                              className="icon-action-btn text-rose-400 hover:text-rose-300"
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                promptDeleteSession(agent.id, session);
+                                              }}
+                                              title="Delete Session"
+                                            >
+                                              <Trash2 className="size-3" />
+                                            </button>
+                                          )}
+                                          {onMoveSession && agents.length > 1 && (
+                                            <button
+                                              type="button"
+                                              className="icon-action-btn"
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                promptMoveSession(agent.id, session);
+                                              }}
+                                              title="Move to agent…"
+                                            >
+                                              <MoveRight className="size-3" />
+                                            </button>
+                                          )}
+                                        </>
+                                      )}
                                       <button
                                         type="button"
-                                        className="icon-action-btn text-rose-400 hover:text-rose-300"
-                                        onClick={(e) => {
+                                        className="icon-action-btn"
+                                        onClick={async (e) => {
                                           e.stopPropagation();
-                                          promptDeleteSession(agent.id, session);
+                                          const cfg =
+                                            session.config ??
+                                            (await getSession(agent.id, session.id)).config;
+                                          if (!cfg) return;
+                                          onEditConfig(
+                                            `Session Config (${sessionDisplay})`,
+                                            cfg,
+                                            async (updated) => {
+                                              if (onUpdateSessionConfig) {
+                                                await onUpdateSessionConfig(
+                                                  agent.id,
+                                                  session.id,
+                                                  updated
+                                                );
+                                              }
+                                            },
+                                            agent.id
+                                          );
                                         }}
-                                        title="Delete Session"
+                                        title="View / Edit Session Config"
                                       >
-                                        <Trash2 className="size-3" />
+                                        <Settings className="size-3.5" />
                                       </button>
-                                    )}
-                                    {onMoveSession && agents.length > 1 && (
+                                    </>
+                                  }
+                                  pinned={
+                                    !readOnly && isEditingSession ? (
                                       <button
                                         type="button"
                                         className="icon-action-btn"
                                         onClick={(e) => {
                                           e.stopPropagation();
-                                          promptMoveSession(agent.id, session);
+                                          handleSaveSession(agent.id, session.id);
                                         }}
-                                        title="Move to agent…"
+                                        title="Accept Name"
                                       >
-                                        <MoveRight className="size-3" />
+                                        <Check className="size-3 text-emerald-400" />
                                       </button>
-                                    )}
-                                  </>
-                                )}
-                                <button
-                                  type="button"
-                                  className="icon-action-btn"
-                                  onClick={async (e) => {
-                                    e.stopPropagation();
-                                    const cfg =
-                                      session.config ??
-                                      (await getSession(agent.id, session.id)).config;
-                                    if (!cfg) return;
-                                    onEditConfig(
-                                      `Session Config (${sessionDisplay})`,
-                                      cfg,
-                                      async (updated) => {
-                                        if (onUpdateSessionConfig) {
-                                          await onUpdateSessionConfig(agent.id, session.id, updated);
-                                        }
-                                      },
-                                      agent.id
-                                    );
-                                  }}
-                                  title="View / Edit Session Config"
-                                >
-                                  <Settings className="size-3.5" />
-                                </button>
+                                    ) : undefined
+                                  }
+                                />
                               </div>
                             </div>
 
@@ -1039,34 +1074,6 @@ export function Sidebar({
                                         </button>
 
                                         <div className="thread-right-actions">
-                                          {!readOnly && (
-                                          <button
-                                            type="button"
-                                            className="icon-action-btn"
-                                            onClick={(e) => {
-                                              e.stopPropagation();
-                                              if (isEditingThread) {
-                                                handleSaveThread(
-                                                  agent.id,
-                                                  session.id,
-                                                  thread.id
-                                                );
-                                              } else {
-                                                startEditing(
-                                                  `thread:${thread.id}`,
-                                                  thread.name
-                                                );
-                                              }
-                                            }}
-                                            title={isEditingThread ? "Accept Name" : "Edit Thread Name"}
-                                          >
-                                            {isEditingThread ? (
-                                              <Check className="size-2.5 text-emerald-400" />
-                                            ) : (
-                                              <Pencil className="size-2.5" />
-                                            )}
-                                          </button>
-                                          )}
                                           {(thread.attempt_count ?? 1) > 1 && (
                                             <span
                                               className="thread-attempts-badge"
@@ -1088,6 +1095,48 @@ export function Sidebar({
                                           >
                                             {thread.is_open ? "Open" : "Closed"}
                                           </span>
+                                          {!readOnly && (
+                                            <RowActionGroup
+                                              compact
+                                              actions={
+                                                !isEditingThread ? (
+                                                  <button
+                                                    type="button"
+                                                    className="icon-action-btn"
+                                                    onClick={(e) => {
+                                                      e.stopPropagation();
+                                                      startEditing(
+                                                        `thread:${thread.id}`,
+                                                        thread.name
+                                                      );
+                                                    }}
+                                                    title="Edit Thread Name"
+                                                  >
+                                                    <Pencil className="size-2.5" />
+                                                  </button>
+                                                ) : undefined
+                                              }
+                                              pinned={
+                                                isEditingThread ? (
+                                                  <button
+                                                    type="button"
+                                                    className="icon-action-btn"
+                                                    onClick={(e) => {
+                                                      e.stopPropagation();
+                                                      handleSaveThread(
+                                                        agent.id,
+                                                        session.id,
+                                                        thread.id
+                                                      );
+                                                    }}
+                                                    title="Accept Name"
+                                                  >
+                                                    <Check className="size-2.5 text-emerald-400" />
+                                                  </button>
+                                                ) : undefined
+                                              }
+                                            />
+                                          )}
                                         </div>
                                       </div>
                                     );
