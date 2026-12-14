@@ -410,11 +410,13 @@ def reset_workspace_manager_per_test(tmp_path: Path) -> Generator[None, None, No
     from seamus.persistence.config import get_database_settings
     from seamus.persistence.db.engine import reset_db_manager
     from seamus.persistence.outbox import reset_outbox_worker
+    from seamus.startup import reset_startup_state
 
     os.environ["DATABASE_URL"] = f"sqlite+aiosqlite:///{tmp_path}/seamus_test.db"
     get_database_settings.cache_clear()
     reset_db_manager(None)
     reset_outbox_worker(None)
+    reset_startup_state()
     reset_workspace_manager(None)
     reset_system_settings_store(None)
     reset_config_template_store(None)
@@ -445,4 +447,5 @@ def reset_workspace_manager_per_test(tmp_path: Path) -> Generator[None, None, No
     reset_workspace_manager(None)
     reset_system_settings_store(None)
     reset_config_template_store(None)
+    reset_startup_state()
     get_persistence_settings.cache_clear()

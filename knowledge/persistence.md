@@ -178,7 +178,7 @@ sequenceDiagram
 
 ## 7. Startup Upgrade Migration (`BACKFILL_SCHEMA_VERSION = 3`)
 
-When `_app_lifespan` sees `system_state["sql_backfill_status"]["completed"] == True` and `schema_version < 3`, it invokes `run_schema_v3_compaction_migration()` before `hydrate_from_sql()`:
+When the background `_startup_recovery` task sees `system_state["sql_backfill_status"]["completed"] == True` and `schema_version < 3`, it invokes `run_schema_v3_compaction_migration()` before `hydrate_from_sql()`:
 1. Compacts historical `thread_events` per thread via `compact_event_list()` (dropping `RAW`/`STATE_SNAPSHOT`/`MESSAGES_SNAPSHOT`, promoting legacy `RAW` `on_chain_start` human messages, coalescing deltas while preserving `git_commit_sha` & `checkpoint_id`).
 2. Imports any legacy on-disk `agent/state/threads/{tid}/pending_wait.json` and `external_checkpoints.json` into SQL if not already present.
 3. Deduplicates legacy inline `lg_checkpoint_blobs` (`blob_hash IS NULL`) into `lg_blob_data`.
@@ -253,7 +253,8 @@ Depth matters: `sync_unpushed_local_commits` only walks depth <= 2 under the wor
 - [architecture.md](./architecture.md) — System components, dependencies, and execution lifecycles.
 - [abstractions.md](./abstractions.md) — Persistence contracts (`DatabaseManager`, `SqlPersistenceRepository`, `AsyncSqlCheckpointSaver`, `GitWorkspaceManager`, `GitCheckpointSaver`, `get_thread_seed_messages`, `strip_seed_prefix`).
 - [inference_history.md](./inference_history.md) — Exact inference message history behavior across rewind, branching, retries, overlap seeding, and restart reconciliation (`REQ-063`, `INV-078`).
-- [invariants.md](./invariants.md) — Enforced invariants (`INV-005`, `INV-017`, `INV-018`, `INV-022`, `INV-025`, `INV-030`, `INV-032`, `INV-078`, `INV-089`, `INV-090`).
+- [invariants.md](./invariants.md) — Enforced invariants (`INV-005`, `INV-017`, `INV-018`, `INV-022`, `INV-025`, `INV-030`, `INV-032`, `INV-078`, `INV-089`, `INV-090`, `INV-093`).
+- [0119-parallel-startup-and-outbox-drain.md](../decisions/0119-parallel-startup-and-outbox-drain.md) — Serve-first lifespan, readiness-gated API, and concurrent outbox drain.
 - [0114-archived-agents-and-sessions-browser.md](../decisions/0114-archived-agents-and-sessions-browser.md) — Read-only archived reads and the `_archive/` clone cache depth rule.
 - [0088-storage-split-and-event-dedup.md](../decisions/0088-storage-split-and-event-dedup.md) — Canonical decision record for the Git vs. SQL storage split and deduplication.
 - [0087-SUPERSEDED-session-attempt-layer.md](../decisions/0087-SUPERSEDED-session-attempt-layer.md) — Attempt epoch model and G1 monotonic workspace rewind.

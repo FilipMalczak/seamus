@@ -151,6 +151,9 @@ An automated Git commit generated whenever a LangGraph checkpointer saves state,
 ### Store Hydration
 The startup process wherein `HarnessStore` reconstructs in-memory domain entities (`Agent`, `Session`, `Thread`). Once `system_state["sql_backfill_status"]["completed"] == True`, hydration reads directly from the operational SQL database (`hydrate_from_sql()`); otherwise it discovers organizations (`agent-*`) and repositories (`agent`, `session-*`) on Gitea (ignoring prefixed/archived orgs) and runs crash-safe `backfill_store_to_sql()`.
 
+### Readiness Gate
+A process-wide `asyncio.Event` in `seamus.startup` that is cleared when the FastAPI lifespan arms startup recovery and set when that recovery finishes or fails. `/api/v-alpha/*` routes await it (bounded, fail-open) so requests never see a half-hydrated or soon-to-be-swapped `HarnessStore`; `/health`, the UI, and static assets are never gated. Defaults to READY when no lifespan ran.
+
 ### Transactional Outbox (`git_outbox`)
 A durable SQL write-ahead log table queuing deferred Git/Gitea mutations (branch pushes, config commits, turn-boundary state snapshots, archives, and hard deletes) for asynchronous execution by `GitOutboxWorker`, eliminating Gitea HTTP latency from the inference and delete hot paths.
 

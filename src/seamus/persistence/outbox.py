@@ -19,6 +19,7 @@ if TYPE_CHECKING:
 from seamus.persistence.config import DatabaseSettings, get_database_settings
 from seamus.persistence.db.repository import SqlPersistenceRepository
 from seamus.persistence.git_lock import clean_stale_locks, get_repo_lock
+from seamus.startup import wait_until_ready
 
 logger = logging.getLogger(__name__)
 
@@ -381,6 +382,11 @@ async def default_outbox_executor(job: dict[str, Any]) -> str | None:
     repo_key = str(job["repo_key"])
     payload: dict[str, Any] = dict(job.get("payload_json") or {})
     repo = SqlPersistenceRepository()
+
+    if op_type in (OutboxOpType.OPEN_SYNC_PR, OutboxOpType.CLOSE_SYNC_PR):
+        # These branches resolve the session from the in-memory store; wait for startup
+        # recovery so the worker cannot trigger a loop-blocking ensure_hydrated() call.
+        await wait_until_ready()
 
     def _run_sync() -> tuple[str | None, str | None]:
         agent_id_raw = payload.get("agent_id")

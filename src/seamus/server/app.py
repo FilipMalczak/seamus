@@ -15,6 +15,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from seamus.server.routes import api_router
+from seamus.startup import begin_startup, mark_ready
 from seamus.telemetry import instrument_fastapi, setup_telemetry
 
 logger = logging.getLogger(__name__)
@@ -58,11 +59,16 @@ async def _background_hydration_and_recovery() -> None:
         await asyncio.sleep(2.0)
 
 
-@asynccontextmanager
-async def _app_lifespan(_app: FastAPI) -> AsyncIterator[None]:
-    """Sweep stale locks, hydrate state (retrying if Gitea is booting), and resume turns."""
-    recovery_task: asyncio.Task[None] | None = None
-    pricing_task: asyncio.Task[None] | None = None
+# Startup recovery runs off the lifespan's critical path, so the background tasks it
+# spawns are parked here for the lifespan to cancel at shutdown.
+_pricing_task: asyncio.Task[None] | None = None
+_background_recovery_task: asyncio.Task[None] | None = None
+
+
+async def _startup_recovery() -> None:
+    """Initialize schema, start the outbox, hydrate state, and resume interrupted turns."""
+    global _background_recovery_task, _pricing_task
+
     try:
         from seamus.harness.store import HarnessStore, get_harness_store, reset_harness_store
         from seamus.persistence.backfill import (
@@ -73,16 +79,14 @@ async def _app_lifespan(_app: FastAPI) -> AsyncIterator[None]:
         )
         from seamus.persistence.db.engine import get_db_manager
         from seamus.persistence.db.repository import SqlPersistenceRepository
-        from seamus.persistence.git_lock import sweep_workspace_stale_locks
         from seamus.persistence.outbox import get_outbox_worker
         from seamus.persistence.workspace import get_workspace_manager
 
         await get_db_manager().init_schema()
-        pricing_task = asyncio.create_task(_warmup_pricing_catalog())
+        if _pricing_task is None or _pricing_task.done():
+            _pricing_task = asyncio.create_task(_warmup_pricing_catalog())
+        # Start draining the outbox before hydration so recovery work overlaps.
         await get_outbox_worker().start()
-
-        ws_mgr = get_workspace_manager()
-        await asyncio.to_thread(sweep_workspace_stale_locks, ws_mgr.workspace_root)
 
         sql_repo = SqlPersistenceRepository()
         backfill_status = await sql_repo.get_system_value(BACKFILL_STATE_KEY)
@@ -97,31 +101,56 @@ async def _app_lifespan(_app: FastAPI) -> AsyncIterator[None]:
                 await backfill_store_to_sql(store, force=True)
             await store.resume_interrupted_sessions()
         else:
+            # Release the gate before touching the legacy store: ensure_hydrated() can
+            # block on Gitea, and API requests must not wait out the readiness timeout for it.
+            mark_ready()
+            ws_mgr = get_workspace_manager()
             store = get_harness_store()
             if store._hydrated:
                 await asyncio.to_thread(ws_mgr.sync_unpushed_local_commits)
                 await backfill_store_to_sql(store)
                 await store.resume_interrupted_sessions()
             else:
-                recovery_task = asyncio.create_task(_background_hydration_and_recovery())
+                _background_recovery_task = asyncio.create_task(
+                    _background_hydration_and_recovery()
+                )
+    except asyncio.CancelledError:
+        raise
     except Exception:
         logger.debug("Startup recovery hook encountered an error", exc_info=True)
+    finally:
+        mark_ready()
+
+
+@asynccontextmanager
+async def _app_lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    """Arm the readiness gate, start recovery in the background, and serve HTTP immediately."""
+    global _background_recovery_task, _pricing_task
+
+    begin_startup()
+    startup_task = asyncio.create_task(_startup_recovery())
 
     try:
         yield
     finally:
+        if not startup_task.done():
+            startup_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await startup_task
         with contextlib.suppress(Exception):
             from seamus.persistence.outbox import get_outbox_worker
 
             await get_outbox_worker().stop()
-        if recovery_task is not None and not recovery_task.done():
-            recovery_task.cancel()
+        if _background_recovery_task is not None and not _background_recovery_task.done():
+            _background_recovery_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
-                await recovery_task
-        if pricing_task is not None and not pricing_task.done():
-            pricing_task.cancel()
+                await _background_recovery_task
+        _background_recovery_task = None
+        if _pricing_task is not None and not _pricing_task.done():
+            _pricing_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
-                await pricing_task
+                await _pricing_task
+        _pricing_task = None
 
 
 def create_app(dist_dir: Path | None = None) -> FastAPI:

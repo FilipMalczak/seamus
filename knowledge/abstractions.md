@@ -114,9 +114,15 @@ Interfaces, protocols, abstract base classes, implementations, package boundarie
 - Wording deliberately mirrors the UI (`AttemptTransitionSeparator`, `buildHiddenLabel`, synthetic/supervisory indicator stripping) so a pasted transcript reads like the conversation the operator saw.
 
 
+### `seamus.startup` (`src/seamus/startup.py`)
+- Process-wide readiness gate shared by the lifespan, the API router, and the outbox executor (no internal imports, so `persistence` can use it without importing `server`).
+- `begin_startup()` / `mark_ready()` / `is_ready()` / `wait_until_ready(timeout_s=60.0)` / `require_ready()` / `reset_startup_state()`: readiness defaults to READY (`None` event); only the lifespan's `begin_startup()` clears it. `wait_until_ready` is `await`-based and fails open after the timeout; `require_ready` is the zero-argument FastAPI dependency used by the API router.
+
+
 ### `seamus.server` (`src/seamus/server`)
 - Web framework and protocol mapping.
-- `create_app`: Factory assembling FastAPI app, CORS middleware, and APIRouters under `/api/v-alpha/`. Optionally mounts built `ui/dist` directory for standalone web serving.
+- `create_app`: Factory assembling FastAPI app, CORS middleware, and APIRouters under `/api/v-alpha/` (gated by `Depends(require_ready)`). Optionally mounts built `ui/dist` directory for standalone web serving. Performs the factory-time stale-lock sweep (`INV-064`).
+- `_app_lifespan` / `_startup_recovery`: The lifespan arms the readiness gate and spawns `_startup_recovery()` on the serving loop, yielding immediately so `/health` and the UI are served during recovery. Recovery initializes schema, starts `GitOutboxWorker` before hydration, runs the SQL-first or Gitea+backfill branch, resumes interrupted sessions, and marks ready in a `finally`; shutdown cancels the startup and Gitea-retry tasks, then stops the outbox worker.
 - Routes: Modular endpoint packages for config templates (`routes/config.py`), system settings (`routes/settings.py`), agents (`routes/agents.py`), sessions (`routes/sessions.py`, including non-forking `PATCH /.../health`, manual `POST /.../health/reseed`, and `GET /{session}/transcript` serving the whole-session Markdown export as `text/markdown`, and `POST .../session/{session}/move` body `{target_agent_id}`), threads (`routes/threads.py`, supporting `include_health` filtering alongside `PATCH /.../health`), artifacts (`routes/artifacts.py`), OpenBao vault (`routes/vault.py`), and system metadata (`routes/system.py`). Per-agent session ordering lives in `routes/agents.py`: `POST /agent/{agent}/sessions/order` body `{session_ids}` → 204 (the plural path avoids the `{session_identifier}` shadow).
 - Schemas: Pydantic request and response models enforcing API contracts (including `SystemInfoResponse`, `SystemLogfireInfo`, `SteerableResponseRequest`, `SteerableStrategyRequest`, `HealthEventInfoSchema`, `DaemonMessageInfoSchema` (`kind`, `label`, `scope` `thread` | `session`, `name`, `model`, exposed as `ChatMessageResponse.daemon`), `SessionHealthUpdateRequest`, `SessionReseedRequest`, `HealthSnapshot`, `SessionMoveRequest`, and `SessionOrderRequest`) and masking secrets where appropriate.
 
