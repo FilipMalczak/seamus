@@ -170,6 +170,19 @@ beforeEach(() => {
   };
 });
 
+test("REQ-077: grouping toggle is off by default and exposes its pressed state", async () => {
+  const { container, unmount } = await renderSidebar();
+  const toggle = buttonByTitle(container, "Group sessions by status");
+
+  assert.equal(toggle.getAttribute("aria-pressed"), "false");
+  assert.equal(container.querySelector(".tree-session-group-heading"), null);
+  await click(toggle);
+  assert.equal(toggle.getAttribute("aria-pressed"), "true");
+  assert.equal(container.querySelector(".tree-session-group-heading")?.textContent, "IDLE");
+
+  await unmount();
+});
+
 test("Sidebar renders the agent, session and thread nodes", async () => {
   const { container, unmount } = await renderSidebar({
     agents: [agent({ name: "my-agent" })],
@@ -902,6 +915,86 @@ function sessionLabels(container) {
 }
 
 
+test("REQ-077: status groups use canonical order, lifecycle precedence, and preserve manual order", async () => {
+  const sessions = {
+    [SESSION_C_ID]: session({
+      id: SESSION_C_ID,
+      name: "working-late",
+      position: 5,
+      threads: [thread({ status: "EXECUTING_TOOL" })],
+      paused: true,
+    }),
+    [SESSION_A_ID]: session({
+      id: SESSION_A_ID,
+      name: "idle-first",
+      position: 0,
+      threads: [thread({ status: "AWAITING_USER" })],
+    }),
+    [SESSION_B_ID_2]: session({
+      id: SESSION_B_ID_2,
+      name: "working-first",
+      position: 1,
+      threads: [thread({ status: "AWAITING_LLM" })],
+    }),
+    ["99999999-9999-4999-8999-999999999999"]: session({
+      id: "99999999-9999-4999-8999-999999999999",
+      name: "finished-killed",
+      position: 2,
+      status: "KILLED",
+      threads: [thread({ status: "ERROR" })],
+    }),
+    ["aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"]: session({
+      id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      name: "error",
+      position: 3,
+      threads: [thread({ status: "ERROR" })],
+    }),
+    ["bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"]: session({
+      id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      name: "finished-failed",
+      position: 4,
+      status: "FAILED",
+      threads: [thread({ status: "AWAITING_USER" })],
+    }),
+  };
+  const { container, unmount } = await renderSidebar({
+    agents: [agent({ sessionsMap: sessions })],
+  });
+
+  await click(buttonByTitle(container, "Group sessions by status"));
+  assert.deepEqual(
+    Array.from(container.querySelectorAll(".tree-session-group-heading"), (heading) => heading.textContent),
+    ["IDLE", "WORKING", "FINISHED", "ERROR"]
+  );
+  assert.deepEqual(sessionLabels(container), [
+    "idle-first",
+    "working-first",
+    "working-late",
+    "finished-killed",
+    "finished-failed",
+    "error",
+  ]);
+
+  await unmount();
+});
+
+test("REQ-077: selected active status override classifies the selected session", async () => {
+  const { container, unmount } = await renderSidebar({
+    agents: [agent({ sessionsMap: threeSessions() })],
+    selectedSessionId: SESSION_A_ID,
+    activeStatus: "EXECUTING_TOOL",
+  });
+
+  await click(buttonByTitle(container, "Group sessions by status"));
+  assert.deepEqual(
+    Array.from(container.querySelectorAll(".tree-session-group-heading"), (heading) => heading.textContent),
+    ["IDLE", "WORKING"]
+  );
+  assert.deepEqual(sessionLabels(container), ["second", "third", "first"]);
+
+  await unmount();
+});
+
 test("REQ-076: sessions render in persisted position order", async () => {
   const { container, unmount } = await renderSidebar({
     agents: [agent({ sessionsMap: threeSessions() })],
@@ -975,6 +1068,22 @@ test("REQ-076: dropping a session on a sibling reorders that agent", async () =>
   await unmount();
 });
 
+
+test("REQ-077: grouped sessions cannot be reordered within the same agent", async () => {
+  const { container, calls, unmount } = await renderSidebar({
+    agents: [agent({ sessionsMap: threeSessions() })],
+  });
+
+  await click(buttonByTitle(container, "Group sessions by status"));
+  await drag(sessionRows(container)[2], "dragstart");
+  await drag(sessionRows(container)[0], "dragover");
+  await drag(sessionRows(container)[0], "drop");
+  await settle();
+
+  assert.deepEqual(calls.reorderSessions, []);
+
+  await unmount();
+});
 
 test("REQ-075: dropping a session on another agent moves it there", async () => {
   const { container, calls, unmount } = await renderSidebar({

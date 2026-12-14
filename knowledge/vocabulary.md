@@ -28,6 +28,9 @@ A distinct user-intent interaction context with an agent (`name`, dedicated Gite
 ### Attempt (Execution Epoch)
 An ordered, parent-linked execution epoch inside a `Session` separating *what the user is trying to do* (`Session`) from *how the runtime executes it right now* (`Attempt`: config snapshot, `active_plan_id`, `AttemptStatus`, `AttemptTrigger` in `{initial, retry, reconfigure, recovery}`, and `AttemptProvenance` parent DAG pointer/slice/`commit_sha`). Governed by the Discrimination Rule: *"A change of intent creates a Session. A change of execution epoch creates an Attempt. A change of operational mode/phase or Sync PR acceptance creates a Thread."* Displayed in the unified feed via inline `ATTEMPT_TRANSITION` fork markers (`[View #N]`) and a compact header **Attempts** strip for read-only historical inspection (`?attempt_id=`).
 
+### Session Status Group
+A presentation-only navigation-tree bucket used by optional session grouping: `IDLE`, `WORKING`, `FINISHED`, or `ERROR`. It combines lifecycle and effective thread status for scanning and is not a persisted session status; lifecycle `KILLED`/`FAILED` maps to `FINISHED`, and paused state does not change the bucket ([REQ-077](./requirements.md#req-077-opt-in-session-status-grouping-in-the-navigation-tree), [0116-session-status-grouping.md](../decisions/0116-session-status-grouping.md)).
+
 ### Session Status
 The lifecycle posture of a session entity:
 - `ACTIVE`: Normal operational state; accepts user turns and runs tools.
