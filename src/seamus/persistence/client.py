@@ -323,6 +323,16 @@ class GiteaClient:
         )
         raise GiteaAPIError(msg)
 
+    def transfer_repo(self, repo_name: str, owner: str, new_owner: str) -> bool:
+        """Transfer a repository to another owner; 409 means a retry already moved it."""
+        payload = {"new_owner": new_owner}
+        res = self._request(
+            "POST",
+            f"{self.base_url}/api/v1/repos/{owner}/{repo_name}/transfer",
+            json=payload,
+        )
+        return res.status_code in (200, 201, 202, 409)
+
     def migrate_repo_as_mirror(
         self,
         clone_addr: str,

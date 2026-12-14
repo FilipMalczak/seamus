@@ -15,6 +15,8 @@ import {
   getArchiveTree,
   getSession,
   killSession,
+  moveSession,
+  reorderSessions,
   switchSessionMode,
   togglePauseSession,
   updateAgent,
@@ -379,6 +381,51 @@ export function useAgentsTree(mode: AgentsTreeMode = "active") {
     [refreshTree]
   );
 
+  const handleMoveSession = useCallback(
+    async (agentId: string, sessionId: string, targetAgentId: string) => {
+      try {
+        await moveSession(agentId, sessionId, targetAgentId);
+      } catch (err) {
+        // A refused move leaves the tree untouched server-side; resync to stay truthful.
+        await refreshTree();
+        throw err;
+      }
+      await refreshTree();
+      setSelectedAgentId(targetAgentId);
+      setSelectedSessionId(sessionId);
+      setSelectedThreadId(null);
+    },
+    [refreshTree]
+  );
+
+  const handleReorderSessions = useCallback(
+    async (agentId: string, orderedSessionIds: string[]) => {
+      const previous = agents;
+      setAgents((prev) =>
+        prev.map((agent) => {
+          if (agent.id !== agentId || !agent.sessionsMap) return agent;
+          const reordered: Record<string, SessionDetail> = {};
+          orderedSessionIds.forEach((id, index) => {
+            const session = agent.sessionsMap?.[id];
+            if (session) reordered[id] = { ...session, position: index };
+          });
+          for (const [id, session] of Object.entries(agent.sessionsMap)) {
+            if (!(id in reordered)) reordered[id] = session;
+          }
+          return { ...agent, sessionsMap: reordered };
+        })
+      );
+      try {
+        await reorderSessions(agentId, orderedSessionIds);
+      } catch (err) {
+        setAgents(previous);
+        await refreshTree();
+        throw err;
+      }
+    },
+    [agents, refreshTree]
+  );
+
   const handleDeleteSession = useCallback(
     async (agentId: string, sessionId: string) => {
       await deleteSession(agentId, sessionId);
@@ -469,6 +516,8 @@ export function useAgentsTree(mode: AgentsTreeMode = "active") {
     deleteAgent: handleDeleteAgent,
     archiveSession: handleArchiveSession,
     deleteSession: handleDeleteSession,
+    moveSession: handleMoveSession,
+    reorderSessions: handleReorderSessions,
     switchSessionMode: handleSwitchSessionMode,
     branchSession: handleBranchSession,
     acceptThread: handleAcceptThread,

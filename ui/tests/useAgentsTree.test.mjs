@@ -132,11 +132,12 @@ function makeTree() {
  * @param {object} tree The scripted tree.
  * @returns {{requests: Array<object>}} The recorded requests.
  */
-function installFetchStub(tree) {
+function installFetchStub(tree, options = {}) {
   const requests = [];
-  globalThis.fetch = async (url) => {
+  globalThis.fetch = async (url, init = {}) => {
     const href = String(url);
-    requests.push({ url: href });
+    const method = init.method ?? "GET";
+    requests.push({ url: href, method, body: init.body });
 
     const json = (payload) =>
       new Response(JSON.stringify(payload), {
@@ -155,6 +156,31 @@ function installFetchStub(tree) {
 
     if (href.endsWith("/agents")) {
       return json(tree.agents);
+    }
+
+
+    const moveMatch = href.match(/\/agent\/([^/]+)\/session\/([^/]+)\/move$/);
+    if (moveMatch) {
+      const source = decodeURIComponent(moveMatch[1]);
+      const sid = decodeURIComponent(moveMatch[2]);
+      const { target_agent_id: target } = JSON.parse(init.body);
+      tree.agentSessions[source] = (tree.agentSessions[source] || []).filter(
+        (id) => id !== sid
+      );
+      tree.agentSessions[target] = [...(tree.agentSessions[target] || []), sid];
+      tree.sessions[sid] = { ...tree.sessions[sid], agent_id: target };
+      return json(tree.sessions[sid]);
+    }
+
+
+    if (href.endsWith("/sessions/order")) {
+      if (options.failOrder) {
+        return new Response(
+          JSON.stringify({ detail: "Session order does not match the agent's sessions" }),
+          { status: 400, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      return new Response(null, { status: 204 });
     }
 
     const agentMatch = href.match(/\/agent\/([^/]+)$/);
@@ -195,7 +221,7 @@ function installFetchStub(tree) {
  */
 async function renderHook(options = {}) {
   const tree = options.tree ?? makeTree();
-  const stub = installFetchStub(tree);
+  const stub = installFetchStub(tree, options);
   const state = { current: null };
 
   function Probe() {
@@ -387,6 +413,132 @@ test("REQ-005: an empty tree selects nothing", async () => {
   assert.equal(state.current.agents.length, 0);
   assert.equal(state.current.selectedAgentId, null);
   assert.equal(state.current.selectedSessionId, null);
+
+  await unmount();
+});
+
+
+test("REQ-075: moving a session selects it under the target agent", async () => {
+  const { state, requests, unmount } = await renderHook();
+  await settle();
+
+
+  assert.equal(state.current.selectedAgentId, AGENT_A);
+  assert.equal(state.current.selectedSessionId, SESSION_NEW);
+
+
+  await state.current.moveSession(AGENT_A, SESSION_NEW, AGENT_B);
+  await settle();
+
+
+  const moveRequest = requests.find((request) => request.url.endsWith("/move"));
+  assert.ok(moveRequest, "expected a move request");
+  assert.equal(moveRequest.method, "POST");
+  assert.deepEqual(JSON.parse(moveRequest.body), { target_agent_id: AGENT_B });
+
+
+  assert.equal(state.current.selectedAgentId, AGENT_B);
+  assert.equal(state.current.selectedSessionId, SESSION_NEW);
+  assert.equal(state.current.selectedThreadId, null);
+  assert.deepEqual(
+    Object.keys(state.current.agents[1].sessionsMap),
+    [SESSION_NEW]
+  );
+
+
+  await unmount();
+});
+
+
+test("REQ-075: a rejected move refreshes the tree and rethrows", async () => {
+  const { state, requests, unmount } = await renderHook();
+  await settle();
+
+
+  const treeRequestsBefore = requests.filter((r) => r.url.endsWith("/tree")).length;
+  globalThis.fetch = async (url) => {
+    requests.push({ url: String(url), method: "POST" });
+    if (String(url).endsWith("/move")) {
+      return new Response(
+        JSON.stringify({ detail: "Session is busy — pause or kill it first." }),
+        { status: 409, headers: { "Content-Type": "application/json" } }
+      );
+    }
+    const agents = makeTree();
+    return new Response(
+      JSON.stringify(
+        agents.agents.map((agent) => ({
+          ...agent,
+          sessions: (agents.agentSessions[agent.id] || []).map(
+            (sid) => agents.sessions[sid]
+          ),
+        }))
+      ),
+      { status: 200, headers: { "Content-Type": "application/json" } }
+    );
+  };
+
+
+  await assert.rejects(
+    () => state.current.moveSession(AGENT_A, SESSION_NEW, AGENT_B),
+    /Session is busy — pause or kill it first\./
+  );
+  await settle();
+
+
+  assert.equal(state.current.selectedAgentId, AGENT_A);
+  assert.ok(
+    requests.filter((r) => r.url.endsWith("/tree")).length > treeRequestsBefore,
+    "a refused move must resync the tree"
+  );
+
+
+  await unmount();
+});
+
+
+test("REQ-076: reordering applies optimistic positions and rolls back on refusal", async () => {
+  const { state, unmount } = await renderHook();
+  await settle();
+
+
+  assert.deepEqual(
+    Object.keys(state.current.agents[0].sessionsMap),
+    [SESSION_OLD, SESSION_NEW]
+  );
+
+
+  await state.current.reorderSessions(AGENT_A, [SESSION_NEW, SESSION_OLD]);
+  await settle();
+
+
+  assert.equal(state.current.agents[0].sessionsMap[SESSION_NEW].position, 0);
+  assert.equal(state.current.agents[0].sessionsMap[SESSION_OLD].position, 1);
+
+
+  await unmount();
+});
+
+
+test("REQ-076: a refused reorder restores the previous order", async () => {
+  const { state, unmount } = await renderHook({ failOrder: true });
+  await settle();
+
+
+  await assert.rejects(
+    () => state.current.reorderSessions(AGENT_A, [SESSION_NEW, SESSION_OLD]),
+    /Session order does not match/
+  );
+  await settle();
+
+
+  assert.equal(state.current.agents[0].sessionsMap[SESSION_OLD].position, undefined);
+  assert.equal(state.current.agents[0].sessionsMap[SESSION_NEW].position, undefined);
+  assert.deepEqual(
+    Object.keys(state.current.agents[0].sessionsMap),
+    [SESSION_OLD, SESSION_NEW]
+  );
+
 
   await unmount();
 });

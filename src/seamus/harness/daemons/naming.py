@@ -252,6 +252,7 @@ async def execute_session_naming(runner: SessionAgentRunner) -> str | None:
                 config_json=runner.session.config.model_dump(mode="json"),
                 status=runner.session.status.value,
                 paused=runner.session.paused,
+                position=runner.session.position,
                 active_plan_id=runner.session.active_plan_id,
                 provenance_json=(
                     runner.session.provenance.model_dump(mode="json")

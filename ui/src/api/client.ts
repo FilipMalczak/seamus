@@ -235,6 +235,45 @@ export async function archiveSession(agentId: string, sessionId: string): Promis
   }
 }
 
+export async function moveSession(
+  agentId: string,
+  sessionId: string,
+  targetAgentId: string
+): Promise<SessionDetail> {
+  const res = await fetch(
+    `${BASE_URL}/agent/${encodeURIComponent(agentId)}/session/${encodeURIComponent(sessionId)}/move`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ target_agent_id: targetAgentId }),
+    }
+  );
+  return handleResponse<SessionDetail>(res);
+}
+
+export async function reorderSessions(agentId: string, sessionIds: string[]): Promise<void> {
+  const res = await fetch(
+    `${BASE_URL}/agent/${encodeURIComponent(agentId)}/sessions/order`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ session_ids: sessionIds }),
+    }
+  );
+  if (!res.ok) {
+    let detail = `Request failed with status ${res.status}`;
+    try {
+      const body = await res.json();
+      if (body && typeof body.detail === "string") {
+        detail = body.detail;
+      }
+    } catch {
+      // Response carried no JSON envelope; keep the status-based message.
+    }
+    throw new Error(detail);
+  }
+}
+
 export async function deleteSession(agentId: string, sessionId: string): Promise<void> {
   const res = await fetch(
     `${BASE_URL}/agent/${encodeURIComponent(agentId)}/session/${encodeURIComponent(sessionId)}`,

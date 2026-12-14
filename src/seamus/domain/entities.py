@@ -103,6 +103,7 @@ class SessionBranchProvenance(BaseModel):
     parent_session_id: UUID
     parent_message_id: str
     parent_session_name: str | None = None
+    parent_agent_id: UUID | None = None
     parent_attempt_id: UUID | None = None
     branched_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     branch_position: Literal["before", "after"] = "after"
@@ -420,6 +421,7 @@ class Session(BaseModel):
     last_touched_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     status: SessionStatus = Field(default=SessionStatus.ACTIVE)
     paused: bool = False
+    position: int = 0
     provenance: SessionBranchProvenance | None = None
     lineage: list[SessionBranchProvenance] = Field(default_factory=list)
     attempts: dict[UUID, Attempt] = Field(default_factory=dict)
@@ -794,6 +796,14 @@ class Agent(BaseModel):
         """Update last_touched_at timestamp to current UTC time."""
         self.last_touched_at = datetime.now(UTC)
 
+    def ordered_sessions(self) -> list[Session]:
+        """Return this agent's sessions in manual display order."""
+        return sorted(self.sessions.values(), key=lambda s: (s.position, s.created_at, str(s.id)))
+
+    def next_session_position(self) -> int:
+        """Return the position that appends a new session after all existing ones."""
+        return max((s.position for s in self.sessions.values()), default=-1) + 1
+
     def create_session(
         self,
         config: AgentConfig | None = None,
@@ -814,6 +824,7 @@ class Agent(BaseModel):
             config=session_config,
             provenance=provenance,
             lineage=resolved_lineage,
+            position=self.next_session_position(),
         )
         # Ensure session starts with an initial open thread
         session.create_thread()

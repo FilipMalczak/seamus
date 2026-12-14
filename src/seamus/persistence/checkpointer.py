@@ -1517,6 +1517,7 @@ class GitCheckpointSaver(MemorySaver):
                         config_json=self.session.config.model_dump(mode="json"),
                         status=self.session.status.value,
                         paused=self.session.paused,
+                        position=self.session.position,
                         active_plan_id=self.session.active_plan_id,
                         provenance_json=None,
                         lineage_json=[],

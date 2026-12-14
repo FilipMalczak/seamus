@@ -570,6 +570,34 @@ Properties and rules that must always hold across the repository.
 - **Enforcement**: `src/seamus/harness/archive.py` (`resolve_display_thread`, `ArchiveWorkspaceCache`, `load_thread_events`), `src/seamus/harness/inspector.py` (`build_inspect_report` with `read_only=True`), `src/seamus/server/routes/archive.py`, `src/seamus/persistence/db/repository.py` (`load_archived_entities`), `tests/test_archive.py`, `ui/tests/archiveBrowser.test.mjs`.
 
 
+### INV-091: Session Ownership Is a Single Replicated Fact
+- **Statement**:
+  1. **Five-facet agreement**: For every session, `sessions.agent_id` must equal the owning organization of its `agent-{agent_id.hex}/session-{id}` repository and of every `agent-{agent_id.hex}/project-*-{session_hash}` mount fork, the `{workspace_root}/{agent_id}/{session_id}` workspace directory, the sandbox `subPath`, the `agent_id` of its `llm_usage` rows, and the `agent_id`/`repo_path` recorded in its `git_sync_state` row and pending `git_outbox` payloads.
+  2. **Single mutation path**: Session ownership changes only through `reassign_session_agent_sql()` inside the move transaction. `upsert_session()` must never include `agent_id` in its conflict `set_`, so no stale writer can resurrect the previous owner.
+  3. **Atomicity**: A move either completes every facet or leaves the session under its original agent. The source Sync PR is closed before relocation and re-enqueued under the old agent if relocation fails; `sync_pr_number` is NULL between those points.
+  4. **No error state from moving**: A move must never emit `RUN_ERROR` or mark a thread `ERROR`; the runner is evicted from the registry and its sandbox released, but not killed.
+  5. **Busy refusal**: A session with an unfinished runner task, or unpaused with an open thread in `AWAITING_LLM`/`EXECUTING_TOOL`, is refused (409); idle and paused sessions move.
+  6. **Name resolution, not rejection**: A `custom_name` collision with the target agent is resolved by appending an incrementing numeric suffix.
+  7. **Session config is not adopted**: The move never replaces the session's own `SessionConfig` with the target agent's.
+- **Rationale**: Session ownership is replicated across SQL, the filesystem, Gitea, the sandbox path and the usage ledger; any facet left behind silently breaks pushing, Sync PR reopening, or cost attribution, and a half-applied move is undetectable until much later.
+- **Justification**: [REQ-075](./requirements.md#req-075-session-movability-between-agents), [0115-session-movability-and-manual-ordering.md](../decisions/0115-session-movability-and-manual-ordering.md).
+- **Enforcement**: `HarnessStore.move_session_async()` (`src/seamus/harness/store.py`), `SessionAgentRunner.release_for_relocation()` (`src/seamus/harness/runner.py`), `GitWorkspaceManager.move_session_between_agents()` (`src/seamus/persistence/workspace.py`), `reassign_session_agent_sql()` (`src/seamus/persistence/db/repository.py`), `tests/test_session_moves.py`, `tests/test_workspace_session_move.py`.
+
+
+### INV-092: Ordering Participation and Reorder Exactness
+- **Statement**:
+  1. **Scope**: Only non-archived sessions of an agent take part in manual ordering; archived sessions drop out and leave their gap behind.
+  2. **Deterministic key**: An agent's session order is always `(position, created_at, str(id))`, so duplicates from any source still sort deterministically.
+  3. **Append-only growth**: A created or branched session receives `max(position) + 1`; positions of existing sessions are never rewritten by a create.
+  4. **Exact reorder set**: A reorder request must contain exactly the agent's current non-archived session ids, with no duplicates and no additions or omissions; violations are rejected with HTTP 400 and persist nothing.
+  5. **No compaction**: Gaps left by archiving are never filled or renumbered.
+  6. **No cross-scope leakage**: Manual order never reorders agents, threads, or the `last_touched_at`-based default-selection and URL-hydration fallbacks.
+  7. **Routine writes preserve order**: `upsert_session()` must not overwrite `position` when the caller does not supply one.
+- **Rationale**: Ordering is a user-owned fact; a stale or partial client must not be able to drop a session out of the list or renumber an order the operator chose, and routine checkpoint traffic must not silently reset it.
+- **Justification**: [REQ-076](./requirements.md#req-076-manual-session-ordering), [0115-session-movability-and-manual-ordering.md](../decisions/0115-session-movability-and-manual-ordering.md).
+- **Enforcement**: `Agent.ordered_sessions()` / `Agent.next_session_position()` (`src/seamus/domain/entities.py`), `update_session_positions()` / `upsert_session()` (`src/seamus/persistence/db/repository.py`), `HarnessStore.reorder_sessions_async()` (`src/seamus/harness/store.py`), `POST /agent/{agent}/sessions/order` (`src/seamus/server/routes/agents.py`), `tests/test_entities.py`, `tests/test_sql_persistence.py`, `tests/test_session_moves.py`, `tests/test_server.py`, `ui/tests/sidebar.test.mjs`.
+
+
 ## Cross-References
 - [backlog.md](./backlog.md)
 - [requirements.md](./requirements.md)

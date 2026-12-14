@@ -91,6 +91,8 @@ async function renderSidebar(options = {}) {
     selectAgent: [],
     selectSession: [],
     selectThread: [],
+    moveSession: [],
+    reorderSessions: [],
   };
 
   const handle = await renderComponent(
@@ -122,6 +124,16 @@ async function renderSidebar(options = {}) {
         calls.updateThreadName.push([agentId, sessionId, threadId, newName]);
       },
       onEditConfig: () => {},
+      onMoveSession: options.onMoveSession
+        ? options.onMoveSession
+        : async (...args) => {
+            calls.moveSession.push(args);
+          },
+      onReorderSessions: options.onReorderSessions
+        ? options.onReorderSessions
+        : async (...args) => {
+            calls.reorderSessions.push(args);
+          },
     })
   );
 
@@ -820,4 +832,148 @@ test("toggleExpansion returns a new map and defaults absent ids to expanded", ()
   assert.deepEqual(treeExpansion.toggleExpansion(collapsed, AGENT_ID), {
     [AGENT_ID]: true,
   });
+});
+
+
+const AGENT_B_ID = "44444444-4444-4444-8444-444444444444";
+const SESSION_A_ID = "55555555-5555-4555-8555-555555555555";
+const SESSION_B_ID_2 = "77777777-7777-4777-8777-777777777777";
+const SESSION_C_ID = "88888888-8888-4888-8888-888888888888";
+
+
+/** Flush promise-driven React updates. */
+async function settle(ms = 20) {
+  const { act } = await import("react");
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, ms));
+  });
+}
+
+
+/** Dispatch a plain drag event; jsdom has no `DragEvent` constructor. */
+async function drag(element, type) {
+  const { act } = await import("react");
+  await act(async () => {
+    element.dispatchEvent(new window.Event(type, { bubbles: true }));
+  });
+}
+
+
+/** Build three sessions in map order `c, a, b` with explicit positions. */
+function threeSessions() {
+  return {
+    [SESSION_C_ID]: session({ id: SESSION_C_ID, name: "third", position: 2 }),
+    [SESSION_A_ID]: session({ id: SESSION_A_ID, name: "first", position: 0 }),
+    [SESSION_B_ID_2]: session({ id: SESSION_B_ID_2, name: "second", position: 1 }),
+  };
+}
+
+
+/** The session rows in render order. */
+function sessionRows(container) {
+  return Array.from(container.querySelectorAll(".tree-session-node"));
+}
+
+
+/** The session labels in render order. */
+function sessionLabels(container) {
+  return sessionRows(container).map(
+    (row) => row.querySelector(".node-label")?.textContent?.trim() ?? ""
+  );
+}
+
+
+test("REQ-076: sessions render in persisted position order", async () => {
+  const { container, unmount } = await renderSidebar({
+    agents: [agent({ sessionsMap: threeSessions() })],
+  });
+
+  assert.deepEqual(sessionLabels(container), ["first", "second", "third"]);
+
+  await unmount();
+});
+
+
+test("REQ-075: the move action lists only the other agents and moves the session", async () => {
+  const { container, calls, unmount } = await renderSidebar({
+    agents: [
+      agent(),
+      agent({ id: AGENT_B_ID, name: "writer", sessionsMap: {} }),
+    ],
+  });
+
+  await click(buttonByTitle(container, "Move to agent…"));
+
+  const options = Array.from(container.querySelectorAll(".move-agent-option"));
+  assert.equal(options.length, 1);
+  assert.match(options[0].textContent, /writer/);
+
+  await click(options[0]);
+  await settle();
+
+  assert.deepEqual(calls.moveSession, [[AGENT_ID, SESSION_ID, AGENT_B_ID]]);
+
+  await unmount();
+});
+
+
+test("REQ-075: a refused move surfaces the server message", async () => {
+  const { container, unmount } = await renderSidebar({
+    agents: [
+      agent(),
+      agent({ id: AGENT_B_ID, name: "writer", sessionsMap: {} }),
+    ],
+    onMoveSession: async () => {
+      throw new Error("Session is busy — pause or kill it first.");
+    },
+  });
+
+  await click(buttonByTitle(container, "Move to agent…"));
+  await click(container.querySelector(".move-agent-option"));
+  await settle();
+
+  assert.match(container.textContent, /Session is busy — pause or kill it first\./);
+
+  await unmount();
+});
+
+
+test("REQ-076: dropping a session on a sibling reorders that agent", async () => {
+  const { container, calls, unmount } = await renderSidebar({
+    agents: [agent({ sessionsMap: threeSessions() })],
+    selectedSessionId: SESSION_A_ID,
+  });
+
+  await drag(sessionRows(container)[2], "dragstart");
+  await drag(sessionRows(container)[0], "dragover");
+  await drag(sessionRows(container)[0], "drop");
+  await settle();
+
+  assert.deepEqual(calls.reorderSessions, [
+    [AGENT_ID, [SESSION_A_ID, SESSION_C_ID, SESSION_B_ID_2]],
+  ]);
+
+  await unmount();
+});
+
+
+test("REQ-075: dropping a session on another agent moves it there", async () => {
+  const { container, calls, unmount } = await renderSidebar({
+    agents: [
+      agent(),
+      agent({ id: AGENT_B_ID, name: "writer", sessionsMap: {} }),
+    ],
+  });
+
+  await drag(sessionRows(container)[0], "dragstart");
+  const targetAgentRow = Array.from(container.querySelectorAll(".tree-agent-node")).find(
+    (row) => row.textContent.includes("writer")
+  );
+  await drag(targetAgentRow, "dragover");
+  await drag(targetAgentRow, "drop");
+  await settle();
+
+  assert.deepEqual(calls.moveSession, [[AGENT_ID, SESSION_ID, AGENT_B_ID]]);
+
+  await unmount();
 });

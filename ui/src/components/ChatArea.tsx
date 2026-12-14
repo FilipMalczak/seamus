@@ -113,7 +113,7 @@ interface ChatAreaProps {
       promptToSend?: string;
     }
   ) => void | Promise<void>;
-  onNavigateToSession?: (sessionId: string) => void;
+  onNavigateToSession?: (sessionId: string, parentAgentId?: string | null) => void;
   onOpenArtifactTab?: (kind: string, name: string) => void;
   onNamed?: (event: any) => void;
   sequenceThreshold?: number;

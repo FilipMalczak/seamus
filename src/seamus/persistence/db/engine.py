@@ -60,6 +60,22 @@ def _apply_additive_migrations(sync_conn: Any) -> None:
             sync_conn.exec_driver_sql(
                 "ALTER TABLE sessions ADD COLUMN paused BOOLEAN NOT NULL DEFAULT FALSE"
             )
+        if "position" not in session_cols:
+            sync_conn.exec_driver_sql(
+                "ALTER TABLE sessions ADD COLUMN position INTEGER NOT NULL DEFAULT 0"
+            )
+            # Seed the new ordering column from creation order exactly once, when the column
+            # is introduced; later boots must never re-derive (and thus clobber) manual order.
+            sync_conn.exec_driver_sql(
+                """
+                UPDATE sessions SET position = (
+                    SELECT COUNT(*) FROM sessions AS s2
+                    WHERE s2.agent_id = sessions.agent_id
+                      AND (s2.created_at < sessions.created_at
+                           OR (s2.created_at = sessions.created_at AND s2.id < sessions.id))
+                )
+                """
+            )
 
     if "attempts" in existing_tables:
         attempt_cols = {col["name"] for col in inspector.get_columns("attempts")}

@@ -9,14 +9,14 @@ from pathlib import Path
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
 from seamus.harness.inspector import build_usage_inspect_info
 from seamus.harness.usage import UsageRecord
 from seamus.persistence.config import DatabaseSettings
 from seamus.persistence.db.engine import DatabaseManager
 from seamus.persistence.db.repository import SqlPersistenceRepository
-from seamus.persistence.db.tables import llm_usage_table
+from seamus.persistence.db.tables import llm_usage_table, sessions_table
 
 
 @pytest.fixture
@@ -330,3 +330,56 @@ async def test_usage_cascade_on_session_and_agent_purge(
             await conn.execute(select(func.count()).select_from(llm_usage_table))
         ).scalar_one()
         assert int(count_after) == 0
+
+
+async def test_agent_cost_totals_follow_session_ownership(
+    usage_repo: SqlPersistenceRepository,
+) -> None:
+    """Aggregation derives the agent from sessions.agent_id, not the ledger's agent_id."""
+    agent_id, session_id, attempt_id, thread_id = await _seed_hierarchy(usage_repo)
+    other_agent_id = uuid4()
+    now = datetime.now(UTC)
+
+    async with usage_repo.db.transaction() as conn:
+        await usage_repo.upsert_agent(
+            conn,
+            agent_id=other_agent_id,
+            custom_name=None,
+            generated_name=f"agent-{other_agent_id.hex[:6]}",
+            config_json={"model_name": "openai/gpt-4o-mini"},
+            archived=False,
+            created_at=now,
+            updated_at=now,
+        )
+        await usage_repo.append_llm_usage_batch(
+            conn,
+            records=[
+                UsageRecord(
+                    agent_id=agent_id,
+                    session_id=session_id,
+                    attempt_id=attempt_id,
+                    thread_id=thread_id,
+                    role="agent",
+                    model="openai/gpt-4o-mini",
+                    provider_format="openai",
+                    input_tokens=10,
+                    output_tokens=5,
+                    cost_usd=Decimal("0.02000000"),
+                    cost_source="provider",
+                    usage_source="stream",
+                )
+            ],
+        )
+        # Simulate a move: the session now belongs to the other agent while the ledger row is
+        # still written with the agent captured at request time.
+        await conn.execute(
+            update(sessions_table)
+            .where(sessions_table.c.id == session_id)
+            .values(agent_id=other_agent_id)
+        )
+
+    totals = await usage_repo.get_agent_cost_totals()
+    assert agent_id not in totals
+    active_dec, all_dec = totals[other_agent_id]
+    assert active_dec == Decimal("0.02000000")
+    assert all_dec == Decimal("0.02000000")

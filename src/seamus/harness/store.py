@@ -427,6 +427,7 @@ class HarnessStore:
                     daemon_name=sr["daemon_name"],
                     status=session_status,
                     paused=bool(sr.get("paused", False)),
+                    position=int(sr.get("position") or 0),
                     provenance=prov,
                     lineage=lineage,
                     attempts=hydrated_attempts,
@@ -540,6 +541,17 @@ class HarnessStore:
             if session.id != current_session_id and session.name == name:
                 msg = f"Session slug '{name}' is already in use in agent '{agent.id}'."
                 raise SlugConflictError(msg)
+
+    @staticmethod
+    def _uniquify_session_name(agent: Agent, desired: str) -> str:
+        """Return ``desired`` or the first free ``desired<n>`` suffix in ``agent``."""
+        taken = {s.name for s in agent.sessions.values() if s.name}
+        if desired not in taken:
+            return desired
+        n = 1
+        while f"{desired}{n}" in taken:
+            n += 1
+        return f"{desired}{n}"
 
     def _ensure_thread_slug_unique(
         self, session: Session, name: str | None, current_thread_id: UUID | None
@@ -1002,6 +1014,7 @@ class HarnessStore:
                 config_json=session.config.model_dump(mode="json"),
                 status=session.status.value,
                 paused=session.paused,
+                position=session.position,
                 active_plan_id=session.active_plan_id,
                 provenance_json=(
                     session.provenance.model_dump(mode="json") if session.provenance else None
@@ -1087,6 +1100,7 @@ class HarnessStore:
                 config_json=session.config.model_dump(mode="json"),
                 status=session.status.value,
                 paused=session.paused,
+                position=session.position,
                 active_plan_id=session.active_plan_id,
                 provenance_json=(
                     session.provenance.model_dump(mode="json") if session.provenance else None
@@ -1158,6 +1172,164 @@ class HarnessStore:
                 await runner.unpause()
 
         return session
+
+    def _busy_reason(self, session: Session) -> str | None:
+        """Return why a session cannot be relocated, or ``None`` when it is movable."""
+        from seamus.harness.runner import get_runner_registry
+
+        runner = get_runner_registry().peek_runner(str(session.id))
+        if runner is not None and runner._active_task is not None:
+            if not runner._active_task.done():
+                return "Session is busy — pause or kill it first."
+        if not session.paused and any(
+            t.is_open and t.status in (AgentStatus.AWAITING_LLM, AgentStatus.EXECUTING_TOOL)
+            for t in session.resolve_attempt_threads()
+        ):
+            return "Session is busy — pause or kill it first."
+        return None
+
+    async def move_session_async(
+        self,
+        source_agent_identifier: str,
+        session_identifier: str,
+        target_agent_id: UUID,
+    ) -> Session:
+        """Move a session to another agent, relocating its workspace, repos and ledger entries."""
+        from seamus.harness.runner import SessionBusyError, get_runner_registry
+        from seamus.persistence.db.repository import SqlPersistenceRepository
+        from seamus.persistence.outbox import OutboxOpType, get_outbox_worker
+
+        source = self.resolve_agent(source_agent_identifier)
+        target = self.resolve_agent(str(target_agent_id))
+        session = resolve_session(source, session_identifier)
+
+        if source.id == target.id:
+            msg = "Session already belongs to the requested agent."
+            raise ValueError(msg)
+
+        busy_reason = self._busy_reason(session)
+        if busy_reason is not None:
+            raise SessionBusyError(busy_reason)
+
+        try:
+            await get_outbox_worker().flush_session(session.id, timeout_s=30.0)
+        except Exception:
+            logger.warning(
+                "Proceeding with session move %s after outbox flush did not complete",
+                session.id,
+                exc_info=True,
+            )
+
+        # A cached runner binds the old agent id into its checkpointer and sandbox subPaths.
+        registry = get_runner_registry()
+        runner = registry._runners.pop(str(session.id), None)
+        if runner is not None:
+            await runner.release_for_relocation()
+        self._evict_session_cold_threads(session)
+
+        desired_name = session.name or f"session-{session.id.hex[:8]}"
+        new_name = self._uniquify_session_name(target, desired_name)
+        renamed = new_name != desired_name
+        if renamed:
+            session.name = new_name
+        custom_name = new_name if renamed else session.custom_name
+
+        position = target.next_session_position()
+        session.touch()
+
+        ws_mgr = get_workspace_manager()
+        try:
+            new_dir = ws_mgr.move_session_between_agents(
+                session, source_agent=source, target_agent=target
+            )
+        except Exception:
+            source_dir = ws_mgr.get_session_workspace_path(source.id, session.id)
+            sql_repo = SqlPersistenceRepository()
+            async with sql_repo.db.transaction() as conn:
+                await sql_repo.enqueue_outbox_job(
+                    conn,
+                    repo_key=f"session:{session.id}",
+                    session_id=session.id,
+                    op_type=OutboxOpType.OPEN_SYNC_PR,
+                    idempotency_key=f"move-restore-pr:{session.id}:{uuid4().hex}",
+                    payload_json={
+                        "agent_id": str(source.id),
+                        "session_id": str(session.id),
+                        "repo_path": str(source_dir),
+                    },
+                )
+            get_outbox_worker().notify()
+            raise
+
+        sql_repo = SqlPersistenceRepository()
+        async with sql_repo.db.transaction() as conn:
+            await sql_repo.reassign_session_agent_sql(
+                conn,
+                session_id=session.id,
+                target_agent_id=target.id,
+                custom_name=custom_name,
+                position=position,
+                repo_path=str(new_dir),
+                touched_at=session.last_touched_at,
+            )
+            await sql_repo.enqueue_outbox_job(
+                conn,
+                repo_key=f"session:{session.id}",
+                session_id=session.id,
+                op_type=OutboxOpType.OPEN_SYNC_PR,
+                idempotency_key=f"move-open-pr:{session.id}:{uuid4().hex}",
+                payload_json={
+                    "agent_id": str(target.id),
+                    "session_id": str(session.id),
+                    "repo_path": str(new_dir),
+                },
+            )
+
+        session.agent_id = target.id
+        session.position = position
+        source.sessions.pop(session.id, None)
+        target.sessions[session.id] = session
+        source.touch()
+        target.touch()
+        self._interrupted_resumptions = [
+            (target.id if sid == session.id else aid, sid, tid)
+            for aid, sid, tid in self._interrupted_resumptions
+        ]
+
+        get_outbox_worker().notify()
+        return session
+
+    async def reorder_sessions_async(
+        self,
+        agent_identifier: str,
+        ordered_session_ids: Sequence[UUID],
+    ) -> Agent:
+        """Persist a complete manual ordering for one agent's non-archived sessions."""
+        from seamus.persistence.db.repository import SqlPersistenceRepository
+
+        agent = self.resolve_agent(agent_identifier)
+        current = [s.id for s in agent.ordered_sessions() if not getattr(s, "archived", False)]
+
+        if len(ordered_session_ids) != len(set(ordered_session_ids)):
+            msg = "Session order contains duplicate ids."
+            raise ValueError(msg)
+        if set(ordered_session_ids) != set(current):
+            msg = "Session order does not match the agent's sessions; refresh and retry."
+            raise ValueError(msg)
+
+        assignments: list[tuple[UUID, int]] = []
+        for position, session_id in enumerate(ordered_session_ids):
+            session = agent.sessions.get(session_id)
+            if session is None:
+                continue
+            session.position = position
+            assignments.append((session_id, position))
+
+        sql_repo = SqlPersistenceRepository()
+        async with sql_repo.db.transaction() as conn:
+            await sql_repo.update_session_positions(conn, assignments)
+        agent.touch()
+        return agent
 
     def archive_session(
         self,
@@ -2234,6 +2406,7 @@ class HarnessStore:
             parent_attempt_id=owning_attempt.id,
             parent_message_id=provenance_id,
             parent_session_name=parent_session.name,
+            parent_agent_id=agent.id,
             branch_position=position,
             item_type=branch_res.item_type,
             commit_sha=branch_commit[:8] if branch_commit else None,
@@ -2278,6 +2451,7 @@ class HarnessStore:
                 status=SessionStatus.ACTIVE,
                 provenance=provenance,
                 lineage=inherited_lineage,
+                position=agent.next_session_position(),
             )
             from seamus.harness.todos import reconstruct_todos_at_slice
 
@@ -3074,6 +3248,7 @@ class HarnessStore:
                 config_json=session.config.model_dump(mode="json"),
                 status=session.status.value,
                 paused=session.paused,
+                position=session.position,
                 active_plan_id=session.active_plan_id,
                 provenance_json=(
                     session.provenance.model_dump(mode="json") if session.provenance else None
@@ -3594,6 +3769,7 @@ class HarnessStore:
                 config_json=session.config.model_dump(mode="json"),
                 status=session.status.value,
                 paused=session.paused,
+                position=session.position,
                 active_plan_id=session.active_plan_id,
                 provenance_json=(
                     session.provenance.model_dump(mode="json") if session.provenance else None

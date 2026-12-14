@@ -65,6 +65,7 @@ from seamus.server.schemas import (
     SessionGitDetailsResponse,
     SessionHealthUpdateRequest,
     SessionModeSwitchRequest,
+    SessionMoveRequest,
     SessionPauseRequest,
     SessionReseedRequest,
     SessionUpdateRequest,
@@ -161,6 +162,7 @@ def _to_session_detail(session: Any, *, evaluate_runnability: bool = True) -> Se
         config=session.config,
         status=session.status,
         paused=session.paused,
+        position=session.position,
         active_plan_id=session.active_plan_id,
         provenance=session.provenance,
         lineage=session.lineage,
@@ -592,6 +594,30 @@ async def kill_session(
         )
     except EntityNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    return _to_session_detail(session)
+
+
+@router.post("/{session_identifier}/move", response_model=SessionDetailResponse)
+async def move_session(
+    agent_identifier: str,
+    session_identifier: str,
+    payload: SessionMoveRequest,
+) -> SessionDetailResponse:
+    """Move a session, with its workspace and Git history, to another agent."""
+    store = get_harness_store()
+    try:
+        session = await store.move_session_async(
+            source_agent_identifier=agent_identifier,
+            session_identifier=session_identifier,
+            target_agent_id=payload.target_agent_id,
+        )
+    except EntityNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except SessionBusyError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
     return _to_session_detail(session)
 

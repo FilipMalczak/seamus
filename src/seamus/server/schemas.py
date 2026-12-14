@@ -54,6 +54,8 @@ __all__ = [
     "SessionCreateRequest",
     "SessionDetailResponse",
     "SessionModeSwitchRequest",
+    "SessionMoveRequest",
+    "SessionOrderRequest",
     "SessionPauseRequest",
     "SessionSummaryResponse",
     "SessionUpdateRequest",
@@ -138,6 +140,18 @@ class SessionPauseRequest(BaseModel):
     """Request payload for toggling or setting session pause state."""
 
     paused: bool | None = None
+
+
+class SessionMoveRequest(BaseModel):
+    """Request payload for moving a session to another agent."""
+
+    target_agent_id: UUID
+
+
+class SessionOrderRequest(BaseModel):
+    """Request payload for persisting an agent's manual session order."""
+
+    session_ids: list[UUID]
 
 
 class BranchSessionRequest(BaseModel):
@@ -294,6 +308,7 @@ class SessionSummaryResponse(BaseModel):
     config: AgentConfig
     status: SessionStatus = SessionStatus.ACTIVE
     paused: bool = False
+    position: int = 0
     active_plan_id: str | None = None
     provenance: SessionBranchProvenance | None = None
     lineage: list[SessionBranchProvenance] = Field(default_factory=list)
@@ -313,6 +328,7 @@ class SessionDetailResponse(BaseModel):
     config: AgentConfig
     status: SessionStatus = SessionStatus.ACTIVE
     paused: bool = False
+    position: int = 0
     active_plan_id: str | None = None
     provenance: SessionBranchProvenance | None = None
     lineage: list[SessionBranchProvenance] = Field(default_factory=list)
@@ -371,6 +387,7 @@ class TreeSessionResponse(BaseModel):
     config: AgentConfig | None = None
     status: SessionStatus = SessionStatus.ACTIVE
     paused: bool = False
+    position: int = 0
     active_plan_id: str | None = None
     provenance: SessionBranchProvenance | None = None
     lineage: list[SessionBranchProvenance] = Field(default_factory=list)

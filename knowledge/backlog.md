@@ -428,6 +428,20 @@ Persistent record of work intentionally left outstanding across the project, mai
 - **Provenance**: [0113-daemon-answer-bubbles.md](../decisions/0113-daemon-answer-bubbles.md), [REQ-073](./requirements.md#req-073-daemon-answer-visibility-in-chat), `ui/src/components/ChatArea.tsx`, `src/seamus/server/routes/sessions.py`.
 
 
+### Branching From a Moved Session Parent Loses the Fork Optimization
+- **Description**: When a session is branched from a parent whose repository has since moved to another agent's Gitea organization, the child cannot be forked from the parent's session repository. It is forked from the target agent's baseline `agent` repository instead, so the parent's history is not directly inherited at the Git level.
+- **Why Deferred**: Correct cross-organization forking would need either a temporary fork in the source org followed by a transfer (two extra Gitea round trips and a race window) or a Git-level clone-and-push from the parent's repository into the target org. `SessionBranchProvenance.parent_agent_id` already records where the parent lives, so the conversation-level provenance and the UI navigation link are correct today; only the Git ancestry shortcut is lost.
+- **Revisit Trigger**: When branching off moved sessions becomes common, or when a branch needs the parent's full `data/` baseline rather than the agent baseline.
+- **Provenance**: [0115-session-movability-and-manual-ordering.md](../decisions/0115-session-movability-and-manual-ordering.md), `src/seamus/persistence/workspace.py` (`create_session_workspace`, `_find_session_repo_org`).
+
+
+### Reopened Sync PR Diffs Against the Moved Session's Source Baseline
+- **Description**: A moved session keeps the Git history it had under its original agent, so the Sync PR opened in the target organization diffs `session-{id}:main` against the target agent's `main`. Because the two baselines diverged, the reopened PR can report a large diff until the next thread accept reconciles the trees.
+- **Why Deferred**: The alternative is rewriting the session's history on move (resetting `main` to the target baseline), which would destroy the session's own record of its deliverables and is strictly worse. Reconciling at accept time is already how the Sync PR lifecycle converges.
+- **Revisit Trigger**: When operators report confusing diffs immediately after a move, or when a move-time baseline reconciliation can be done without discarding session history.
+- **Provenance**: [0115-session-movability-and-manual-ordering.md](../decisions/0115-session-movability-and-manual-ordering.md), [0112-planning-tab-and-plan-archival.md](../decisions/0112-planning-tab-and-plan-archival.md), `src/seamus/persistence/workspace.py` (`open_sync_pr`, `move_session_between_agents`).
+
+
 ## Technical debt
 
 ### Whole Plan Document Rides on Every Inspect Response
@@ -710,7 +724,7 @@ Persistent record of work intentionally left outstanding across the project, mai
 
 - [HIGH] I think that the exact context (the inference-level message stream) is incorrect after branching off; it happened a bunch of times that after the error, when branched to retry, the agent asked for clarifications on what its supposed to do now (well, more like a confirmation) ; put lots of work here, unclear if still occurs, so keeping this entry for a while
 
-- move sessions across agents, unarchive agents and sessions (no explicit "unarchive agent" - as soon as any session unarchives or branches off, as soon as there is any non-archived session, agent is not archived)
+- unarchive agents and sessions (no explicit "unarchive agent" - as soon as any session unarchives or branches off, as soon as there is any non-archived session, agent is not archived)
 
 - session and agent metadata and search - not just label, but also notes on agent/session/thread + notes inlined in event stream
 
