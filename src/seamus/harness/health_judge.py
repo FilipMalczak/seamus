@@ -554,11 +554,14 @@ async def invoke_health_judge(
         await flush_runner_usage(runner)
 
     try:
+        from seamus.harness.daemons.engine import format_daemon_prompt
+
         await runner._emit_daemon_answer(
             daemon_kind="health_judge",
             text=raw_response or "",
             thread=thread,
             model=judge_cfg.model,
+            prompt=format_daemon_prompt(HEALTH_JUDGE_INSTRUCTIONS, input_payload),
         )
     except Exception:
         # Surfacing the answer is presentation-only: triage must not fail because

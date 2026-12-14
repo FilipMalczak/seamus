@@ -1,0 +1,31 @@
+{
+  "instance_id": "session:demo-daemons:agent",
+  "exported_at": "2026-12-14T00:00:00.000Z",
+  "strategy": "wait",
+  "responses": [
+    {
+      "text": "Could you clarify which service or endpoint you would like me to investigate?",
+      "reasoning": "User sent a vague greeting; Prompt Prep daemon returns needs_more_context.",
+      "tool_calls": []
+    },
+    {
+      "text": null,
+      "reasoning": "User clarified the goal (API timeout). Listing /workspace first.",
+      "tool_calls": [
+        { "name": "ls", "args": { "path": "/workspace" } }
+      ]
+    },
+    {
+      "text": null,
+      "reasoning": "Listing /workspace again; Chat Supervisor will flag drift and inject a violet directive.",
+      "tool_calls": [
+        { "name": "ls", "args": { "path": "/workspace" } }
+      ]
+    },
+    {
+      "text": "Following the supervisor directive, I inspected the workspace files instead of repeating `ls` and am ready to update the timeout settings.",
+      "reasoning": null,
+      "tool_calls": []
+    }
+  ]
+}

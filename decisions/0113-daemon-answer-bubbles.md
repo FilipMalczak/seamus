@@ -23,8 +23,10 @@ TEXT_MESSAGE_CONTENT{ message_id, delta: <raw answer>,        metadata: {...} }
 TEXT_MESSAGE_END    { message_id,                              metadata: {...} }
 ```
 
-The `daemon` payload is `{kind, label, scope, name?, model?}`, normalized into
-`ChatMessageResponse.daemon` (`DaemonMessageInfoSchema`) during aggregation.
+The `daemon` payload is `{kind, label, scope, name?, model?, prompt?}`, normalized into
+`ChatMessageResponse.daemon` (`DaemonMessageInfoSchema`) during aggregation. `prompt` carries the exact
+plain-prefill prompt (`Instructions:\n...\n\nInput:\n...\n\nOutput:\n`, built by
+`format_daemon_prompt()` in `src/seamus/harness/daemons/engine.py`) sent to the daemon model.
 
 The other two plausible roles are unusable:
 
@@ -49,8 +51,11 @@ metadata also survives persistence and replay unchanged, because the events are 
 
 ### 3. Emission is explicit at every call site
 
-`Runner._emit_daemon_answer()` appends the events, flushes them to SQL, and broadcasts them. Daemons call
-it explicitly after their model round-trip (`_invoke_chat_daemon`,
+`Runner._emit_daemon_answer()` lazy-loads unhydrated thread events from SQL when
+`not target_thread.events_loaded and target_thread.persisted_event_count > 0` (syncing `_sql_flushed_seq`),
+appends the events, flushes them to SQL under a per-thread `asyncio.Lock` (`_sql_flush_locks`) so
+concurrent background naming tasks and `_run_loop` cannot race on SQLite/sequence state, and broadcasts
+them. Daemons call it explicitly after their model round-trip (`_invoke_chat_daemon`,
 `_invoke_plan_execute_supervisor`, `invoke_health_judge`, both naming functions). `_ainvoke_isolated()` is
 deliberately untouched: a callback inherited from the surrounding graph would attribute daemon text to the
 main agent's run and reintroduce the assistant-stream leak this design exists to prevent. That contract is
@@ -86,7 +91,12 @@ and re-showing them renders instantly from memory.
 
 Default-on is deliberate: daemon text was already partly visible through supervision directives, so hiding
 is the opt-in action. It also means the emerald cards are discoverable in a transcript without a user
-having to find the toggle first.
+having to find the toggle first. In the UI, `.daemon-row` and `.daemon-bubble-row` align on the
+**assistant (left)** side (`align-self: flex-start`, `justify-content: flex-start`), keeping violet
+supervisory directive cards on the user (right) side. Inside an expanded `DaemonMessageBlock`, the
+optional `Prompt (prefill)` card renders **before** the daemon's response and is collapsed by default. The
+top-bar `.toggle-daemons` icon uses a slightly darker emerald shade (`#10b981`) than `.toggle-health`
+(`#34d399`) so the two green toggles remain visually distinct.
 
 ### 6. Naming daemons keep their slug parsing
 

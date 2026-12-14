@@ -703,8 +703,6 @@ Persistent record of work intentionally left outstanding across the project, mai
 
 ## Not formalized
 
-- in daemon bubble: show daemon prompt as collapsed card inside the bubble
-
 - [HIGH] I think that the exact context (the inference-level message stream) is incorrect after branching off; it happened a bunch of times that after the error, when branched to retry, the agent asked for clarifications on what its supposed to do now (well, more like a confirmation) ; put lots of work here, unclear if still occurs, so keeping this entry for a while
 
 - move sessions across agents, unarchive agents and sessions (no explicit "unarchive agent" - as soon as any session unarchives or branches off, as soon as there is any non-archived session, agent is not archived)

@@ -269,14 +269,16 @@ async def test_execute_thread_naming_single_thread_session() -> None:
     # Slug parsing moved out of the engine: the daemon must be asked for raw output.
     assert invoke.await_args is not None
     assert invoke.await_args.kwargs["raw"] is True
-    mock_runner._emit_daemon_answer.assert_awaited_once_with(
-        daemon_kind="naming",
-        text="fix-docker-timeout",
-        thread=thread,
-        scope="thread",
-        name="fix-docker-timeout",
-        model="openai/gpt-4o-mini",
-    )
+    mock_runner._emit_daemon_answer.assert_awaited_once()
+    emit_kwargs = mock_runner._emit_daemon_answer.await_args.kwargs
+    assert emit_kwargs["daemon_kind"] == "naming"
+    assert emit_kwargs["text"] == "fix-docker-timeout"
+    assert emit_kwargs["thread"] is thread
+    assert emit_kwargs["scope"] == "thread"
+    assert emit_kwargs["name"] == "fix-docker-timeout"
+    assert emit_kwargs["model"] == "openai/gpt-4o-mini"
+    assert "Instructions:" in emit_kwargs["prompt"]
+    assert "Fix the docker networking timeout" in emit_kwargs["prompt"]
     # Only THREAD_NAMED reaches the wire: bubble events belong to _emit_daemon_answer.
     mock_runner.broadcaster.broadcast.assert_called_once()
     assert mock_runner.broadcaster.broadcast.await_args.args[0]["type"] == "THREAD_NAMED"
@@ -317,14 +319,15 @@ async def test_execute_session_naming_multi_thread() -> None:
     assert session.daemon_name == "infrastructure-setup"
     assert invoke.await_args is not None
     assert invoke.await_args.kwargs["raw"] is True
-    mock_runner._emit_daemon_answer.assert_awaited_once_with(
-        daemon_kind="naming",
-        text="infrastructure-setup",
-        thread=session.get_open_thread(),
-        scope="session",
-        name="infrastructure-setup",
-        model="openai/gpt-4o-mini",
-    )
+    mock_runner._emit_daemon_answer.assert_awaited_once()
+    emit_kwargs = mock_runner._emit_daemon_answer.await_args.kwargs
+    assert emit_kwargs["daemon_kind"] == "naming"
+    assert emit_kwargs["text"] == "infrastructure-setup"
+    assert emit_kwargs["thread"] is session.get_open_thread()
+    assert emit_kwargs["scope"] == "session"
+    assert emit_kwargs["name"] == "infrastructure-setup"
+    assert emit_kwargs["model"] == "openai/gpt-4o-mini"
+    assert "Instructions:" in emit_kwargs["prompt"]
     mock_runner.broadcaster.broadcast.assert_called_once()
     assert mock_runner.broadcaster.broadcast.await_args.args[0]["type"] == "SESSION_NAMED"
 
@@ -1024,9 +1027,10 @@ async def test_invoke_health_judge_emits_answer_bubble(
         disposition=ErrorDisposition.AMBIGUOUS,
     )
 
-    mock_runner._emit_daemon_answer.assert_awaited_once_with(
-        daemon_kind="health_judge",
-        text=answer,
-        thread=thread,
-        model="openai/gpt-oss-120b",
-    )
+    mock_runner._emit_daemon_answer.assert_awaited_once()
+    emit_kwargs = mock_runner._emit_daemon_answer.await_args.kwargs
+    assert emit_kwargs["daemon_kind"] == "health_judge"
+    assert emit_kwargs["text"] == answer
+    assert emit_kwargs["thread"] is thread
+    assert emit_kwargs["model"] == "openai/gpt-oss-120b"
+    assert "Instructions:" in emit_kwargs["prompt"]

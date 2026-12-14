@@ -1,0 +1,17 @@
+{
+  "instance_id": "session:demo-daemons:daemon:plan_execute_supervisor",
+  "exported_at": "2026-12-14T00:00:00.000Z",
+  "strategy": "wait",
+  "responses": [
+    {
+      "text": "{\"assessment\": \"on_track\", \"directive\": null, \"reason\": \"Agent is executing step 1 of the approved plan.\"}",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": "{\"assessment\": \"drifting\", \"directive\": \"Return to step 2 of the approved plan and run the test suite before concluding.\", \"reason\": \"Skipping verification step in the plan.\"}",
+      "reasoning": null,
+      "tool_calls": []
+    }
+  ]
+}

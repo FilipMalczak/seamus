@@ -711,3 +711,33 @@ test("DaemonMessageBlock expands to reveal a formatted JSON payload", async () =
     dom.cleanup();
   }
 });
+
+test("DaemonMessageBlock renders daemon prompt collapsed by default inside expanded bubble", async () => {
+  const { click, renderComponent, setupClientDom } = await import("./helpers/clientDom.mjs");
+  const dom = setupClientDom();
+  try {
+    const view = await renderComponent(
+      h(daemonBlock, {
+        info: {
+          kind: "naming",
+          label: "Thread Naming",
+          prompt: "Instructions:\nName it.\n\nInput:\nhello\n\nOutput:\n",
+        },
+        text: "my-thread-slug",
+      })
+    );
+    await click(view.container.querySelector(".daemon-card-header"));
+    const body = view.container.querySelector(".daemon-card-body");
+    const promptCard = body.querySelector(".daemon-prompt-card");
+    assert.ok(promptCard, "prompt card should render inside expanded daemon bubble");
+    assert.equal(body.firstElementChild, promptCard, "prompt card should appear before response");
+    assert.equal(view.container.querySelector(".daemon-prompt-text"), null);
+    await click(view.container.querySelector(".daemon-prompt-header"));
+    const promptText = view.container.querySelector(".daemon-prompt-text");
+    assert.ok(promptText, "prompt text should render after clicking prompt header");
+    assert.match(promptText.textContent || "", /Instructions:/);
+    view.unmount();
+  } finally {
+    dom.cleanup();
+  }
+});

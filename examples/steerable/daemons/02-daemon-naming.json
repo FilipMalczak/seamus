@@ -1,0 +1,22 @@
+{
+  "instance_id": "session:demo-daemons:daemon:naming",
+  "exported_at": "2026-12-14T00:00:00.000Z",
+  "strategy": "wait",
+  "responses": [
+    {
+      "text": "fix-api-timeout",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": "api-timeout-investigation",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": "api-timeout-resolution",
+      "reasoning": null,
+      "tool_calls": []
+    }
+  ]
+}

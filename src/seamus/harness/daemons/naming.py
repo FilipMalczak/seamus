@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
-from seamus.harness.daemons.engine import flush_runner_usage, invoke_daemon
+from seamus.harness.daemons.engine import flush_runner_usage, format_daemon_prompt, invoke_daemon
 from seamus.harness.daemons.formatter import format_thread_history
 from seamus.harness.daemons.parser import parse_loose_slug
 from seamus.harness.steerable import daemon_instance_id
@@ -168,6 +168,7 @@ async def execute_thread_naming(runner: SessionAgentRunner, thread: Thread) -> s
             scope="thread",
             name=slug,
             model=model,
+            prompt=format_daemon_prompt(THREAD_NAMING_INSTRUCTIONS, input_payload),
         )
     except Exception:
         # Naming the thread must not fail because its answer could not be surfaced.
@@ -276,6 +277,7 @@ async def execute_session_naming(runner: SessionAgentRunner) -> str | None:
                 scope="session",
                 name=slug,
                 model=model,
+                prompt=format_daemon_prompt(SESSION_NAMING_INSTRUCTIONS, input_payload),
             )
         except Exception:
             logger.debug("Failed emitting session naming daemon answer", exc_info=True)

@@ -1,0 +1,17 @@
+{
+  "instance_id": "session:demo-daemons:daemon:chat_prompt_prep",
+  "exported_at": "2026-12-14T00:00:00.000Z",
+  "strategy": "wait",
+  "responses": [
+    {
+      "text": "{\"status\": \"needs_more_context\", \"goal_summary\": \"User greeted without stating a concrete task.\", \"supervisor_prompt\": null, \"change_reason\": \"Initial greeting lacks actionable goal.\", \"next_check\": \"next_user_message\", \"supervision_adjustment_pct\": 0}",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": "{\"status\": \"ready\", \"goal_summary\": \"Investigate and fix the API timeout issue in the workspace.\", \"supervisor_prompt\": \"Ensure the agent inspects the relevant server configuration files rather than repeating directory listings.\", \"change_reason\": \"User specified the API timeout task.\", \"next_check\": 3, \"supervision_adjustment_pct\": 0}",
+      "reasoning": null,
+      "tool_calls": []
+    }
+  ]
+}

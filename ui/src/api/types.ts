@@ -511,6 +511,7 @@ export type DaemonMessageInfo = {
   scope?: "thread" | "session";
   name?: string | null;
   model?: string | null;
+  prompt?: string | null;
 };
 
 export type HiddenContentSummary = {
