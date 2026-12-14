@@ -883,7 +883,7 @@ function sessionLabels(container) {
 }
 
 
-test("REQ-075: sessions render in persisted position order", async () => {
+test("REQ-074: sessions render in persisted position order", async () => {
   const { container, unmount } = await renderSidebar({
     agents: [agent({ sessionsMap: threeSessions() })],
   });
@@ -894,7 +894,7 @@ test("REQ-075: sessions render in persisted position order", async () => {
 });
 
 
-test("REQ-075: the move action lists only the other agents and moves the session", async () => {
+test("REQ-073: the move action lists only the other agents and moves the session", async () => {
   const { container, calls, unmount } = await renderSidebar({
     agents: [
       agent(),
@@ -917,7 +917,7 @@ test("REQ-075: the move action lists only the other agents and moves the session
 });
 
 
-test("REQ-075: a refused move surfaces the server message", async () => {
+test("REQ-073: a refused move surfaces the server message", async () => {
   const { container, unmount } = await renderSidebar({
     agents: [
       agent(),
@@ -938,7 +938,7 @@ test("REQ-075: a refused move surfaces the server message", async () => {
 });
 
 
-test("REQ-075: dropping a session on a sibling reorders that agent", async () => {
+test("REQ-074: dropping a session on a sibling reorders that agent", async () => {
   const { container, calls, unmount } = await renderSidebar({
     agents: [agent({ sessionsMap: threeSessions() })],
     selectedSessionId: SESSION_A_ID,
@@ -957,7 +957,7 @@ test("REQ-075: dropping a session on a sibling reorders that agent", async () =>
 });
 
 
-test("REQ-075: dropping a session on another agent moves it there", async () => {
+test("REQ-073: dropping a session on another agent moves it there", async () => {
   const { container, calls, unmount } = await renderSidebar({
     agents: [
       agent(),

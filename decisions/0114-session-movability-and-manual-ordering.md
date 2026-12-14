@@ -9,7 +9,7 @@ not a single foreign key: `sessions.agent_id` in SQL, `{workspace_root}/{agent_i
 disk, the Gitea organization `agent-{agent_id.hex}` holding the `session-{id}` repository and every
 `project-*` mount fork, the sandbox `subPath` derived from that path, the `llm_usage` ledger rows,
 `git_sync_state.repo_path`, and the pending `git_outbox` payloads that name both an agent and a
-`repo_path` ([REQ-057](./knowledge/requirements.md#req-057-two-tiered-async-sql--gitgitea-wal-persistence--local-diff-caching)).
+`repo_path` ([REQ-057](../knowledge/requirements.md#req-057-two-tiered-async-sql--gitgitea-wal-persistence--local-diff-caching)).
 Anything that changes one of those five facets without the others desynchronizes the model: a session
 whose SQL row says agent *B* but whose repo still lives in `agent-A` cannot push, cannot reopen a
 Sync PR, and silently writes its spend to the wrong agent.
@@ -149,15 +149,15 @@ Two operational gaps motivated this change:
 ## Cross-References
 
 
-- [REQ-057](./knowledge/requirements.md#req-057-two-tiered-async-sql--gitgitea-wal-persistence--local-diff-caching)
-- [REQ-073](./knowledge/requirements.md#req-073-session-movability-between-agents)
-- [REQ-074](./knowledge/requirements.md#req-074-manual-session-ordering)
-- [INV-089](./knowledge/invariants.md#inv-089-session-ownership-is-a-single-replicated-fact)
-- [INV-090](./knowledge/invariants.md#inv-090-ordering-participation-and-reorder-exactness)
-- [persistence.md](./knowledge/persistence.md)
-- [abstractions.md](./knowledge/abstractions.md)
-- [architecture.md](./knowledge/architecture.md)
-- [backlog.md](./knowledge/backlog.md)
+- [REQ-057](../knowledge/requirements.md#req-057-two-tiered-async-sql--gitgitea-wal-persistence--local-diff-caching)
+- [REQ-073](../knowledge/requirements.md#req-073-session-movability-between-agents)
+- [REQ-074](../knowledge/requirements.md#req-074-manual-session-ordering)
+- [INV-089](../knowledge/invariants.md#inv-089-session-ownership-is-a-single-replicated-fact)
+- [INV-090](../knowledge/invariants.md#inv-090-ordering-participation-and-reorder-exactness)
+- [persistence.md](../knowledge/persistence.md)
+- [abstractions.md](../knowledge/abstractions.md)
+- [architecture.md](../knowledge/architecture.md)
+- [backlog.md](../knowledge/backlog.md)
 - [0097-llm-usage-and-cost-tracking.md](./0097-llm-usage-and-cost-tracking.md)
 - [0103-subagent-visibility.md](./0103-subagent-visibility.md)
 - [0111-session-transcript-export.md](./0111-session-transcript-export.md)
