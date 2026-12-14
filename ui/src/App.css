@@ -220,6 +220,24 @@ body {
   color: var(--accent-primary);
 }
 
+.sidebar-group-toggle {
+  border: 1px solid var(--border-color);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 0.7rem;
+  padding: 4px 7px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.sidebar-group-toggle:hover,
+.sidebar-group-toggle.active {
+  border-color: rgba(56, 189, 248, 0.45);
+  background: var(--accent-subtle);
+  color: var(--accent-primary);
+}
+
 .sidebar-readonly-hint {
   padding: 0.5rem 0.85rem;
   border-bottom: 1px solid var(--border-color);
@@ -610,6 +628,14 @@ body {
 
 .tree-session-group {
   margin-bottom: 2px;
+}
+
+.tree-session-group-heading {
+  padding: 7px 8px 3px;
+  color: var(--text-muted);
+  font-size: 0.64rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
 }
 
 .tree-session-node {

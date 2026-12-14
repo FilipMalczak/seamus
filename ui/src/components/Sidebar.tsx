@@ -166,6 +166,7 @@ export function Sidebar({
   } | null>(null);
   const [isMovePending, setIsMovePending] = useState(false);
   const [moveError, setMoveError] = useState<string | null>(null);
+  const [groupSessionsByStatus, setGroupSessionsByStatus] = useState(false);
 
   const dropEdge = (event: React.DragEvent<HTMLDivElement>): "before" | "after" => {
     const rect = event.currentTarget.getBoundingClientRect();
@@ -180,6 +181,7 @@ export function Sidebar({
     setDraggedSession(null);
     setDropTarget(null);
     if (!dragged || dragged.sessionId === targetSessionId) return;
+    if (groupSessionsByStatus && dragged.agentId === agentId) return;
 
     const agent = agents.find((a) => a.id === agentId);
     if (!agent) return;
@@ -415,6 +417,19 @@ export function Sidebar({
     }
   };
 
+  const sessionStatusGroup = (session: any) => {
+    if (session.status === "KILLED" || session.status === "FAILED") return "FINISHED";
+    const openThread =
+      session.threads?.find((thread: any) => thread.is_open) || session.threads?.[0];
+    const status: AgentStatus =
+      session.id === selectedSessionId && activeStatus
+        ? activeStatus
+        : openThread?.status || "AWAITING_USER";
+    if (status === "AWAITING_USER") return "IDLE";
+    if (status === "AWAITING_LLM" || status === "EXECUTING_TOOL") return "WORKING";
+    return "ERROR";
+  };
+
   // Active agent and session Gitea branch resolution
   const activeAgentId =
     selectedAgentId ||
@@ -473,6 +488,15 @@ export function Sidebar({
             </button>
           </div>
         )}
+        <button
+          type="button"
+          className={`sidebar-group-toggle ${groupSessionsByStatus ? "active" : ""}`}
+          aria-pressed={groupSessionsByStatus}
+          onClick={() => setGroupSessionsByStatus((grouped) => !grouped)}
+          title="Group sessions by status"
+        >
+          Group by status
+        </button>
         {!readOnly && (
           <button
             type="button"
@@ -519,6 +543,12 @@ export function Sidebar({
                 (a.position ?? 0) - (b.position ?? 0) ||
                 new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
             );
+            const groupOrder = ["IDLE", "WORKING", "FINISHED", "ERROR"] as const;
+            const sessionsToRender = groupSessionsByStatus
+              ? groupOrder.flatMap((group) =>
+                  sessions.filter((session) => sessionStatusGroup(session) === group)
+                )
+              : sessions;
             const isAgentSelected = agent.id === selectedAgentId;
             const isEditingAgent = editingKey === `agent:${agent.id}`;
             // If name is set and not empty, use it; otherwise display the full UUID
@@ -714,7 +744,11 @@ export function Sidebar({
                         )}
                       </div>
                     ) : (
-                      sessions.map((session) => {
+                      sessionsToRender.map((session, sessionIndex) => {
+                        const sessionGroup = sessionStatusGroup(session);
+                        const previousGroup = sessionIndex > 0
+                          ? sessionStatusGroup(sessionsToRender[sessionIndex - 1])
+                          : null;
                         const isSessionExpanded = expandedSessions[session.id] ?? true;
                         const isSessionSelected =
                           session.id === selectedSessionId && selectedThreadId === null;
@@ -737,6 +771,11 @@ export function Sidebar({
 
                         return (
                           <div key={session.id} className="tree-session-group">
+                            {groupSessionsByStatus && sessionGroup !== previousGroup && (
+                              <div className="tree-session-group-heading" role="heading" aria-level={3}>
+                                {sessionGroup}
+                              </div>
+                            )}
                             <div
                               className={`tree-node tree-session-node ${
                                 isSessionSelected ? "selected-session" : ""
@@ -761,6 +800,7 @@ export function Sidebar({
                               }}
                               onDragOver={(e) => {
                                 if (readOnly || !draggedSession) return;
+                                if (groupSessionsByStatus && draggedSession.agentId === agent.id) return;
                                 e.preventDefault();
                                 setDropTarget({
                                   agentId: agent.id,
