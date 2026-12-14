@@ -103,6 +103,8 @@ async function renderSidebar(options = {}) {
       selectedThreadId: options.selectedThreadId ?? null,
       activeStatus: options.activeStatus,
       systemInfo: options.systemInfo,
+      readOnly: options.readOnly ?? false,
+      enableDelete: options.enableDelete ?? false,
       onSelectAgent: (id) => calls.selectAgent.push(id),
       onSelectSession: (agentId, sessionId) =>
         calls.selectSession.push([agentId, sessionId]),
@@ -859,6 +861,23 @@ async function drag(element, type) {
 }
 
 
+/** Dispatch a mouseover/mouseout event like a pointer crossing the row. */
+async function mouse(element, type, relatedTarget = null) {
+  const { act } = await import("react");
+  await act(async () => {
+    element.dispatchEvent(
+      new window.MouseEvent(type, { bubbles: true, relatedTarget })
+    );
+  });
+}
+
+
+/** The row action trigger for the agent, session or thread node. */
+function rowTrigger(container, rowSelector) {
+  return container.querySelector(`${rowSelector} button[title="Row actions"]`);
+}
+
+
 /** Build three sessions in map order `c, a, b` with explicit positions. */
 function threeSessions() {
   return {
@@ -974,6 +993,240 @@ test("REQ-075: dropping a session on another agent moves it there", async () => 
   await settle();
 
   assert.deepEqual(calls.moveSession, [[AGENT_ID, SESSION_ID, AGENT_B_ID]]);
+
+  await unmount();
+});
+
+
+test("row action groups start collapsed behind a sliders trigger", async () => {
+  const { container, unmount } = await renderSidebar({
+    agents: [agent({ name: "my-agent" })],
+  });
+
+  const agentRow = container.querySelector(".tree-agent-node");
+  const sessionRow = container.querySelector(".tree-session-node");
+  const threadRow = container.querySelector(".tree-thread-node");
+
+  for (const [row, selector] of [
+    [agentRow, ".tree-agent-node"],
+    [sessionRow, ".tree-session-node"],
+    [threadRow, ".tree-thread-node"],
+  ]) {
+    const trigger = rowTrigger(container, selector);
+    assert.ok(trigger, `expected a row actions trigger in ${selector}`);
+    assert.equal(trigger.getAttribute("aria-expanded"), "false");
+    assert.equal(trigger.getAttribute("aria-label"), "Row actions");
+    assert.ok(trigger.querySelector("svg.lucide-sliders"));
+    const group = trigger.closest(".row-action-group");
+    assert.ok(group);
+    assert.equal(group.classList.contains("is-open"), false);
+  }
+
+  // The action buttons remain mounted (collapsed visually, not unmounted).
+  assert.ok(buttonByTitle(container, "Edit Agent Name"));
+  assert.ok(buttonByTitle(container, "Archive Agent"));
+  assert.ok(buttonByTitle(container, "View / Edit Agent Config"));
+  assert.ok(buttonByTitle(container, "Edit Session Name"));
+  assert.ok(buttonByTitle(container, "Edit Thread Name"));
+
+  // New Session is kept outside the collapsed group, to the right of the trigger.
+  const newSession = buttonByTitle(container, "New Session");
+  assert.ok(newSession);
+  assert.equal(newSession.closest(".row-action-group"), null);
+  const agentActions = agentRow.querySelector(".node-actions");
+  const children = Array.from(agentActions.children);
+  assert.ok(
+    children.indexOf(newSession) > children.indexOf(rowTrigger(container, ".tree-agent-node"))
+  );
+
+  const items = agentRow.querySelector(".row-action-group-items");
+  assert.equal(items.getAttribute("aria-hidden"), "true");
+
+  await unmount();
+});
+
+
+test("row action group unfolds on hover and folds after leaving", async () => {
+  const { container, unmount } = await renderSidebar({
+    agents: [agent({ name: "my-agent" })],
+  });
+
+  const trigger = rowTrigger(container, ".tree-agent-node");
+  const group = trigger.closest(".row-action-group");
+
+  await mouse(group, "mouseover");
+  assert.equal(group.classList.contains("is-open"), true);
+  assert.equal(trigger.getAttribute("aria-expanded"), "true");
+  assert.equal(
+    group.querySelector(".row-action-group-items").getAttribute("aria-hidden"),
+    "false"
+  );
+
+  await mouse(group, "mouseout");
+  await settle(150);
+  assert.equal(group.classList.contains("is-open"), false);
+  assert.equal(trigger.getAttribute("aria-expanded"), "false");
+
+  await unmount();
+});
+
+
+test("clicking a gray action folds the group immediately", async () => {
+  const { container, unmount } = await renderSidebar({
+    agents: [agent({ name: "my-agent" })],
+  });
+
+  const trigger = rowTrigger(container, ".tree-agent-node");
+  const group = trigger.closest(".row-action-group");
+
+  await mouse(group, "mouseover");
+  assert.equal(group.classList.contains("is-open"), true);
+
+  await click(buttonByTitle(container, "Edit Agent Name"));
+  assert.equal(group.classList.contains("is-open"), false);
+
+  // The pointer is still inside the group; it must not immediately reopen.
+  await mouse(group, "mouseover");
+  assert.equal(group.classList.contains("is-open"), false);
+
+  // Leaving clears the suppression so a fresh hover opens again.
+  await mouse(group, "mouseout");
+  await settle(150);
+  await mouse(group, "mouseover");
+  assert.equal(group.classList.contains("is-open"), true);
+
+  await unmount();
+});
+
+
+test("clicking a modal-opening gray action also folds the group", async () => {
+  const { container, unmount } = await renderSidebar({
+    agents: [agent({ name: "my-agent" })],
+  });
+
+  const trigger = rowTrigger(container, ".tree-agent-node");
+  const group = trigger.closest(".row-action-group");
+
+  await mouse(group, "mouseover");
+  await click(buttonByTitle(container, "Archive Agent"));
+
+  assert.equal(group.classList.contains("is-open"), false);
+  // Archive opens its confirmation dialog; the row group stays collapsed.
+  assert.match(container.textContent, /Archive/);
+
+  await unmount();
+});
+
+
+test("the accept tick stays pinned outside the collapsed items while editing", async () => {
+  const { container, unmount, calls } = await renderSidebar({
+    agents: [agent({ name: "my-agent" })],
+  });
+
+  await click(buttonByTitle(container, "Edit Agent Name"));
+
+  const accept = buttonByTitle(container, "Accept Name");
+  assert.ok(accept);
+  assert.equal(accept.closest(".row-action-group-items"), null);
+  assert.ok(accept.closest(".row-action-group-pinned"));
+  assert.ok(accept.closest(".row-action-group"));
+
+  // Accepting via the pinned tick still saves the rename.
+  const input = container.querySelector(".tree-agent-node .inline-edit-input");
+  await type(input, "renamed");
+  await click(accept);
+  assert.deepEqual(calls.updateAgentName, [[AGENT_ID, "renamed"]]);
+
+  await unmount();
+});
+
+
+test("the trigger toggles the group on click and Escape closes it", async () => {
+  const { container, unmount } = await renderSidebar({
+    agents: [agent({ name: "my-agent" })],
+  });
+
+  const trigger = rowTrigger(container, ".tree-agent-node");
+  const group = trigger.closest(".row-action-group");
+
+  await click(trigger);
+  assert.equal(group.classList.contains("is-open"), true);
+  assert.equal(trigger.getAttribute("aria-expanded"), "true");
+
+  await pressKey(trigger, "Escape");
+  assert.equal(group.classList.contains("is-open"), false);
+  assert.equal(trigger.getAttribute("aria-expanded"), "false");
+
+  await click(trigger);
+  assert.equal(group.classList.contains("is-open"), true);
+  await click(trigger);
+  assert.equal(group.classList.contains("is-open"), false);
+
+  await unmount();
+});
+
+
+test("session and thread rows collapse their gray actions too", async () => {
+  const { container, unmount } = await renderSidebar({
+    agents: [
+      agent(),
+      agent({ id: AGENT_B_ID, name: "writer", sessionsMap: {} }),
+    ],
+    enableDelete: true,
+  });
+
+  const sessionGroup = rowTrigger(container, ".tree-session-node").closest(
+    ".row-action-group"
+  );
+  assert.ok(sessionGroup);
+  // Session actions include move/delete/config when enabled.
+  for (const title of [
+    "Edit Session Name",
+    "Archive Session",
+    "Delete Session",
+    "Move to agent…",
+    "View / Edit Session Config",
+  ]) {
+    const button = buttonByTitle(container, title);
+    assert.ok(button, `expected ${title}`);
+    assert.ok(button.closest(".row-action-group-items"));
+  }
+
+  const threadTrigger = rowTrigger(container, ".tree-thread-node");
+  assert.ok(threadTrigger);
+  const threadGroup = threadTrigger.closest(".row-action-group");
+  assert.ok(threadGroup.classList.contains("row-action-group--compact"));
+  assert.ok(
+    buttonByTitle(container, "Edit Thread Name").closest(".row-action-group-items")
+  );
+
+  await mouse(threadGroup, "mouseover");
+  await click(buttonByTitle(container, "Edit Thread Name"));
+  assert.equal(threadGroup.classList.contains("is-open"), false);
+  const accept = buttonByTitle(container, "Accept Name");
+  assert.ok(container.querySelector(".tree-thread-node .row-action-group-pinned"));
+  assert.ok(accept);
+
+  await unmount();
+});
+
+
+test("read-only rows keep non-mutating groups without edit affordances", async () => {
+  const { container, unmount } = await renderSidebar({
+    agents: [agent({ name: "my-agent" })],
+    readOnly: true,
+  });
+
+  assert.equal(buttonByTitle(container, "Edit Agent Name"), null);
+  assert.equal(buttonByTitle(container, "Archive Agent"), null);
+  assert.equal(buttonByTitle(container, "New Session"), null);
+  assert.equal(buttonByTitle(container, "Edit Session Name"), null);
+  assert.equal(buttonByTitle(container, "Edit Thread Name"), null);
+
+  // Config remains available and sits behind its row's trigger.
+  const config = buttonByTitle(container, "View / Edit Agent Config");
+  assert.ok(config);
+  assert.ok(config.closest(".row-action-group-items"));
 
   await unmount();
 });
