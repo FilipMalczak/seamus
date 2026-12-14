@@ -716,6 +716,11 @@ Persistent record of work intentionally left outstanding across the project, mai
 
 - autocontinue/-retry daemon should be more granular - eg should be able to express "wait for <amount of time> and retry" or "present <instructions> to the user, let UI expose them to the user with 'I followed them' button", retry on click"
 
+- when looking up archived agents and sessions:
+  - we cannot see the external repo details
+  - the active|archived toggle moves to the right in archived mode and to the middle of the column in active mode
+- unarchiving is yet to be supported
+
 - message overlap on thread switch may not work when discarding a phase
 
 -limit FS-related tool exposure (agents tend to do `execute(grep | ...)` and often do `execute(X)` instead of calling X tool, like `write_file`; also, `write/edit` is misleading)
