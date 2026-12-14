@@ -25,6 +25,22 @@ Open the **GIT details** tab and locate the `seamus` repository card. The commit
 
 The panel stages everything with `git add -A`, commits on the current branch, and refreshes the tab. It never pushes: publishing still needs the existing **Push** controls. A clean working copy or an empty message disables the button; the backend rejects both with HTTP 400 regardless of UI state.
 
+## Checking the Branch-Name Copy Actions
+
+
+The same dirty working copy gives the tab every branch-name surface, so the copy quick action ([0119](../../../decisions/0119-ui-design-rules-and-branch-name-copy.md)) can be verified without extra setup. Every branch name in the tab has a small copy icon immediately to its right:
+
+
+1. **Header pills** — hover the `initial` and `current` pills on the repository card header. The copy icon sits inside the pill; clicking it copies `initial`'s configured branch and `current`'s checked-out branch respectively. A fresh branch (one created through the UI) makes the two values differ, which makes the distinction obvious.
+2. **Original Upstream card** — the `Branch:` line renders the configured branch with the same copy icon.
+3. **Branch rows** — the `Sandbox Branches` and `Session Fork Branches` lists each carry a copy icon per row, including the row badges.
+4. **Matrix cells** — the `Repo / Branch Matrix` branch column has one per row.
+5. **Push to Git popover** — click **Push to Git**; each branch row has a copy icon. Clicking copy must copy the name and leave the row's checkbox state untouched (the button cancels the event, so the `<label>` does not toggle).
+
+
+All of them show a check mark for two seconds and a `Copied!` tooltip; a blocked clipboard (for example a non-secure context with no `execCommand` fallback) shows `Copy failed` instead of silently doing nothing.
+
+
 ## Caveats
 
 - **The queue dirties only.** Steerable drives in-sandbox tools, while `commit_all` runs host-side through `ExternalRepositoryManager`, so the queue can create uncommitted work but cannot itself call the commit path. Clicking the button is the point of the demo.

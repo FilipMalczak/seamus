@@ -8528,6 +8528,62 @@ a.changes-pr-badge:hover {
   flex-shrink: 0;
 }
 
+.git-branch-token {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  min-width: 0;
+}
+
+.git-branch-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px;
+  border-radius: 3px;
+  background: transparent;
+  border: 1px solid transparent;
+  color: inherit;
+  opacity: 0.65;
+  cursor: pointer;
+  transition: opacity 0.12s ease, color 0.12s ease;
+}
+
+.git-branch-copy-btn:hover {
+  opacity: 1;
+  background: rgba(51, 65, 85, 0.6);
+}
+
+.git-branch-copy-btn.copied {
+  opacity: 1;
+  color: #6ee7b7;
+}
+
+.git-branch-copy-btn.failed {
+  opacity: 1;
+  color: #fda4af;
+}
+
+.git-remote-branch {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.git-push-branch-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.72rem;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.git-push-branch-row.is-disabled {
+  color: var(--text-muted);
+  cursor: default;
+}
+
 .git-matrix-td-crossed {
   background: repeating-linear-gradient(
     -45deg,

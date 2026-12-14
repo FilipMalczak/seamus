@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test, { after, before, beforeEach } from "node:test";
 
-import { click, renderComponent, setupClientDom, type } from "./helpers/clientDom.mjs";
+import { click, flush, renderComponent, setupClientDom, type } from "./helpers/clientDom.mjs";
 import { cleanupModules, loadModule } from "./helpers/loadModule.mjs";
 
 let cleanupDom;
@@ -743,6 +743,148 @@ test("GitDetailsView keeps commit-all disabled and surfaces backend errors", asy
   assert.match(container.querySelector(".git-action-msg.err").textContent, /Resolve merge conflicts/);
   // The message survives a failure so the user can retry after resolving.
   assert.equal(container.querySelector(".git-commit-input").value, "attempted commit");
+
+  await unmount();
+});
+
+
+test("every branch-name surface in the GIT details tab exposes a copy action", async () => {
+  const copied = [];
+  Object.defineProperty(globalThis.navigator, "clipboard", {
+    configurable: true,
+    value: {
+      writeText: async (text) => {
+        copied.push(text);
+      },
+    },
+  });
+
+  globalThis.fetch = async (url) => {
+    const target = String(url);
+    if (target.endsWith("/git-details")) {
+      return new Response(
+        JSON.stringify({
+          agent_id: AGENT_ID,
+          session_id: SESSION_ID,
+          repositories: [
+            repoPayload({
+              sandbox_branches: [
+                {
+                  name: "master",
+                  short_sha: "1111111",
+                  is_current: false,
+                  exists_on_gitea: true,
+                  ahead_of_gitea: 0,
+                  behind_gitea: 0,
+                  upstream_status: "ok",
+                  mirror_status: "ok",
+                  fork_status: "ok",
+                },
+              ],
+              gitea_branches: [
+                {
+                  name: "seamus/semantic",
+                  short_sha: "3333333",
+                  is_internal: false,
+                  exists_in_sandbox: true,
+                  ahead_of_sandbox: 0,
+                  behind_sandbox: 0,
+                  upstream_status: "ok",
+                  mirror_status: "ok",
+                  sandbox_status: "ok",
+                },
+              ],
+              branch_matrix: [
+                {
+                  branch: "master",
+                  is_initial: true,
+                  is_current: true,
+                  is_internal: false,
+                  in_upstream: true,
+                  in_mirror: true,
+                  in_fork: true,
+                  in_sandbox: true,
+                  upstream_mirror: { ahead: 0, behind: 0, can_push: true, can_pull: true },
+                  mirror_fork: { ahead: 0, behind: 0, can_push: true, can_pull: true },
+                  fork_sandbox: { ahead: 0, behind: 0, can_push: true, can_pull: true },
+                },
+              ],
+            }),
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }
+    if (target.endsWith("/branches")) {
+      return new Response(
+        JSON.stringify({
+          repo_id: "att-1",
+          mount_name: "seamus",
+          branches: ["master", "feature/two"],
+          has_credential: true,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }
+    return new Response(JSON.stringify({}), { status: 200 });
+  };
+
+  const { container, unmount } = await renderComponent(
+    React.createElement(GitDetailsView, { agentId: AGENT_ID, sessionId: SESSION_ID })
+  );
+  await waitFor(() => container.querySelector(".git-repo-card-body"));
+
+  const copyFor = async (root) => {
+    const btn = root?.querySelector(".git-branch-copy-btn");
+    assert.ok(btn, `expected a copy button inside ${root?.className}`);
+    const before = copied.length;
+    await click(btn);
+    await flush(() => {});
+    assert.equal(copied.length, before + 1);
+    return copied[copied.length - 1];
+  };
+
+  // Header pills
+  assert.equal(
+    await copyFor(container.querySelector(".git-branch-pill-initial")),
+    "master"
+  );
+  assert.equal(
+    await copyFor(container.querySelector(".git-branch-pill-current")),
+    "master"
+  );
+
+  // Original Upstream meta line
+  assert.equal(await copyFor(container.querySelector(".git-remote-branch")), "master");
+
+  // Sandbox branch row and session-fork branch row (the two branch cards)
+  const branchCards = Array.from(container.querySelectorAll(".git-branches-card"));
+  assert.equal(branchCards.length, 2);
+  assert.equal(await copyFor(branchCards[0].querySelector(".git-branch-row")), "master");
+  assert.equal(
+    await copyFor(branchCards[1].querySelector(".git-branch-row")),
+    "seamus/semantic"
+  );
+
+  // Matrix branch cell
+  assert.equal(await copyFor(container.querySelector(".git-matrix-td-branch")), "master");
+
+  // Push to Git popover: copying a branch must not toggle its checkbox
+  const pushBtn = Array.from(container.querySelectorAll("button")).find(
+    (b) => b.textContent?.trim() === "Push to Git"
+  );
+  assert.ok(pushBtn);
+  await click(pushBtn);
+  assert.ok(await waitFor(() => container.querySelector(".git-push-branch-row")));
+
+  const branchRow = Array.from(container.querySelectorAll(".git-push-branch-row")).find(
+    (row) => row.textContent?.includes("feature/two")
+  );
+  assert.ok(branchRow);
+  const checkbox = branchRow.querySelector("input[type=checkbox]");
+  assert.equal(checkbox.checked, false);
+  assert.equal(await copyFor(branchRow), "feature/two");
+  assert.equal(checkbox.checked, false);
 
   await unmount();
 });

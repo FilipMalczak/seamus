@@ -26,6 +26,11 @@ Project-specific implementation, tooling, and development conventions not fully 
 - In-browser JSON config editor provides raw JSON inspection and modification, formatting, and syntax validation before sending full-object updates.
 - Real-time event consumption uses standard SSE, gracefully handling past event replay and live event broadcast.
 
+## UI Design Rules
+- `./design.md` is the durable UI rulebook (`UI-001`…). New and changed UI complies with the rule covering its surface; a change that must break a rule needs a decision entry, and a surface that is non-compliant but out of scope is recorded in `./backlog.md`.
+- Branch names are rendered through the shared `BranchName` component (`ui/src/components/BranchName.tsx`), which pairs the `GitBranch` icon and monospace token with the copy quick action ([UI-001](./design.md#ui-001-branch-names)).
+- Styling uses semantic area classes in `ui/src/App.css` and `:root` tokens; the UI ships no utility CSS framework.
+
 ## Container Orchestration & Launch Conventions
 - Docker Compose defines `backend` (FastAPI), `frontend` (Nginx), `opensandbox` (local OpenSandbox lifecycle server with `/var/run/docker.sock` mounted), `sandbox-image` (first-party `seamus-sandbox:latest` builder), `gitea` (Git persistence service on port 3001) + `gitea-init`, `postgres` (backing Gitea, OpenBao, and Seamus's operational SQL tier via `DATABASE_URL`) + `seamus-db-init` + `openbao-db-init`, `openbao` (self-unsealing KV v2 secrets vault via `openbao/entrypoint.sh`) + `openbao-init`, and `ollama` (local model provider in CPU mode).
 - `./run.sh` provides 1-click startup and opens UI in the default browser.
@@ -107,7 +112,9 @@ Project-specific implementation, tooling, and development conventions not fully 
 - [0098-state-dump-and-restore.md](../decisions/0098-state-dump-and-restore.md)
 - [0103-subagent-visibility.md](../decisions/0103-subagent-visibility.md)
 - [0115-session-movability-and-manual-ordering.md](../decisions/0115-session-movability-and-manual-ordering.md)
+- [0119-ui-design-rules-and-branch-name-copy.md](../decisions/0119-ui-design-rules-and-branch-name-copy.md)
 - [artifacts.md](./artifacts.md)
+- [design.md](./design.md)
 - [abstractions.md](./abstractions.md)
 - [backlog.md](./backlog.md)
 - [invariants.md](./invariants.md)

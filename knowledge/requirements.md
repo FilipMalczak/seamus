@@ -489,6 +489,11 @@ Requirements, rationale, provenance, and stable IDs.
 - **Provenance**: [0115-session-movability-and-manual-ordering.md](../decisions/0115-session-movability-and-manual-ordering.md), [0118-persisted-agent-ordering.md](../decisions/0118-persisted-agent-ordering.md), `src/seamus/persistence/db/tables.py`, `src/seamus/persistence/db/engine.py`, `src/seamus/persistence/db/repository.py`, `src/seamus/harness/store.py`, `src/seamus/server/routes/agents.py`, `ui/src/components/Sidebar.tsx`, `ui/src/hooks/useAgentsTree.ts`, `tests/test_sql_persistence.py`, `tests/test_server.py`, `ui/tests/sidebar.test.mjs`, `ui/tests/useAgentsTree.test.mjs`.
 - **Linked Invariants**: [INV-092](./invariants.md#inv-092-ordering-participation-and-reorder-exactness).
 
+### REQ-078: UI Design Rules and Branch-Name Presentation
+- **Description**: The repository must carry a durable UI design-rule contract at `knowledge/design.md` with stable rule IDs (`UI-NNN`), referenced from `AGENTS.md` and the knowledge conventions/abstractions, so repeated interface rules are not re-litigated per feature. A change that must break a rule requires a decision entry, and a non-compliant surface that is out of scope is recorded in `knowledge/backlog.md`. Concretely, every branch-name token in the `GIT details` tab must render through the shared `BranchName` component: lucide `GitBranch` icon, monospace name, and a `CopyBranchButton` that writes the exact name through `copyText`, shows the 2 s `Copy`→`Check` feedback with a visible failure state, and never activates the surrounding control (the `Push to Git` popover wraps branches in `<label>`+checkbox rows). Covered surfaces: repo-card `initial`/`current` pills, the `Original Upstream` `Branch:` line, sandbox and session-fork branch rows, matrix branch cells, and the popover branch list. Branch names embedded in sentences or action labels remain inline text. The rest of the UI is not realigned here; a backlog audit entry covers it.
+- **Rationale**: Branch names had drifted into four different presentations and could not be copied from the tab where operators most need them, while shared presentation rules had nowhere durable to live outside one-off decisions.
+- **Provenance**: [0119-ui-design-rules-and-branch-name-copy.md](../decisions/0119-ui-design-rules-and-branch-name-copy.md), [design.md](./design.md), `ui/src/components/BranchName.tsx`, `ui/src/components/GitDetailsView.tsx`, `ui/src/components/BranchSyncMatrix.tsx`, `ui/src/components/PushToGitPopover.tsx`, `ui/src/utils/clipboard.ts`, `ui/tests/branchName.test.mjs`, `ui/tests/gitDetailsView.test.mjs`.
+
 
 ## Cross-References
 - [backlog.md](./backlog.md)
@@ -567,4 +572,6 @@ Requirements, rationale, provenance, and stable IDs.
 - [0114-archived-agents-and-sessions-browser.md](../decisions/0114-archived-agents-and-sessions-browser.md)
 - [0115-session-movability-and-manual-ordering.md](../decisions/0115-session-movability-and-manual-ordering.md)
 - [0116-collapsed-row-action-group.md](../decisions/0116-collapsed-row-action-group.md)
+- [0119-ui-design-rules-and-branch-name-copy.md](../decisions/0119-ui-design-rules-and-branch-name-copy.md)
+- [design.md](./design.md)
 - [persistence.md](./persistence.md)

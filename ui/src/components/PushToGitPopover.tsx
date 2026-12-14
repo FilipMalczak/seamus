@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Loader2, Upload, X } from "lucide-react";
 import { listMountedRepoBranches, pushMountedRepoUpstream } from "../api/client";
+import { BranchName } from "./BranchName";
 
 interface PushToGitPopoverProps {
   agentId: string;
@@ -113,9 +114,9 @@ export function PushToGitPopover({
                   branches.map((b) => (
                     <label
                       key={b}
-                      className={`flex items-center gap-2 text-xs ${
-                        pushAll ? "text-zinc-500" : "text-zinc-200 cursor-pointer"
-                      }`}
+                      className={
+                        pushAll ? "git-push-branch-row is-disabled" : "git-push-branch-row"
+                      }
                     >
                       <input
                         type="checkbox"
@@ -123,7 +124,7 @@ export function PushToGitPopover({
                         checked={pushAll || selectedBranches.includes(b)}
                         onChange={() => toggleBranch(b)}
                       />
-                      <span className="font-mono">{b}</span>
+                      <BranchName name={b} />
                     </label>
                   ))
                 )}

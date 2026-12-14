@@ -9,7 +9,6 @@ import {
   CloudDownload,
   ExternalLink,
   FolderGit2,
-  GitBranch,
   GitCommitHorizontal,
   KeyRound,
   Loader2,
@@ -30,6 +29,7 @@ import type {
   MountedRepoGitDetails,
   PeerSyncStatus,
 } from "../api/types";
+import { BranchName } from "./BranchName";
 import { BranchSyncMatrix } from "./BranchSyncMatrix";
 import { PushToGitPopover } from "./PushToGitPopover";
 
@@ -441,28 +441,24 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
                   <span className="git-repo-card-name">{repo.mount_name}</span>
                   <code className="changes-mounted-repo-path">{repo.mount_path}</code>
                   <div className="git-branch-pill-pair">
-                    <span
-                      className="git-branch-pill git-branch-pill-initial"
+                    <BranchName
+                      tone="initial"
+                      label="initial"
+                      name={repo.configured_branch}
                       title={`Initial branch configured when mounting this repository: ${repo.configured_branch}`}
-                      aria-label={`Initial branch: ${repo.configured_branch}`}
-                    >
-                      <GitBranch className="git-icon-xs" />
-                      <span className="git-branch-pill-label">initial</span>
-                      <span className="git-branch-pill-value">{repo.configured_branch}</span>
-                    </span>
-                    <span
-                      className="git-branch-pill git-branch-pill-current"
+                      ariaLabel={`Initial branch: ${repo.configured_branch}`}
+                    />
+                    <BranchName
+                      tone="current"
+                      label="current"
+                      name={repo.current_branch}
                       title={
                         repo.branch_changed
                           ? `Current checked-out branch in sandbox: ${repo.current_branch} (changed from initial '${repo.configured_branch}')`
                           : `Current checked-out branch in sandbox: ${repo.current_branch} (matches initial configured branch)`
                       }
-                      aria-label={`Current branch: ${repo.current_branch}`}
-                    >
-                      <GitBranch className="git-icon-xs" />
-                      <span className="git-branch-pill-label">current</span>
-                      <span className="git-branch-pill-value">{repo.current_branch}</span>
-                    </span>
+                      ariaLabel={`Current branch: ${repo.current_branch}`}
+                    />
                   </div>
                   {repo.has_uncommitted_changes && (
                     <span className="changes-mounted-uncommitted-badge">
@@ -513,7 +509,13 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
                       )}
                     </div>
                     <div className="git-remote-meta">
-                      <span>Branch: {repo.configured_branch}</span>
+                      <span className="git-remote-branch">
+                        Branch:{" "}
+                        <BranchName
+                          name={repo.configured_branch}
+                          title={`Initial branch configured when mounting this repository: ${repo.configured_branch}`}
+                        />
+                      </span>
                       <span>·</span>
                       <span className="git-remote-cred">
                         <KeyRound className="git-icon-xs" />
@@ -703,8 +705,7 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
                           return (
                             <div key={b.name} className="git-branch-row">
                               <div className="git-branch-name-group">
-                                <GitBranch className="git-icon-xs git-branch-icon" />
-                                <span className="git-branch-name">{b.name}</span>
+                                <BranchName name={b.name} />
                                 <code className="git-branch-sha">{b.short_sha}</code>
                                 <div className="git-branch-badges">
                                   {b.name === repo.configured_branch && (
@@ -808,8 +809,7 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
                           return (
                             <div key={b.name} className="git-branch-row">
                               <div className="git-branch-name-group">
-                                <GitBranch className="git-icon-xs git-branch-icon" />
-                                <span className="git-branch-name">{b.name}</span>
+                                <BranchName name={b.name} />
                                 <code className="git-branch-sha">{b.short_sha}</code>
                                 <div className="git-branch-badges">
                                   {b.name === repo.configured_branch && (
