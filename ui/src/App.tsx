@@ -346,6 +346,7 @@ export function App() {
     updateSessionConfig,
     moveSession,
     reorderSessions,
+    reorderAgents,
     refreshTree,
   } = useAgentsTree(archiveMode ? "archived" : "active");
 
@@ -685,6 +686,7 @@ export function App() {
           readOnly={archiveMode}
           onMoveSession={moveSession}
           onReorderSessions={reorderSessions}
+          onReorderAgents={reorderAgents}
         />
 
         <div

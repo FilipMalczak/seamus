@@ -586,16 +586,16 @@ Properties and rules that must always hold across the repository.
 
 ### INV-092: Ordering Participation and Reorder Exactness
 - **Statement**:
-  1. **Scope**: Only non-archived sessions of an agent take part in manual ordering; archived sessions drop out and leave their gap behind.
-  2. **Deterministic key**: An agent's session order is always `(position, created_at, str(id))`, so duplicates from any source still sort deterministically.
-  3. **Append-only growth**: A created or branched session receives `max(position) + 1`; positions of existing sessions are never rewritten by a create.
-  4. **Exact reorder set**: A reorder request must contain exactly the agent's current non-archived session ids, with no duplicates and no additions or omissions; violations are rejected with HTTP 400 and persist nothing.
-  5. **No compaction**: Gaps left by archiving are never filled or renumbered.
-  6. **No cross-scope leakage**: Manual order never reorders agents, threads, or the `last_touched_at`-based default-selection and URL-hydration fallbacks.
-  7. **Routine writes preserve order**: `upsert_session()` must not overwrite `position` when the caller does not supply one.
-- **Rationale**: Ordering is a user-owned fact; a stale or partial client must not be able to drop a session out of the list or renumber an order the operator chose, and routine checkpoint traffic must not silently reset it.
-- **Justification**: [REQ-076](./requirements.md#req-076-manual-session-ordering), [0115-session-movability-and-manual-ordering.md](../decisions/0115-session-movability-and-manual-ordering.md).
-- **Enforcement**: `Agent.ordered_sessions()` / `Agent.next_session_position()` (`src/seamus/domain/entities.py`), `update_session_positions()` / `upsert_session()` (`src/seamus/persistence/db/repository.py`), `HarnessStore.reorder_sessions_async()` (`src/seamus/harness/store.py`), `POST /agent/{agent}/sessions/order` (`src/seamus/server/routes/agents.py`), `tests/test_entities.py`, `tests/test_sql_persistence.py`, `tests/test_session_moves.py`, `tests/test_server.py`, `ui/tests/sidebar.test.mjs`.
+  1. **Scope**: Only active agents participate in agent ordering; only non-archived sessions of an active agent participate in that agent's session ordering. Archived browsing retains its existing creation-time ordering.
+  2. **Deterministic keys**: Agent and session ordering use `(position, created_at, str(id))` within the respective scope.
+  3. **Append-only growth**: New agents append after active agents and new/branched sessions append after their agent's sessions. Creation never changes existing positions.
+  4. **Exact reorder sets**: Agent and session requests must contain precisely the current active ID set, without duplicates, additions, omissions, or archived IDs; violations are rejected with HTTP 400 and persist nothing.
+  5. **Atomic dense assignment**: Successful reorder persists a complete `0..n-1` position assignment transactionally before updating in-memory order.
+  6. **Routine writes preserve order**: Agent/session upserts must not overwrite `position` when callers omit it.
+  7. **No selection leakage**: Agent order does not alter `last_touched_at`-based selection or URL hydration; session ordering remains per-agent and presentational.
+- **Rationale**: Ordering is user-owned state; stale clients and routine writes must not silently overwrite a chosen order or cause partial tree changes.
+- **Justification**: [REQ-076](./requirements.md#req-076-persisted-agent-and-session-ordering), [0115-session-movability-and-manual-ordering.md](../decisions/0115-session-movability-and-manual-ordering.md), [0118-persisted-agent-ordering.md](../decisions/0118-persisted-agent-ordering.md).
+- **Enforcement**: `Agent.position`, `Agent.ordered_sessions()` / `Agent.next_session_position()` (`src/seamus/domain/entities.py`), `update_agent_positions()` / `update_session_positions()` and agent/session upserts (`src/seamus/persistence/db/repository.py`), `HarnessStore.reorder_agents_async()` / `reorder_sessions_async()` (`src/seamus/harness/store.py`), `POST /agents/order` and session ordering route (`src/seamus/server/routes/agents.py`), `tests/test_sql_persistence.py`, `tests/test_server.py`, `ui/tests/sidebar.test.mjs`, `ui/tests/useAgentsTree.test.mjs`.
 
 
 ## Cross-References

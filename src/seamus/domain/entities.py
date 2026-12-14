@@ -762,6 +762,7 @@ class Agent(BaseModel):
     generated_name: str | None = Field(default_factory=coolname.generate_slug)
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     last_touched_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    position: int = 0
     config: AgentConfig
     sessions: dict[UUID, Session] = Field(default_factory=dict)
 

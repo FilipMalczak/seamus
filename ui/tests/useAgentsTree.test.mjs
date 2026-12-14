@@ -173,6 +173,18 @@ function installFetchStub(tree, options = {}) {
     }
 
 
+    if (href.endsWith("/agents/order")) {
+      if (options.failAgentOrder) {
+        return new Response(
+          JSON.stringify({ detail: "Agent order does not match the active agents" }),
+          { status: 400, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      const { agent_ids: ids } = JSON.parse(init.body);
+      tree.agents = ids.map((id) => tree.agents.find((agent) => agent.id === id));
+      return new Response(null, { status: 204 });
+    }
+
     if (href.endsWith("/sessions/order")) {
       if (options.failOrder) {
         return new Response(
@@ -496,6 +508,37 @@ test("REQ-075: a rejected move refreshes the tree and rethrows", async () => {
   await unmount();
 });
 
+
+test("persisted agent reorder applies optimistically and sends the ordered ids", async () => {
+  const { state, requests, unmount } = await renderHook();
+  await settle();
+
+  await state.current.reorderAgents([AGENT_B, AGENT_A]);
+  await settle();
+
+  assert.deepEqual(state.current.agents.map((agent) => agent.id), [AGENT_B, AGENT_A]);
+  const request = requests.find((entry) => entry.url.endsWith("/agents/order"));
+  assert.equal(request.method, "POST");
+  assert.deepEqual(JSON.parse(request.body), { agent_ids: [AGENT_B, AGENT_A] });
+
+  await unmount();
+});
+
+test("a refused agent reorder restores and refreshes server order", async () => {
+  const { state, requests, unmount } = await renderHook({ failAgentOrder: true });
+  await settle();
+
+  await assert.rejects(
+    () => state.current.reorderAgents([AGENT_B, AGENT_A]),
+    /Agent order does not match/
+  );
+  await settle();
+
+  assert.deepEqual(state.current.agents.map((agent) => agent.id), [AGENT_A, AGENT_B]);
+  assert.ok(requests.filter((request) => request.url.endsWith("/tree")).length >= 2);
+
+  await unmount();
+});
 
 test("REQ-076: reordering applies optimistic positions and rolls back on refusal", async () => {
   const { state, unmount } = await renderHook();

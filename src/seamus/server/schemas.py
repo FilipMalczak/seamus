@@ -42,6 +42,7 @@ __all__ = [
     "AgentInspectReport",
     "AgentSummaryResponse",
     "AgentUpdateRequest",
+    "AgentOrderRequest",
     "ArchiveSessionDetailResponse",
     "ArchiveWorkspaceState",
     "BranchSessionRequest",
@@ -146,6 +147,12 @@ class SessionMoveRequest(BaseModel):
     """Request payload for moving a session to another agent."""
 
     target_agent_id: UUID
+
+
+class AgentOrderRequest(BaseModel):
+    """Request payload for persisting the active agents' manual order."""
+
+    agent_ids: list[UUID]
 
 
 class SessionOrderRequest(BaseModel):

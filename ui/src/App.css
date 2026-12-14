@@ -655,6 +655,14 @@ body {
   border-bottom: 2px solid var(--accent-primary);
 }
 
+.tree-agent-node.drop-before {
+  border-top: 2px solid var(--accent-primary);
+}
+
+.tree-agent-node.drop-after {
+  border-bottom: 2px solid var(--accent-primary);
+}
+
 .drop-on-agent {
   outline: 1px dashed var(--accent-primary);
 }

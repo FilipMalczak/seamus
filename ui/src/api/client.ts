@@ -251,6 +251,26 @@ export async function moveSession(
   return handleResponse<SessionDetail>(res);
 }
 
+export async function reorderAgents(agentIds: string[]): Promise<void> {
+  const res = await fetch(`${BASE_URL}/agents/order`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ agent_ids: agentIds }),
+  });
+  if (!res.ok) {
+    let detail = `Request failed with status ${res.status}`;
+    try {
+      const body = await res.json();
+      if (body && typeof body.detail === "string") {
+        detail = body.detail;
+      }
+    } catch {
+      // Response carried no JSON envelope; keep the status-based message.
+    }
+    throw new Error(detail);
+  }
+}
+
 export async function reorderSessions(agentId: string, sessionIds: string[]): Promise<void> {
   const res = await fetch(
     `${BASE_URL}/agent/${encodeURIComponent(agentId)}/sessions/order`,

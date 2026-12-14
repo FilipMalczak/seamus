@@ -1000,6 +1000,37 @@ def test_tree_exposes_usage_costs_and_usage_updated_is_non_persisted(
     assert target_thread["cost_usd"] == pytest.approx(0.0075)
 
 
+def test_agent_order_endpoint_and_invalid_ids(client: TestClient) -> None:
+    """Agent order endpoint persists exact active sets and rejects stale or duplicate ids."""
+    first = client.post("/api/v-alpha/agents", json={"name": "ordered-first"}).json()
+    second = client.post("/api/v-alpha/agents", json={"name": "ordered-second"}).json()
+    third = client.post("/api/v-alpha/agents", json={"name": "ordered-third"}).json()
+
+    response = client.post(
+        "/api/v-alpha/agents/order",
+        json={"agent_ids": [third["id"], first["id"], second["id"]]},
+    )
+    assert response.status_code == 204
+    assert [a["id"] for a in client.get("/api/v-alpha/agents").json()] == [
+        third["id"],
+        first["id"],
+        second["id"],
+    ]
+    assert [a["id"] for a in client.get("/api/v-alpha/tree").json()] == [
+        third["id"],
+        first["id"],
+        second["id"],
+    ]
+
+    for ids in (
+        [third["id"], first["id"], first["id"]],
+        [third["id"], first["id"]],
+        [third["id"], first["id"], second["id"], str(uuid4())],
+    ):
+        invalid = client.post("/api/v-alpha/agents/order", json={"agent_ids": ids})
+        assert invalid.status_code == 400
+
+
 @pytest.mark.asyncio
 async def test_session_move_and_order_endpoints(client: TestClient) -> None:
     """POST .../move relocates a session and POST .../sessions/order persists the tree order."""

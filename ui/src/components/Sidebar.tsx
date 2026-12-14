@@ -78,6 +78,7 @@ interface SidebarProps {
     targetAgentId: string
   ) => Promise<void>;
   onReorderSessions?: (agentId: string, orderedSessionIds: string[]) => Promise<void>;
+  onReorderAgents?: (orderedAgentIds: string[]) => Promise<void>;
 }
 
 export function Sidebar({
@@ -110,6 +111,7 @@ export function Sidebar({
   onDeleteSession,
   onMoveSession,
   onReorderSessions,
+  onReorderAgents,
 }: SidebarProps) {
   const expandedAgentsKey =
     mode === "archived" ? `${TREE_EXPANDED_AGENTS_KEY}.archived` : TREE_EXPANDED_AGENTS_KEY;
@@ -158,6 +160,11 @@ export function Sidebar({
     edge?: "before" | "after";
   }
   const [draggedSession, setDraggedSession] = useState<DragPayload | null>(null);
+  const [draggedAgentId, setDraggedAgentId] = useState<string | null>(null);
+  const [agentDropTarget, setAgentDropTarget] = useState<{
+    agentId: string;
+    edge: "before" | "after";
+  } | null>(null);
   const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
   const [moveDialog, setMoveDialog] = useState<{
     agentId: string;
@@ -210,6 +217,25 @@ export function Sidebar({
     ids.splice(edge === "after" ? targetIndex + 1 : targetIndex, 0, dragged.sessionId);
     try {
       await onReorderSessions(agentId, ids);
+    } catch (err) {
+      setMoveError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleAgentReorderDrop = async (
+    targetAgentId: string,
+    edge: "before" | "after"
+  ) => {
+    const draggedId = draggedAgentId;
+    setDraggedAgentId(null);
+    setAgentDropTarget(null);
+    if (!draggedId || draggedId === targetAgentId || !onReorderAgents) return;
+    const ids = agents.map((agent) => agent.id).filter((id) => id !== draggedId);
+    const targetIndex = ids.indexOf(targetAgentId);
+    if (targetIndex < 0) return;
+    ids.splice(edge === "after" ? targetIndex + 1 : targetIndex, 0, draggedId);
+    try {
+      await onReorderAgents(ids);
     } catch (err) {
       setMoveError(err instanceof Error ? err.message : String(err));
     }
@@ -562,19 +588,43 @@ export function Sidebar({
                     dropTarget?.agentId === agent.id && dropTarget.sessionId === undefined
                       ? "drop-on-agent"
                       : ""
-                  }`}
+                  } ${agentDropTarget?.agentId === agent.id ? `drop-${agentDropTarget.edge}` : ""}`}
                   aria-label={`Move session to agent ${agentDisplay}`}
+                  draggable={!readOnly && Boolean(onReorderAgents)}
+                  onDragStart={(e) => {
+                    if (e.target !== e.currentTarget || readOnly || !onReorderAgents) return;
+                    setDraggedAgentId(agent.id);
+                    setDraggedSession(null);
+                    e.dataTransfer?.setData("text/plain", `agent:${agent.id}`);
+                  }}
+                  onDragEnd={() => {
+                    setDraggedAgentId(null);
+                    setAgentDropTarget(null);
+                  }}
                   onDragOver={(e) => {
                     if (readOnly) return;
+                    if (draggedAgentId && draggedAgentId !== agent.id) {
+                      e.preventDefault();
+                      setAgentDropTarget({ agentId: agent.id, edge: dropEdge(e) });
+                      return;
+                    }
                     if (!draggedSession || draggedSession.agentId === agent.id) return;
                     e.preventDefault();
                     setDropTarget({ agentId: agent.id });
                   }}
-                  onDragLeave={() => setDropTarget(null)}
+                  onDragLeave={() => {
+                    setDropTarget(null);
+                    setAgentDropTarget(null);
+                  }}
                   onDrop={(e) => {
                     if (readOnly) return;
                     e.preventDefault();
-                    void handleAgentDrop(agent.id);
+                    if (draggedAgentId) {
+                      const edge = agentDropTarget?.agentId === agent.id
+                        ? agentDropTarget.edge
+                        : dropEdge(e);
+                      void handleAgentReorderDrop(agent.id, edge);
+                    } else void handleAgentDrop(agent.id);
                   }}
                   onClick={() => {
                     if (!isEditingAgent && onSelectAgent) {

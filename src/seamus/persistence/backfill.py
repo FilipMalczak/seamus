@@ -92,6 +92,7 @@ async def backfill_store_to_sql(
                 archived=getattr(agent, "archived", False),
                 created_at=agent.created_at,
                 updated_at=getattr(agent, "updated_at", agent.created_at),
+                position=getattr(agent, "position", None),
             )
 
         for session in list(agent.sessions.values()):
@@ -426,6 +427,7 @@ async def persist_entities_to_sql(
             archived=getattr(agent, "archived", False),
             created_at=agent.created_at,
             updated_at=getattr(agent, "last_touched_at", agent.created_at),
+            position=getattr(agent, "position", None),
         )
         if session is not None:
             session_dir = ws_mgr.get_session_workspace_path(agent.id, session.id)

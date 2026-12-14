@@ -79,6 +79,25 @@ async def _sql_session_row(session_id: UUID) -> dict[str, Any] | None:
     return next((row for row in sessions if row["id"] == session_id), None)
 
 
+async def test_reorder_agents_exact_set_and_append(store: HarnessStore) -> None:
+    first, second = _two_agents(store)
+    assert [agent.id for agent in store.list_agents()] == [first.id, second.id]
+    ordered = await store.reorder_agents_async([second.id, first.id])
+    assert [agent.id for agent in ordered] == [second.id, first.id]
+    assert [agent.position for agent in ordered] == [0, 1]
+
+    for invalid in ([second.id, second.id], [second.id], [second.id, first.id, uuid4()]):
+        with pytest.raises(ValueError, match="Agent order"):
+            await store.reorder_agents_async(invalid)
+
+    with patch(
+        "seamus.harness.store.get_workspace_manager", return_value=_mock_workspace_manager()
+    ):
+        third = store.create_agent(_config(), name="third-agent")
+    assert third.position == 2
+    assert [agent.id for agent in store.list_agents()] == [second.id, first.id, third.id]
+
+
 async def test_move_session_between_agents_reattributes_and_renames(store: HarnessStore) -> None:
     source, target = _two_agents(store)
     moved = _create_session(store, source, "movable")

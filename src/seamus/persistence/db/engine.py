@@ -49,6 +49,19 @@ def _apply_additive_migrations(sync_conn: Any) -> None:
             sync_conn.exec_driver_sql(
                 f"ALTER TABLE agents ADD COLUMN credentials_snapshot_json {json_col_ddl}"
             )
+        if "position" not in agent_cols:
+            sync_conn.exec_driver_sql(
+                "ALTER TABLE agents ADD COLUMN position INTEGER NOT NULL DEFAULT 0"
+            )
+            sync_conn.exec_driver_sql(
+                """
+                UPDATE agents SET position = (
+                    SELECT COUNT(*) FROM agents AS a2
+                    WHERE a2.created_at < agents.created_at
+                       OR (a2.created_at = agents.created_at AND a2.id < agents.id)
+                )
+                """
+            )
 
     if "sessions" in existing_tables:
         session_cols = {col["name"] for col in inspector.get_columns("sessions")}

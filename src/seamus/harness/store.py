@@ -350,6 +350,7 @@ class HarnessStore:
                 id=a_id,
                 custom_name=ar["custom_name"],
                 generated_name=ar["generated_name"],
+                position=int(ar["position"]),
                 config=AgentConfig.model_validate(ar["config_json"]),
                 created_at=ar["created_at"],
                 last_touched_at=ar["updated_at"],
@@ -508,8 +509,30 @@ class HarnessStore:
         return True
 
     def list_agents(self) -> list[Agent]:
-        """Return a list of all registered agents sorted by creation time."""
-        return sorted(self._agents.values(), key=lambda a: a.created_at)
+        """Return registered agents in persisted display order."""
+        return sorted(self._agents.values(), key=lambda a: (a.position, a.created_at, str(a.id)))
+
+    async def reorder_agents_async(self, ordered_agent_ids: Sequence[UUID]) -> list[Agent]:
+        """Persist a complete manual ordering for the active agents."""
+        from seamus.persistence.db.repository import SqlPersistenceRepository
+
+        current_agents = self.list_agents()
+        current_ids = [agent.id for agent in current_agents]
+        if len(ordered_agent_ids) != len(set(ordered_agent_ids)):
+            msg = "Agent order contains duplicate ids."
+            raise ValueError(msg)
+        if set(ordered_agent_ids) != set(current_ids):
+            msg = "Agent order does not match the active agents; refresh and retry."
+            raise ValueError(msg)
+
+        by_id = {agent.id: agent for agent in current_agents}
+        assignments = [(agent_id, position) for position, agent_id in enumerate(ordered_agent_ids)]
+        sql_repo = SqlPersistenceRepository()
+        async with sql_repo.db.transaction() as conn:
+            await sql_repo.update_agent_positions(conn, assignments)
+        for agent_id, position in assignments:
+            by_id[agent_id].position = position
+        return self.list_agents()
 
     def resolve_agent(self, identifier: str) -> Agent:
         """Resolve an agent by UUID or slug name."""
@@ -570,7 +593,11 @@ class HarnessStore:
         config.validate_complete()
         self._ensure_agent_slug_unique(name, current_agent_id=None)
 
-        agent = Agent(name=name, config=config)
+        agent = Agent(
+            name=name,
+            config=config,
+            position=max((a.position for a in self._agents.values()), default=-1) + 1,
+        )
         occupied = {a.name for a in self._agents.values() if a.name}
         while agent.generated_name in occupied:
             agent.generated_name = coolname.generate_slug()
@@ -659,6 +686,7 @@ class HarnessStore:
                             archived=getattr(agent, "archived", False),
                             created_at=agent.created_at,
                             updated_at=agent.last_touched_at,
+                            position=agent.position,
                         )
 
                 _run_coro_sync(_persist())
@@ -695,6 +723,7 @@ class HarnessStore:
                 archived=getattr(agent, "archived", False),
                 created_at=agent.created_at,
                 updated_at=agent.last_touched_at,
+                position=agent.position,
             )
         return agent
 

@@ -16,6 +16,7 @@ from langgraph.checkpoint.base import empty_checkpoint
 from seamus.persistence.config import DatabaseSettings
 from seamus.persistence.db.engine import DatabaseManager
 from seamus.persistence.db.repository import SqlPersistenceRepository
+from seamus.persistence.db.tables import agents_table
 from seamus.persistence.outbox import (
     GitOutboxWorker,
     GitReconciler,
@@ -834,6 +835,149 @@ async def test_session_position_additive_migration_backfills_once(tmp_path: Path
     assert final[str(s_ids[0])] == 7
     assert final[str(s_ids[1])] == 1
     assert final[str(s_ids[2])] == 2
+
+
+async def test_agent_position_migration_and_atomic_reorder(tmp_path: Path) -> None:
+    """Agent positions backfill once and batch assignments persist as one transaction."""
+    import json
+
+    database_url = f"sqlite+aiosqlite:///{tmp_path}/agent-position.db"
+    legacy_db = DatabaseManager(DatabaseSettings(database_url=database_url))
+    now = datetime.now(UTC)
+    agent_ids = [uuid4() for _ in range(3)]
+    async with legacy_db.engine.begin() as conn:
+        await conn.exec_driver_sql(
+            "CREATE TABLE agents (id CHAR(32) PRIMARY KEY, custom_name TEXT, "
+            "generated_name TEXT NOT NULL, config_json JSON NOT NULL, "
+            "credentials_snapshot_json JSON, archived BOOLEAN NOT NULL DEFAULT 0, "
+            "created_at DATETIME NOT NULL, updated_at DATETIME NOT NULL)"
+        )
+        for index, agent_id in reversed(list(enumerate(agent_ids))):
+            await conn.exec_driver_sql(
+                "INSERT INTO agents (id, generated_name, config_json, archived, created_at, "
+                "updated_at) VALUES (?, ?, ?, 0, ?, ?)",
+                (
+                    agent_id.hex,
+                    f"agent-{index}",
+                    json.dumps({}),
+                    datetime(2024, 1, index + 1, tzinfo=UTC).isoformat(),
+                    now.isoformat(),
+                ),
+            )
+    await legacy_db.close()
+
+    db = DatabaseManager(DatabaseSettings(database_url=database_url))
+    await db.init_schema()
+    repo = SqlPersistenceRepository(db)
+    async with db.connection() as conn:
+        rows = await conn.execute(agents_table.select().order_by(agents_table.c.position))
+        assert [row.id for row in rows] == agent_ids
+
+    assignments = [(agent_ids[2], 0), (agent_ids[0], 1), (agent_ids[1], 2)]
+    async with db.transaction() as conn:
+        await repo.update_agent_positions(conn, assignments)
+    active, _, _ = await repo.load_all_active_entities()
+    assert [row["id"] for row in active] == [agent_ids[2], agent_ids[0], agent_ids[1]]
+
+    async with db.transaction() as conn:
+        await repo.upsert_agent(
+            conn,
+            agent_id=agent_ids[2],
+            custom_name=None,
+            generated_name="agent-2",
+            config_json={},
+            archived=False,
+            created_at=now,
+            updated_at=now,
+        )
+    active, _, _ = await repo.load_all_active_entities()
+    assert [row["id"] for row in active] == [agent_ids[2], agent_ids[0], agent_ids[1]]
+    await db.close()
+
+
+async def test_agent_position_migration_backfills_once(tmp_path: Path) -> None:
+    """A legacy agents table gains creation-order positions without later overwrites."""
+    import json
+
+    legacy_db_url = f"sqlite+aiosqlite:///{tmp_path}/agent-position.db"
+    ids = [uuid4() for _ in range(3)]
+    legacy_db = DatabaseManager(DatabaseSettings(database_url=legacy_db_url))
+    async with legacy_db.engine.begin() as conn:
+        await conn.exec_driver_sql(
+            "CREATE TABLE agents (id CHAR(32) PRIMARY KEY, custom_name TEXT, "
+            "generated_name TEXT NOT NULL, config_json JSON NOT NULL, archived BOOLEAN NOT NULL "
+            "DEFAULT 0, created_at DATETIME NOT NULL, updated_at DATETIME NOT NULL)"
+        )
+        for index, agent_id in reversed(list(enumerate(ids))):
+            created = datetime(2024, 1, index + 1, tzinfo=UTC).isoformat()
+            await conn.exec_driver_sql(
+                "INSERT INTO agents (id, custom_name, generated_name, config_json, archived, "
+                "created_at, updated_at) VALUES (?, ?, ?, ?, 0, ?, ?)",
+                (agent_id.hex, None, f"agent-{index}", json.dumps({}), created, created),
+            )
+    await legacy_db.close()
+
+    upgraded = DatabaseManager(DatabaseSettings(database_url=legacy_db_url))
+    await upgraded.init_schema()
+    async with upgraded.connection() as conn:
+        first = (
+            await conn.exec_driver_sql("SELECT id, position FROM agents ORDER BY position")
+        ).all()
+    assert [row.id for row in first] == [agent_id.hex for agent_id in ids]
+    async with upgraded.transaction() as conn:
+        await conn.exec_driver_sql("UPDATE agents SET position = 9 WHERE id = ?", (ids[0].hex,))
+    await upgraded.close()
+
+    reopened = DatabaseManager(DatabaseSettings(database_url=legacy_db_url))
+    await reopened.init_schema()
+    async with reopened.connection() as conn:
+        final = (await conn.exec_driver_sql("SELECT id, position FROM agents")).all()
+    await reopened.close()
+    assert {row.id: row.position for row in final}[ids[0].hex] == 9
+
+
+async def test_agent_positions_upsert_preservation_and_atomic_reorder(
+    sql_repo: SqlPersistenceRepository,
+) -> None:
+    """Agent position updates persist as one transaction and routine upserts preserve order."""
+    ids = [uuid4() for _ in range(3)]
+    now = datetime.now(UTC)
+    for position, agent_id in enumerate(ids):
+        async with sql_repo.db.transaction() as conn:
+            await sql_repo.upsert_agent(
+                conn,
+                agent_id=agent_id,
+                custom_name=None,
+                generated_name=f"agent-{position}",
+                config_json={},
+                archived=False,
+                created_at=now,
+                updated_at=now,
+                position=position,
+            )
+
+    async with sql_repo.db.transaction() as conn:
+        await sql_repo.update_agent_positions(conn, [(ids[2], 0), (ids[0], 1), (ids[1], 2)])
+    async with sql_repo.db.connection() as conn:
+        rows = (await conn.execute(agents_table.select().order_by(agents_table.c.position))).all()
+    assert [row.id for row in rows] == ids[2:] + ids[:2]
+
+    async with sql_repo.db.transaction() as conn:
+        await sql_repo.upsert_agent(
+            conn,
+            agent_id=ids[0],
+            custom_name=None,
+            generated_name="agent-updated",
+            config_json={},
+            archived=False,
+            created_at=now,
+            updated_at=now,
+        )
+    async with sql_repo.db.connection() as conn:
+        positions = {
+            row.id: row.position for row in (await conn.execute(agents_table.select())).all()
+        }
+    assert positions[ids[0]] == 1
 
 
 async def test_upsert_session_position_round_trip_and_default_guard(

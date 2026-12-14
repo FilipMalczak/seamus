@@ -93,6 +93,7 @@ async function renderSidebar(options = {}) {
     selectThread: [],
     moveSession: [],
     reorderSessions: [],
+    reorderAgents: [],
   };
 
   const handle = await renderComponent(
@@ -102,6 +103,7 @@ async function renderSidebar(options = {}) {
       selectedSessionId: options.selectedSessionId ?? SESSION_ID,
       selectedThreadId: options.selectedThreadId ?? null,
       activeStatus: options.activeStatus,
+      readOnly: options.readOnly,
       systemInfo: options.systemInfo,
       readOnly: options.readOnly ?? false,
       enableDelete: options.enableDelete ?? false,
@@ -135,6 +137,11 @@ async function renderSidebar(options = {}) {
         ? options.onReorderSessions
         : async (...args) => {
             calls.reorderSessions.push(args);
+          },
+      onReorderAgents: options.onReorderAgents
+        ? options.onReorderAgents
+        : async (...args) => {
+            calls.reorderAgents.push(args);
           },
     })
   );
@@ -851,6 +858,7 @@ test("toggleExpansion returns a new map and defaults absent ids to expanded", ()
 
 
 const AGENT_B_ID = "44444444-4444-4444-8444-444444444444";
+const AGENT_C_ID = "99999999-9999-4999-8999-999999999999";
 const SESSION_A_ID = "55555555-5555-4555-8555-555555555555";
 const SESSION_B_ID_2 = "77777777-7777-4777-8777-777777777777";
 const SESSION_C_ID = "88888888-8888-4888-8888-888888888888";
@@ -866,10 +874,12 @@ async function settle(ms = 20) {
 
 
 /** Dispatch a plain drag event; jsdom has no `DragEvent` constructor. */
-async function drag(element, type) {
+async function drag(element, type, clientY = 0) {
   const { act } = await import("react");
   await act(async () => {
-    element.dispatchEvent(new window.Event(type, { bubbles: true }));
+    const event = new window.Event(type, { bubbles: true });
+    Object.defineProperty(event, "clientY", { value: clientY });
+    element.dispatchEvent(event);
   });
 }
 
@@ -1005,6 +1015,41 @@ test("REQ-076: sessions render in persisted position order", async () => {
   await unmount();
 });
 
+
+test("persisted agent order supports dropping above or below an agent", async () => {
+  const agentB = agent({ id: AGENT_B_ID, name: "writer", sessionsMap: {} });
+  const agentC = agent({ id: AGENT_C_ID, name: "reviewer", sessionsMap: {} });
+  const { container, calls, unmount } = await renderSidebar({ agents: [agent(), agentB, agentC] });
+  const agentRows = () => Array.from(container.querySelectorAll(".tree-agent-node"));
+  agentRows().forEach((row) => {
+    row.getBoundingClientRect = () => ({ top: 0, height: 20 });
+  });
+
+  await drag(agentRows()[2], "dragstart");
+  await drag(agentRows()[0], "dragover", 1);
+  await drag(agentRows()[0], "drop", 1);
+  await settle();
+  assert.deepEqual(calls.reorderAgents, [[[AGENT_C_ID, AGENT_ID, AGENT_B_ID]]]);
+
+  await drag(agentRows()[0], "dragstart");
+  await drag(agentRows()[2], "dragover", 19);
+  await drag(agentRows()[2], "drop", 19);
+  await settle();
+  assert.deepEqual(calls.reorderAgents[1], [[AGENT_B_ID, AGENT_C_ID, AGENT_ID]]);
+
+  await unmount();
+});
+
+test("agent reordering is disabled in read-only mode", async () => {
+  const { container, unmount } = await renderSidebar({
+    agents: [agent()],
+    readOnly: true,
+    onReorderAgents: async () => {},
+  });
+  const row = container.querySelector(".tree-agent-node");
+  assert.equal(row.getAttribute("draggable"), "false");
+  await unmount();
+});
 
 test("REQ-075: the move action lists only the other agents and moves the session", async () => {
   const { container, calls, unmount } = await renderSidebar({
