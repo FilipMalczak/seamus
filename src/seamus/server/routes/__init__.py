@@ -3,6 +3,7 @@
 from fastapi import APIRouter
 
 from seamus.server.routes.agents import router as agents_router
+from seamus.server.routes.archive import router as archive_router
 from seamus.server.routes.artifacts import router as artifacts_router
 from seamus.server.routes.config import router as config_router
 from seamus.server.routes.credentials import router as credentials_router
@@ -19,6 +20,7 @@ api_router.include_router(credentials_router)
 api_router.include_router(git_rpc_router)
 api_router.include_router(settings_router)
 api_router.include_router(agents_router)
+api_router.include_router(archive_router)
 api_router.include_router(sessions_router)
 api_router.include_router(artifacts_router)
 api_router.include_router(threads_router)

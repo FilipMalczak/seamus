@@ -1006,6 +1006,7 @@ export function MessageItem({
   compactMode = false,
   compactGaps,
   isSessionPaused = false,
+  readOnly = false,
 }: {
   message: ChatMessage;
   sequenceIndex?: number;
@@ -1027,6 +1028,8 @@ export function MessageItem({
   compactMode?: boolean;
   compactGaps?: Map<string, CompactGap>;
   isSessionPaused?: boolean;
+  /** Archived sessions render artifacts without any submit path. */
+  readOnly?: boolean;
 }) {
   const isSynthetic = Boolean(
     message.text?.startsWith(SYNTHETIC_MESSAGE_INDICATOR)
@@ -1544,7 +1547,12 @@ export function MessageItem({
                   <div key={part.id} data-bubble-id={part.id}>
                     <ArtifactRenderer
                       artifact={part.artifact}
-                      onSubmit={(data) => onSubmitArtifact?.(part.artifact, data)}
+                      readOnly={readOnly}
+                      onSubmit={
+                        readOnly
+                          ? undefined
+                          : (data) => onSubmitArtifact?.(part.artifact, data)
+                      }
                       isSubmitting={submittingArtifactId === part.artifact.name}
                     />
                   </div>

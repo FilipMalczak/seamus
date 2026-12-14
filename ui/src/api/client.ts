@@ -4,6 +4,7 @@ import type {
   AgentInspectReport,
   AgentSummary,
   AgentStatus,
+  ArchiveWorkspaceState,
   ArtifactInfo,
   AttemptDetail,
   AttemptSummary,
@@ -1258,3 +1259,142 @@ export async function syncMountedRepoMatrix(
 
 
 
+/**
+ * Read-only archive surface.
+ *
+ * Archived entities are rebuilt from SQL per request and are never registered in the live
+ * harness store, so these calls deliberately mirror the live routes without sharing them.
+ */
+function archiveBase(agentId: string, sessionId: string): string {
+  return `${BASE_URL}/archive/agent/${encodeURIComponent(agentId)}/session/${encodeURIComponent(
+    sessionId
+  )}`;
+}
+
+export async function getArchiveTree(): Promise<(AgentSummary & { sessions: SessionDetail[] })[]> {
+  const res = await fetch(`${BASE_URL}/archive/tree`);
+  return handleResponse<(AgentSummary & { sessions: SessionDetail[] })[]>(res);
+}
+
+export async function getArchivedSession(
+  agentId: string,
+  sessionId: string
+): Promise<SessionDetail> {
+  const res = await fetch(archiveBase(agentId, sessionId));
+  return handleResponse<SessionDetail>(res);
+}
+
+export async function listArchivedAttempts(
+  agentId: string,
+  sessionId: string
+): Promise<AttemptSummary[]> {
+  const res = await fetch(`${archiveBase(agentId, sessionId)}/attempts`);
+  return handleResponse<AttemptSummary[]>(res);
+}
+
+export async function getArchivedAttempt(
+  agentId: string,
+  sessionId: string,
+  attemptId: string
+): Promise<AttemptDetail> {
+  const res = await fetch(
+    `${archiveBase(agentId, sessionId)}/attempts/${encodeURIComponent(attemptId)}`
+  );
+  return handleResponse<AttemptDetail>(res);
+}
+
+export async function getArchivedSessionMessages(
+  agentId: string,
+  sessionId: string,
+  options?: GetMessagesOptions
+): Promise<PaginatedMessagesResponse> {
+  const qs = buildMessagesQuery(options);
+  const res = await fetch(`${archiveBase(agentId, sessionId)}/messages${qs}`);
+  return handleResponse<PaginatedMessagesResponse>(res);
+}
+
+export async function getArchivedThreadMessages(
+  agentId: string,
+  sessionId: string,
+  threadId: string,
+  options?: GetMessagesOptions
+): Promise<PaginatedMessagesResponse> {
+  const qs = buildMessagesQuery(options);
+  const res = await fetch(
+    `${archiveBase(agentId, sessionId)}/thread/${encodeURIComponent(threadId)}/messages${qs}`
+  );
+  return handleResponse<PaginatedMessagesResponse>(res);
+}
+
+export async function getArchivedTranscript(
+  agentId: string,
+  sessionId: string,
+  options?: TranscriptExportOptions
+): Promise<string> {
+  const qs = buildTranscriptQuery(options);
+  const res = await fetch(`${archiveBase(agentId, sessionId)}/transcript${qs}`);
+  if (!res.ok) {
+    let detail = `Request failed: ${res.status}`;
+    try {
+      const text = await res.text();
+      if (text) {
+        const parsed = JSON.parse(text);
+        detail = typeof parsed?.detail === "string" ? parsed.detail : text;
+      }
+    } catch {
+      // Non-JSON error body: keep the status-based message.
+    }
+    throw new Error(detail);
+  }
+  return res.text();
+}
+
+export async function getArchivedInspection(
+  agentId: string,
+  sessionId: string,
+  threadId?: string | null
+): Promise<AgentInspectReport> {
+  const params = new URLSearchParams();
+  if (threadId) params.set("thread_id", threadId);
+  const qs = params.toString() ? `?${params.toString()}` : "";
+  const res = await fetch(`${archiveBase(agentId, sessionId)}/inspect${qs}`);
+  return handleResponse<AgentInspectReport>(res);
+}
+
+export async function getArchivedSessionDiff(
+  agentId: string,
+  sessionId: string
+): Promise<SessionDiffResponse> {
+  const res = await fetch(`${archiveBase(agentId, sessionId)}/diff`);
+  return handleResponse<SessionDiffResponse>(res);
+}
+
+export async function listArchivedArtifacts(
+  agentId: string,
+  sessionId: string
+): Promise<ArtifactInfo[]> {
+  const res = await fetch(`${archiveBase(agentId, sessionId)}/artifact`);
+  return handleResponse<ArtifactInfo[]>(res);
+}
+
+export async function getArchivedArtifact(
+  agentId: string,
+  sessionId: string,
+  kind: string,
+  name: string
+): Promise<ArtifactInfo> {
+  const res = await fetch(
+    `${archiveBase(agentId, sessionId)}/artifact/${encodeURIComponent(kind)}/${encodeURIComponent(
+      name
+    )}`
+  );
+  return handleResponse<ArtifactInfo>(res);
+}
+
+export async function refreshArchivedWorkspace(
+  agentId: string,
+  sessionId: string
+): Promise<ArchiveWorkspaceState> {
+  const res = await fetch(`${archiveBase(agentId, sessionId)}/refresh`, { method: "POST" });
+  return handleResponse<ArchiveWorkspaceState>(res);
+}

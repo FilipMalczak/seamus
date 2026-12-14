@@ -13,7 +13,7 @@ from fastapi.responses import Response, StreamingResponse
 
 from seamus.config.models import InferenceFormat, SteerableEmptyQueueStrategy
 from seamus.config.settings import get_system_settings_store
-from seamus.credentials import CredentialResolutionError, get_credential_resolver
+from seamus.credentials import CredentialResolutionError, RunnabilityStatus, get_credential_resolver
 from seamus.domain.entities import Attempt, AttemptTrigger
 from seamus.domain.resolution import (
     EntityNotFoundError,
@@ -141,13 +141,17 @@ def attempt_to_detail(attempt: Attempt) -> AttemptDetailResponse:
     )
 
 
-def _to_session_detail(session: Any) -> SessionDetailResponse:
+def _to_session_detail(session: Any, *, evaluate_runnability: bool = True) -> SessionDetailResponse:
     threads = [
         thread_to_response(t, session=session)
         for t in sorted(session.resolve_attempt_threads(), key=lambda t: t.created_at)
     ]
     attempts = [attempt_to_summary(a) for a in session.ordered_attempts()]
-    runnability = get_credential_resolver().evaluate_config_runnability_sync(session.config)
+    runnability = (
+        get_credential_resolver().evaluate_config_runnability_sync(session.config)
+        if evaluate_runnability
+        else RunnabilityStatus()
+    )
     return SessionDetailResponse(
         id=session.id,
         agent_id=session.agent_id,

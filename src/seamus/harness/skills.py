@@ -139,6 +139,8 @@ def discover_session_skills(
     repositories: Sequence[ExternalRepositoryConfig] | None = None,
     active_skill_names: Sequence[str] | None = None,
     artifacts_implementation: ArtifactsImplementation = ArtifactsImplementation.SEAMUS,
+    data_dir: Path | None = None,
+    projects_dir: Path | None = None,
 ) -> list[DiscoveredSkill]:
     """Discover skills across workspace, mounted projects, and system directories.
 
@@ -148,14 +150,17 @@ def discover_session_skills(
     3. /workspace/.skills
     4. /projects/{mount_name}/skills, /projects/{mount_name}/.skills (in repository order)
     5. /skills/system/0, /skills/system/1, ... (system-wide host skill directories)
+
+    ``data_dir`` and ``projects_dir`` override the manager-derived session directories so
+    archived sessions can be inspected from their restored read-only clones.
     """
     if skills_implementation == SkillsImplementation.NONE:
         return []
 
-    ws_mgr = get_workspace_manager()
     sandbox_settings = get_sandbox_settings()
     system_settings = get_system_settings_store().get_settings()
-    data_dir = ws_mgr.get_session_data_dir(agent_id, session_id)
+    if data_dir is None:
+        data_dir = get_workspace_manager().get_session_data_dir(agent_id, session_id)
     workdir = sandbox_settings.workdir.rstrip("/")
 
     search_roots: list[tuple[Path, str, str, bool]] = []
@@ -165,8 +170,10 @@ def discover_session_skills(
     search_roots.append((data_dir / ".skills", f"{workdir}/.skills", "Session (.skills)", False))
 
     if repositories:
-        ext_mgr = get_external_repo_manager()
-        projects_dir = ext_mgr.get_session_projects_dir(agent_id, session_id)
+        if projects_dir is None:
+            projects_dir = get_external_repo_manager().get_session_projects_dir(
+                agent_id, session_id
+            )
         mount_paths = calculate_mount_paths(list(repositories))
         for repo in repositories:
             mount_name = mount_paths.get(repo.id, "repo")

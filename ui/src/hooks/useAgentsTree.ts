@@ -12,6 +12,7 @@ import {
   deleteSession,
   getAgent,
   getAgentsTree,
+  getArchiveTree,
   getSession,
   killSession,
   switchSessionMode,
@@ -21,6 +22,8 @@ import {
   updateThread,
 } from "../api/client";
 import type { AgentConfig, AgentSummary, SessionDetail } from "../api/types";
+
+export type AgentsTreeMode = "active" | "archived";
 
 export type FullAgentNode = AgentSummary & {
   sessionsMap?: Record<string, SessionDetail>;
@@ -76,7 +79,7 @@ function resolveSelectionFromUrl(
   };
 }
 
-export function useAgentsTree() {
+export function useAgentsTree(mode: AgentsTreeMode = "active") {
   const [agents, setAgents] = useState<FullAgentNode[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
@@ -93,7 +96,7 @@ export function useAgentsTree() {
   const refreshTree = useCallback(async () => {
     try {
       setError(null);
-      const tree = await getAgentsTree();
+      const tree = mode === "archived" ? await getArchiveTree() : await getAgentsTree();
       const fullList: FullAgentNode[] = tree.map((a) => {
         const sessionsMap: Record<string, SessionDetail> = {};
         for (const s of a.sessions) {
@@ -107,6 +110,7 @@ export function useAgentsTree() {
           config: a.config,
           cost_usd: a.cost_usd ?? null,
           total_cost_usd: a.total_cost_usd ?? null,
+          archived: a.archived ?? false,
           sessionsMap,
           isExpanded: true,
         };
@@ -153,7 +157,7 @@ export function useAgentsTree() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [mode]);
 
   useEffect(() => {
     refreshTree();

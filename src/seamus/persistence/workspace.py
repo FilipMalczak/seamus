@@ -1126,6 +1126,10 @@ class GitWorkspaceManager:
 
         session_dir = self.get_session_workspace_path(session.agent_id, session.id)
         agent_dir = self.get_agent_workspace_path(agent.id)
+        return self.get_diff_between(session_dir, agent_dir)
+
+    def get_diff_between(self, session_dir: Path, agent_dir: Path) -> tuple[str, str, str]:
+        """Compute the data/artifacts diff between a session clone and its agent baseline."""
         if not (session_dir / ".git").exists():
             return "", "", ""
 
@@ -1714,7 +1718,10 @@ class GitWorkspaceManager:
         session_id: UUID,
     ) -> dict[str, str | None]:
         """Return git commit SHA, message, and timestamp for the session branch."""
-        session_dir = self.get_session_workspace_path(agent_id, session_id)
+        return self.get_git_info_at(self.get_session_workspace_path(agent_id, session_id))
+
+    def get_git_info_at(self, session_dir: Path) -> dict[str, str | None]:
+        """Return git commit SHA, message, and timestamp for an arbitrary clone directory."""
         if not (session_dir / ".git").exists():
             return {
                 "commit_sha": None,

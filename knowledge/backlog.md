@@ -88,8 +88,8 @@ Persistent record of work intentionally left outstanding across the project, mai
 
 ### Unarchiving Features for Agents and Sessions
 - **Description**: Support reversing archived agents and sessions (unarchiving in Gitea by renaming `archived-agent-...` back to `agent-...` or clearing `archived: false` on session repositories and mount forks, and re-hydrating into active store).
-- **Why Deferred**: Archival currently focuses on cleanly hiding finished or dead projects and freeing resources without destroying history; unarchiving requires a dedicated archive-browser UI and restore workflow.
-- **Revisit Trigger**: When users require browsing, inspecting, or restoring historical archived projects from the UI.
+- **Why Deferred**: Archival currently focuses on cleanly hiding finished or dead projects and freeing resources without destroying history. Browsing and inspecting archived work now exists ([0114-archived-agents-and-sessions-browser.md](../decisions/0114-archived-agents-and-sessions-browser.md)), but that surface is deliberately read-only; restoring archived entities into the live store still requires a dedicated mutation workflow.
+- **Revisit Trigger**: When users require restoring historical archived projects, or when the read-only archive browser proves insufficient for inspecting archived work.
 - **Provenance**: [0069-SUPERSEDED-archive-and-delete-lifecycle.md](../decisions/0069-SUPERSEDED-archive-and-delete-lifecycle.md), `src/seamus/harness/store.py`, `src/seamus/persistence/client.py`.
 
 ### Granular Deletion and Archival Permissions
@@ -435,6 +435,11 @@ Persistent record of work intentionally left outstanding across the project, mai
 - **Improvement**: Split the plan document out of the inspect report into its own endpoint, or serve it conditionally (`ETag`/`If-None-Match`, or a size/mtime fingerprint) so an unchanged plan is not re-serialized on refresh; the Planning tab then fetches the body only when its section is expanded.
 - **Provenance**: [INV-088](./invariants.md#inv-088-plan-documents-are-read-from-workspace-and-archived-out-of-it), `src/seamus/harness/inspector.py` (`_read_plan_document`), `ui/src/components/AgentInspector.tsx`.
 
+### Archived Workspace Clone Cache Is Never Pruned
+- **Current Problem**: `ArchiveWorkspaceCache` materializes read-only clones of archived repositories under `<workspace_root>/_archive/<agent.hex>/<session.id>` and `<workspace_root>/_archive/<agent.hex>/_agent` and keeps them forever. Neither `ensure` nor the only refresh route (`POST /api/v-alpha/archive/.../refresh`) prunes anything, so every archived session an operator ever opens leaves clones on disk — including after the entity is hard-deleted from SQL and Gitea, at which point no archive view can reference them again.
+- **Improvement**: Add a conservative sweep that removes cache entries whose owning archived session no longer exists (or has been hard-deleted), driven from the archive catalog rather than from a timer, plus an explicit operator-facing purge. Keep the depth-3 layout unchanged so the clones remain unreachable by `sync_unpushed_local_commits`.
+- **Provenance**: [0114-archived-agents-and-sessions-browser.md](../decisions/0114-archived-agents-and-sessions-browser.md), [INV-090](./invariants.md#inv-090-archived-state-isolation-read-only-surface-and-fabrication-free-thread-resolution), `src/seamus/harness/archive.py`, [persistence.md](./persistence.md).
+
 ### Timing-Sensitive Status Assertion in `test_wait_for_click_nonexistent_fresh_and_button_filter`
 - **Current Problem**: `tests/test_artifacts.py::test_wait_for_click_nonexistent_fresh_and_button_filter` asserts a thread status of `WAITING_USER` but intermittently observes `EXECUTING_TOOL` instead, depending on scheduling. Observed at roughly 2/10 passing runs on feature branch `0112` versus 10/10 on `master` at the same commit base; the failing invocation took ~9.7s against ~1.7s when passing, pointing to a race rather than a deterministic difference. The test exercises artifact click-dispatch and touches no plan-archival or inspector code, so the cause is unconfirmed and possibly machine-load dependent. It was left unresolved deliberately rather than chased further.
 - **Improvement**: Determine whether the status is genuinely racy (e.g. status set before/after an awaited dispatch) and make the assertion deterministic — assert on the settled status after awaiting the dispatch, or wait for the expected status with a bounded poll — so the test cannot fail from timing.
@@ -710,6 +715,11 @@ Persistent record of work intentionally left outstanding across the project, mai
 - session and agent metadata and search - not just label, but also notes on agent/session/thread + notes inlined in event stream
 
 - autocontinue/-retry daemon should be more granular - eg should be able to express "wait for <amount of time> and retry" or "present <instructions> to the user, let UI expose them to the user with 'I followed them' button", retry on click"
+
+- when looking up archived agents and sessions:
+  - we cannot see the external repo details
+  - the active|archived toggle moves to the right in archived mode and to the middle of the column in active mode
+- unarchiving is yet to be supported
 
 - message overlap on thread switch may not work when discarding a phase
 

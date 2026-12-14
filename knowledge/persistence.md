@@ -170,6 +170,9 @@ sequenceDiagram
 3. **Hard Delete & Blob Garbage Collection (`purge_session_sql`, `purge_agent_sql`)**:
    - Explicitly deletes un-FK'd `lg_checkpoints`, `lg_checkpoint_writes`, `lg_checkpoint_blobs`, `git_sync_state`, `diff_cache`, `thread_events`, `thread_external_checkpoints`, `threads`, `attempts`, `sessions` (and `agents`), leaving `DELETE_*_GITEA` in `git_outbox` until remote deletion succeeds, then calls `purge_outbox_for_repo()`.
    - Calls `_sweep_unreferenced_blobs()` to delete only `lg_blob_data` hashes no longer referenced by any surviving `lg_checkpoint_blobs` row.
+4. **Read-Only Archive Reads (`load_archived_entities`)**:
+   - Archived agents, archived sessions, and archived sessions of active agents are projected read-only from `agents`/`sessions`/`attempts`/`threads` in one query (`load_archived_entities`, plus `load_attempts_for_sessions` for the session-detail path). Nothing is written and nothing is registered in `HarnessStore`, so the 64-thread LRU and the open-thread invariant are untouched.
+   - Event hydration for archived threads goes through `get_thread_events` + `parse_stored_event` rather than `ensure_thread_events_loaded`, precisely because the latter would insert the frozen thread into the cold-thread LRU ([0114-archived-agents-and-sessions-browser.md](../decisions/0114-archived-agents-and-sessions-browser.md), [INV-090](./invariants.md#inv-090-archived-state-isolation-read-only-surface-and-fabrication-free-thread-resolution)).
 
 ---
 
@@ -212,6 +215,27 @@ External repositories follow the two-tier `mirrors/project-{name}-{hash8}` $\to$
 
 ---
 
+### Archived Clone Cache (`_archive/`)
+
+
+Archived repositories are restored lazily by `ArchiveWorkspaceCache` into a cache that is **three** path levels below the workspace root:
+
+```text
+<workspace_root>/_archive/
+├── {agent_hex}/
+│   ├── _agent/                 # archived copy of the agent baseline repo
+│   └── {session_id}/           # archived copy of the session repo
+│       ├── artifacts/
+│       └── data/
+└── ...
+```
+
+
+Depth matters: `sync_unpushed_local_commits` only walks depth <= 2 under the workspace root, so an archived clone is structurally unreachable by the push path and can never publish stale deliverables back to Gitea. The owning organization follows the entity: sessions of an archived agent clone from `archived-agent-{hex}`, archived sessions of an active agent from `agent-{hex}`. Clones are read-only in intent — nothing in the archive router writes to them, and the single `POST .../refresh` merely re-runs `ensure_local_repo_clone` (which prunes nothing).
+
+
+---
+
 ## 9. Summary Comparison: `/workspace` vs `/projects/{name}` vs SQL
 
 | Property | Agent Workspace (`/workspace`) | External Repositories (`/projects/{name}`) | Harness State (SQL) |
@@ -229,7 +253,8 @@ External repositories follow the two-tier `mirrors/project-{name}-{hash8}` $\to$
 - [architecture.md](./architecture.md) — System components, dependencies, and execution lifecycles.
 - [abstractions.md](./abstractions.md) — Persistence contracts (`DatabaseManager`, `SqlPersistenceRepository`, `AsyncSqlCheckpointSaver`, `GitWorkspaceManager`, `GitCheckpointSaver`, `get_thread_seed_messages`, `strip_seed_prefix`).
 - [inference_history.md](./inference_history.md) — Exact inference message history behavior across rewind, branching, retries, overlap seeding, and restart reconciliation (`REQ-063`, `INV-078`).
-- [invariants.md](./invariants.md) — Enforced invariants (`INV-005`, `INV-017`, `INV-018`, `INV-022`, `INV-025`, `INV-030`, `INV-032`, `INV-078`).
+- [invariants.md](./invariants.md) — Enforced invariants (`INV-005`, `INV-017`, `INV-018`, `INV-022`, `INV-025`, `INV-030`, `INV-032`, `INV-078`, `INV-089`, `INV-090`).
+- [0114-archived-agents-and-sessions-browser.md](../decisions/0114-archived-agents-and-sessions-browser.md) — Read-only archived reads and the `_archive/` clone cache depth rule.
 - [0088-storage-split-and-event-dedup.md](../decisions/0088-storage-split-and-event-dedup.md) — Canonical decision record for the Git vs. SQL storage split and deduplication.
 - [0087-SUPERSEDED-session-attempt-layer.md](../decisions/0087-SUPERSEDED-session-attempt-layer.md) — Attempt epoch model and G1 monotonic workspace rewind.
 - [0074-SUPERSEDED-persistence-performance-and-wal.md](../decisions/0074-SUPERSEDED-persistence-performance-and-wal.md) — Transactional outbox WAL and async SQL foundations.
