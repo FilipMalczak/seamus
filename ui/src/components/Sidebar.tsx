@@ -599,6 +599,19 @@ export function Sidebar({
                   )}
 
                   <div className="node-actions">
+                    {!readOnly && (
+                      <button
+                        type="button"
+                        className="icon-action-btn"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleCreateSession(agent.id);
+                        }}
+                        title="New Session"
+                      >
+                        <Plus className="size-3.5" />
+                      </button>
+                    )}
                     <RowActionGroup
                       actions={
                         <>
@@ -682,19 +695,6 @@ export function Sidebar({
                         ) : undefined
                       }
                     />
-                    {!readOnly && (
-                      <button
-                        type="button"
-                        className="icon-action-btn"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleCreateSession(agent.id);
-                        }}
-                        title="New Session"
-                      >
-                        <Plus className="size-3.5" />
-                      </button>
-                    )}
                   </div>
                 </div>
 
@@ -1074,6 +1074,27 @@ export function Sidebar({
                                         </button>
 
                                         <div className="thread-right-actions">
+                                          {(thread.attempt_count ?? 1) > 1 && (
+                                            <span
+                                              className="thread-attempts-badge"
+                                              title={`${thread.attempt_count} attempts`}
+                                            >
+                                              {thread.attempt_count} attempts
+                                            </span>
+                                          )}
+                                          <span
+                                            className={`badge-status ${
+                                              thread.is_open
+                                                ? `badge-open${
+                                                    isAwaitingUser
+                                                      ? " badge-open-awaiting"
+                                                      : ""
+                                                  }`
+                                                : "badge-closed"
+                                            }`}
+                                          >
+                                            {thread.is_open ? "Open" : "Closed"}
+                                          </span>
                                           {!readOnly && (
                                             <RowActionGroup
                                               compact
@@ -1116,27 +1137,6 @@ export function Sidebar({
                                               }
                                             />
                                           )}
-                                          {(thread.attempt_count ?? 1) > 1 && (
-                                            <span
-                                              className="thread-attempts-badge"
-                                              title={`${thread.attempt_count} attempts`}
-                                            >
-                                              {thread.attempt_count} attempts
-                                            </span>
-                                          )}
-                                          <span
-                                            className={`badge-status ${
-                                              thread.is_open
-                                                ? `badge-open${
-                                                    isAwaitingUser
-                                                      ? " badge-open-awaiting"
-                                                      : ""
-                                                  }`
-                                                : "badge-closed"
-                                            }`}
-                                          >
-                                            {thread.is_open ? "Open" : "Closed"}
-                                          </span>
                                         </div>
                                       </div>
                                     );

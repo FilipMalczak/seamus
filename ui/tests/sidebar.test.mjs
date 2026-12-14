@@ -1029,14 +1029,40 @@ test("row action groups start collapsed behind a sliders trigger", async () => {
   assert.ok(buttonByTitle(container, "Edit Session Name"));
   assert.ok(buttonByTitle(container, "Edit Thread Name"));
 
-  // New Session is kept outside the collapsed group, to the right of the trigger.
+  // New Session stays outside the group, to the left of the rightmost trigger.
   const newSession = buttonByTitle(container, "New Session");
   assert.ok(newSession);
   assert.equal(newSession.closest(".row-action-group"), null);
   const agentActions = agentRow.querySelector(".node-actions");
   const children = Array.from(agentActions.children);
   assert.ok(
-    children.indexOf(newSession) > children.indexOf(rowTrigger(container, ".tree-agent-node"))
+    children[children.length - 1].querySelector('button[title="Row actions"]'),
+    "expected the trigger group to be the last action in the agent row"
+  );
+  assert.ok(
+    children.indexOf(newSession) < children.indexOf(agentActions.lastElementChild),
+    "expected New Session to the left of the trigger group"
+  );
+
+  // Session status and thread pill/badges sit to the left of each row's trigger.
+  const sessionRowEl = container.querySelector(".tree-session-node");
+  const sessionKids = Array.from(sessionRowEl.children);
+  assert.ok(
+    sessionKids[sessionKids.length - 1].querySelector('button[title="Row actions"]'),
+    "expected the trigger to be rightmost in the session row"
+  );
+  const threadRowEl = container.querySelector(".tree-thread-node");
+  const threadKids = Array.from(threadRowEl.children);
+  assert.ok(
+    threadKids[threadKids.length - 1].querySelector('button[title="Row actions"]'),
+    "expected the trigger to be rightmost in the thread row"
+  );
+  const threadRight = threadRowEl.querySelector(".thread-right-actions");
+  const pill = threadRight.querySelector(".badge-status");
+  assert.ok(
+    Array.from(threadRight.children).indexOf(pill) <
+      Array.from(threadRight.children).indexOf(threadRight.lastElementChild),
+    "expected the Open/Closed pill to the left of the trigger group"
   );
 
   const items = agentRow.querySelector(".row-action-group-items");

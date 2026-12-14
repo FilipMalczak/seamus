@@ -19,7 +19,10 @@ because they are the only place to rename an inline label or open a config modal
    rows wrap their gray `.icon-action-btn` actions in `RowActionGroup`
    (`ui/src/components/RowActionGroup.tsx`). The trigger sits at the right end of the group and uses
    **Option D — sliders** (`Sliders` from `lucide-react`), `title`/`aria-label` `"Row actions"`, and
-   `aria-expanded` reflecting the open state. The trigger stays visible without hovering the row.
+   `aria-expanded` reflecting the open state. The trigger stays visible without hovering the row and
+   is the rightmost icon in every tree node: status pills, attempt badges, the agent row's
+   `+ New Session` button, and the thread `Open`/`Closed` pill all sit to its left, so unfolding
+   pushes them leftward.
 
 2. **Unfold is inline and pushes sibling content left.** `.row-action-group-items` starts at
    `max-width: 0; opacity: 0; pointer-events: none` and opens to `max-width: 12rem` (thread rows use
@@ -51,13 +54,13 @@ because they are the only place to rename an inline label or open a config modal
    Remaining gray actions stay behind the trigger; Enter/Escape/tick behavior is unchanged.
 
 7. **`+ New Session` is excluded from the group.** The agent row's `+` button (`New Session`) stays
-   outside `RowActionGroup`, to the right of the trigger when `!readOnly`. The header `New Agent`
-   button is untouched. Archived/read-only behavior is preserved: mutating actions are absent, and
-   the non-mutating config action remains in the group where it was already available.
+   outside `RowActionGroup`, to the left of the group/trigger when `!readOnly`. The header
+   `New Agent` button is untouched. Archived/read-only behavior is preserved: mutating actions are
+   absent, and the non-mutating config action remains in the group where it was already available.
 
 8. **Thread rows use the same component in compact form.** The thread `Edit Thread Name` action is
    wrapped in `RowActionGroup` (`compact`), with its tick pinned while editing; the attempts badge
-   and `Open`/`Closed` status pill stay outside the group.
+   and `Open`/`Closed` status pill stay outside the group and to its left.
 
 
 ## Trigger icon alternatives (A–E)
