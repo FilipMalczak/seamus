@@ -16,6 +16,7 @@ import {
   getSession,
   killSession,
   moveSession,
+  reorderAgents,
   reorderSessions,
   switchSessionMode,
   togglePauseSession,
@@ -426,6 +427,26 @@ export function useAgentsTree(mode: AgentsTreeMode = "active") {
     [agents, refreshTree]
   );
 
+  const handleReorderAgents = useCallback(
+    async (orderedAgentIds: string[]) => {
+      const previous = agents;
+      setAgents((current) => {
+        const byId = new Map(current.map((agent) => [agent.id, agent]));
+        return orderedAgentIds
+          .map((id) => byId.get(id))
+          .filter((agent): agent is FullAgentNode => agent !== undefined);
+      });
+      try {
+        await reorderAgents(orderedAgentIds);
+      } catch (err) {
+        setAgents(previous);
+        await refreshTree();
+        throw err;
+      }
+    },
+    [agents, refreshTree]
+  );
+
   const handleDeleteSession = useCallback(
     async (agentId: string, sessionId: string) => {
       await deleteSession(agentId, sessionId);
@@ -518,6 +539,7 @@ export function useAgentsTree(mode: AgentsTreeMode = "active") {
     deleteSession: handleDeleteSession,
     moveSession: handleMoveSession,
     reorderSessions: handleReorderSessions,
+    reorderAgents: handleReorderAgents,
     switchSessionMode: handleSwitchSessionMode,
     branchSession: handleBranchSession,
     acceptThread: handleAcceptThread,

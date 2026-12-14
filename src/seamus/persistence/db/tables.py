@@ -35,6 +35,7 @@ agents_table = Table(
     Column("config_json", JSONVariant, nullable=False),
     Column("credentials_snapshot_json", JSONVariant, nullable=True),
     Column("archived", Boolean, nullable=False, server_default=sql.false()),
+    Column("position", Integer, nullable=False, server_default="0"),
     Column("created_at", DateTime(timezone=True), nullable=False),
     Column("updated_at", DateTime(timezone=True), nullable=False),
 )

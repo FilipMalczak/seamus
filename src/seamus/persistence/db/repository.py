@@ -63,6 +63,7 @@ class SqlPersistenceRepository:
         archived: bool,
         created_at: datetime,
         updated_at: datetime,
+        position: int | None = None,
     ) -> None:
         stmt = _dialect_upsert(conn, agents_table).values(
             id=agent_id,
@@ -72,21 +73,25 @@ class SqlPersistenceRepository:
             credentials_snapshot_json=credentials_snapshot_json,
             archived=archived,
             created_at=created_at,
+            position=0 if position is None else position,
             updated_at=updated_at,
         )
+        update_values: dict[str, Any] = {
+            "custom_name": stmt.excluded.custom_name,
+            "generated_name": stmt.excluded.generated_name,
+            "config_json": stmt.excluded.config_json,
+            "credentials_snapshot_json": func.coalesce(
+                stmt.excluded.credentials_snapshot_json,
+                agents_table.c.credentials_snapshot_json,
+            ),
+            "archived": stmt.excluded.archived,
+            "updated_at": stmt.excluded.updated_at,
+        }
+        if position is not None:
+            update_values["position"] = stmt.excluded.position
         stmt = stmt.on_conflict_do_update(
             index_elements=[agents_table.c.id],
-            set_={
-                "custom_name": stmt.excluded.custom_name,
-                "generated_name": stmt.excluded.generated_name,
-                "config_json": stmt.excluded.config_json,
-                "credentials_snapshot_json": func.coalesce(
-                    stmt.excluded.credentials_snapshot_json,
-                    agents_table.c.credentials_snapshot_json,
-                ),
-                "archived": stmt.excluded.archived,
-                "updated_at": stmt.excluded.updated_at,
-            },
+            set_=update_values,
         )
         await conn.execute(stmt)
 
@@ -170,6 +175,17 @@ class SqlPersistenceRepository:
             .where(sessions_table.c.id == session_id)
             .values(paused=paused, touched_at=touched_at)
         )
+
+    async def update_agent_positions(
+        self,
+        conn: AsyncConnection,
+        assignments: Sequence[tuple[UUID, int]],
+    ) -> None:
+        """Persist manual agent ordering as one UPDATE per agent."""
+        for agent_id, position in assignments:
+            await conn.execute(
+                update(agents_table).where(agents_table.c.id == agent_id).values(position=position)
+            )
 
     async def update_session_positions(
         self,
@@ -630,7 +646,7 @@ class SqlPersistenceRepository:
                 for r in await conn.execute(
                     select(agents_table)
                     .where(~agents_table.c.archived)
-                    .order_by(agents_table.c.created_at)
+                    .order_by(agents_table.c.position, agents_table.c.created_at, agents_table.c.id)
                 )
             ]
             sessions_rows = [

@@ -15,6 +15,7 @@ from seamus.server.routes.sessions import attempt_to_summary, thread_to_response
 from seamus.server.schemas import (
     AgentCreateRequest,
     AgentDetailResponse,
+    AgentOrderRequest,
     AgentSummaryResponse,
     AgentTreeResponse,
     AgentUpdateRequest,
@@ -220,6 +221,16 @@ async def update_agent(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
     return _to_agent_detail(agent)
+
+
+@router.post("/agents/order", status_code=status.HTTP_204_NO_CONTENT)
+async def reorder_agents(payload: AgentOrderRequest) -> None:
+    """Persist the manual display order of the active agents."""
+    store = get_harness_store()
+    try:
+        await store.reorder_agents_async(payload.agent_ids)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
 
 @router.post("/agent/{agent_identifier}/sessions/order", status_code=status.HTTP_204_NO_CONTENT)
