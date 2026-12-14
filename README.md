@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/FilipMalczak/seamus/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/FilipMalczak/seamus/actions/workflows/ci.yml)
 [![License](https://img.shields.io/github/license/FilipMalczak/seamus)](LICENSE)
-[![Success stories](https://img.shields.io/github/issues-search/FilipMalczak/seamus?query=is%3Apr%20is%3Amerged%20label%3Aseamus&label=success%20stories)](https://github.com/FilipMalczak/seamus/pulls?q=is%3Apr+label%3Aseamus+is%3Amerged)
+[![Success stories](https://img.shields.io/github/issues-search/FilipMalczak/seamus?query=is%3Apr%20is%3Amerged%20label%3Aseamus%20-label%3Afailure&label=success%20stories)](https://github.com/FilipMalczak/seamus/pulls?q=is%3Apr+label%3Aseamus+is%3Amerged+-label%3Afailure)
 
 A deep agent harness that I fully own and can customize.
 
