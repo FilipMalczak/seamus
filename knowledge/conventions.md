@@ -13,7 +13,7 @@ Project-specific implementation, tooling, and development conventions not fully 
 - Slugs match `^[a-z0-9]+(?:-[a-z0-9]+)*$` and are unique within their parent scope.
 - Entity configuration updates are performed via `POST` sending the full updated object to the entity route (`POST .../config-template`, `POST .../agent/<A>`, `POST .../session/<S>`, `POST .../thread/<T>`). Passing `null` explicitly clears optional fields. Targeted live controls use `PATCH` (`PATCH .../inspector/tools`, `PATCH .../steerable/{instance_id}/strategy`) and `PUT` (`PUT .../steerable/{instance_id}/responses`).
 - A route that collects an agent's sessions as a *list* lives at the plural `.../agent/<A>/sessions/<action>` path (`POST .../sessions/order`), because `.../session/<S>` already captures the singular segment. Collection mutations answer `204 No Content`.
-- Cross-entity ownership changes never ride on the ordinary entity-update route. Moving a session between agents is `POST .../agent/<A>/session/<S>/move` with a `{target_agent_id}` body, and the ownership rewrite happens only in the dedicated repository helper (see [INV-089](./invariants.md#inv-089-session-ownership-is-a-single-replicated-fact)).
+- Cross-entity ownership changes never ride on the ordinary entity-update route. Moving a session between agents is `POST .../agent/<A>/session/<S>/move` with a `{target_agent_id}` body, and the ownership rewrite happens only in the dedicated repository helper (see [INV-091](./invariants.md#inv-091-session-ownership-is-a-single-replicated-fact)).
 - HTTP `DELETE` is restricted strictly to Agent (`DELETE .../agent/<A>`) and Session (`DELETE .../agent/<A>/session/<S>`) lifecycle hard deletion (gated in the Web UI by `SystemSettings.enable_delete`); all other resources prohibit `DELETE` ([INV-007](./invariants.md#inv-007-scoped-resource-deletion-invariant)).
 - User chat input is dispatched via `POST .../session/<S>/input`. If the session agent is not in the `AWAITING_USER` state, return HTTP 409 Conflict.
 - Session thread shortcut `GET .../session/<S>/thread` redirects with `307 Temporary Redirect` to the active open thread `.../thread/<T_open>`.
@@ -36,8 +36,8 @@ Project-specific implementation, tooling, and development conventions not fully 
 - Operator tooling under `src/seamus/ops/` and `scripts/` is strictly standard-library only and must not import the FastAPI application, Pydantic, or SQLAlchemy, so `python3 scripts/dump_state.py`/`restore_state.py` run under a plain interpreter. These tools discover the target installation through `docker compose ... config --format json`, run every external process through the injectable `CommandRunner` seam (`SubprocessRunner` in production, `FakeCommandRunner` in tests) rather than `subprocess` directly, and force `COMPOSE_ENV_FILES=/dev/null` on compose invocations so ambient `.env` files cannot retarget them. They must never archive the OpenBao database or volume, `seamus-workspaces`, `ollama-data`, OpenSandbox volumes, or `.env`.
 
 ## Persistence & Ownership Conventions
-- When any code path changes an entity's owning agent, it must rewrite **every** facet in one transaction: the SQL row, the workspace path, the Gitea organization of each repository, the sandbox subPath, the usage-ledger rows, `git_sync_state`, and any pending `git_outbox` payload that embeds `agent_id`/`repo_path`. An outbox payload that still names the old agent will happily push to the wrong organization later, so payload rewriting is not optional ([INV-089](./invariants.md#inv-089-session-ownership-is-a-single-replicated-fact)).
-- `upsert_session()` writes ownership and ordering columns only when the caller explicitly supplies them; routine checkpoint traffic must never resurrect an old `agent_id` or reset a user-chosen `position` ([INV-090](./invariants.md#inv-090-ordering-participation-and-reorder-exactness)).
+- When any code path changes an entity's owning agent, it must rewrite **every** facet in one transaction: the SQL row, the workspace path, the Gitea organization of each repository, the sandbox subPath, the usage-ledger rows, `git_sync_state`, and any pending `git_outbox` payload that embeds `agent_id`/`repo_path`. An outbox payload that still names the old agent will happily push to the wrong organization later, so payload rewriting is not optional ([INV-091](./invariants.md#inv-091-session-ownership-is-a-single-replicated-fact)).
+- `upsert_session()` writes ownership and ordering columns only when the caller explicitly supplies them; routine checkpoint traffic must never resurrect an old `agent_id` or reset a user-chosen `position` ([INV-092](./invariants.md#inv-092-ordering-participation-and-reorder-exactness)).
 - Per-agent cost aggregation must derive the agent from `sessions.agent_id` at query time rather than trusting `llm_usage.agent_id` alone, so spend follows the session even if a row is stale.
 
 
@@ -106,7 +106,7 @@ Project-specific implementation, tooling, and development conventions not fully 
 - [0091-sandbox-toolchain-images.md](../decisions/0091-sandbox-toolchain-images.md)
 - [0098-state-dump-and-restore.md](../decisions/0098-state-dump-and-restore.md)
 - [0103-subagent-visibility.md](../decisions/0103-subagent-visibility.md)
-- [0114-session-movability-and-manual-ordering.md](../decisions/0114-session-movability-and-manual-ordering.md)
+- [0115-session-movability-and-manual-ordering.md](../decisions/0115-session-movability-and-manual-ordering.md)
 - [artifacts.md](./artifacts.md)
 - [abstractions.md](./abstractions.md)
 - [backlog.md](./backlog.md)

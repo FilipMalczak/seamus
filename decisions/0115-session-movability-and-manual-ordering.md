@@ -1,4 +1,4 @@
-# 0114: Session Movability Between Agents & Manual Session Ordering
+# 0115: Session Movability Between Agents & Manual Session Ordering
 
 
 ## Context
@@ -150,10 +150,10 @@ Two operational gaps motivated this change:
 
 
 - [REQ-057](../knowledge/requirements.md#req-057-two-tiered-async-sql--gitgitea-wal-persistence--local-diff-caching)
-- [REQ-073](../knowledge/requirements.md#req-073-session-movability-between-agents)
-- [REQ-074](../knowledge/requirements.md#req-074-manual-session-ordering)
-- [INV-089](../knowledge/invariants.md#inv-089-session-ownership-is-a-single-replicated-fact)
-- [INV-090](../knowledge/invariants.md#inv-090-ordering-participation-and-reorder-exactness)
+- [REQ-075](../knowledge/requirements.md#req-075-session-movability-between-agents)
+- [REQ-076](../knowledge/requirements.md#req-076-manual-session-ordering)
+- [INV-091](../knowledge/invariants.md#inv-091-session-ownership-is-a-single-replicated-fact)
+- [INV-092](../knowledge/invariants.md#inv-092-ordering-participation-and-reorder-exactness)
 - [persistence.md](../knowledge/persistence.md)
 - [abstractions.md](../knowledge/abstractions.md)
 - [architecture.md](../knowledge/architecture.md)

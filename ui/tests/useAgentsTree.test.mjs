@@ -418,7 +418,7 @@ test("REQ-005: an empty tree selects nothing", async () => {
 });
 
 
-test("REQ-073: moving a session selects it under the target agent", async () => {
+test("REQ-075: moving a session selects it under the target agent", async () => {
   const { state, requests, unmount } = await renderHook();
   await settle();
 
@@ -450,7 +450,7 @@ test("REQ-073: moving a session selects it under the target agent", async () => 
 });
 
 
-test("REQ-073: a rejected move refreshes the tree and rethrows", async () => {
+test("REQ-075: a rejected move refreshes the tree and rethrows", async () => {
   const { state, requests, unmount } = await renderHook();
   await settle();
 
@@ -497,7 +497,7 @@ test("REQ-073: a rejected move refreshes the tree and rethrows", async () => {
 });
 
 
-test("REQ-074: reordering applies optimistic positions and rolls back on refusal", async () => {
+test("REQ-076: reordering applies optimistic positions and rolls back on refusal", async () => {
   const { state, unmount } = await renderHook();
   await settle();
 
@@ -520,7 +520,7 @@ test("REQ-074: reordering applies optimistic positions and rolls back on refusal
 });
 
 
-test("REQ-074: a refused reorder restores the previous order", async () => {
+test("REQ-076: a refused reorder restores the previous order", async () => {
   const { state, unmount } = await renderHook({ failOrder: true });
   await settle();
 
