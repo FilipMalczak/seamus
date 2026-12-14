@@ -1052,6 +1052,7 @@ class SessionAgentRunner:
             t.id: len(t.events) for t in session.all_threads().values()
         }
         self._sql_dirty_tail: dict[UUID, bool] = {}
+        self._sql_flush_locks: dict[UUID, asyncio.Lock] = {}
         self._last_sql_flush_monotonic: dict[UUID, float] = {}
         self._buffered_delta_bytes: dict[UUID, int] = {}
         self._current_workspace_sha: str | None = None
@@ -1686,7 +1687,11 @@ class SessionAgentRunner:
         payload: str,
     ) -> str:
         """Invoke one of the chat supervision daemons via the shared daemon engine."""
-        from seamus.harness.daemons.engine import flush_runner_usage, invoke_daemon
+        from seamus.harness.daemons.engine import (
+            flush_runner_usage,
+            format_daemon_prompt,
+            invoke_daemon,
+        )
 
         cfg = self.session.config.chat_supervision
         if not cfg.enabled or not cfg.model:
@@ -1725,6 +1730,7 @@ class SessionAgentRunner:
                     text=res,
                     thread=thread,
                     model=cfg.model,
+                    prompt=format_daemon_prompt(instructions, payload),
                 )
             return res or ""
         finally:
@@ -1746,7 +1752,11 @@ class SessionAgentRunner:
 
     async def _invoke_plan_execute_supervisor(self, instructions: str, payload: str) -> str:
         """Invoke the LLM backing ``PlanExecuteSupervisor`` via the shared daemon engine."""
-        from seamus.harness.daemons.engine import flush_runner_usage, invoke_daemon
+        from seamus.harness.daemons.engine import (
+            flush_runner_usage,
+            format_daemon_prompt,
+            invoke_daemon,
+        )
 
         cfg = self.session.config.plan_execute_supervision
         if not cfg.enabled or not cfg.model:
@@ -1785,6 +1795,7 @@ class SessionAgentRunner:
                     text=res,
                     thread=thread,
                     model=cfg.model,
+                    prompt=format_daemon_prompt(instructions, payload),
                 )
             return res or ""
         finally:
@@ -2029,6 +2040,7 @@ class SessionAgentRunner:
         scope: str = "thread",
         name: str | None = None,
         model: str | None = None,
+        prompt: str | None = None,
     ) -> None:
         """Transport a daemon model answer to the UI as a dedicated daemon chat bubble.
 
@@ -2039,12 +2051,27 @@ class SessionAgentRunner:
         target_thread = thread or self.session.get_open_thread()
         if target_thread is None:
             return
+        if not target_thread.events_loaded and target_thread.persisted_event_count > 0:
+            try:
+                from seamus.harness.store import get_harness_store
+
+                await get_harness_store().ensure_thread_events_loaded(
+                    self.session, target_thread.id
+                )
+                self._sql_flushed_seq[target_thread.id] = len(target_thread.events)
+            except Exception:
+                logger.debug(
+                    "Failed lazy-loading thread %s before emitting daemon answer",
+                    target_thread.id,
+                    exc_info=True,
+                )
         events = build_daemon_answer_events(
             text=text,
             kind=daemon_kind,
             scope=scope,
             name=name,
             model=model,
+            prompt=prompt,
         )
         if not events:
             return
@@ -4582,6 +4609,32 @@ class SessionAgentRunner:
         checkpoint_id_by_seq: dict[int, str] | None = None,
     ) -> None:
         """Persist coalesced or newly appended thread events from ``_sql_flushed_seq`` to SQL."""
+        if conn is None:
+            lock = self._sql_flush_locks.setdefault(thread.id, asyncio.Lock())
+            async with lock:
+                await self._flush_unpersisted_events_to_sql_unlocked(
+                    thread,
+                    conn=None,
+                    git_sha_by_seq=git_sha_by_seq,
+                    checkpoint_id_by_seq=checkpoint_id_by_seq,
+                )
+            return
+        await self._flush_unpersisted_events_to_sql_unlocked(
+            thread,
+            conn=conn,
+            git_sha_by_seq=git_sha_by_seq,
+            checkpoint_id_by_seq=checkpoint_id_by_seq,
+        )
+
+    async def _flush_unpersisted_events_to_sql_unlocked(
+        self,
+        thread: Thread,
+        *,
+        conn: Any | None = None,
+        git_sha_by_seq: dict[int, str] | None = None,
+        checkpoint_id_by_seq: dict[int, str] | None = None,
+    ) -> None:
+        """Inner SQL flush implementation (caller holds per-thread lock if ``conn is None``)."""
         start_seq = self._sql_flushed_seq.get(thread.id, 0)
         dirty_tail = self._sql_dirty_tail.pop(thread.id, False)
         first_seq = start_seq - 1 if (dirty_tail and start_seq > 0) else start_seq

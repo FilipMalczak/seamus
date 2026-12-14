@@ -52,6 +52,11 @@ async def _ainvoke_isolated(llm: Any, messages: list[Any]) -> Any:
         var_child_runnable_config.reset(token)
 
 
+def format_daemon_prompt(instructions: str, input_payload: str) -> str:
+    """Format the plain-prefill prompt sent to a one-shot daemon model."""
+    return f"Instructions:\n{instructions.strip()}\n\nInput:\n{input_payload.strip()}\n\nOutput:\n"
+
+
 async def _invoke_steerable_daemon(
     provider: InferenceConfig,
     model: str,
@@ -76,9 +81,7 @@ async def _invoke_steerable_daemon(
         model_name=model or DEFAULT_STEERABLE_MODEL_NAME,
     )
 
-    prompt_text = (
-        f"Instructions:\n{instructions.strip()}\n\nInput:\n{input_payload.strip()}\n\nOutput:\n"
-    )
+    prompt_text = format_daemon_prompt(instructions, input_payload)
 
     try:
         response = await _ainvoke_isolated(llm, [HumanMessage(content=prompt_text)])
@@ -190,9 +193,7 @@ async def invoke_daemon(
     if provider.format == InferenceFormat.OPENROUTER:
         await get_pricing_catalog().ensure_loaded(base_url=base_url)
 
-    prompt_text = (
-        f"Instructions:\n{instructions.strip()}\n\nInput:\n{input_payload.strip()}\n\nOutput:\n"
-    )
+    prompt_text = format_daemon_prompt(instructions, input_payload)
 
     try:
         llm = ReasoningChatOpenAI(

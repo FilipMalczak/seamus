@@ -1,0 +1,12 @@
+{
+  "instance_id": "session:demo-daemons:daemon:health_judge",
+  "exported_at": "2026-12-14T00:00:00.000Z",
+  "strategy": "wait",
+  "responses": [
+    {
+      "text": "{\"action\": \"retry_clean_point\", \"reason\": \"Transient upstream proxy decode error; retrying from last clean checkpoint.\", \"guidance_note\": \"Retry the workspace inspection from the clean checkpoint.\", \"delay_seconds\": 0}",
+      "reasoning": null,
+      "tool_calls": []
+    }
+  ]
+}

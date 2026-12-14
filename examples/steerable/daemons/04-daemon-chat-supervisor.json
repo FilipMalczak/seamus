@@ -1,0 +1,17 @@
+{
+  "instance_id": "session:demo-daemons:daemon:chat_supervisor",
+  "exported_at": "2026-12-14T00:00:00.000Z",
+  "strategy": "wait",
+  "responses": [
+    {
+      "text": "{\"assessment\": \"on_track\", \"directive\": null, \"reason\": \"Agent is performing its initial workspace listing.\"}",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": "{\"assessment\": \"drifting\", \"directive\": \"You already listed /workspace; stop repeating ls and inspect the configuration or source files directly.\", \"reason\": \"Repeated identical directory listing instead of reading configuration.\"}",
+      "reasoning": null,
+      "tool_calls": []
+    }
+  ]
+}

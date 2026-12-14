@@ -786,6 +786,7 @@ async def test_chat_daemons_emit_answers_and_never_leak_assistant_text(
         disposition=ErrorDisposition.AMBIGUOUS,
     )
     await naming_mod.execute_thread_naming(runner, thread)
+    await naming_mod.execute_session_naming(runner)
 
     daemon_events = [info for _, ev in seen if (info := daemon_info_from_event(ev)) is not None]
     kinds = {info["kind"] for info in daemon_events}
@@ -796,6 +797,13 @@ async def test_chat_daemons_emit_answers_and_never_leak_assistant_text(
         "health_judge",
         "naming",
     }
+    scopes = {info["scope"] for info in daemon_events if info["kind"] == "naming"}
+    assert scopes == {"thread", "session"}
+    for info in daemon_events:
+        assert info.get("prompt"), f"Expected prefill prompt on daemon {info}"
+        assert "Instructions:" in info["prompt"]
+        assert "Input:" in info["prompt"]
+        assert "Output:" in info["prompt"]
 
     # No assistant-role text event may be produced while any daemon runs.
     leaked = [
@@ -805,3 +813,73 @@ async def test_chat_daemons_emit_answers_and_never_leak_assistant_text(
         and str(getattr(ev, "role", "")) == "assistant"
     ]
     assert leaked == []
+
+
+@pytest.mark.asyncio
+async def test_daemon_answer_persists_across_lazy_thread_hydration_and_reload() -> None:
+    """Daemon answers emitted onto a lazily hydrated thread must persist to SQL for reload."""
+    from unittest.mock import MagicMock, patch
+
+    from seamus.harness import runner as runner_mod
+    from seamus.harness.messages import aggregate_events_to_chat_messages
+    from seamus.harness.store import get_harness_store
+    from seamus.persistence.db.repository import SqlPersistenceRepository
+    from seamus.persistence.events import serialize_event_for_storage
+    from seamus.persistence.workspace import parse_stored_event
+
+    store = get_harness_store()
+    cfg = AgentConfig(inference=InferenceConfig(credential="test-key"))
+    mock_ws = MagicMock()
+    with patch("seamus.harness.store.get_workspace_manager", return_value=mock_ws):
+        agent = store.create_agent(config=cfg, name="daemon-persist-agent")
+        session = store.create_session(str(agent.id), config=cfg, name="daemon-persist-session")
+    thread = session.get_open_thread()
+
+    repo = SqlPersistenceRepository()
+    seed_events = [
+        {"type": "USER_MESSAGE", "id": "u1", "content": "hello"},
+        {"type": "TEXT_MESSAGE_START", "message_id": "a1", "role": "assistant"},
+        {"type": "TEXT_MESSAGE_CONTENT", "message_id": "a1", "delta": "hi there"},
+        {"type": "TEXT_MESSAGE_END", "message_id": "a1"},
+    ]
+    rows = [
+        (seq, *serialize_event_for_storage(ev), None, None) for seq, ev in enumerate(seed_events)
+    ]
+    async with repo.db.transaction() as conn:
+        await repo.append_thread_events_batch(
+            conn,
+            thread_id=thread.id,
+            rows=rows,
+            total_event_count=len(seed_events),
+        )
+
+    # Simulate a hydrated thread whose events have not been lazy-loaded into memory yet.
+    thread.events = []
+    thread.events_loaded = False
+    thread.persisted_event_count = len(seed_events)
+
+    with patch("seamus.harness.runner.get_workspace_manager", return_value=mock_ws):
+        runner = runner_mod.SessionAgentRunner(session=session)
+    await runner._emit_daemon_answer(
+        daemon_kind="naming",
+        text="cool-session-slug",
+        thread=thread,
+        scope="session",
+        name="cool-session-slug",
+        model="openai/gpt-oss-20b",
+        prompt="Instructions:\nName it.\n\nInput:\nhello\n\nOutput:\n",
+    )
+
+    stored_rows = await repo.get_thread_events(thread.id)
+    parsed_events = [parse_stored_event(r["payload_json"]) for r in stored_rows]
+    chat_msgs = aggregate_events_to_chat_messages(parsed_events)
+
+    daemon_msgs = [m for m in chat_msgs if m.daemon is not None]
+    assert len(daemon_msgs) == 1
+    assert daemon_msgs[0].role == "system"
+    assert daemon_msgs[0].text == "cool-session-slug"
+    assert daemon_msgs[0].daemon is not None
+    assert daemon_msgs[0].daemon.label == "Session Naming"
+    assert daemon_msgs[0].daemon.prompt == ("Instructions:\nName it.\n\nInput:\nhello\n\nOutput:\n")
+    assert any(m.role == "user" and m.text == "hello" for m in chat_msgs)
+    assert any(m.role == "assistant" for m in chat_msgs)

@@ -773,6 +773,7 @@ class DaemonMessageInfoSchema(BaseModel):
     scope: Literal["thread", "session"] = "thread"
     name: str | None = None
     model: str | None = None
+    prompt: str | None = None
 
 
 class SessionHealthUpdateRequest(BaseModel):

@@ -19,7 +19,9 @@ export function DaemonMessageBlock({
   text: string;
 }) {
   const [isOpen, setIsOpen] = useState(false);
+  const [isPromptOpen, setIsPromptOpen] = useState(false);
   const cleanText = (text || "").trim();
+  const cleanPrompt = (info.prompt || "").trim();
 
   // Daemon payloads are usually prose, but health-judge answers are JSON: a raw
   // <pre> keeps the structure readable instead of flattening it into a paragraph.
@@ -42,7 +44,7 @@ export function DaemonMessageBlock({
         onClick={() => setIsOpen((prev) => !prev)}
         title="Toggle daemon answer details"
       >
-        <div className="synthetic-card-title">
+        <div className="daemon-card-title">
           <Cpu className="size-3.5 text-emerald-400 shrink-0" />
           <span className="daemon-badge">{info.label}</span>
           {meta && <span className="daemon-meta">{meta}</span>}
@@ -55,6 +57,26 @@ export function DaemonMessageBlock({
       </button>
       {isOpen && (
         <div className="daemon-card-body">
+          {cleanPrompt && (
+            <div className="daemon-prompt-card">
+              <button
+                type="button"
+                className="daemon-prompt-header"
+                onClick={() => setIsPromptOpen((prev) => !prev)}
+                title="Toggle daemon prefill prompt"
+              >
+                <span>Prompt (prefill)</span>
+                {isPromptOpen ? (
+                  <ChevronDown className="size-3.5 text-zinc-400 shrink-0" />
+                ) : (
+                  <ChevronRight className="size-3.5 text-zinc-400 shrink-0" />
+                )}
+              </button>
+              {isPromptOpen && (
+                <pre className="daemon-prompt-text">{cleanPrompt}</pre>
+              )}
+            </div>
+          )}
           {prettyJson !== null ? (
             <pre className="daemon-json">{prettyJson}</pre>
           ) : (

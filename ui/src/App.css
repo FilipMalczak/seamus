@@ -2184,9 +2184,52 @@ body {
   color: var(--text-secondary);
 }
 
+.daemon-prompt-card {
+  margin-bottom: 8px;
+  border: 1px solid rgba(16, 185, 129, 0.25);
+  border-radius: 6px;
+  overflow: hidden;
+  background: rgba(0, 0, 0, 0.22);
+}
+
+.daemon-prompt-header {
+  width: 100%;
+  background: rgba(16, 185, 129, 0.08);
+  border: none;
+  padding: 6px 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  cursor: pointer;
+  text-align: left;
+  transition: all 0.15s ease;
+}
+
+.daemon-prompt-header:hover {
+  background: rgba(16, 185, 129, 0.15);
+  color: var(--text-primary);
+}
+
+.daemon-prompt-text {
+  margin: 0;
+  padding: 8px 10px;
+  border-top: 1px solid rgba(16, 185, 129, 0.18);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.74rem;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--text-secondary);
+  max-height: 360px;
+  overflow-y: auto;
+}
+
 .daemon-row {
-  margin-left: auto;
-  flex-direction: row-reverse;
+  align-self: flex-start;
 }
 
 .daemon-avatar {
@@ -2196,7 +2239,7 @@ body {
 }
 
 .daemon-bubble-row {
-  justify-content: flex-end;
+  justify-content: flex-start;
   max-width: 100%;
 }
 
@@ -8892,6 +8935,17 @@ a.changes-pr-badge:hover {
   color: #34d399;
   background: rgba(16, 185, 129, 0.14);
   border-color: rgba(16, 185, 129, 0.35);
+}
+
+.chat-stream-toggle.toggle-daemons.active {
+  color: #10b981;
+  border-color: rgba(5, 150, 105, 0.45);
+  background: rgba(5, 150, 105, 0.12);
+}
+
+.chat-stream-toggle.toggle-daemons.active:hover {
+  border-color: rgba(5, 150, 105, 0.7);
+  background: rgba(5, 150, 105, 0.2);
 }
 
 .health-pill-wrapper {

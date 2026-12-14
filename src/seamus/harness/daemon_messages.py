@@ -53,6 +53,7 @@ def build_daemon_answer_events(
     scope: str = "thread",
     name: str | None = None,
     model: str | None = None,
+    prompt: str | None = None,
     message_id: str | None = None,
 ) -> list[dict[str, Any]]:
     """Build START/CONTENT/END events that render ``text`` as a daemon bubble."""
@@ -68,6 +69,8 @@ def build_daemon_answer_events(
         daemon["name"] = name
     if model is not None:
         daemon["model"] = model
+    if prompt is not None and prompt.strip():
+        daemon["prompt"] = prompt
 
     msg_id = message_id
     if msg_id is None:
