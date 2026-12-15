@@ -112,6 +112,59 @@ def test_response_carries_text_reasoning_and_tool_calls() -> None:
     assert call["args"] == {"path": "/workspace"}
 
 
+def test_scripted_usage_emitted_only_when_declared() -> None:
+    """Scripted token declarations reach the usage sink; silent queues stay silent."""
+    instance = _instance()
+    instance.push(SteerableResponse(text="silent"))
+    instance.push(SteerableResponse(text="loud", input_tokens=120, output_tokens=30))
+
+    captured: list[Any] = []
+    model = SteerableChatModel(instance_id=instance.instance_id)
+    model._usage_sink = captured.append
+
+    model.invoke([HumanMessage(content="go")])
+    assert captured == []
+
+    model.invoke([HumanMessage(content="go")])
+    assert len(captured) == 1
+    raw = captured[0]
+    assert raw.provider_format == InferenceFormat.STEERABLE
+    assert (raw.input_tokens, raw.output_tokens) == (120, 30)
+    assert raw.usage_source == "response"
+
+
+def test_scripted_usage_emitted_on_stream_path() -> None:
+    """The streaming path reports declared usage with the ``stream`` source."""
+    instance = _instance()
+    instance.push(SteerableResponse(text="streamed", input_tokens=7, output_tokens=3))
+
+    captured: list[Any] = []
+    model = SteerableChatModel(instance_id=instance.instance_id)
+    model._usage_sink = captured.append
+
+    list(model.stream([HumanMessage(content="go")]))
+    assert len(captured) == 1
+    assert captured[0].usage_source == "stream"
+    assert (captured[0].input_tokens, captured[0].output_tokens) == (7, 3)
+
+
+def test_scripted_usage_cost_is_unresolvable() -> None:
+    """Steerable usage resolves to ``unavailable`` cost, so only token budgets bind."""
+    from seamus.harness.usage import RawUsage, resolve_usage_cost
+
+    cost, source = resolve_usage_cost(
+        RawUsage(
+            model="steerable",
+            provider_format=InferenceFormat.STEERABLE,
+            input_tokens=10,
+            output_tokens=5,
+            usage_source="response",
+        )
+    )
+    assert cost is None
+    assert source == "unavailable"
+
+
 def test_response_carries_multiple_tool_calls() -> None:
     """A single scripted response may request several tool calls."""
     instance = _instance()

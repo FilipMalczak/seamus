@@ -42,8 +42,10 @@ from seamus.harness.steerable import (
     reset_steerable_registry,
 )
 from seamus.harness.store import HarnessStore, reset_harness_store
+from seamus.harness.supervision import SUPERVISION_DIRECTIVE_KWARG
 from seamus.persistence.checkpointer import GitCheckpointSaver
 from seamus.persistence.config import get_persistence_settings
+from seamus.persistence.events import normalize_event_type_name
 from seamus.persistence.workspace import get_workspace_manager, reset_workspace_manager
 from seamus.server.app import create_app
 
@@ -781,3 +783,244 @@ async def test_pause_reconfigure_then_user_message_cancels_pending_tools_on_fork
         == "TOOL_CALL_RESULT"
         for ev in forked_thread.events
     )
+
+
+def _make_budget_config(**budget_kwargs: Any) -> AgentConfig:
+    """Steerable config carrying a small session token budget."""
+    from seamus.config.models import BudgetConfig, BudgetRule
+
+    cfg = _make_steerable_config(mode=ModeName.CHAT.value)
+    # Background daemons share the steerable queue and would consume/time-out scripted
+    # responses; budget accounting is the only concern in these tests.
+    cfg.chat_supervision = ChatSupervisionConfig(enabled=False)
+    cfg.daemons = DaemonsConfig(naming=DaemonNamingConfig(enabled=False))
+    rule = BudgetRule(scope="session", token_limit=100, token_kind="total", thresholds=[0.5])
+    cfg.budget = BudgetConfig(rules=[rule], on_exhausted="pause", **budget_kwargs)
+    return cfg
+
+
+@pytest.mark.asyncio
+async def test_budget_exhaustion_pauses_once_and_unpause_does_not_repause(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A budget drain pauses the session; a later user turn must not immediately re-pause."""
+    store, cfg = _setup_store(monkeypatch, _make_budget_config())
+    agent = store.create_agent(config=cfg, name="budget-agent")
+    session = store.create_session(agent_identifier=str(agent.id), name="budget-session")
+
+    import seamus.harness.runner as runner_module
+    from tests.e2e.stub_sandbox import StubSandboxBackend, StubSandboxSettings
+
+    monkeypatch.setattr(
+        runner_module,
+        "SeamusOpenSandboxBackend",
+        lambda **kwargs: StubSandboxBackend(**{**kwargs, "settings": StubSandboxSettings()}),
+    )
+
+    agent_fixture = get_steerable_registry().get_or_create(
+        agent_instance_id(session.id), role="agent"
+    )
+    # Turn 1 crosses the 50% threshold (60 of 100 tokens), turn 2 exceeds the allowance.
+    agent_fixture.push(SteerableResponse(text="half way", input_tokens=50, output_tokens=10))
+    agent_fixture.push(SteerableResponse(text="over budget", input_tokens=60, output_tokens=10))
+    agent_fixture.push(SteerableResponse(text="free running", input_tokens=10, output_tokens=5))
+
+    runner = get_runner_registry().get_runner(session, agent=agent)
+    await runner.dispatch_user_input("first turn")
+    assert runner._active_task is not None
+    await asyncio.wait_for(runner._active_task, timeout=15.0)
+
+    event_types = [normalize_event_type_name(ev) for ev in session.get_open_thread().events]
+    assert "BUDGET_THRESHOLD" in event_types
+    assert "BUDGET_EXHAUSTED" not in event_types
+    assert session.paused is False
+
+    await runner.dispatch_user_input("second turn")
+    await asyncio.wait_for(runner._active_task, timeout=15.0)
+
+    event_types = [normalize_event_type_name(ev) for ev in session.get_open_thread().events]
+    assert "BUDGET_EXHAUSTED" in event_types
+    assert session.paused is True
+    # Budget pause must not schedule an automatic wake.
+    assert runner._pending_pause_wake is False
+
+    # A user message auto-unpauses the session; the latch keeps it running.
+    await runner.dispatch_user_input("third turn")
+    assert runner._active_task is not None
+    await asyncio.wait_for(runner._active_task, timeout=15.0)
+    assert session.paused is False
+
+
+@pytest.mark.asyncio
+async def test_budget_advisory_reaches_the_model_on_the_next_turn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A threshold crossed on one turn must be reported to the model on the next one."""
+    from seamus.config.models import BudgetConfig, BudgetRule
+
+    cfg = _make_steerable_config(mode=ModeName.CHAT.value)
+    cfg.chat_supervision = ChatSupervisionConfig(enabled=False)
+    cfg.daemons = DaemonsConfig(naming=DaemonNamingConfig(enabled=False))
+    cfg.budget = BudgetConfig(
+        rules=[BudgetRule(scope="session", token_limit=1000, token_kind="total", thresholds=[0.5])],
+        on_exhausted="pause",
+    )
+    store, cfg = _setup_store(monkeypatch, cfg)
+    agent = store.create_agent(config=cfg, name="budget-advisory-agent")
+    session = store.create_session(agent_identifier=str(agent.id), name="budget-advisory-session")
+
+    import seamus.harness.runner as runner_module
+    from tests.e2e.stub_sandbox import StubSandboxBackend, StubSandboxSettings
+
+    monkeypatch.setattr(
+        runner_module,
+        "SeamusOpenSandboxBackend",
+        lambda **kwargs: StubSandboxBackend(**{**kwargs, "settings": StubSandboxSettings()}),
+    )
+
+    fixture = get_steerable_registry().get_or_create(agent_instance_id(session.id), role="agent")
+    # Turn 1 crosses the 50% report-at threshold; turn 2 must be told about it.
+    fixture.push(SteerableResponse(text="first", input_tokens=400, output_tokens=200))
+    fixture.push(SteerableResponse(text="second", input_tokens=50, output_tokens=50))
+
+    runner = get_runner_registry().get_runner(session, agent=agent)
+    await runner.dispatch_user_input("first turn")
+    assert runner._active_task is not None
+    await asyncio.wait_for(runner._active_task, timeout=15.0)
+
+    event_types = [normalize_event_type_name(ev) for ev in session.get_open_thread().events]
+    assert "BUDGET_THRESHOLD" in event_types
+    first_turn_invocations = len(fixture.invocations)
+
+    await runner.dispatch_user_input("second turn")
+    await asyncio.wait_for(runner._active_task, timeout=15.0)
+
+    # The advisory queued by turn 1's crossing has to survive the meter re-seed that starts
+    # turn 2 and show up as a supervisory directive in that turn's model input.
+    second_turn_invocations = fixture.invocations[first_turn_invocations:]
+    assert second_turn_invocations, "the second turn never reached the model"
+    advisories = [
+        msg
+        for invocation in second_turn_invocations
+        for msg in invocation
+        if (getattr(msg, "additional_kwargs", {}) or {}).get(SUPERVISION_DIRECTIVE_KWARG)
+    ]
+    assert advisories, "the crossed threshold produced no advisory message"
+    assert "Budget status" in str(advisories[0].content)
+    assert "60% used" in str(advisories[0].content)
+
+
+@pytest.mark.asyncio
+async def test_threshold_advisory_example_delivers_advisories_end_to_end(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Run `examples/steerable/budgeting/01-threshold-advisory.json` and assert delivery."""
+    import json
+    from pathlib import Path
+
+    from seamus.config.models import BudgetConfig, BudgetRule
+
+    showcase = Path("examples/steerable/budgeting/01-threshold-advisory.json")
+    payload = json.loads(showcase.read_text(encoding="utf-8"))
+
+    cfg = _make_steerable_config(mode=ModeName.CHAT.value)
+    cfg.chat_supervision = ChatSupervisionConfig(enabled=False)
+    cfg.daemons = DaemonsConfig(naming=DaemonNamingConfig(enabled=False))
+    # Limits mirror the README table for this queue.
+    cfg.budget = BudgetConfig(
+        rules=[
+            BudgetRule(
+                scope="session",
+                token_limit=10000,
+                token_kind="total",
+                thresholds=[0.5, 0.8],
+            )
+        ],
+        on_exhausted="pause",
+        when_over_budget="nothing",
+    )
+    store, cfg = _setup_store(monkeypatch, cfg)
+    agent = store.create_agent(config=cfg, name="budget-example-agent")
+    session = store.create_session(agent_identifier=str(agent.id), name="budget-example-session")
+
+    import seamus.harness.runner as runner_module
+    from tests.e2e.stub_sandbox import StubSandboxBackend, StubSandboxSettings
+
+    monkeypatch.setattr(
+        runner_module,
+        "SeamusOpenSandboxBackend",
+        lambda **kwargs: StubSandboxBackend(**{**kwargs, "settings": StubSandboxSettings()}),
+    )
+
+    fixture = get_steerable_registry().get_or_create(agent_instance_id(session.id), role="agent")
+    for item in payload["responses"]:
+        fixture.push(SteerableResponse.model_validate(item))
+
+    runner = get_runner_registry().get_runner(session, agent=agent)
+    for turn in range(len(payload["responses"])):
+        await runner.dispatch_user_input(f"turn {turn + 1}")
+        assert runner._active_task is not None
+        await asyncio.wait_for(runner._active_task, timeout=20.0)
+
+    thread = session.get_open_thread()
+    assert thread is not None
+    budget_events = [
+        normalize_event_type_name(ev)
+        for ev in thread.events
+        if normalize_event_type_name(ev).startswith("BUDGET")
+    ]
+    # Both report-at thresholds fire exactly once, and the queue stays under 100%.
+    assert budget_events.count("BUDGET_THRESHOLD") == 2
+    assert "BUDGET_EXHAUSTED" not in budget_events
+    assert session.paused is False
+
+    snapshot = runner._budget.snapshot()
+    assert snapshot.rules[0].counter == 8900.0
+    assert snapshot.rules[0].thresholds_fired == [0.5, 0.8]
+
+    advisories = [
+        msg
+        for invocation in fixture.invocations
+        for msg in invocation
+        if (getattr(msg, "additional_kwargs", {}) or {}).get(SUPERVISION_DIRECTIVE_KWARG)
+    ]
+    assert advisories, "the example's thresholds produced no advisory message"
+    text = "\n".join(str(msg.content) for msg in advisories)
+    assert "50% used" in text
+    assert "80% used" in text
+
+
+@pytest.mark.asyncio
+async def test_budget_endpoints_reset_and_extend(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Reset zeroes the enforced counter; extend raises the limit and clears the latch."""
+    store, cfg = _setup_store(monkeypatch, _make_budget_config())
+    agent = store.create_agent(config=cfg, name="budget-api-agent")
+    session = store.create_session(agent_identifier=str(agent.id), name="budget-api-session")
+
+    import seamus.harness.runner as runner_module
+    from tests.e2e.stub_sandbox import StubSandboxBackend, StubSandboxSettings
+
+    monkeypatch.setattr(
+        runner_module,
+        "SeamusOpenSandboxBackend",
+        lambda **kwargs: StubSandboxBackend(**{**kwargs, "settings": StubSandboxSettings()}),
+    )
+    # Budget mutations require a live runner.
+    get_runner_registry().get_runner(session, agent=agent)
+
+    app = create_app()
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        base = f"/api/v-alpha/agent/{agent.id}/session/{session.id}/budget"
+
+        r_reset = await client.post(f"{base}/reset")
+        assert r_reset.status_code == 200
+        assert r_reset.json()["rules"][0]["counter"] == 0.0
+
+        r_extend = await client.post(f"{base}/extend", json={"token_limit": 500})
+        assert r_extend.status_code == 200
+        assert r_extend.json()["rules"][0]["limit"] == 500.0
+
+        r_disable = await client.post(f"{base}/disable")
+        assert r_disable.status_code == 200
+        assert r_disable.json()["disabled"] is True

@@ -13,6 +13,7 @@ NON_PERSISTED_EVENT_TYPES: frozenset[str] = frozenset(
         "MESSAGES_SNAPSHOT",
         "USAGE_UPDATED",
         "HEALTH_UPDATED",
+        "BUDGET_UPDATED",
     }
 )
 
@@ -54,6 +55,11 @@ STRUCTURAL_FLUSH_TYPES: frozenset[str] = frozenset(
         "ATTEMPT_TRANSITION",
         "HEALTH_SIGNAL",
         "HEALTH_INTERVENTION",
+        "BUDGET_THRESHOLD",
+        "BUDGET_EXHAUSTED",
+        "BUDGET_EXTENDED",
+        "BUDGET_RESET",
+        "BUDGET_DISABLED",
     }
 )
 

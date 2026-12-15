@@ -402,6 +402,34 @@ def build_usage_inspect_info(report_data: Mapping[str, Any]) -> UsageInspectInfo
     )
 
 
+class BudgetRuleInspectInfo(BaseModel):
+    """Per-rule enforced counter and latch state for the inspector budget card."""
+
+    rule_id: str
+    scope: str
+    mode: str | None = None
+    unit: str
+    limit: float
+    counter: float
+    fraction: float
+    thresholds_fired: list[float] = Field(default_factory=list)
+    latched: bool = False
+    suspended: bool = False
+
+
+class BudgetInspectInfo(BaseModel):
+    """Session spend-budget inspection block."""
+
+    rules: list[BudgetRuleInspectInfo] = Field(default_factory=list)
+    spend_total_usd: float | None = None
+    allowance_offset_usd: float = 0.0
+    exhausted: bool = False
+    disabled: bool = False
+    unavailable_cost_calls: int = 0
+    on_exhausted: str = "pause"
+    when_over_budget: str = "nothing"
+
+
 class ChatSupervisorInspectInfo(BaseModel):
     """Chat-mode intent supervision state as of the latest checkpoint."""
 
@@ -451,6 +479,7 @@ class AgentInspectReport(BaseModel):
     usage: UsageInspectInfo | None = None
     health: HealthSnapshot | None = None
     chat_supervision: ChatSupervisorInspectInfo | None = None
+    budget: BudgetInspectInfo | None = None
 
 
 _CACHED_DEFAULT_TOOLS: list[ToolInspectInfo] | None = None
@@ -1165,6 +1194,7 @@ def build_inspect_report(
     session: Session,
     thread: Thread | None,
     usage: UsageInspectInfo | None = None,
+    budget: BudgetInspectInfo | None = None,
     read_only: bool = False,
     dirs: "InspectDirs | None" = None,
     git_meta: dict[str, str | None] | None = None,
@@ -1611,6 +1641,7 @@ def build_inspect_report(
         usage=usage,
         health=health_snapshot,
         chat_supervision=chat_supervision,
+        budget=budget,
     )
 
 
@@ -1619,6 +1650,7 @@ def build_agent_inspect_report(
     session_identifier: str,
     thread_identifier: str | None = None,
     usage: UsageInspectInfo | None = None,
+    budget: BudgetInspectInfo | None = None,
 ) -> AgentInspectReport:
     """Build a complete AgentInspectReport for live (store-registered) entities."""
     store = get_harness_store()
@@ -1630,4 +1662,6 @@ def build_agent_inspect_report(
     else:
         thread = session.get_open_thread()
 
-    return build_inspect_report(agent=agent, session=session, thread=thread, usage=usage)
+    return build_inspect_report(
+        agent=agent, session=session, thread=thread, usage=usage, budget=budget
+    )

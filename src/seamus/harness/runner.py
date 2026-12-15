@@ -80,6 +80,7 @@ from seamus.domain.entities import (
     Session,
     SessionStatus,
     Thread,
+    resolve_thread_root_id_from_map,
 )
 from seamus.domain.modes import (
     ALL_HARNESS_TOOLS,
@@ -103,6 +104,11 @@ from seamus.harness.artifacts import (
     normalize_a2ui_components,
     seed_default_artifacts,
     validate_a2ui_surface,
+)
+from seamus.harness.budget import (
+    BudgetCheck,
+    BudgetEvaluator,
+    BudgetMiddleware,
 )
 from seamus.harness.chat_supervision import (
     ChatPrepScheduler,
@@ -1124,6 +1130,17 @@ class SessionAgentRunner:
         self._health_tool_schemas: dict[str, Any] = {}
         self._health_evaluated_tool_call_ids: set[str] = set()
 
+        self._budget = BudgetEvaluator(
+            session.config.budget,
+            session_id=session.id,
+            root_resolver=self._budget_thread_root,
+            mode_of_thread=self._budget_thread_mode,
+        )
+        self._budget.rehydrate_from_events(
+            [*prior_events, *(session.resolve_thread_events(open_th.id) if open_th else [])]
+        )
+        self._pending_budget_drain: str | None = None
+
         if agent is not None:
             self._agent = agent
             if hasattr(self._agent, "config"):
@@ -1203,12 +1220,14 @@ class SessionAgentRunner:
             else None
         )
         if resolved_config.inference.format == InferenceFormat.STEERABLE:
-            llm: ReasoningChatOpenAI | SteerableChatModel = build_steerable_model(
+            steerable_llm = build_steerable_model(
                 instance_id=agent_instance_id(self.session.id),
                 role="agent",
                 config=resolved_config.inference.steerable,
                 model_name=resolved_config.model_name,
             )
+            self._attach_steerable_usage_hooks(steerable_llm)
+            llm: ReasoningChatOpenAI | SteerableChatModel = steerable_llm
         else:
             use_health_backoff = (
                 resolved_config.health.mode == HealthMode.ACTIVE
@@ -1342,6 +1361,12 @@ class SessionAgentRunner:
             on_tool_completed=self._handle_health_tool_completed,
             on_directive=self._emit_supervision_directive,
         )
+        budget_middleware = BudgetMiddleware(
+            get_evaluator=lambda: self._budget,
+            on_directive=self._emit_supervision_directive,
+            request_drain=self._request_budget_drain,
+            refresh_agent_scope=self._refresh_budget_agent_scope,
+        )
         plan_discuss_supervision = SupervisionMiddleware(
             name="PlanDiscussSupervision",
             supervisor=PlanDiscussSupervisor(
@@ -1437,6 +1462,7 @@ class SessionAgentRunner:
         runner_middleware: list[Any] = [
             dynamic_prompt_middleware,
             health_middleware,
+            budget_middleware,
             plan_discuss_supervision,
             plan_make_supervision,
             plan_execute_supervision,
@@ -1876,7 +1902,9 @@ class SessionAgentRunner:
         if self._llm is None:
             return
         if isinstance(self._llm, SteerableChatModel):
-            # Steerable models have no credentials to refresh.
+            # Steerable models have no credentials to refresh; re-attaching the usage sink
+            # keeps scripted token declarations flowing into accounting after a config swap.
+            self._attach_steerable_usage_hooks(self._llm)
             return
         new_api_key = resolved_api_key
         new_base_url = resolved_config.inference.base_url
@@ -1923,7 +1951,7 @@ class SessionAgentRunner:
             for attr in ("root_client", "client", "root_async_client", "async_client"):
                 if hasattr(fresh_llm, attr):
                     setattr(self._llm, attr, getattr(fresh_llm, attr))
-        self._attach_llm_usage_hooks(self._llm, resolved_config)
+            self._attach_llm_usage_hooks(self._llm, resolved_config)
         self._sync_llm_health_params()
 
     def _sync_llm_health_params(self) -> None:
@@ -1965,6 +1993,198 @@ class SessionAgentRunner:
         except Exception:
             logger.debug("Failed extracting tool schemas for health guidance", exc_info=True)
         return schemas
+
+    def _budget_thread_root(self, thread_id: UUID) -> UUID:
+        """Resolve a thread's phase root for ``thread``-scoped budget rules."""
+        return resolve_thread_root_id_from_map(
+            self.session.all_threads(),
+            thread_id,
+            {att.id: att for att in self.session.ordered_attempts()},
+        )
+
+    def _budget_thread_mode(self, thread_id: UUID) -> str | None:
+        """Resolve a thread's operational mode for ``mode``-scoped budget rules."""
+        thread = self.session.all_threads().get(thread_id)
+        return str(thread.mode) if thread is not None and thread.mode is not None else None
+
+    def _budget_scopes_needed(self) -> set[str]:
+        """Return the scopes referenced by active budget rules."""
+        if not self._budget.has_rules:
+            return set()
+        return {rule.scope for rule in self.session.config.budget.rules}
+
+    async def _seed_budget_meter(self, thread: Thread) -> None:
+        """Seed the evaluator from persisted usage at run start.
+
+        Only scopes that actually have a rule are queried; a failure degrades to
+        zero-seeded counters for that scope rather than blocking the run (mirrors
+        ``_load_usage_inspect_info``).
+        """
+        self._budget.set_config(self.session.config.budget)
+        self._budget.set_active_context(
+            thread_id=thread.id,
+            attempt_id=self.session.head_attempt_id,
+            phase=str(thread.phase) if thread.phase is not None else None,
+        )
+        scopes = self._budget_scopes_needed()
+        if not scopes:
+            return
+
+        from seamus.persistence.db.repository import SqlPersistenceRepository
+
+        repo = SqlPersistenceRepository()
+        try:
+            if "session" in scopes:
+                self._budget.seed(
+                    "session",
+                    await repo.get_budget_totals(session_id=self.session.id),
+                )
+            if "attempt" in scopes and self.session.head_attempt_id is not None:
+                self._budget.seed(
+                    "attempt",
+                    await repo.get_budget_totals(
+                        session_id=self.session.id, attempt_id=self.session.head_attempt_id
+                    ),
+                )
+            if "thread" in scopes:
+                root = self._budget_thread_root(thread.id)
+                peers = [
+                    tid
+                    for tid in self.session.all_threads()
+                    if self._budget_thread_root(tid) == root
+                ]
+                self._budget.seed(
+                    "thread",
+                    await repo.get_budget_totals(
+                        session_id=self.session.id, thread_ids=peers or [thread.id]
+                    ),
+                    thread_id=thread.id,
+                )
+            if "mode" in scopes:
+                mode = self._budget_thread_mode(thread.id)
+                if mode:
+                    self._budget.seed(
+                        "mode",
+                        await repo.get_budget_totals(session_id=self.session.id, mode=mode),
+                        mode=mode,
+                    )
+            if "agent" in scopes:
+                self._budget.seed(
+                    "agent", await repo.get_budget_totals(agent_id=self.session.agent_id)
+                )
+        except Exception:
+            logger.debug("Budget seeding failed for session %s", self.session.id, exc_info=True)
+        finally:
+            self._budget.prime_after_seed()
+
+    async def _refresh_budget_agent_scope(self) -> None:
+        """Re-aggregate agent-scoped counters from SQL before a model step."""
+        if "agent" not in self._budget_scopes_needed():
+            return
+        from seamus.persistence.db.repository import SqlPersistenceRepository
+
+        totals = await SqlPersistenceRepository().get_budget_totals(agent_id=self.session.agent_id)
+        self._budget.refresh_agent_scope(totals)
+
+    def _request_budget_drain(self, reason: str) -> None:
+        """Record a budget drain request and forward it to the active run control."""
+        self._pending_budget_drain = reason
+        if self._current_run_control is not None:
+            self._current_run_control.request_drain(reason)
+
+    async def _broadcast_budget_updated(self, thread: Thread | None = None) -> None:
+        """Broadcast a non-persisted BUDGET_UPDATED live state snapshot over SSE."""
+        target_thread = thread or (
+            self.session.get_open_thread()
+            if self.session.is_active or self.session.threads
+            else None
+        )
+        await self.broadcaster.broadcast(
+            {
+                "type": "BUDGET_UPDATED",
+                "session_id": str(self.session.id),
+                "thread_id": str(target_thread.id) if target_thread is not None else None,
+                "budget": self._budget.snapshot().model_dump(mode="json"),
+            }
+        )
+
+    def _budget_events_for_check(self, check: BudgetCheck) -> list[dict[str, Any]]:
+        """Translate a check outcome into persisted budget events."""
+        events: list[dict[str, Any]] = []
+        for rule_id, threshold in check.newly_crossed:
+            events.append(
+                {
+                    "type": "BUDGET_THRESHOLD",
+                    "rule_id": rule_id,
+                    "threshold": threshold,
+                }
+            )
+        if check.exhausted:
+            payload = self._budget.exhausted_event_payload()
+            events.append(
+                {
+                    "type": "BUDGET_EXHAUSTED",
+                    "rule_id": check.exhausted[0],
+                    "rule_ids": payload["rule_ids"],
+                    "on_exhausted": payload["on_exhausted"],
+                }
+            )
+        return events
+
+    async def _handle_budget_unpause(self) -> None:
+        """Apply the over-budget policy after the user resumes a paused session.
+
+
+        Exhaustion latches a rule so the meter cannot re-pause the session on the same
+        spend; the resume therefore clears the latch and either resets the meter or
+        suspends the exhausted allowance until the operator extends it.
+        """
+        if not self._budget.has_rules:
+            return
+        try:
+            self._budget.on_unpause()
+        except Exception:
+            logger.debug(
+                "Budget unpause handling failed for session %s",
+                self.session.id,
+                exc_info=True,
+            )
+        await self._broadcast_budget_updated()
+
+    async def _persist_budget_pause(self, thread: Thread) -> None:
+        """Mark the session paused after the budget drain completes.
+
+        Deliberately does not set ``_pending_pause_wake``: resuming stays user-controlled, as
+        the meter would otherwise re-pause on the same spend.
+        """
+        self.session.paused = True
+        self.session.touch()
+        try:
+            from seamus.persistence.db.repository import SqlPersistenceRepository
+
+            repo = SqlPersistenceRepository()
+            async with repo.db.transaction() as conn:
+                await repo.update_session_paused(
+                    conn,
+                    session_id=self.session.id,
+                    paused=True,
+                    touched_at=self.session.last_touched_at,
+                )
+        except Exception:
+            logger.debug(
+                "Failed to persist budget pause for session %s",
+                self.session.id,
+                exc_info=True,
+            )
+        await self.broadcaster.broadcast(
+            {
+                "type": "SESSION_PAUSED",
+                "session_id": str(self.session.id),
+                "paused": True,
+                "draining": False,
+            }
+        )
+        await self._broadcast_budget_updated(thread)
 
     async def _broadcast_health_updated(self, thread: Thread | None = None) -> None:
         """Broadcast a non-persisted HEALTH_UPDATED live state snapshot over SSE."""
@@ -2318,6 +2538,15 @@ class SessionAgentRunner:
             provider=config.inference,
         )
 
+    def _attach_steerable_usage_hooks(self, llm: SteerableChatModel) -> None:
+        """Attach the agent usage sink to a steerable model.
+
+        Steerable responses default to zero tokens, so this changes nothing for scripted
+        queues that do not declare usage; declaring tokens makes budgets and the usage
+        inspector exercisable without a provider.
+        """
+        llm._usage_sink = self._on_agent_raw_usage
+
     def _on_agent_raw_usage(self, raw: RawUsage) -> None:
         self._record_raw_usage(
             raw,
@@ -2372,6 +2601,7 @@ class SessionAgentRunner:
             provider_generation_id=raw.provider_generation_id,
         )
         self._usage_buffer.add(record)
+        self._budget_on_usage(record)
         self.broadcaster.broadcast_sync(
             {
                 "type": "USAGE_UPDATED",
@@ -2390,6 +2620,60 @@ class SessionAgentRunner:
                 "cost_source": record.cost_source,
             }
         )
+
+    def _budget_on_usage(self, record: UsageRecord) -> None:
+        """Feed one usage record into the budget meter and publish the outcome.
+
+        Runs inside the synchronous usage sink shared by agent, subagent, and daemon calls,
+        so it must stay non-blocking: events are appended in memory (the next flush persists
+        them) and the live snapshot goes out through the sync broadcast path.
+        """
+        try:
+            check = self._budget.on_usage(record)
+        except Exception:
+            logger.debug("Budget evaluation failed for session %s", self.session.id, exc_info=True)
+            return
+
+        if check.drain:
+            self._pending_budget_drain = "budget_exhausted"
+            if self._current_run_control is not None:
+                self._current_run_control.request_drain("budget_exhausted")
+
+        # Bookkeeping is best-effort: an operator-visible advisory or a lost event must never
+        # mask the drain above, or the session would keep spending past an exhausted budget.
+        try:
+            thread = self.session.get_open_thread()
+            if thread is not None:
+                events = self._budget_events_for_check(check)
+                if events:
+                    for ev in events:
+                        thread.append_event(ev)
+                    self.session.touch()
+            if self._budget.has_rules:
+                self._budget_sync_broadcast()
+        except Exception:
+            logger.debug(
+                "Failed recording budget outcome for session %s", self.session.id, exc_info=True
+            )
+
+    def _budget_sync_broadcast(self) -> None:
+        """Emit a BUDGET_UPDATED snapshot without awaiting (usage sinks are synchronous)."""
+        try:
+            thread = self.session.get_open_thread()
+            self.broadcaster.broadcast_sync(
+                {
+                    "type": "BUDGET_UPDATED",
+                    "session_id": str(self.session.id),
+                    "thread_id": str(thread.id) if thread is not None else None,
+                    "budget": self._budget.snapshot().model_dump(mode="json"),
+                }
+            )
+        except Exception:
+            logger.debug(
+                "Failed broadcasting budget snapshot for session %s",
+                self.session.id,
+                exc_info=True,
+            )
 
     async def flush_usage(self, *, conn: Any | None = None) -> None:
         """Persist buffered LLM usage records to SQL, re-queuing on failure."""
@@ -3344,6 +3628,7 @@ class SessionAgentRunner:
                 0, self.health_supervisor.interventions_this_attempt - 2
             )
             await self._broadcast_health_updated()
+        await self._handle_budget_unpause()
         if self._active_task is not None and not self._active_task.done():
             return False
 
@@ -4531,6 +4816,7 @@ class SessionAgentRunner:
                     }
                 )
                 self._flush_deferred_naming()
+                await self._handle_budget_unpause()
 
             thread.status = AgentStatus.AWAITING_LLM
             thread.touch()
@@ -4786,6 +5072,9 @@ class SessionAgentRunner:
         self._turn_created_artifact_ids.clear()
         self._pending_phase_transition = None
         self._active_usage_thread_id = thread.id
+        # Seed the meter from persisted usage before the first model step: counters are
+        # rebuilt rather than recomputed, so a resumed session must not restart from zero.
+        await self._seed_budget_meter(thread)
         if isinstance(self._llm, ReasoningChatOpenAI):
             self._llm._openrouter_request_context = self.build_openrouter_context(
                 role="agent",
@@ -4853,6 +5142,7 @@ class SessionAgentRunner:
         caught_exc: Exception | None = None
         caught_err_event: dict[str, Any] | None = None
         self._pending_health_drain = None
+        self._pending_budget_drain = None
         self._health_evaluated_tool_call_ids.clear()
         tool_calls_in_run: dict[str, dict[str, Any]] = {}
         saw_text_in_run = False
@@ -5345,6 +5635,15 @@ class SessionAgentRunner:
                             )
                         pending_health_drain = self._pending_health_drain
                         self._pending_health_drain = None
+                        pending_budget_drain = self._pending_budget_drain
+                        self._pending_budget_drain = None
+                        if (
+                            was_drained
+                            and pending_budget_drain is not None
+                            and thread.status != AgentStatus.ERROR
+                            and self.session.is_active
+                        ):
+                            await self._persist_budget_pause(thread)
                         if (
                             was_drained
                             and pending_health_drain is not None

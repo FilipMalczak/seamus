@@ -136,6 +136,119 @@ export function validateConfigDraft(parsed: unknown): string | null {
     }
   }
 
+  if (cfg.budget && typeof cfg.budget === "object") {
+    const budgetError = validateBudget(cfg.budget);
+    if (budgetError) return budgetError;
+  }
+
+  return null;
+}
+
+
+function validateBudget(budget: Record<string, any>): string | null {
+  if (
+    "on_exhausted" in budget &&
+    budget.on_exhausted !== null &&
+    !["pause", "grace_then_pause", "autoresume"].includes(budget.on_exhausted)
+  ) {
+    return `Invalid budget.on_exhausted '${budget.on_exhausted}'. Allowed values: 'pause', 'grace_then_pause', 'autoresume'.`;
+  }
+
+  if (
+    "when_over_budget" in budget &&
+    budget.when_over_budget !== null &&
+    !["nothing", "complain", "reset"].includes(budget.when_over_budget)
+  ) {
+    return `Invalid budget.when_over_budget '${budget.when_over_budget}'. Allowed values: 'nothing', 'complain', 'reset'.`;
+  }
+
+  for (const key of ["grace_inferences", "complaint_interval_inferences"] as const) {
+    const value = budget[key];
+    if (value !== undefined && value !== null && typeof value === "number" && value < 1) {
+      return `budget.${key} must be at least 1.`;
+    }
+  }
+
+  if (budget.rules === undefined || budget.rules === null) {
+    return null;
+  }
+  if (!Array.isArray(budget.rules)) {
+    return "budget.rules must be a list of budget rules.";
+  }
+
+  const seenIds = new Set<string>();
+  for (const [index, rule] of budget.rules.entries()) {
+    if (!rule || typeof rule !== "object") {
+      return `budget.rules[${index}] must be an object.`;
+    }
+    const label = `budget.rules[${index}]`;
+    const id = rule.id;
+    if (typeof id === "string" && id.trim()) {
+      if (id.includes("${")) {
+        return `${label}.id must not contain template expressions.`;
+      }
+      if (seenIds.has(id)) {
+        return `${label}.id '${id}' is duplicated.`;
+      }
+      seenIds.add(id);
+    }
+    if (!["agent", "session", "thread", "attempt", "mode"].includes(rule.scope)) {
+      return `${label}.scope '${rule.scope}' is invalid. Allowed values: 'agent', 'session', 'thread', 'attempt', 'mode'.`;
+    }
+    if (rule.scope === "mode" && (!rule.mode || !String(rule.mode).trim())) {
+      return `${label}.mode is required for mode-scoped rules.`;
+    }
+    if (rule.scope !== "mode" && rule.mode !== undefined && rule.mode !== null) {
+      return `${label}.mode is only valid when scope is 'mode'.`;
+    }
+    if (
+      rule.token_kind !== undefined &&
+      rule.token_kind !== null &&
+      !["input", "output", "cached_input", "reasoning", "total"].includes(rule.token_kind)
+    ) {
+      return `${label}.token_kind '${rule.token_kind}' is invalid. Allowed values: 'input', 'output', 'cached_input', 'reasoning', 'total'.`;
+    }
+    const usd = rule.usd_limit;
+    const tokens = rule.token_limit;
+    const hasUsd = usd !== undefined && usd !== null && usd !== "";
+    const hasTokens = tokens !== undefined && tokens !== null && tokens !== "";
+    if (hasUsd === hasTokens) {
+      return `${label} must specify exactly one of usd_limit or token_limit.`;
+    }
+    if (hasUsd && (Number(usd) <= 0 || Number.isNaN(Number(usd)))) {
+      return `${label}.usd_limit must be greater than 0.`;
+    }
+    if (hasTokens) {
+      if (!Number.isInteger(Number(tokens)) || Number(tokens) <= 0) {
+        return `${label}.token_limit must be a positive whole number of tokens.`;
+      }
+      if (!rule.token_kind) {
+        return `${label}.token_kind is required when token_limit is set.`;
+      }
+    }
+    if (!hasTokens && rule.token_kind !== undefined && rule.token_kind !== null) {
+      return `${label}.token_kind is only valid together with token_limit.`;
+    }
+    if (rule.thresholds !== undefined && rule.thresholds !== null) {
+      if (!Array.isArray(rule.thresholds)) {
+        return `${label}.thresholds must be a list of fractions.`;
+      }
+      if (rule.thresholds.length === 0) {
+        return `${label}.thresholds must contain at least one fraction.`;
+      }
+      let previous = 0;
+      for (const threshold of rule.thresholds) {
+        if (typeof threshold !== "number" || threshold <= 0 || threshold >= 1) {
+          return `${label}.thresholds entries must be strictly between 0 and 1.`;
+        }
+        if (threshold <= previous) {
+          return `${label}.thresholds entries must be strictly increasing.`;
+        }
+        previous = threshold;
+      }
+    }
+  }
+
   return null;
 }
 

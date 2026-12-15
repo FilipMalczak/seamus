@@ -6,6 +6,7 @@ import { DaemonsSection } from "./config/DaemonsSection";
 import { DisabledToolsCard } from "./config/DisabledToolsCard";
 import { EnvironmentContextSection } from "./config/EnvironmentContextSection";
 import { HarnessBehaviorSection } from "./config/HarnessBehaviorSection";
+import { BudgetSection } from "./config/BudgetSection";
 import { HealthSection } from "./config/HealthSection";
 import { ModelInferenceSection } from "./config/ModelInferenceSection";
 import { SteerableConfigCard } from "./config/SteerableConfigCard";
@@ -17,6 +18,7 @@ type CardId =
   | "environment"
   | "daemons"
   | "health"
+  | "budget"
   | "disabledTools"
   | "steerable";
 
@@ -26,6 +28,7 @@ const DEFAULT_EXPANDED_CARDS: Record<CardId, boolean> = {
   environment: false,
   daemons: false,
   health: false,
+  budget: false,
   disabledTools: false,
   steerable: false,
 };
@@ -201,6 +204,7 @@ export function ConfigModal({
       environment: expanded,
       daemons: expanded,
       health: expanded,
+      budget: expanded,
       disabledTools: expanded,
       steerable: expanded,
     }));
@@ -216,6 +220,13 @@ export function ConfigModal({
   const healthMode = (draft.health ?? initialConfig.health)?.mode ?? "observe";
   const judgeEnabled =
     (draft.health?.judge ?? initialConfig.health?.judge)?.enabled ?? true;
+  const budgetRules: unknown[] = Array.isArray(
+    (draft.budget ?? initialConfig.budget)?.rules
+  )
+    ? ((draft.budget ?? initialConfig.budget)?.rules as unknown[])
+    : [];
+  const budgetOnExhausted =
+    (draft.budget ?? initialConfig.budget)?.on_exhausted ?? "pause";
   const disabledTools: string[] = Array.isArray(draft.disabled_tools)
     ? draft.disabled_tools
     : Array.isArray(initialConfig.disabled_tools)
@@ -254,6 +265,14 @@ export function ConfigModal({
       id: "health",
       label: "Session Health",
       summary: `${healthMode} · judge ${judgeEnabled ? "on" : "off"}`,
+    },
+    {
+      id: "budget",
+      label: "Spend Budgets",
+      summary:
+        budgetRules.length > 0
+          ? `${budgetRules.length} rule${budgetRules.length === 1 ? "" : "s"} · ${budgetOnExhausted}`
+          : "none",
     },
     {
       id: "disabledTools",
@@ -432,6 +451,28 @@ export function ConfigModal({
                     updateDraft={updateDraft}
                   />
                 </ConfigCard>
+
+                <ConfigCard
+                  id="budget"
+                  title="Spend Budgets"
+                  summary={
+                    budgetRules.length > 0
+                      ? `${budgetRules.length} rule${budgetRules.length === 1 ? "" : "s"} · ${budgetOnExhausted}`
+                      : "No rules configured"
+                  }
+                  isExpanded={expandedCards.budget}
+                  onToggle={() => toggleCard("budget")}
+                  cardRef={(el) => {
+                    cardRefs.current.budget = el;
+                  }}
+                >
+                  <BudgetSection
+                    draft={parsedDraft}
+                    initialConfig={initialConfig}
+                    updateDraft={updateDraft}
+                  />
+                </ConfigCard>
+
 
                 <ConfigCard
                   id="disabledTools"

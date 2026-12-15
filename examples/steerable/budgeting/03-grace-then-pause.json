@@ -1,0 +1,28 @@
+{
+  "instance_id": "session:demo-budget-grace:agent",
+  "exported_at": "2026-12-14T00:00:00.000Z",
+  "strategy": "wait",
+  "responses": [
+    {
+      "text": "First call, comfortably inside the allowance.",
+      "reasoning": "Budget well under limit.",
+      "tool_calls": [],
+      "input_tokens": 3000,
+      "output_tokens": 2000
+    },
+    {
+      "text": "The limit was crossed here, so the wrap-up directive should be injected before the next call.",
+      "reasoning": "Crosses the limit; grace_then_pause arms a wrap-up.",
+      "tool_calls": [],
+      "input_tokens": 4000,
+      "output_tokens": 3000
+    },
+    {
+      "text": "Final wrap-up call inside the grace window, then the session pauses.",
+      "reasoning": "The configured grace call.",
+      "tool_calls": [],
+      "input_tokens": 500,
+      "output_tokens": 300
+    }
+  ]
+}

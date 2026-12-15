@@ -247,11 +247,21 @@ function parseResponse(raw: unknown, index: number): SteerableResponse {
     throw new Error(`Response #${index + 1} has a non-string "reasoning" field.`);
   }
   const error = parseError(raw.error, index);
+  const usage: { input_tokens?: number; output_tokens?: number; cached_input_tokens?: number } = {};
+  for (const key of ["input_tokens", "output_tokens", "cached_input_tokens"] as const) {
+    const value = raw[key];
+    if (value === undefined || value === null) continue;
+    if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+      throw new Error(`Response #${index + 1} has an invalid "${key}" field.`);
+    }
+    usage[key] = Math.floor(value);
+  }
   return {
     text: (text as string | null | undefined) ?? null,
     reasoning: (reasoning as string | null | undefined) ?? null,
     tool_calls: parseToolCalls(raw.tool_calls, index),
     ...(error ? { error } : {}),
+    ...usage,
   };
 }
 

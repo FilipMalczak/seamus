@@ -952,7 +952,15 @@ class GitCheckpointSaver(MemorySaver):
             ev_type = str(_ev_field(ev, "type", "event") or "").upper()
             if ev_type.startswith("EVENTTYPE."):
                 ev_type = ev_type[len("EVENTTYPE.") :]
-            if ev_type in ("HEALTH_SIGNAL", "HEALTH_INTERVENTION"):
+            if ev_type in (
+                "HEALTH_SIGNAL",
+                "HEALTH_INTERVENTION",
+                "BUDGET_THRESHOLD",
+                "BUDGET_EXHAUSTED",
+                "BUDGET_EXTENDED",
+                "BUDGET_RESET",
+                "BUDGET_DISABLED",
+            ):
                 continue
             if _ev_field(ev, "subagent_run_id", "subagentRunId"):
                 # Lane events must not complete the parent's `task` call or seed rewind state.

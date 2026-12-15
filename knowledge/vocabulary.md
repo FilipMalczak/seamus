@@ -371,6 +371,26 @@ The Chat-mode daemon (`ChatPromptPrepSupervisor`, attributed as `chat_prompt_pre
 ### Defer Until Next User Message
 `ScheduleDefer.NEXT_USER_MESSAGE`, a scheduler return value meaning "suspend until the user speaks again" as opposed to `None` ("never schedule again"). It persists as `awaiting_user_message` on the schedule entry and re-arms on the next non-directive `HumanMessage` ([0110-chat-mode-supervision.md](../decisions/0110-chat-mode-supervision.md)).
 
+### Spend Budget
+A declarative cap on LLM spend within one usage scope, expressed as "spend at most X of Y, report at thresholds T1, T2, …" where the scope (`agent`, `session`, `thread`, `attempt`, `mode`) bounds the spend and the unit is either USD or one token metric. Several spend budgets may be active at once; each reports and latches independently ([0122-budgeting-and-spend-limits.md](../decisions/0122-budgeting-and-spend-limits.md)).
+
+
+### Budget Rule
+One entry of `BudgetConfig.rules`: an `id`, a `scope` (plus `mode` when the scope is `mode`), exactly one of `usd_limit` / `token_limit`, the `token_kind` for the token case, the report-at `thresholds`, and the `include_daemons` / `follow_forks` switches. It is configuration only — the accumulated meter lives in `BudgetEvaluator`.
+
+
+### Spend Total vs Allowance Offset
+The two scalars the meter tracks. `spend_total` is true cumulative spend and drives the inspector, the chip and the audit trail. `allowance_offset` is cumulative spend captured at the last reset and is shared by *every* rule in the session, because the exhaustion policy is global. The enforced counter is `spend_total − allowance_offset`, so a reset is a meter zero rather than a limit change.
+
+
+### Exhaustion Latch
+The edge-triggered state that makes a spend budget safe: crossing a limit latches the rule exactly once, so a user resume (`dispatch_user_input()` auto-unpauses) cannot immediately re-pause the session. The latch clears only on reset, explicit extend, disable, or a resume under a non-pausing policy ([INV-093](./invariants.md#inv-093-budget-accounting-and-edge-triggered-exhaustion)).
+
+
+### Exhaustion Policy
+The pair of session-wide settings that decide what happens at the limit: `on_exhausted` (`pause` | `grace_then_pause` | `autoresume`) and `when_over_budget` (`nothing` | `complain` | `reset`). `grace_then_pause` first emits one phase-aware wrap-up advisory and allows `grace_inferences` more calls before the drain; `reset` turns each user resume into a fresh meter.
+
+
 ### Subagent Lane
 The subset of a session's AG-UI event stream attributable to one delegated subagent run, identified by `subagent_run_id` / `subagentRunId`. Lane events (`SUBAGENT_STARTED` / `SUBAGENT_FINISHED` / `SUBAGENT_ERROR` plus every `TEXT_MESSAGE_*`, `REASONING_*`, `TOOL_CALL_*`, and `STEP_*` event carrying the id) interleave with parent events in the same single stream, so consumers must classify lane traffic before any last-message fallback. It is distinct from the parent transcript, which is the lane-free event sequence that yields chat bubbles ([0103-subagent-visibility.md](../decisions/0103-subagent-visibility.md)).
 
@@ -412,6 +432,7 @@ The nested transcript block rendered inside a parent `task` tool card for one de
 - [0102-agent-supervision-middleware.md](../decisions/0102-agent-supervision-middleware.md)
 - [0103-subagent-visibility.md](../decisions/0103-subagent-visibility.md)
 - [0114-archived-agents-and-sessions-browser.md](../decisions/0114-archived-agents-and-sessions-browser.md)
+- [0122-budgeting-and-spend-limits.md](../decisions/0122-budgeting-and-spend-limits.md)
 - [artifacts.md](./artifacts.md)
 - [threads_modes_personas.md](./threads_modes_personas.md)
 - [architecture.md](./architecture.md)

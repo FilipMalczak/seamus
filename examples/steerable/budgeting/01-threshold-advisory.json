@@ -1,0 +1,35 @@
+{
+  "instance_id": "session:demo-budget-thresholds:agent",
+  "exported_at": "2026-12-14T00:00:00.000Z",
+  "strategy": "wait",
+  "responses": [
+    {
+      "text": "Starting with a short survey of the workspace.",
+      "reasoning": "First budget checkpoint: 5,000 of the 10,000-token session allowance (50%).",
+      "tool_calls": [],
+      "input_tokens": 3000,
+      "output_tokens": 2000
+    },
+    {
+      "text": "Survey complete. The 80% report-at threshold was just crossed, so one advisory arrives before this turn's answer.",
+      "reasoning": "Second checkpoint brings cumulative spend to 8,000 tokens (80%).",
+      "tool_calls": [],
+      "input_tokens": 1800,
+      "output_tokens": 1200
+    },
+    {
+      "text": "Still inside the allowance; every threshold has now fired once, so no further advisory arrives.",
+      "reasoning": "Deliberately small so the run stays under the limit: 8,500 tokens (85%) instead of crossing into a pause.",
+      "tool_calls": [],
+      "input_tokens": 300,
+      "output_tokens": 200
+    },
+    {
+      "text": "Below the limit with all thresholds already fired, so the session stays silent and running.",
+      "reasoning": "Final call stays under 100% (8,900 tokens, 89%) so nothing pauses and no threshold fires twice.",
+      "tool_calls": [],
+      "input_tokens": 250,
+      "output_tokens": 150
+    }
+  ]
+}

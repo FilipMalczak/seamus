@@ -1,12 +1,16 @@
 """Configuration models for inference and agent execution."""
 
+import logging
 from collections.abc import Mapping
+from decimal import Decimal
 from enum import StrEnum
-from typing import Any, Self
+from typing import Any, Literal, Self
 from urllib.parse import urlparse
 from uuid import uuid4
 
 from pydantic import BaseModel, Field, field_validator, model_validator
+
+logger = logging.getLogger(__name__)
 
 
 class InferenceFormat(StrEnum):
@@ -216,6 +220,92 @@ class SessionHealthConfig(BaseModel):
     judge: HealthJudgeConfig = Field(default_factory=HealthJudgeConfig)
 
 
+BudgetScope = Literal["agent", "session", "thread", "attempt", "mode"]
+TokenKind = Literal["total", "input", "cached_input", "uncached_input", "output"]
+BudgetOnExhausted = Literal["pause", "grace_then_pause", "autoresume"]
+BudgetWhenOver = Literal["complain", "reset", "nothing"]
+
+
+class BudgetRule(BaseModel):
+    """A single spend limit expressed in USD or in one token metric."""
+
+    id: str = Field(default_factory=lambda: uuid4().hex[:8])
+    scope: BudgetScope
+    mode: str | None = None
+    usd_limit: Decimal | None = None
+    token_limit: int | None = None
+    token_kind: TokenKind | None = None
+    thresholds: list[float] = Field(default_factory=lambda: [0.8, 0.95])
+    include_daemons: bool = True
+    follow_forks: bool = True
+
+    @model_validator(mode="after")
+    def _validate_rule(self) -> Self:
+        if (self.usd_limit is None) == (self.token_limit is None):
+            msg = "budget rule must specify exactly one of 'usd_limit' or 'token_limit'."
+            raise ValueError(msg)
+        if self.usd_limit is not None and self.usd_limit <= 0:
+            raise ValueError("'usd_limit' must be greater than zero.")
+        if self.token_limit is not None and self.token_limit <= 0:
+            raise ValueError("'token_limit' must be greater than zero.")
+        if self.token_limit is not None and self.token_kind is None:
+            raise ValueError("'token_kind' is required when 'token_limit' is set.")
+        if self.token_limit is None and self.token_kind is not None:
+            raise ValueError("'token_kind' is only valid together with 'token_limit'.")
+        if self.scope == "mode":
+            if not (self.mode and self.mode.strip()):
+                raise ValueError("'mode' is required when the rule scope is 'mode'.")
+        elif self.mode is not None:
+            raise ValueError("'mode' is only valid when the rule scope is 'mode'.")
+        if not self.thresholds:
+            raise ValueError("'thresholds' must contain at least one fraction.")
+        previous = 0.0
+        for threshold in self.thresholds:
+            if not 0.0 < threshold < 1.0:
+                raise ValueError("'thresholds' entries must be strictly between 0 and 1.")
+            if threshold <= previous:
+                raise ValueError("'thresholds' entries must be strictly increasing.")
+            previous = threshold
+        return self
+
+
+class BudgetConfig(BaseModel):
+    """Configuration for spend budgets evaluated against accumulated LLM usage."""
+
+    rules: list[BudgetRule] = Field(default_factory=list)
+    on_exhausted: BudgetOnExhausted = "pause"
+    when_over_budget: BudgetWhenOver = "nothing"
+    grace_inferences: int = Field(default=1, ge=1)
+    complaint_interval_inferences: int = Field(default=10, ge=1)
+
+    @model_validator(mode="after")
+    def _validate_budget(self) -> Self:
+        seen: set[str] = set()
+        for rule in self.rules:
+            if rule.id in seen:
+                raise ValueError(f"Duplicate budget rule id '{rule.id}'.")
+            seen.add(rule.id)
+            if "${" in rule.id:
+                raise ValueError(
+                    "Secret/template expressions ('${') are not permitted in 'budget.rules[].id'."
+                )
+            if isinstance(rule.mode, str) and "${" in rule.mode:
+                raise ValueError(
+                    "Secret/template expressions ('${') are not permitted in 'budget.rules[].mode'."
+                )
+        if self.grace_inferences != 1 and self.on_exhausted != "grace_then_pause":
+            logger.warning(
+                "'budget.grace_inferences' has no effect unless 'on_exhausted' is "
+                "'grace_then_pause'."
+            )
+        if self.complaint_interval_inferences != 10 and self.when_over_budget != "complain":
+            logger.warning(
+                "'budget.complaint_interval_inferences' has no effect unless "
+                "'when_over_budget' is 'complain'."
+            )
+        return self
+
+
 class ExternalRepositoryConfig(BaseModel):
     """Configuration for an external Git repository mounted into the sandbox."""
 
@@ -396,6 +486,7 @@ class AgentConfig(BaseModel):
         default_factory=PlanExecuteSupervisionConfig
     )
     chat_supervision: ChatSupervisionConfig = Field(default_factory=ChatSupervisionConfig)
+    budget: BudgetConfig = Field(default_factory=BudgetConfig)
     repositories: list[ExternalRepositoryConfig] = Field(default_factory=list)
     sandbox_image: str | None = None
     toolchains: ToolchainManifest | None = None
@@ -543,6 +634,14 @@ class AgentConfig(BaseModel):
         else:
             merged_chat_supervision = self.chat_supervision.model_copy(deep=True)
 
+        if "budget" in overrides.model_fields_set and isinstance(overrides.budget, BudgetConfig):
+            budget_updates: dict[str, object] = {}
+            for bk in overrides.budget.model_fields_set:
+                budget_updates[bk] = getattr(overrides.budget, bk)
+            merged_budget = self.budget.model_copy(update=budget_updates, deep=True)
+        else:
+            merged_budget = self.budget.model_copy(deep=True)
+
         return self.model_copy(
             update={
                 "inference": merged_inference,
@@ -597,6 +696,7 @@ class AgentConfig(BaseModel):
                 ),
                 "plan_execute_supervision": merged_plan_execute_supervision,
                 "chat_supervision": merged_chat_supervision,
+                "budget": merged_budget,
                 "repositories": (
                     [r.model_copy(deep=True) for r in overrides.repositories]
                     if "repositories" in overrides.model_fields_set
@@ -632,14 +732,15 @@ class AgentConfig(BaseModel):
         """Return deterministic dictionary of execution-affecting configuration fields.
 
         Excludes operational `mode` (handled by thread transitions via INV-028),
-        supervisory `daemons`, `health`, and `plan_supervision_interval` settings so
-        cosmetic/mode/daemon/health/supervision cadence changes do not create a new
+        supervisory `daemons`, `health`, `budget`, and `plan_supervision_interval` settings so
+        cosmetic/mode/daemon/health/budget/supervision cadence changes do not create a new
         execution epoch.
         """
         data = self.model_dump(mode="json")
         data.pop("mode", None)
         data.pop("daemons", None)
         data.pop("health", None)
+        data.pop("budget", None)
         data.pop("plan_supervision_interval", None)
         data.pop("plan_execute_supervision", None)
         data.pop("chat_supervision", None)

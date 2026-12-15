@@ -17,6 +17,8 @@ from seamus.config.models import (
 from seamus.config.template import ConfigTemplateStore, reset_config_template_store
 from seamus.harness.artifacts import PlanBuilder
 from seamus.harness.inspector import (
+    BudgetInspectInfo,
+    BudgetRuleInspectInfo,
     build_agent_inspect_report,
     get_default_tools_inspect_info,
 )
@@ -87,6 +89,54 @@ def test_get_default_tools_inspect_info() -> None:
             assert tool.backend == "web"
         elif tool.name in {"task", "write_todos"}:
             assert tool.backend == "harness"
+
+
+def test_budget_block_present_live_and_none_for_read_only() -> None:
+    """The budget block reaches live reports but is never derived in read-only mode."""
+    store = HarnessStore()
+    reset_harness_store(store)
+    config = AgentConfig(
+        inference=InferenceConfig(
+            format=InferenceFormat.OPENAI,
+            base_url="https://openrouter.ai/api/v1",
+            credential="sk-secret-key-12345",
+        ),
+        model_name="openai/gpt-oss-120b",
+    )
+    agent = store.create_agent(config=config, name="agent-budget-inspector")
+    session = list(agent.sessions.values())[0]
+    thread = session.get_open_thread()
+
+    budget = BudgetInspectInfo(
+        rules=[
+            BudgetRuleInspectInfo(
+                rule_id="rule-1",
+                scope="session",
+                unit="total",
+                limit=1000.0,
+                counter=750.0,
+                fraction=0.75,
+                thresholds_fired=[0.5],
+            )
+        ],
+        spend_total_usd=0.0,
+        allowance_offset_usd=0.0,
+    )
+
+    live = build_agent_inspect_report(str(agent.id), str(session.id), budget=budget)
+    assert live.budget is not None
+    assert live.budget.rules[0].rule_id == "rule-1"
+    assert live.budget.rules[0].fraction == pytest.approx(0.75)
+
+    from seamus.harness.inspector import build_inspect_report
+
+    archived = build_inspect_report(
+        agent=agent,
+        session=session,
+        thread=thread,
+        read_only=True,
+    )
+    assert archived.budget is None
 
 
 def test_build_agent_inspect_report(tmp_path: pytest.MonkeyPatch) -> None:

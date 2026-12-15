@@ -252,6 +252,7 @@ export function ChatArea({
     sendMessage,
     artifacts,
     liveHealth,
+    liveBudget,
     hasOpenBlockingArtifact,
     refreshArtifacts,
     submitArtifact,
@@ -883,6 +884,16 @@ export function ChatArea({
         ? "observe"
         : "healthy");
 
+  const tightestBudgetRule = (() => {
+    if (!liveBudget || liveBudget.disabled || liveBudget.rules.length === 0) return null;
+    let tightest = liveBudget.rules[0];
+    for (const rule of liveBudget.rules) {
+      if (rule.fraction > tightest.fraction) tightest = rule;
+    }
+    return tightest;
+  })();
+
+
   const handleSelectHealthMode = async (nextMode: HealthMode) => {
     if (!onChangeHealthMode || updatingHealthMode) return;
     setUpdatingHealthMode(true);
@@ -988,6 +999,25 @@ export function ChatArea({
                 </div>
               )}
             </div>
+          )}
+          {tightestBudgetRule && liveBudget && (
+            <span
+              className={`chat-budget-chip ${
+                tightestBudgetRule.latched ? "budget-latched" : ""
+              }`}
+              data-testid="chat-budget-chip"
+              title={`Spend budget (${tightestBudgetRule.scope}${
+                tightestBudgetRule.mode ? `/${tightestBudgetRule.mode}` : ""
+              }): ${Math.round(tightestBudgetRule.fraction * 100)}% of ${tightestBudgetRule.limit.toLocaleString()} ${
+                tightestBudgetRule.unit
+              } used — total spend $${(liveBudget.spend_total_usd ?? 0).toFixed(2)}${
+                tightestBudgetRule.latched ? " — limit reached, session paused" : ""
+              }`}
+            >
+              {`Budget ${Math.round(tightestBudgetRule.fraction * 100)}%${
+                tightestBudgetRule.latched ? " · exhausted" : ""
+              }`}
+            </span>
           )}
           {(threadCostUsd != null || sessionCostUsd != null) && (
             <span
