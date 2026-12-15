@@ -2,6 +2,12 @@ export type ExpansionMap = Record<string, boolean>;
 
 export const TREE_EXPANDED_AGENTS_KEY = "seamus.tree.expandedAgents";
 export const TREE_EXPANDED_SESSIONS_KEY = "seamus.tree.expandedSessions";
+export const TREE_EXPANDED_STATUS_GROUPS_KEY = "seamus.tree.expandedStatusGroups";
+
+/** Status groups repeat under every agent, so the persisted id is agent-scoped. */
+export function statusGroupExpansionId(agentId: string, group: string): string {
+  return `${agentId}:${group}`;
+}
 
 function expansionStorage(): Storage | null {
   try {

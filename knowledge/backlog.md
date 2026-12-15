@@ -105,10 +105,10 @@ Persistent record of work intentionally left outstanding across the project, mai
 - **Provenance**: [0097-llm-usage-and-cost-tracking.md](../decisions/0097-llm-usage-and-cost-tracking.md), `src/seamus/config/settings.py`, `ui/src/components/SettingsModal.tsx`, `ui/src/components/Sidebar.tsx`.
 
 ### Prune Stale Navigation-Tree Expansion Keys
-- **Description**: Navigation-tree expansion entries (`seamus.tree.expandedAgents` / `.expandedSessions` in `localStorage`) are never garbage-collected, so entries for deleted or archived agents and sessions accumulate and the two maps grow without bound. (Composer drafts are now TTL-bounded and swept, so only expansion state and drafts of deleted entities within their 72h lifetime remain.)
-- **Why Deferred**: Both maps are small and bounded by the operator's own tree, and pruning requires the browser to learn which entities no longer exist — a purely client-side concern that would add a cross-check against the agents tree. The visible cost today is negligible.
+- **Description**: Navigation-tree expansion entries (`seamus.tree.expandedAgents` / `.expandedSessions` / `.expandedStatusGroups`, each with its `.archived` variant, in `localStorage`) are never garbage-collected, so entries for deleted or archived agents and sessions accumulate and the three maps grow without bound. (Composer drafts are now TTL-bounded and swept, so only expansion state and drafts of deleted entities within their 72h lifetime remain.)
+- **Why Deferred**: All three maps are small and bounded by the operator's own tree, and pruning requires the browser to learn which entities no longer exist — a purely client-side concern that would add a cross-check against the agents tree. The visible cost today is negligible.
 - **Revisit Trigger**: A storage-budget concern, a navigation-tree cleanup pass, or the first report of stale entries confusingly affecting a re-created entity that reuses an id.
-- **Provenance**: [0107-composer-drafts-and-tree-expansion-persistence.md](../decisions/0107-composer-drafts-and-tree-expansion-persistence.md), `ui/src/utils/treeExpansion.ts`.
+- **Provenance**: [0107-composer-drafts-and-tree-expansion-persistence.md](../decisions/0107-composer-drafts-and-tree-expansion-persistence.md), [0120-collapsible-status-groups.md](../decisions/0120-collapsible-status-groups.md), `ui/src/utils/treeExpansion.ts`.
 
 
 ### Redaction and Normalization of Exported Session Transcripts

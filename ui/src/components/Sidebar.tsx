@@ -31,9 +31,11 @@ import { formatCost } from "../utils/formatCost";
 import {
   TREE_EXPANDED_AGENTS_KEY,
   TREE_EXPANDED_SESSIONS_KEY,
+  TREE_EXPANDED_STATUS_GROUPS_KEY,
   readExpansionMap,
   writeExpansionMap,
   toggleExpansion,
+  statusGroupExpansionId,
   type ExpansionMap,
 } from "../utils/treeExpansion";
 
@@ -117,6 +119,10 @@ export function Sidebar({
     mode === "archived" ? `${TREE_EXPANDED_AGENTS_KEY}.archived` : TREE_EXPANDED_AGENTS_KEY;
   const expandedSessionsKey =
     mode === "archived" ? `${TREE_EXPANDED_SESSIONS_KEY}.archived` : TREE_EXPANDED_SESSIONS_KEY;
+  const expandedStatusGroupsKey =
+    mode === "archived"
+      ? `${TREE_EXPANDED_STATUS_GROUPS_KEY}.archived`
+      : TREE_EXPANDED_STATUS_GROUPS_KEY;
 
   const [expandedAgents, setExpandedAgents] = useState<ExpansionMap>(() =>
     readExpansionMap(expandedAgentsKey)
@@ -124,13 +130,17 @@ export function Sidebar({
   const [expandedSessions, setExpandedSessions] = useState<ExpansionMap>(() =>
     readExpansionMap(expandedSessionsKey)
   );
+  const [expandedStatusGroups, setExpandedStatusGroups] = useState<ExpansionMap>(() =>
+    readExpansionMap(expandedStatusGroupsKey)
+  );
 
   // Expansion state is per mode: switching Active/Archived reloads the stored map so the two
   // trees never share collapse state.
   useEffect(() => {
     setExpandedAgents(readExpansionMap(expandedAgentsKey));
     setExpandedSessions(readExpansionMap(expandedSessionsKey));
-  }, [expandedAgentsKey, expandedSessionsKey]);
+    setExpandedStatusGroups(readExpansionMap(expandedStatusGroupsKey));
+  }, [expandedAgentsKey, expandedSessionsKey, expandedStatusGroupsKey]);
 
   // Inline editing state
   const [editingKey, setEditingKey] = useState<string | null>(null);
@@ -355,12 +365,22 @@ export function Sidebar({
     writeExpansionMap(expandedSessionsKey, expandedSessions);
   }, [expandedSessions, expandedSessionsKey]);
 
+  useEffect(() => {
+    writeExpansionMap(expandedStatusGroupsKey, expandedStatusGroups);
+  }, [expandedStatusGroups, expandedStatusGroupsKey]);
+
   const toggleAgent = (agentId: string) => {
     setExpandedAgents((prev) => toggleExpansion(prev, agentId));
   };
 
   const toggleSession = (sessionId: string) => {
     setExpandedSessions((prev) => toggleExpansion(prev, sessionId));
+  };
+
+  const toggleStatusGroup = (agentId: string, group: string) => {
+    setExpandedStatusGroups((prev) =>
+      toggleExpansion(prev, statusGroupExpansionId(agentId, group))
+    );
   };
 
   const handleCreateAgent = async () => {
@@ -799,6 +819,36 @@ export function Sidebar({
                         const previousGroup = sessionIndex > 0
                           ? sessionStatusGroup(sessionsToRender[sessionIndex - 1])
                           : null;
+                        const statusGroupId = statusGroupExpansionId(agent.id, sessionGroup);
+                        const isStatusGroupHeading =
+                          groupSessionsByStatus && sessionGroup !== previousGroup;
+                        const isStatusGroupCollapsed =
+                          groupSessionsByStatus && expandedStatusGroups[statusGroupId] === false;
+                        const statusGroupHeading = isStatusGroupHeading ? (
+                          <div className="tree-session-group-heading" role="heading" aria-level={3}>
+                            <button
+                              type="button"
+                              className="tree-group-expand-btn"
+                              aria-expanded={!isStatusGroupCollapsed}
+                              title={
+                                isStatusGroupCollapsed
+                                  ? `Expand ${sessionGroup} group`
+                                  : `Collapse ${sessionGroup} group`
+                              }
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                toggleStatusGroup(agent.id, sessionGroup);
+                              }}
+                            >
+                              {isStatusGroupCollapsed ? (
+                                <ChevronRight className="size-3" />
+                              ) : (
+                                <ChevronDown className="size-3" />
+                              )}
+                              <span>{sessionGroup}</span>
+                            </button>
+                          </div>
+                        ) : null;
                         const isSessionExpanded = expandedSessions[session.id] ?? true;
                         const isSessionSelected =
                           session.id === selectedSessionId && selectedThreadId === null;
@@ -819,13 +869,19 @@ export function Sidebar({
                             ? session.name
                             : session.id;
 
+                        // A collapsed group renders as a heading-only wrapper and its later
+                        // sessions disappear, so the flat partition order stays untouched.
+                        if (isStatusGroupCollapsed) {
+                          return isStatusGroupHeading ? (
+                            <div key={`group:${statusGroupId}`} className="tree-session-group">
+                              {statusGroupHeading}
+                            </div>
+                          ) : null;
+                        }
+
                         return (
                           <div key={session.id} className="tree-session-group">
-                            {groupSessionsByStatus && sessionGroup !== previousGroup && (
-                              <div className="tree-session-group-heading" role="heading" aria-level={3}>
-                                {sessionGroup}
-                              </div>
-                            )}
+                            {statusGroupHeading}
                             <div
                               className={`tree-node tree-session-node ${
                                 isSessionSelected ? "selected-session" : ""
