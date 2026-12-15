@@ -827,6 +827,141 @@ def test_session_agent_runner_recursion_limit_configuration(
     assert runner_provided.agent.config == {"recursion_limit": 420}
 
 
+@pytest.mark.asyncio
+async def test_seamus_langgraph_agent_resumes_from_checkpoint_on_recursion_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """GraphRecursionError triggers gc.collect() and seamless checkpoint resumption."""
+    from operator import add
+    from typing import Annotated
+
+    from ag_ui.core import EventType, RunAgentInput, UserMessage
+    from langchain_core.messages import AIMessage
+    from langgraph.checkpoint.memory import MemorySaver
+    from langgraph.graph import END, START, MessagesState, StateGraph
+
+    from seamus.harness import runner as runner_mod
+    from seamus.harness.runner import SeamusLangGraphAgent
+
+    class LoopState(MessagesState):
+        count: Annotated[int, add]
+
+    def step(state: LoopState) -> dict[str, Any]:
+        next_c = state.get("count", 0) + 1
+        return {"count": 1, "messages": [AIMessage(content=f"step {next_c}")]}
+
+    def route(state: LoopState) -> str:
+        return "step" if state.get("count", 0) < 8 else END
+
+    graph_builder = StateGraph(LoopState)
+    graph_builder.add_node("step", step)
+    graph_builder.add_edge(START, "step")
+    graph_builder.add_conditional_edges("step", route)
+    compiled = graph_builder.compile(checkpointer=MemorySaver())
+
+    gc_calls = 0
+    real_collect = runner_mod.gc.collect
+
+    def spy_collect(*args: Any, **kwargs: Any) -> int:
+        nonlocal gc_calls
+        gc_calls += 1
+        return real_collect(*args, **kwargs)
+
+    monkeypatch.setattr(runner_mod.gc, "collect", spy_collect)
+
+    agent = SeamusLangGraphAgent(
+        name="recursion-resume-test",
+        graph=compiled,
+        config={"recursion_limit": 3},
+    )
+    inp = RunAgentInput(
+        thread_id="thread-rec-1",
+        run_id="run-rec-1",
+        messages=[UserMessage(id="u1", content="go")],
+    )
+
+    events = [ev async for ev in agent.run(inp)]
+    state = await compiled.aget_state({"configurable": {"thread_id": "thread-rec-1"}})
+
+    assert state.values["count"] == 8
+    assert state.next == ()
+    assert gc_calls >= 2
+    assert sum(1 for ev in events if getattr(ev, "type", None) == EventType.RUN_STARTED) == 1
+    assert sum(1 for ev in events if getattr(ev, "type", None) == EventType.RUN_FINISHED) == 1
+    assert sum(1 for ev in events if getattr(ev, "type", None) == EventType.RUN_ERROR) == 0
+
+
+@pytest.mark.asyncio
+async def test_seamus_langgraph_agent_recursion_resume_stops_on_drain_or_no_checkpoint() -> None:
+    """Drain requests and uncheckpointed graphs do not loop on GraphRecursionError."""
+    from operator import add
+    from typing import Annotated
+
+    from ag_ui.core import EventType, RunAgentInput, UserMessage
+    from langgraph.checkpoint.memory import MemorySaver
+    from langgraph.graph import END, START, MessagesState, StateGraph
+    from langgraph.runtime import RunControl
+
+    from seamus.harness.runner import SeamusLangGraphAgent
+
+    class LoopState(MessagesState):
+        count: Annotated[int, add]
+
+    def step(state: LoopState) -> dict[str, Any]:
+        return {"count": 1}
+
+    def route(state: LoopState) -> str:
+        return "step" if state.get("count", 0) < 10 else END
+
+    graph_builder = StateGraph(LoopState)
+    graph_builder.add_node("step", step)
+    graph_builder.add_edge(START, "step")
+    graph_builder.add_conditional_edges("step", route)
+
+    # 1. Draining RunControl stops at GraphRecursionError as GraphDrained (no RUN_ERROR)
+    compiled_cp = graph_builder.compile(checkpointer=MemorySaver())
+    agent_drain = SeamusLangGraphAgent(
+        name="recursion-drain-test",
+        graph=compiled_cp,
+        config={"recursion_limit": 3},
+    )
+    run_control = RunControl()
+    run_control.request_drain("paused")
+    agent_drain._run_control = run_control  # type: ignore[attr-defined]
+
+    events_drain = [
+        ev
+        async for ev in agent_drain.run(
+            RunAgentInput(
+                thread_id="thread-rec-drain",
+                run_id="run-rec-drain",
+                messages=[UserMessage(id="u1", content="go")],
+            )
+        )
+    ]
+    assert getattr(agent_drain, "_was_drained", False) is True
+    assert sum(1 for ev in events_drain if getattr(ev, "type", None) == EventType.RUN_ERROR) == 0
+
+    # 2. Without a checkpointer, aget_state has no pending nodes -> surfaces RUN_ERROR
+    compiled_no_cp = graph_builder.compile()
+    agent_no_cp = SeamusLangGraphAgent(
+        name="recursion-no-cp-test",
+        graph=compiled_no_cp,
+        config={"recursion_limit": 3},
+    )
+    events_err = [
+        ev
+        async for ev in agent_no_cp.run(
+            RunAgentInput(
+                thread_id="thread-rec-nocp",
+                run_id="run-rec-nocp",
+                messages=[UserMessage(id="u1", content="go")],
+            )
+        )
+    ]
+    assert sum(1 for ev in events_err if getattr(ev, "type", None) == EventType.RUN_ERROR) == 1
+
+
 def test_select_message_overlap() -> None:
     from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 

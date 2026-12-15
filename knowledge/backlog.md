@@ -564,7 +564,19 @@ Persistent record of work intentionally left outstanding across the project, mai
 - **Improvement**: Add a resilient backward-compatibility fallback / migrator in `aggregate_events_to_chat_messages` that gracefully synthesizes missing IDs and part wrappers for legacy event records so historical pre-0071 sessions load cleanly without requiring fresh session re-creation.
 - **Provenance**: [0071-paginated-chat-scroll-and-memory-limits.md](../decisions/0071-paginated-chat-scroll-and-memory-limits.md), `src/seamus/harness/messages.py`, `ui/src/hooks/useThreadStream.ts`.
 
+### Nondeterministic `system.git` `main` Push Race Under Parallel Tests
+- **Current Problem**: Under `pytest-xdist` parallel execution (`./test.sh --backend`, `-n auto`), concurrent workers share the test Gitea `seamus/system.git` repository. When multiple workers initialize or persist system-level state (e.g., `seamus.credentials.store` persisting `credentials.json` during fixture setup), `git push origin main` in `_system` can race and fail with `GitWorkspaceError`: `remote: error: cannot lock ref 'refs/heads/main': is at <sha> but expected <old_sha>` / `! [remote rejected] main -> main (incorrect old value provided)`.
+- **Observed Occurrences**:
+  - `2026-12-15`: `tests/test_artifacts.py::test_wait_for_click_nonexistent_fresh_and_button_filter` (`[gw10]` setup, `tests/test_artifacts.py:1651` / `seamus/credentials/store.py:104` -> `seamus/persistence/workspace.py:206`); passed cleanly when re-run sequentially.
+- **Improvement**: Accumulate failure details as occurrences appear, then serialize, retry-with-rebase/fetch, or isolate per-worker `system.git` pushes in test fixtures (and verify whether production `system.git` writes need similar optimistic retry/locking).
+- **Provenance**: `src/seamus/persistence/workspace.py`, `src/seamus/credentials/store.py`, `tests/conftest.py`.
+
 ## TODO
+
+### Rename "Attempt" Vocabulary to "Epoch" (Needs Design Pass)
+- **Description**: Revisit the `"attempt"` terminology (`Attempt`, `head_attempt`, `fork_attempt`, `ATTEMPT_TRANSITION`, etc.) and evaluate renaming it to `"epoch"` (or an equivalent term) across [vocabulary.md](./vocabulary.md), the domain/persistence/API layers, and the UI.
+- **Rationale**: With session branching, reconfiguration, and checkpoint-resumable execution, an "attempt" now represents a lineage/execution epoch rather than a simple retry attempt. Because the term is deeply woven into events, SQL/Git persistence, and UI contracts, it needs a dedicated design pass to think through exact semantics, naming consistency, and backwards-compatibility/migration before changing code.
+- **Provenance**: [0087-SUPERSEDED-session-attempt-layer.md](../decisions/0087-SUPERSEDED-session-attempt-layer.md), [0092-dynamic-attempt-thread-resolution.md](../decisions/0092-dynamic-attempt-thread-resolution.md), [vocabulary.md](./vocabulary.md).
 
 ### Branchable Daemon Answer Bubbles
 - **Description**: Let the operator branch a session at a daemon answer bubble (or retry the daemon from that point), instead of only at user/assistant/tool bubbles. This requires a defined rewind/reseed meaning for a daemon answer, since the answer is derived output rather than conversation content.
@@ -746,7 +758,13 @@ Persistent record of work intentionally left outstanding across the project, mai
 
 - session and agent metadata and search - not just label, but also notes on agent/session/thread + notes inlined in event stream
 
-- autocontinue/-retry daemon should be more granular - eg should be able to express "wait for <amount of time> and retry" or "present <instructions> to the user, let UI expose them to the user with 'I followed them' button", retry on click"
+- autocontinue/-retry daemon should be more granular - eg should be able to express "wait for <amount of time> and retry" or "present <instructions> to the user, let UI expose them to the user with 'I followed them' button", retry on click"  // NOT SURE IF THIS STILL APPLIES AT ALL
+
+- In scenario examples/steerable/budgeting/03-grace-then-pause.json the supervisor message about busget has duplicated line
+- More thorough manual testing is needed
+- "no thresholds" should be allowed
+
+- costs per thread should be summed across thread attempts; they should always sum to total cost of session (so, session cost is also taken across attempts)
 
 - when looking up archived agents and sessions:
   - we cannot see the external repo details

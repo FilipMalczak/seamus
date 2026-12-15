@@ -2,6 +2,7 @@
 
 import asyncio
 import contextlib
+import gc
 import hashlib
 import json
 import logging
@@ -40,7 +41,7 @@ from langchain_core.outputs import ChatGenerationChunk, ChatResult
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import StructuredTool
 from langchain_openai import ChatOpenAI
-from langgraph.errors import GraphDrained
+from langgraph.errors import GraphDrained, GraphRecursionError
 from langgraph.runtime import RunControl
 from langgraph.types import Command
 from pydantic import BaseModel, Field, PrivateAttr, SecretStr, model_validator
@@ -562,7 +563,75 @@ class SeamusLangGraphAgent(LangGraphAgent):  # type: ignore[misc]
         """Record active input and checkpoint state before stream construction."""
         self._current_run_input = input
         self._current_agent_state = agent_state
-        return await super().prepare_stream(input, agent_state, config)
+        prepared = await super().prepare_stream(input, agent_state, config)
+        stream = prepared.get("stream") if isinstance(prepared, dict) else None
+        if stream is not None and not prepared.get("events_to_dispatch"):
+            subgraphs_stream_enabled = (
+                input.forwarded_props.get("stream_subgraphs", True)
+                if input.forwarded_props
+                else True
+            )
+            prepared["stream"] = self._wrap_stream_with_recursion_resume(
+                stream=stream,
+                config=prepared.get("config") or config,
+                subgraphs=bool(subgraphs_stream_enabled),
+            )
+        return prepared
+
+    async def _wrap_stream_with_recursion_resume(
+        self,
+        *,
+        stream: Any,
+        config: RunnableConfig,
+        subgraphs: bool,
+    ) -> AsyncGenerator[Any, None]:
+        """Resume from the latest saved checkpoint when LangGraph hits recursion_limit."""
+        current_stream: Any = stream
+        slice_idx = 0
+        while True:
+            try:
+                async for event in current_stream:
+                    yield event
+                return
+            except GraphRecursionError:
+                if current_stream is not None:
+                    with contextlib.suppress(Exception):
+                        await current_stream.aclose()
+                    current_stream = None
+                run_control = getattr(self, "_run_control", None)
+                if run_control is not None and getattr(run_control, "is_draining", False):
+                    raise GraphDrained(
+                        getattr(run_control, "drain_reason", None) or "paused"
+                    ) from None
+                gc.collect()
+                slice_idx += 1
+                thread_id = (config.get("configurable") or {}).get("thread_id")
+                logger.warning(
+                    "LangGraph recursion limit reached (slice=%d, thread_id=%s); "
+                    "ran gc.collect() and resuming from latest checkpoint",
+                    slice_idx,
+                    thread_id,
+                )
+                logfire.info(
+                    "LangGraph recursion limit reached; resuming from checkpoint",
+                    slice=slice_idx,
+                    thread_id=str(thread_id) if thread_id is not None else None,
+                )
+                if getattr(self.graph, "checkpointer", None) is None:
+                    raise
+                next_state = await self.graph.aget_state(config)
+                if next_state is None or getattr(next_state, "created_at", None) is None:
+                    raise
+                if not getattr(next_state, "next", None):
+                    return
+                self._current_agent_state = next_state
+                kwargs = self.get_stream_kwargs(
+                    input=None,
+                    subgraphs=subgraphs,
+                    version="v2",
+                    config=config,
+                )
+                current_stream = self.graph.astream_events(**kwargs)
 
     def get_stream_kwargs(
         self,
