@@ -1,6 +1,7 @@
 """Pydantic schemas for the Seamus REST API under /api/v-alpha/."""
 
 from datetime import datetime
+from decimal import Decimal
 from typing import Any, Literal
 from uuid import UUID
 
@@ -834,6 +835,14 @@ class SessionReseedRequest(BaseModel):
     """Optional reason for operator-initiated clean-point reseed retry."""
 
     reason: str | None = None
+
+
+class BudgetExtendRequest(BaseModel):
+    """Raise one rule's limit, or every rule of the matching unit when ``rule_id`` is omitted."""
+
+    rule_id: str | None = None
+    usd_limit: Decimal | None = None
+    token_limit: int | None = None
 
 
 class ChatMessageResponse(BaseModel):

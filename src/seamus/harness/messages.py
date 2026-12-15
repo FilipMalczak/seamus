@@ -1824,6 +1824,11 @@ def extract_branchable_bubbles(
             "RUN_ERROR",
             "HEALTH_SIGNAL",
             "HEALTH_INTERVENTION",
+            "BUDGET_THRESHOLD",
+            "BUDGET_EXHAUSTED",
+            "BUDGET_EXTENDED",
+            "BUDGET_RESET",
+            "BUDGET_DISABLED",
         ):
             if curr is not None and curr.item_type in ("user_message", "system_event"):
                 _flush()

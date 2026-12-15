@@ -1,0 +1,28 @@
+{
+  "instance_id": "session:demo-budget-pause:agent",
+  "exported_at": "2026-12-14T00:00:00.000Z",
+  "strategy": "wait",
+  "responses": [
+    {
+      "text": "Reading the repository layout.",
+      "reasoning": "First call stays well inside the allowance.",
+      "tool_calls": [],
+      "input_tokens": 3000,
+      "output_tokens": 2000
+    },
+    {
+      "text": "Summarizing the second task; this call crosses the whole session allowance.",
+      "reasoning": "Second call pushes the session total past the limit.",
+      "tool_calls": [],
+      "input_tokens": 4000,
+      "output_tokens": 3000
+    },
+    {
+      "text": "This turn only runs after you resume the pause (or raise the limit in the inspector).",
+      "reasoning": "Free-running after a user resume.",
+      "tool_calls": [],
+      "input_tokens": 500,
+      "output_tokens": 300
+    }
+  ]
+}

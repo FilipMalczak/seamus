@@ -30,8 +30,11 @@ import {
   Zap,
 } from "lucide-react";
 import {
+  disableSessionBudget,
+  extendSessionBudget,
   getAgentInspection,
   getArchivedInspection,
+  resetSessionBudget,
   reseedSession,
   toggleInspectorTool,
   updateSessionHealth,
@@ -39,6 +42,7 @@ import {
 import type {
   AgentInspectReport,
   AgentStatus,
+  BudgetInspectInfo,
   HealthMode,
   SkillInspectInfo,
   ToolInspectInfo,
@@ -115,6 +119,7 @@ export function AgentInspector({
   const [includeDaemons, setIncludeDaemons] = useState<boolean>(true);
   const [includeEstimates, setIncludeEstimates] = useState<boolean>(true);
   const [healthBusy, setHealthBusy] = useState<boolean>(false);
+  const [budgetBusy, setBudgetBusy] = useState<boolean>(false);
 
   const toolCategories = useMemo(() => {
     if (!report?.tools) return [];
@@ -252,6 +257,23 @@ export function AgentInspector({
       setHealthBusy(false);
     }
   };
+
+  const handleBudgetMutation = async (
+    mutate: (agentId: string, sessionId: string) => Promise<BudgetInspectInfo>
+  ) => {
+    if (!agentId || !sessionId) return;
+    setBudgetBusy(true);
+    setError(null);
+    try {
+      const updated = await mutate(agentId, sessionId);
+      setReport((prev) => (prev ? { ...prev, budget: updated } : prev));
+    } catch (err: any) {
+      setError(err?.message || "Failed to update the session budget");
+    } finally {
+      setBudgetBusy(false);
+    }
+  };
+
 
   const handleManualReseed = async () => {
     if (!agentId || !sessionId) return;
@@ -1371,6 +1393,127 @@ export function AgentInspector({
                 </div>
               );
             })()}
+
+            {report.budget && (
+              <div className="inference-card inspector-budget-card" data-testid="inspector-budget-card">
+                <div className="card-header inspector-usage-header">
+                  <div className="inspector-usage-title">
+                    <ShieldCheck className="size-4 text-amber-400" />
+                    <h4>
+                      Spend Budgets
+                      {report.budget.disabled && (
+                        <span className="budget-state-pill state-disabled">disabled</span>
+                      )}
+                      {report.budget.exhausted && (
+                        <span className="budget-state-pill state-latched">exhausted</span>
+                      )}
+                    </h4>
+                  </div>
+                  <div className="usage-toggles">
+                    <button
+                      type="button"
+                      className="config-clear-btn"
+                      disabled={budgetBusy}
+                      onClick={() => void handleBudgetMutation(resetSessionBudget)}
+                    >
+                      Reset
+                    </button>
+                    <button
+                      type="button"
+                      className="config-clear-btn"
+                      disabled={budgetBusy}
+                      onClick={() => void handleBudgetMutation(disableSessionBudget)}
+                    >
+                      Disable
+                    </button>
+                  </div>
+                </div>
+                <div className="card-body inspector-budget-body">
+                  {report.budget.rules.length === 0 ? (
+                    <div className="usage-empty-hint">No budget rules configured.</div>
+                  ) : (
+                    <div className="inspector-budget-rules">
+                      {report.budget.rules.map((rule) => {
+                        const pct = Math.round(Math.max(0, rule.fraction) * 100);
+                        return (
+                          <div
+                            key={rule.rule_id}
+                            className={`inspector-budget-rule ${
+                              rule.latched ? "rule-latched" : ""
+                            }`}
+                          >
+                            <div className="inspector-budget-rule-head">
+                              <span className="inspector-budget-rule-scope">
+                                {rule.scope}
+                                {rule.mode ? `/${rule.mode}` : ""}
+                                <code>{rule.rule_id}</code>
+                              </span>
+                              <span className="inspector-budget-rule-amounts">
+                                {rule.counter.toLocaleString()} / {rule.limit.toLocaleString()}{" "}
+                                {rule.unit} ({pct}%)
+                              </span>
+                            </div>
+                            <div className="health-score-bar-track">
+                              <div
+                                className={`health-score-bar-fill status-${
+                                  rule.latched ? "paused" : pct >= 80 ? "degraded" : "healthy"
+                                }`}
+                                style={{ width: `${Math.min(100, Math.max(0, pct))}%` }}
+                              />
+                            </div>
+                            <div className="inspector-budget-rule-meta">
+                              <span>
+                                thresholds fired:{" "}
+                                {rule.thresholds_fired.length > 0
+                                  ? rule.thresholds_fired
+                                      .map((t) => `${Math.round(t * 100)}%`)
+                                      .join(", ")
+                                  : "none"}
+                              </span>
+                              {rule.suspended && <span>suspended</span>}
+                              <button
+                                type="button"
+                                className="config-clear-btn"
+                                disabled={budgetBusy}
+                                onClick={() =>
+                                  void handleBudgetMutation((a, s) =>
+                                    extendSessionBudget(a, s, {
+                                      rule_id: rule.rule_id,
+                                      ...(rule.unit === "usd"
+                                        ? { usd_limit: rule.limit * 2 }
+                                        : { token_limit: Math.round(rule.limit * 2) }),
+                                    })
+                                  )
+                                }
+                              >
+                                Extend 2x
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                  <div className="inspector-budget-footer">
+                    <span>
+                      Total spend ${(report.budget.spend_total_usd ?? 0).toFixed(2)}
+                      {report.budget.allowance_offset_usd > 0 &&
+                        ` · allowance offset $${report.budget.allowance_offset_usd.toFixed(2)}`}
+                    </span>
+                    <span>
+                      policy: {report.budget.on_exhausted} · when over:{" "}
+                      {report.budget.when_over_budget}
+                    </span>
+                    {report.budget.unavailable_cost_calls > 0 && (
+                      <span className="budget-unavailable-hint">
+                        {report.budget.unavailable_cost_calls} call(s) without resolvable cost
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+
 
             {report.attempts && report.attempts.length > 0 && (
               <div className="inference-card">

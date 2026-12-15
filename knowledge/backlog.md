@@ -125,6 +125,13 @@ Persistent record of work intentionally left outstanding across the project, mai
 - **Provenance**: [0111-session-transcript-export.md](../decisions/0111-session-transcript-export.md), [REQ-072](./requirements.md#req-072-session-transcript-export-as-pr-pasteable-markdown).
 
 
+### Time-Window Budget Rules (Spend per Clock Interval)
+- **Description**: `when_over_budget: "complain"` counts inferences since the last complaint (`complaint_interval_inferences`), not elapsed time, so an operator cannot express "tell me if a session burns more than \$5 per hour" or cap a rolling hourly window. A future extension would add a clock-window dimension to `BudgetRule` (window duration + sliding/fixed semantics) alongside the existing cumulative allowance.
+- **Why Deferred**: Per-clause time windows need their own reset semantics, a wall-clock source that survives restarts, and rehydration from events; the inference-counted cadence covers the "this run is drifting" case that motivated [REQ-077](./requirements.md#req-077-spend-budgets-and-exhaustion-policies) at a fraction of the complexity.
+- **Revisit Trigger**: The first time a spend overrun is only visible as "too much money in an hour" rather than "too much money in this run", or when long-lived sessions make cumulative caps meaningless.
+- **Provenance**: [0116-budgeting-and-spend-limits.md](../decisions/0116-budgeting-and-spend-limits.md), `src/seamus/harness/budget.py` (`BudgetConfig.complaint_interval_inferences`), `src/seamus/config/models.py`.
+
+
 ### Backend Enforcement of `enable_delete` Setting on DELETE Endpoints
 - **Description**: If the system settings flag `enable_delete` is `false`, calling any HTTP `DELETE` endpoint (`DELETE /api/v-alpha/agent/{id}` or `DELETE /api/v-alpha/agent/{id}/session/{id}`) should be rejected with an HTTP 400 Bad Request error rather than executing the deletion. Currently, `enable_delete` gates UI button visibility in the navigation tree, but the backend endpoints remain reachable directly via API.
 - **Why Deferred**: In a single-operator environment, the client-side UI gate and confirmation dialogs prevent accidental deletion. Direct unauthorized curl/API requests represent a low probability outside malicious or rogue clients.

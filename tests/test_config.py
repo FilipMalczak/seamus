@@ -585,6 +585,131 @@ def test_copy_with_overrides_carries_subagents() -> None:
     assert overridden.execution_fingerprint() != base.execution_fingerprint()
 
 
+def test_budget_rule_validators() -> None:
+    from decimal import Decimal
+
+    from seamus.config.models import BudgetRule
+
+    session_rule = BudgetRule(scope="session", token_limit=1000, token_kind="total")
+    assert session_rule.thresholds == [0.8, 0.95]
+    assert session_rule.include_daemons is True
+    assert session_rule.follow_forks is True
+    assert len(session_rule.id) == 8
+
+    usd_rule = BudgetRule(scope="agent", usd_limit=Decimal("5.00"))
+    assert usd_rule.token_limit is None
+    assert usd_rule.token_kind is None
+
+    with pytest.raises(ValueError, match="exactly one of"):
+        BudgetRule(scope="session")
+    with pytest.raises(ValueError, match="exactly one of"):
+        BudgetRule(
+            scope="session",
+            usd_limit=Decimal("1"),
+            token_limit=10,
+            token_kind="total",
+        )
+    with pytest.raises(ValueError, match="greater than zero"):
+        BudgetRule(scope="session", usd_limit=Decimal("0"))
+    with pytest.raises(ValueError, match="greater than zero"):
+        BudgetRule(scope="session", token_limit=0, token_kind="total")
+    with pytest.raises(ValueError, match="'token_kind' is required"):
+        BudgetRule(scope="session", token_limit=100)
+    with pytest.raises(ValueError, match="only valid together"):
+        BudgetRule(scope="session", usd_limit=Decimal("1"), token_kind="total")
+    with pytest.raises(ValueError, match="'mode' is required"):
+        BudgetRule(scope="mode", token_limit=100, token_kind="total")
+    with pytest.raises(ValueError, match="only valid when the rule scope is 'mode'"):
+        BudgetRule(scope="session", mode="plan", token_limit=100, token_kind="total")
+    with pytest.raises(ValueError, match="at least one fraction"):
+        BudgetRule(scope="session", token_limit=100, token_kind="total", thresholds=[])
+    with pytest.raises(ValueError, match="strictly between 0 and 1"):
+        BudgetRule(scope="session", token_limit=100, token_kind="total", thresholds=[1.0])
+    with pytest.raises(ValueError, match="strictly between 0 and 1"):
+        BudgetRule(scope="session", token_limit=100, token_kind="total", thresholds=[0.0])
+    with pytest.raises(ValueError, match="strictly increasing"):
+        BudgetRule(scope="session", token_limit=100, token_kind="total", thresholds=[0.9, 0.5])
+
+    mode_rule = BudgetRule(scope="mode", mode="execute", token_limit=100, token_kind="output")
+    assert mode_rule.mode == "execute"
+
+
+def test_budget_config_validators() -> None:
+    from seamus.config.models import BudgetConfig, BudgetRule
+
+    empty = BudgetConfig()
+    assert empty.rules == []
+    assert empty.on_exhausted == "pause"
+    assert empty.when_over_budget == "nothing"
+    assert empty.grace_inferences == 1
+    assert empty.complaint_interval_inferences == 10
+
+    rule = BudgetRule(id="abc12345", scope="session", token_limit=100, token_kind="total")
+    cfg = BudgetConfig(rules=[rule])
+    assert cfg.rules[0].id == "abc12345"
+
+    with pytest.raises(ValueError, match="Duplicate budget rule id"):
+        BudgetConfig(rules=[rule, rule.model_copy()])
+    with pytest.raises(ValueError, match=r"budget.rules\[\].id"):
+        BudgetConfig(
+            rules=[BudgetRule(id="${SECRET}", scope="session", token_limit=1, token_kind="total")]
+        )
+    with pytest.raises(ValueError, match=r"budget.rules\[\].mode"):
+        BudgetConfig(
+            rules=[BudgetRule(scope="mode", mode="${SECRET}", token_limit=1, token_kind="total")]
+        )
+
+
+def test_budget_config_soft_warnings(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import logging
+
+    from seamus.config.models import BudgetConfig
+
+    with caplog.at_level(logging.WARNING):
+        BudgetConfig(grace_inferences=3, on_exhausted="pause")
+        BudgetConfig(complaint_interval_inferences=4, when_over_budget="reset")
+    messages = [rec.getMessage() for rec in caplog.records]
+    assert any("grace_inferences" in m for m in messages)
+    assert any("complaint_interval_inferences" in m for m in messages)
+
+    with caplog.at_level(logging.WARNING):
+        caplog.clear()
+        BudgetConfig(grace_inferences=1, on_exhausted="grace_then_pause")
+        BudgetConfig(grace_inferences=2, on_exhausted="grace_then_pause")
+    # No warning: the value is meaningful for this policy.
+    assert not any("grace_inferences" in rec.getMessage() for rec in caplog.records)
+
+
+def test_budget_config_copy_with_overrides_and_fingerprint() -> None:
+    from decimal import Decimal
+
+    from seamus.config.models import AgentConfig, BudgetConfig, BudgetRule
+
+    base = AgentConfig()
+    base_fp = base.execution_fingerprint()
+    assert base.budget.rules == []
+
+    rule = BudgetRule(scope="session", usd_limit=Decimal("2.5"))
+    overridden = base.copy_with_overrides(
+        AgentConfig(budget=BudgetConfig(rules=[rule], on_exhausted="autoresume"))
+    )
+    assert len(overridden.budget.rules) == 1
+    assert overridden.budget.rules[0].usd_limit == Decimal("2.5")
+    assert overridden.budget.on_exhausted == "autoresume"
+    # Budget changes must never fork a RECONFIGURE.
+    assert overridden.execution_fingerprint() == base_fp
+
+    merged = overridden.copy_with_overrides(AgentConfig(budget=BudgetConfig(grace_inferences=2)))
+    # Unset sub-fields fall back to the current rule list.
+    assert merged.budget.grace_inferences == 2
+    assert len(merged.budget.rules) == 1
+
+    cleared = overridden.copy_with_overrides(AgentConfig(budget=BudgetConfig(rules=[])))
+    assert cleared.budget.rules == []
+
+
 def test_no_subagent_middleware_removes_task_tool() -> None:
     from deepagents import create_deep_agent
     from langchain_core.language_models.fake_chat_models import FakeListChatModel

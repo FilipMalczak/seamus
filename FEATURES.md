@@ -31,6 +31,7 @@ Seamus is an open, self-hosted, deep agent execution harness and developer works
    - [16. Installation State Dump & Restore](#16-installation-state-dump--restore)
    - [17. Session Health Monitoring & Stall Recovery](#17-session-health-monitoring--stall-recovery)
    - [18. Archived Agents & Sessions Browser](#18-archived-agents--sessions-browser)
+   - [19. Spend Budgets & Adaptive Exhaustion Policies](#19-spend-budgets--adaptive-exhaustion-policies)
 3. [Every Goddamn Flag (Exhaustive Configuration & Reference Manual)](#every-goddamn-flag-exhaustive-configuration--reference-manual)
    - [CLI Flags & Scripts (`run.sh`)](#cli-flags--scripts-runsh)
    - [State Archive Scripts (`scripts/dump_state.py`, `scripts/restore_state.py`)](#state-archive-scripts-scriptsdump_statepy-scriptsrestore_statepy)
@@ -439,6 +440,24 @@ Archiving is a soft delete — SQL rows, events, checkpoints, and renamed Gitea 
 
 ---
 
+### 19. Spend Budgets & Adaptive Exhaustion Policies
+
+
+Session Health polices *behaviour*; spend budgets police *cost* ([0116](./decisions/0116-budgeting-and-spend-limits.md), [REQ-077](./knowledge/requirements.md#req-077-spend-budgets-and-exhaustion-policies), [INV-093](./knowledge/invariants.md#inv-093-budget-accounting-and-edge-triggered-exhaustion)). A budget is a declarative rule of the form "spend at most **X** of **Y**, report at thresholds **T₁, T₂…**":
+
+
+- **Five scopes, two units**: `session`, `thread` (with an optional follow-forks switch), `attempt`, `agent`, or `mode`; the cap is either USD or one token metric (`input`, `output`, `cached_input`, `reasoning`, `total`). Any number of rules can be active, each metering and latching independently, and each can include or exclude daemon spend.
+- **Coalesced, phase-aware advisories**: Crossing a report-at threshold injects exactly one supervisory directive that lists every rule that just crossed — percentages and rounded remaining units only, never dollar figures — and, in `plan` modes, points at the current phase's job (consolidate and `plan()`, finalize for approval, or converge on the plan and prioritize verification). Advisories queue behind pending tool calls so the tool-call protocol is never broken.
+- **Edge-triggered exhaustion**: At 100% a session-wide policy applies — `pause` (cooperative drain → persisted `paused`, **no** automatic wake), `grace_then_pause` (one wrap-up directive plus `grace_inferences` more calls, then the drain), or `autoresume` (record and keep going). Because a user message auto-unpauses, crossing *latches* the rule so the same spend cannot re-pause the session immediately; the latch clears only on reset, extend, disable, or a resume under a non-pausing policy. A second policy, `when_over_budget`, decides whether an over-budget session stays silent, complains every `complaint_interval_inferences` inferences, or resets the meter on each resume.
+- **True spend vs. allowance**: The meter tracks cumulative `spend_total` (inspector, chip, audit trail) separately from a single session-wide `allowance_offset` captured at the last reset. Enforced spend is the difference, so **Reset** is a meter zero — never a limit change — and the offset is shared by all rules because exhaustion is a session-wide decision.
+- **Operator surfaces**: **Config → Spend Budgets** edits the rule list and both policies (validated in the form and mirrored server-side); **Inspector → Inference** shows a per-rule meter with fired thresholds, latch/suspend state, `Extend 2x` / `Reset` / `Disable` controls and the session's true spend; the chat top bar carries a `chat-budget-chip` next to the cost chip showing the tightest rule's utilisation, with true spend in its tooltip. Budget edits never fork a `RECONFIGURE` Attempt and never reset on an Attempt fork.
+- **Live controls**: `POST …/session/{id}/budget/extend`, `…/reset`, and `…/disable` mutate a running session's meter (409 without a live runner), append the matching `BUDGET_*` audit event, and return the refreshed inspector block.
+- **Zero-cost demos**: Steerable scripted responses can declare `input_tokens` / `output_tokens` / `cached_input_tokens`, so budget thresholds, advisories, and pauses are reproducible without a provider. Ready-to-import queues live in `examples/steerable/budgeting/` (`01` threshold advisories, `02` pause at the limit, `03` grace-then-pause).
+
+
+---
+
+
 ## Every Goddamn Flag (Exhaustive Configuration & Reference Manual)
 
 ### CLI Flags & Scripts (`run.sh`)
@@ -652,6 +671,7 @@ class AgentConfig(BaseModel):
     disabled_tools: list[str] = Field(default_factory=list)
     daemons: DaemonsConfig = Field(default_factory=DaemonsConfig)
     health: SessionHealthConfig = Field(default_factory=SessionHealthConfig)
+    budget: BudgetConfig = Field(default_factory=BudgetConfig)
 ```
 
 #### Field Details
@@ -671,6 +691,7 @@ class AgentConfig(BaseModel):
 - `daemons.naming.provider`: Optional provider configuration for naming daemons; if unset, inherits the agent's main `inference` settings.
 - `daemons.naming.model`: Dedicated model identifier for naming daemons (default: `openai/gpt-oss-20b`), keeping naming costs and latency minimal.
 - `health`: Session Health monitoring and recovery configuration (`SessionHealthConfig`: `mode` defaulting to `"observe"`, detector toggles/thresholds, retry/intervention/reseed budgets, `pause_on_exhausted`, and `health.judge` for the Tier-N LLM Health Judge final fallback replacing legacy `daemons.autocontinue`). Excluded from `execution_fingerprint()` so live mode/threshold/judge edits never fork `RECONFIGURE` attempts. Legacy `daemons.autocontinue` JSON fields auto-migrate into `health.judge` on load.
+- `budget`: Spend budget rules and the session-wide exhaustion policy (`BudgetConfig`: `rules`, `on_exhausted` `pause` | `grace_then_pause` | `autoresume`, `when_over_budget` `nothing` | `complain` | `reset`, `grace_inferences`, `complaint_interval_inferences`). Each `BudgetRule` has an `id`, a `scope`, exactly one of `usd_limit` / `token_limit` (plus `token_kind`), report-at `thresholds`, `include_daemons`, and `follow_forks`. Excluded from `execution_fingerprint()` so edits never fork `RECONFIGURE` attempts ([0116](./decisions/0116-budgeting-and-spend-limits.md)).
 - `model_name`: Provider model identifier (e.g. `anthropic/claude-3.5-sonnet`, `openai/gpt-4o`, `openai/gpt-oss-120b`, `llama3.2:3b`, `qwen3.8:latest`, `gemma4:e4b`). When targeting Ollama, Seamus actively verifies daemon health and loads the requested model into memory prior to execution.
 - `mode`: Initial operational mode for sessions (`chat` or `plan`).
 - `system_prompt`: Optional custom prompt instructions appended to the dynamic LMXML scaffold.
@@ -821,6 +842,9 @@ The backend exposes a clean, typed REST API under prefix `/api/v-alpha/`:
 - `GET /api/v-alpha/agents/{agent_id}/sessions/{session_id}/inspect`: Surfaces complete Agent Inspector runtime manifest (including `attempts` summaries, `head_attempt_id`, and `health` runtime snapshot).
 - `PATCH /api/v-alpha/agents/{agent_id}/sessions/{session_id}/inspector/tools`: Enables or disables a specific tool for the session.
 - `PATCH /api/v-alpha/agent/{agent_id}/session/{session_id}/health`: Live updates `health` mode/config, lifts temporary tool bans, or clears active health guidance without forking an `Attempt` (broadcasting `HEALTH_UPDATED`).
+- `POST /api/v-alpha/agent/{agent_id}/session/{session_id}/budget/extend`: Raise a live session's USD or token limit (`rule_id` optional, applied to every rule of the matching unit when omitted), clearing the exhaustion latch and re-arming thresholds.
+- `POST /api/v-alpha/agent/{agent_id}/session/{session_id}/budget/reset`: Zero the live session's budget meters by moving the shared allowance offset to current spend and re-arming every threshold.
+- `POST /api/v-alpha/agent/{agent_id}/session/{session_id}/budget/disable`: Disarm budget enforcement for the live session without discarding accumulated spend.
 - `POST /api/v-alpha/agent/{agent_id}/session/{session_id}/health/reseed`: Operator-triggered clean-point recovery fork incrementing `inference.resample_k` and carrying over context guidance (`AttemptTrigger.RECOVERY`).
 - `GET /api/v-alpha/agents/{agent_id}/sessions/{session_id}/messages`: Returns paginated, aggregated chat bubbles (`limit`, `before`, `after`, `tail`, `around_id`, `include_reasoning`, `include_tool_calls`, `include_health`, optional `attempt_id` defaulting to head Attempt).
 - `GET /api/v-alpha/agent/{agent_id}/session/{session_id}/transcript`: Returns the whole session's merged timeline as `text/markdown`, ready to paste into a PR description. Accepts `preset` (`pr` default, `showcase`, `audit`, `minimal`), an explicit `include_*` override for every rendering element (`include_daemons` defaults to `true`; `pr`/`minimal` set it false), and `max_message_chars` (`0` = unlimited, default `1000`; a capped message keeps `floor(n/2)` leading and `ceil(n/2)` trailing characters around an `_[… elided N characters]_` marker). Discarded fork content is emitted as collapsed `<details>` blocks.

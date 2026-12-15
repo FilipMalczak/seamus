@@ -1734,6 +1734,86 @@ class SqlPersistenceRepository:
             "by_model": by_model,
         }
 
+    async def get_budget_totals(
+        self,
+        *,
+        agent_id: UUID | None = None,
+        session_id: UUID | None = None,
+        attempt_id: UUID | None = None,
+        thread_ids: Sequence[UUID] | None = None,
+        mode: str | None = None,
+        include_daemons: bool = True,
+    ) -> dict[str, Any]:
+        """Return plain usage sums for one budget scope.
+
+        The caller selects exactly one scope selector (``session_id``, ``attempt_id``,
+        ``thread_ids``, ``mode``, or ``agent_id``).  ``agent_id`` joins ``sessions`` and
+        excludes archived sessions, mirroring :meth:`get_usage_report` (INV-093).  Cost is
+        summed from provider-reported and estimated rows only; ``unavailable_cost_calls``
+        reports how many rows carried no usable cost at all.
+        """
+        u = llm_usage_table
+        conditions: list[Any] = []
+        if agent_id is not None:
+            conditions.extend((sessions_table.c.agent_id == agent_id, ~sessions_table.c.archived))
+        if session_id is not None:
+            conditions.append(u.c.session_id == session_id)
+        if attempt_id is not None:
+            conditions.append(u.c.attempt_id == attempt_id)
+        if thread_ids is not None:
+            conditions.append(u.c.thread_id.in_(list(thread_ids)))
+        if mode is not None:
+            conditions.append(threads_table.c.mode == mode)
+        if not include_daemons:
+            conditions.append(u.c.role != "daemon")
+
+        stmt = select(
+            func.coalesce(func.sum(u.c.input_tokens), 0),
+            func.coalesce(func.sum(u.c.output_tokens), 0),
+            func.coalesce(func.sum(u.c.cached_input_tokens), 0),
+            func.coalesce(func.sum(u.c.reasoning_tokens), 0),
+            func.sum(case((u.c.cost_source.in_(("provider", "estimated")), u.c.cost_usd))),
+            func.count(),
+            func.coalesce(func.sum(case((u.c.cost_source == "unavailable", 1), else_=0)), 0),
+        )
+        join_sessions = agent_id is not None
+        join_threads = mode is not None
+        if join_sessions and join_threads:
+            stmt = stmt.select_from(
+                u.join(sessions_table, u.c.session_id == sessions_table.c.id).join(
+                    threads_table, u.c.thread_id == threads_table.c.id
+                )
+            )
+        elif join_sessions:
+            stmt = stmt.select_from(u.join(sessions_table, u.c.session_id == sessions_table.c.id))
+        elif join_threads:
+            stmt = stmt.select_from(u.join(threads_table, u.c.thread_id == threads_table.c.id))
+        if conditions:
+            stmt = stmt.where(and_(*conditions))
+
+        async with self.db.connection() as conn:
+            res = await conn.execute(stmt)
+            row = res.first()
+        if row is None:
+            return {
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "cached_input_tokens": 0,
+                "reasoning_tokens": 0,
+                "cost_usd": None,
+                "call_count": 0,
+                "unavailable_cost_calls": 0,
+            }
+        return {
+            "input_tokens": int(row[0] or 0),
+            "output_tokens": int(row[1] or 0),
+            "cached_input_tokens": int(row[2] or 0),
+            "reasoning_tokens": int(row[3] or 0),
+            "cost_usd": self._to_decimal_8dp(row[4]),
+            "call_count": int(row[5] or 0),
+            "unavailable_cost_calls": int(row[6] or 0),
+        }
+
     async def get_agent_cost_totals(
         self,
     ) -> dict[UUID, tuple[Decimal | None, Decimal | None]]:

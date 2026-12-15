@@ -8,6 +8,7 @@ import type {
   ArtifactInfo,
   AttemptDetail,
   AttemptSummary,
+  BudgetInspectInfo,
   ClickResult,
   ConfigTemplateResponse,
   CredentialImpactResponse,
@@ -895,6 +896,47 @@ export async function reseedSession(
   );
   return handleResponse<AttemptDetail>(res);
 }
+
+export async function extendSessionBudget(
+  agentId: string,
+  sessionId: string,
+  payload: { rule_id?: string | null; usd_limit?: number | string | null; token_limit?: number | null }
+): Promise<BudgetInspectInfo> {
+  const res = await fetch(
+    `${BASE_URL}/agent/${encodeURIComponent(agentId)}/session/${encodeURIComponent(sessionId)}/budget/extend`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }
+  );
+  return handleResponse<BudgetInspectInfo>(res);
+}
+
+
+export async function resetSessionBudget(
+  agentId: string,
+  sessionId: string
+): Promise<BudgetInspectInfo> {
+  const res = await fetch(
+    `${BASE_URL}/agent/${encodeURIComponent(agentId)}/session/${encodeURIComponent(sessionId)}/budget/reset`,
+    { method: "POST" }
+  );
+  return handleResponse<BudgetInspectInfo>(res);
+}
+
+
+export async function disableSessionBudget(
+  agentId: string,
+  sessionId: string
+): Promise<BudgetInspectInfo> {
+  const res = await fetch(
+    `${BASE_URL}/agent/${encodeURIComponent(agentId)}/session/${encodeURIComponent(sessionId)}/budget/disable`,
+    { method: "POST" }
+  );
+  return handleResponse<BudgetInspectInfo>(res);
+}
+
 
 export async function getSessionDiff(
   agentId: string,

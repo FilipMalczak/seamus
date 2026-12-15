@@ -16,7 +16,7 @@ import asyncio
 import json
 import logging
 import threading
-from collections.abc import AsyncIterator, Iterator, Sequence
+from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from typing import Any, cast
 from uuid import uuid4
 
@@ -30,7 +30,12 @@ from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResu
 from langchain_core.tools import BaseTool
 from pydantic import BaseModel, Field, PrivateAttr
 
-from seamus.config.models import SteerableConfig, SteerableEmptyQueueStrategy
+from seamus.config.models import (
+    InferenceFormat,
+    SteerableConfig,
+    SteerableEmptyQueueStrategy,
+)
+from seamus.harness.usage import RawUsage, UsageSource
 
 logger = logging.getLogger(__name__)
 
@@ -110,6 +115,9 @@ class SteerableResponse(BaseModel):
     reasoning: str | None = None
     tool_calls: list[SteerableToolCall] = Field(default_factory=list)
     error: SteerableError | None = None
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cached_input_tokens: int = 0
 
     @classmethod
     def for_error(
@@ -320,6 +328,7 @@ class SteerableChatModel(BaseChatModel):
     role: str = "agent"
 
     _instance: SteerableInstance | None = PrivateAttr(default=None)
+    _usage_sink: Callable[[RawUsage], None] | None = PrivateAttr(default=None)
 
     @property
     def _llm_type(self) -> str:
@@ -398,6 +407,35 @@ class SteerableChatModel(BaseChatModel):
                 f"{instance.wait_timeout}s waiting for a scripted response."
             )
         return response
+
+    def _emit_scripted_usage(
+        self,
+        response: SteerableResponse,
+        *,
+        usage_source: UsageSource,
+    ) -> None:
+        """Emit declared usage for a scripted turn so budgets can be exercised offline.
+
+        Responses default to zero tokens, so a queue that says nothing about usage stays
+        invisible to accounting exactly like before this provider reported usage.
+        """
+        if self._usage_sink is None:
+            return
+        if not (response.input_tokens or response.output_tokens or response.cached_input_tokens):
+            return
+        try:
+            self._usage_sink(
+                RawUsage(
+                    model=self.model_name or DEFAULT_STEERABLE_MODEL_NAME,
+                    provider_format=InferenceFormat.STEERABLE,
+                    input_tokens=max(int(response.input_tokens), 0),
+                    output_tokens=max(int(response.output_tokens), 0),
+                    cached_input_tokens=max(int(response.cached_input_tokens), 0),
+                    usage_source=usage_source,
+                )
+            )
+        except Exception:
+            logger.debug("Failed to emit scripted steerable usage", exc_info=True)
 
     def _warn_unknown_tools(self, response: SteerableResponse) -> None:
         """Log a warning when a scripted tool call targets an unbound tool."""
@@ -493,6 +531,7 @@ class SteerableChatModel(BaseChatModel):
             )
         chunks = self._build_chunks(resp)
         message = _merge_chunks(chunks)
+        self._emit_scripted_usage(resp, usage_source="response")
         return ChatResult(generations=[ChatGeneration(message=message)])
 
     async def _agenerate(
@@ -513,6 +552,7 @@ class SteerableChatModel(BaseChatModel):
             )
         chunks = self._build_chunks(resp)
         message = _merge_chunks(chunks)
+        self._emit_scripted_usage(resp, usage_source="response")
         return ChatResult(generations=[ChatGeneration(message=message)])
 
     def _stream(
@@ -539,6 +579,7 @@ class SteerableChatModel(BaseChatModel):
                 resp.error.message,
                 resp.error.status_code,
             )
+        self._emit_scripted_usage(resp, usage_source="stream")
         for chunk in self._build_chunks(resp):
             yield ChatGenerationChunk(message=chunk)
 
@@ -566,6 +607,7 @@ class SteerableChatModel(BaseChatModel):
                 resp.error.message,
                 resp.error.status_code,
             )
+        self._emit_scripted_usage(resp, usage_source="stream")
         for chunk in self._build_chunks(resp):
             yield ChatGenerationChunk(message=chunk)
 

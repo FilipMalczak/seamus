@@ -8989,6 +8989,108 @@ a.changes-pr-badge:hover {
   white-space: nowrap;
 }
 
+.chat-budget-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.2rem 0.55rem;
+  border-radius: 6px;
+  border: 1px solid var(--border-color);
+  background: rgba(15, 23, 42, 0.75);
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.chat-budget-chip.budget-latched {
+  border-color: rgba(248, 113, 113, 0.65);
+  color: #fca5a5;
+}
+
+.inspector-budget-card {
+  grid-column: 1 / -1;
+}
+
+.budget-state-pill {
+  margin-left: 0.5rem;
+  padding: 0.05rem 0.4rem;
+  border-radius: 999px;
+  border: 1px solid var(--border-color);
+  font-size: 0.65rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.budget-state-pill.state-latched {
+  border-color: rgba(248, 113, 113, 0.6);
+  color: #fca5a5;
+}
+
+.budget-state-pill.state-disabled {
+  border-color: rgba(148, 163, 184, 0.6);
+  color: var(--text-secondary);
+}
+
+.inspector-budget-rule {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding: 0.55rem 0;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.inspector-budget-rule:last-of-type {
+  border-bottom: none;
+}
+
+.inspector-budget-rule-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  font-size: 0.8rem;
+}
+
+.inspector-budget-rule-scope code {
+  margin-left: 0.4rem;
+  font-size: 0.7rem;
+  color: var(--text-secondary);
+}
+
+.inspector-budget-rule.rule-latched .inspector-budget-rule-scope {
+  color: #fca5a5;
+}
+
+.inspector-budget-rule-meta {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  font-size: 0.72rem;
+  color: var(--text-secondary);
+}
+
+.inspector-budget-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  padding-top: 0.6rem;
+  border-top: 1px solid var(--border-color);
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+}
+
+.budget-unavailable-hint {
+  color: #fbbf24;
+}
+
+.budget-rule-row {
+  align-items: flex-end;
+  flex-wrap: wrap;
+  border-bottom: 1px solid var(--border-color);
+  padding-bottom: 0.5rem;
+}
+
 .inspector-usage-card {
   grid-column: 1 / -1;
 }

@@ -332,6 +332,183 @@ async def test_usage_cascade_on_session_and_agent_purge(
         assert int(count_after) == 0
 
 
+async def test_budget_totals_per_scope_and_daemon_filter(
+    usage_repo: SqlPersistenceRepository,
+) -> None:
+    agent_id, session_id, attempt_id, thread_id = await _seed_hierarchy(usage_repo)
+    now = datetime.now(UTC)
+    other_thread_id = uuid4()
+
+    async with usage_repo.db.transaction() as conn:
+        await usage_repo.upsert_thread(
+            conn,
+            thread_id=other_thread_id,
+            session_id=session_id,
+            attempt_id=attempt_id,
+            custom_name=None,
+            daemon_name=None,
+            mode="execute",
+            phase="execute",
+            status="AWAITING_USER",
+            is_open=False,
+            exchange_count=0,
+            active_skills_json=[],
+            todos_json=[],
+            created_at=now,
+            touched_at=now,
+        )
+        await usage_repo.append_llm_usage_batch(
+            conn,
+            records=[
+                UsageRecord(
+                    agent_id=agent_id,
+                    session_id=session_id,
+                    attempt_id=attempt_id,
+                    thread_id=thread_id,
+                    role="agent",
+                    model="openai/gpt-4o-mini",
+                    provider_format="openrouter",
+                    input_tokens=100,
+                    output_tokens=50,
+                    cached_input_tokens=20,
+                    cost_usd=Decimal("0.01000000"),
+                    cost_source="provider",
+                    usage_source="stream",
+                ),
+                UsageRecord(
+                    agent_id=agent_id,
+                    session_id=session_id,
+                    attempt_id=attempt_id,
+                    thread_id=None,  # Session-level daemon: never joins a thread or mode.
+                    role="daemon",
+                    daemon_kind="naming",
+                    model="openai/gpt-oss-20b",
+                    provider_format="openrouter",
+                    input_tokens=7,
+                    output_tokens=3,
+                    cost_usd=Decimal("0.00100000"),
+                    cost_source="estimated",
+                    usage_source="response",
+                ),
+                UsageRecord(
+                    agent_id=agent_id,
+                    session_id=session_id,
+                    attempt_id=attempt_id,
+                    thread_id=other_thread_id,
+                    role="agent",
+                    model="steerable",
+                    provider_format="steerable",
+                    input_tokens=5,
+                    output_tokens=1,
+                    cost_usd=None,
+                    cost_source="unavailable",
+                    usage_source="response",
+                ),
+            ],
+        )
+
+    thread_totals = await usage_repo.get_budget_totals(
+        agent_id=None, session_id=None, attempt_id=None, thread_ids=[thread_id]
+    )
+    assert thread_totals["input_tokens"] == 100
+    assert thread_totals["output_tokens"] == 50
+    assert thread_totals["cached_input_tokens"] == 20
+    assert thread_totals["cost_usd"] == Decimal("0.01000000")
+    assert thread_totals["call_count"] == 1
+    assert thread_totals["unavailable_cost_calls"] == 0
+
+    session_totals = await usage_repo.get_budget_totals(session_id=session_id)
+    assert session_totals["input_tokens"] == 112
+    assert session_totals["call_count"] == 3
+    # Only provider + estimated rows contribute USD; the unavailable row is counted.
+    assert session_totals["cost_usd"] == Decimal("0.01100000")
+    assert session_totals["unavailable_cost_calls"] == 1
+
+    no_daemons = await usage_repo.get_budget_totals(session_id=session_id, include_daemons=False)
+    assert no_daemons["input_tokens"] == 105
+    assert no_daemons["cost_usd"] == Decimal("0.01000000")
+
+    execute_mode = await usage_repo.get_budget_totals(session_id=session_id, mode="execute")
+    assert execute_mode["input_tokens"] == 5
+    assert execute_mode["call_count"] == 1
+
+    attempt_totals = await usage_repo.get_budget_totals(attempt_id=attempt_id)
+    assert attempt_totals["input_tokens"] == 112
+
+    agent_totals = await usage_repo.get_budget_totals(agent_id=agent_id)
+    assert agent_totals["input_tokens"] == 112
+    empty_ids = await usage_repo.get_budget_totals(thread_ids=[])
+    assert empty_ids["call_count"] == 0
+    assert empty_ids["cost_usd"] is None
+
+
+async def test_budget_totals_exclude_archived_sessions_from_agent_scope(
+    usage_repo: SqlPersistenceRepository,
+) -> None:
+    agent_id, session_id, attempt_id, thread_id = await _seed_hierarchy(usage_repo)
+    archived_session = uuid4()
+    now = datetime.now(UTC)
+
+    async with usage_repo.db.transaction() as conn:
+        await usage_repo.upsert_session(
+            conn,
+            session_id=archived_session,
+            agent_id=agent_id,
+            head_attempt_id=None,
+            custom_name=None,
+            daemon_name=None,
+            config_json={"model_name": "openai/gpt-4o-mini"},
+            status="ARCHIVED",
+            paused=False,
+            active_plan_id=None,
+            provenance_json=None,
+            lineage_json=[],
+            total_exchange_count=0,
+            archived=True,
+            created_at=now,
+            touched_at=now,
+        )
+        await usage_repo.append_llm_usage_batch(
+            conn,
+            records=[
+                UsageRecord(
+                    agent_id=agent_id,
+                    session_id=session_id,
+                    attempt_id=attempt_id,
+                    thread_id=thread_id,
+                    role="agent",
+                    model="openai/gpt-4o-mini",
+                    provider_format="openrouter",
+                    input_tokens=10,
+                    output_tokens=5,
+                    cost_usd=Decimal("0.01000000"),
+                    cost_source="provider",
+                    usage_source="response",
+                ),
+                UsageRecord(
+                    agent_id=agent_id,
+                    session_id=archived_session,
+                    role="agent",
+                    model="openai/gpt-4o-mini",
+                    provider_format="openrouter",
+                    input_tokens=999,
+                    output_tokens=1,
+                    cost_usd=Decimal("5.00000000"),
+                    cost_source="provider",
+                    usage_source="response",
+                ),
+            ],
+        )
+
+    agent_totals = await usage_repo.get_budget_totals(agent_id=agent_id)
+    assert agent_totals["input_tokens"] == 10
+    assert agent_totals["cost_usd"] == Decimal("0.01000000")
+
+    # A session-scoped query still sees the archived session's own rows.
+    archived_totals = await usage_repo.get_budget_totals(session_id=archived_session)
+    assert archived_totals["input_tokens"] == 999
+
+
 async def test_agent_cost_totals_follow_session_ownership(
     usage_repo: SqlPersistenceRepository,
 ) -> None:

@@ -18,6 +18,7 @@ import {
 import type {
   AgentStatus,
   ArtifactInfo,
+  BudgetInspectInfo,
   ChatMessage,
   HealthEventInfo,
   HealthInspectInfo,
@@ -426,6 +427,7 @@ export function useThreadStream(
   const [sending, setSending] = useState<boolean>(false);
   const [artifacts, setArtifacts] = useState<ArtifactInfo[]>([]);
   const [liveHealth, setLiveHealth] = useState<HealthInspectInfo | null>(null);
+  const [liveBudget, setLiveBudget] = useState<BudgetInspectInfo | null>(null);
 
   const onThreadTransitionRef = useRef(onThreadTransition);
   onThreadTransitionRef.current = onThreadTransition;
@@ -1039,6 +1041,10 @@ export function useThreadStream(
           if (event.health) {
             setLiveHealth(event.health as HealthInspectInfo);
             onHealthUpdateRef.current?.(event.health as HealthInspectInfo);
+          }
+        } else if (type === "BUDGET_UPDATED") {
+          if (event.budget) {
+            setLiveBudget(event.budget as BudgetInspectInfo);
           }
         } else if (type === "HEALTH_SIGNAL") {
           const signalId = String(
@@ -2832,6 +2838,7 @@ export function useThreadStream(
     sendMessage,
     artifacts,
     liveHealth,
+    liveBudget,
     hasOpenBlockingArtifact,
     refreshArtifacts,
     submitArtifact: submitArtifactHandler,

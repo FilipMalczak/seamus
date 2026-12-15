@@ -155,6 +155,40 @@ export type DaemonsConfig = {
   naming?: DaemonNamingConfig;
 };
 
+
+export type BudgetScope = "agent" | "session" | "thread" | "attempt" | "mode";
+
+export type BudgetTokenKind =
+  | "input"
+  | "output"
+  | "cached_input"
+  | "reasoning"
+  | "total";
+
+export type BudgetOnExhausted = "pause" | "grace_then_pause" | "autoresume";
+
+export type BudgetWhenOver = "nothing" | "complain" | "reset";
+
+export type BudgetRule = {
+  id: string;
+  scope: BudgetScope;
+  mode?: string | null;
+  usd_limit?: number | string | null;
+  token_limit?: number | null;
+  token_kind?: BudgetTokenKind;
+  thresholds?: number[];
+  include_daemons?: boolean;
+  follow_forks?: boolean;
+};
+
+export type BudgetConfig = {
+  rules: BudgetRule[];
+  on_exhausted?: BudgetOnExhausted;
+  when_over_budget?: BudgetWhenOver;
+  grace_inferences?: number;
+  complaint_interval_inferences?: number;
+};
+
 export type AgentConfig = {
   inference: InferenceConfig;
   model_name: string;
@@ -175,6 +209,7 @@ export type AgentConfig = {
   toolchains?: { java: string; python: string; node: string } | null;
   daemons?: DaemonsConfig;
   health?: SessionHealthConfig;
+  budget?: BudgetConfig;
   rules_patterns?: string[];
   disabled_tools?: string[];
 };
@@ -888,6 +923,10 @@ export interface SteerableResponse {
   reasoning?: string | null;
   tool_calls?: SteerableToolCall[];
   error?: SteerableError | null;
+  /** Scripted token usage; non-zero values make budget rules exercisable. */
+  input_tokens?: number;
+  output_tokens?: number;
+  cached_input_tokens?: number;
 }
 
 export interface SteerableInspectInfo {
@@ -978,6 +1017,30 @@ export interface UsageUpdatedEvent {
   cost_source: "provider" | "estimated" | "unavailable";
 }
 
+export interface BudgetRuleInspectInfo {
+  rule_id: string;
+  scope: string;
+  mode?: string | null;
+  unit: string;
+  limit: number;
+  counter: number;
+  fraction: number;
+  thresholds_fired: number[];
+  latched: boolean;
+  suspended: boolean;
+}
+
+export interface BudgetInspectInfo {
+  rules: BudgetRuleInspectInfo[];
+  spend_total_usd?: number | null;
+  allowance_offset_usd: number;
+  exhausted: boolean;
+  disabled: boolean;
+  unavailable_cost_calls: number;
+  on_exhausted: string;
+  when_over_budget: string;
+}
+
 export interface ChatSupervisorInspectInfo {
   prompt?: string | null;
   status?: string | null;
@@ -1022,6 +1085,7 @@ export interface AgentInspectReport {
   native_git_shadow_warning?: string | null;
   usage?: UsageInspectInfo | null;
   health?: HealthInspectInfo | null;
+  budget?: BudgetInspectInfo | null;
   chat_supervision?: ChatSupervisorInspectInfo | null;
 }
 

@@ -31,9 +31,11 @@ from seamus.export.transcript import (
     render_transcript,
 )
 from seamus.harness.artifacts import ArtifactResolver
+from seamus.harness.budget import BudgetEvaluator
 from seamus.harness.health import HealthSnapshot, SessionHealthSupervisor
 from seamus.harness.inspector import (
     AgentInspectReport,
+    BudgetInspectInfo,
     SteerableInspectInfo,
     UsageInspectInfo,
     build_agent_inspect_report,
@@ -51,6 +53,7 @@ from seamus.server.schemas import (
     AttemptDetailResponse,
     AttemptSummaryResponse,
     BranchSessionRequest,
+    BudgetExtendRequest,
     InspectorToolToggleRequest,
     MountedRepoBranchInfo,
     MountedRepoCommitInfo,
@@ -646,6 +649,93 @@ async def pause_session(
     return _to_session_detail(session)
 
 
+@router.post("/{session_identifier}/budget/extend", response_model=BudgetInspectInfo)
+async def extend_session_budget(
+    agent_identifier: str,
+    session_identifier: str,
+    payload: BudgetExtendRequest,
+) -> BudgetInspectInfo:
+    """Raise a budget rule's limit and disarm its latch for this session."""
+    return await _mutate_session_budget(
+        agent_identifier,
+        session_identifier,
+        event_type="BUDGET_EXTENDED",
+        payload=payload.model_dump(mode="json"),
+        apply=lambda runner: runner._budget.extend(
+            payload.rule_id,
+            usd_limit=payload.usd_limit,
+            token_limit=payload.token_limit,
+        ),
+    )
+
+
+@router.post("/{session_identifier}/budget/reset", response_model=BudgetInspectInfo)
+async def reset_session_budget(
+    agent_identifier: str,
+    session_identifier: str,
+) -> BudgetInspectInfo:
+    """Zero the session's budget meters, re-arming every threshold."""
+    return await _mutate_session_budget(
+        agent_identifier,
+        session_identifier,
+        event_type="BUDGET_RESET",
+        payload=None,
+        apply=lambda runner: runner._budget.reset(),
+    )
+
+
+@router.post("/{session_identifier}/budget/disable", response_model=BudgetInspectInfo)
+async def disable_session_budget(
+    agent_identifier: str,
+    session_identifier: str,
+) -> BudgetInspectInfo:
+    """Disarm budget enforcement for this session without discarding accumulated spend."""
+    return await _mutate_session_budget(
+        agent_identifier,
+        session_identifier,
+        event_type="BUDGET_DISABLED",
+        payload=None,
+        apply=lambda runner: runner._budget.disable(),
+    )
+
+
+async def _mutate_session_budget(
+    agent_identifier: str,
+    session_identifier: str,
+    *,
+    event_type: str,
+    payload: dict[str, Any] | None,
+    apply: Any,
+) -> BudgetInspectInfo:
+    """Apply a budget mutation to the live runner and record it on the open thread."""
+    store = get_harness_store()
+    try:
+        agent = store.resolve_agent(agent_identifier)
+        session = resolve_session(agent, session_identifier)
+    except EntityNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    runner = get_runner_registry().peek_runner(str(session.id))
+    if runner is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Session is not running; budget changes require a live runner.",
+        )
+
+    apply(runner)
+    event: dict[str, Any] = {"type": event_type}
+    if payload:
+        event.update(payload)
+    if event_type == "BUDGET_RESET":
+        event.update(runner._budget.allowance_offset_payload())
+    open_th = session.get_open_thread() if (session.is_active or session.threads) else None
+    if open_th is not None:
+        open_th.append_event(event)
+        await runner._flush_unpersisted_events_to_sql(open_th)
+    await runner._broadcast_budget_updated(open_th)
+    return BudgetInspectInfo.model_validate(runner._budget.snapshot().model_dump(mode="json"))
+
+
 @router.patch("/{session_identifier}/health", response_model=HealthSnapshot)
 async def update_session_health(
     agent_identifier: str,
@@ -1006,6 +1096,41 @@ async def _load_usage_inspect_info(
         return None
 
 
+async def _load_budget_inspect_info(
+    session: Any,
+) -> BudgetInspectInfo | None:
+    """Return budget state from the live runner, else from config plus persisted events."""
+    runner = get_runner_registry().peek_runner(str(session.id))
+    if runner is not None:
+        try:
+            return BudgetInspectInfo.model_validate(
+                runner._budget.snapshot().model_dump(mode="json")
+            )
+        except Exception:
+            logger.debug("Failed to read live budget snapshot for %s", session.id, exc_info=True)
+
+    config = session.config.budget
+    if not config.rules:
+        return None
+    open_th = session.get_open_thread() if (session.is_active or session.threads) else None
+    events = session.resolve_thread_events(open_th.id) if open_th is not None else []
+    try:
+        evaluator = BudgetEvaluator(
+            config,
+            session_id=session.id,
+            mode_of_thread=lambda tid: (
+                str(session.all_threads()[tid].mode)
+                if tid in session.all_threads() and session.all_threads()[tid].mode is not None
+                else None
+            ),
+        )
+        evaluator.rehydrate_from_events(events)
+        return BudgetInspectInfo.model_validate(evaluator.snapshot().model_dump(mode="json"))
+    except Exception:
+        logger.debug("Failed to derive budget state for %s", session.id, exc_info=True)
+        return None
+
+
 @router.get(
     "/{session_identifier}/inspect",
     response_model=AgentInspectReport,
@@ -1035,12 +1160,14 @@ async def inspect_session_agent(
         attempt_id=session.head_attempt_id,
         thread_id=target_th.id,
     )
+    budget_info = await _load_budget_inspect_info(session)
     try:
         return build_agent_inspect_report(
             agent_identifier=agent_identifier,
             session_identifier=session_identifier,
             thread_identifier=thread_id,
             usage=usage_info,
+            budget=budget_info,
         )
     except EntityNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
