@@ -423,7 +423,7 @@ Detect non-fatal agentic loops, stagnation, empty terminal stops, and transient 
   - Top bar **Health** status pill (`0–100` EWMA score projection) with 1-click live `Observe only` / `Active` / `Off` switching (`PATCH /health`) that excludes `health` (including `health.judge`) from `execution_fingerprint()` (no `RECONFIGURE` attempt fork).
   - Inline **Trigger → Fix** `HealthEventCard` messages in chat, filterable via the top-right `[H]` stream toggle (`showHealth` persisted in `localStorage` and `include_health` query parameter).
   - **Config → Session Health & Recovery** collapsible settings section (`HealthSection`) managing static detectors/budgets plus the **Final-Fallback LLM Health Judge (Tier N)** (`enabled`, `model`, custom `provider`, `invoke_on_ambiguous_error`, `invoke_before_pause`, `max_judge_interventions_per_session`), alongside **Inspector → Health** (`score`, live mode buttons, seed/reseed controls, retry & judge budgets, active guidance/bans management, and incident ledger).
-  - Ready-to-import deterministic steerable showcase queues under `examples/steerable/session-health/` (`01` through `07`), plus subagent delegation queues under `examples/steerable/subagents/` (`01` through `04`: single delegation, sequential child tool calls, parallel lanes, and a subagent error).
+  - Ready-to-import deterministic steerable showcase queues under `examples/steerable/session-health/` (`01` through `07`), plus subagent delegation queues under `examples/steerable/subagents/` (`01` through `04`: single delegation, sequential child tool calls, parallel lanes, and a subagent error), a commit-all demo under `examples/steerable/commit-demo/`, and a plan-context queue under `examples/steerable/plan-context/` that writes `/workspace/plan.md` and `/workspace/plan.txt` to show the discovered-context plan fallback.
 
 ### 18. Archived Agents & Sessions Browser
 
@@ -664,7 +664,7 @@ class AgentConfig(BaseModel):
 - `inference.steerable.empty_queue_strategy`: Behaviour of a steerable model when its queue is empty (`wait` — the default —, `error`, or `repeat`).
 - `inference.steerable.default_response`: Text returned by the `repeat` strategy when the queue is empty (default: `"No scripted response available."`). Editable at runtime from the Inspector.
 - `inference.steerable.wait_timeout`: Seconds the `wait` strategy blocks for a response before the turn fails (default: `300`). Configuration-only — the Inspector exposes the strategy and the default response, not the timeout.
-- `rules_patterns`: Glob patterns evaluated per inference turn across `/workspace` and mounted `/projects/...`, injecting matching context files into `<discovered_context>`.
+- `rules_patterns`: Glob patterns evaluated per inference turn across `/workspace` and mounted `/projects/...`, injecting matching context files into `<discovered_context>`. After all patterns, a fixed workspace-only fallback injects at most one plan document (`/workspace/plan.md`, then `/workspace/plan.txt`) as the least-important item, enforced even when `rules_patterns` is empty ([0121](./decisions/0121-plan-file-context-discovery.md)).
 - `repositories`: List of external Git repositories mounted into `/projects/{mount_name}`.
 - `toolchains`: Desired sandbox language versions (`java`, `python`, `node`), checkpointed with the session and reconciled into the container before the first turn and after each recreation. `null` means "image defaults, do not reconcile".
 - `daemons.naming.enabled`: Enables automated thread and session naming daemons (default: `true`).

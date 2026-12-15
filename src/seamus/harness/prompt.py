@@ -35,6 +35,7 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_OPERATIONAL_DIR = "/workspace"
 DEFAULT_RULES_PATTERNS: list[str] = ["AGENTS.md", ".seamus/rules/**"]
+PLAN_CONTEXT_FILENAMES: tuple[str, ...] = ("plan.md", "plan.txt")
 GIT_SHIM_DISCLOSURE = (
     "`git` in the sandbox is a harness-mediated RPC shim, not a native client; "
     "a real Git client will never be present there, so never install one."
@@ -892,6 +893,37 @@ def _match_pattern_files(base_dir: Path, pattern: str) -> list[Path]:
     return sorted(results, key=lambda p: p.relative_to(base_dir).as_posix())
 
 
+def _read_context_file(file_path: Path, sandbox_path: str, max_file_size_bytes: int) -> str | None:
+    """Read a context file, returning stripped content or None when it must be skipped."""
+    try:
+        size = file_path.stat().st_size
+    except OSError:
+        return None
+
+    # Path-like doubles (mocks in tests) report opaque sizes; skip them instead of raising.
+    if not isinstance(size, int):
+        return None
+
+    if size > max_file_size_bytes:
+        logger.warning(
+            "Skipping context file %s (%d bytes exceeds limit %d)",
+            sandbox_path,
+            size,
+            max_file_size_bytes,
+        )
+        return None
+
+    try:
+        return file_path.read_text(encoding="utf-8").strip()
+    except (UnicodeDecodeError, OSError) as exc:
+        logger.warning(
+            "Skipping unreadable or binary context file %s: %s",
+            sandbox_path,
+            exc,
+        )
+        return None
+
+
 def discover_context_files(
     workspace_data_dir: Path,
     repositories: Sequence[ExternalRepositoryConfig] | None = None,
@@ -904,6 +936,9 @@ def discover_context_files(
     Search order:
     1. /workspace (workspace_data_dir)
     2. /projects/{mount_name} for each repository in repositories in order
+    3. /workspace plan document (plan.md, then plan.txt) — least important, evaluated after
+       rules_patterns; only one is injected and it applies even when rules_patterns is empty
+       (workspace root only, so mounted repositories' plan files are ignored).
 
     Within each root:
     - Evaluated in the order of rules_patterns.
@@ -912,8 +947,6 @@ def discover_context_files(
     - Files exceeding max_file_size_bytes or unparseable binary files are skipped.
     """
     patterns = list(rules_patterns) if rules_patterns is not None else DEFAULT_RULES_PATTERNS
-    if not patterns:
-        return []
 
     roots: list[tuple[Path, str]] = []
     if workspace_data_dir.is_dir():
@@ -926,6 +959,9 @@ def discover_context_files(
             host_repo_dir = projects_dir / mount_name
             if host_repo_dir.is_dir():
                 roots.append((host_repo_dir, f"/projects/{mount_name}"))
+
+    if not roots:
+        return []
 
     seen_sandbox_paths: set[str] = set()
     discovered: list[DiscoveredContextItem] = []
@@ -940,27 +976,8 @@ def discover_context_files(
                     continue
                 seen_sandbox_paths.add(sandbox_path)
 
-                try:
-                    stat = file_path.stat()
-                    if stat.st_size > max_file_size_bytes:
-                        logger.warning(
-                            "Skipping context file %s (%d bytes exceeds limit %d)",
-                            sandbox_path,
-                            stat.st_size,
-                            max_file_size_bytes,
-                        )
-                        continue
-                except OSError:
-                    continue
-
-                try:
-                    content = file_path.read_text(encoding="utf-8").strip()
-                except (UnicodeDecodeError, OSError) as exc:
-                    logger.warning(
-                        "Skipping unreadable or binary context file %s: %s",
-                        sandbox_path,
-                        exc,
-                    )
+                content = _read_context_file(file_path, sandbox_path, max_file_size_bytes)
+                if content is None:
                     continue
 
                 discovered.append(
@@ -969,6 +986,20 @@ def discover_context_files(
                         content=content,
                     )
                 )
+
+    host_workspace = next((host for host, sandbox in roots if sandbox == "/workspace"), None)
+    if host_workspace is not None:
+        for filename in PLAN_CONTEXT_FILENAMES:
+            candidate = host_workspace / filename
+            sandbox_path = f"/workspace/{filename}"
+            if sandbox_path in seen_sandbox_paths or not candidate.is_file():
+                continue
+            content = _read_context_file(candidate, sandbox_path, max_file_size_bytes)
+            if not content:
+                continue
+            seen_sandbox_paths.add(sandbox_path)
+            discovered.append(DiscoveredContextItem(path=sandbox_path, content=content))
+            break
 
     return discovered
 

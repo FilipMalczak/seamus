@@ -645,3 +645,27 @@ def test_commit_demo_showcase_queue_mutates_without_committing() -> None:
     tool_names = {call.name for resp in responses for call in resp.tool_calls}
     assert "execute" not in tool_names
     assert not any("git" in json.dumps(call.args) for resp in responses for call in resp.tool_calls)
+
+
+def test_plan_context_showcase_queue_is_valid() -> None:
+    """The plan-context demo writes plan.md before plan.txt and ends without tool calls."""
+    import json
+    from pathlib import Path
+
+    showcase_dir = Path("examples/steerable/plan-context")
+    files = sorted(showcase_dir.glob("*.json"))
+    assert len(files) == 1
+    data = json.loads(files[0].read_text(encoding="utf-8"))
+    responses = [SteerableResponse.model_validate(item) for item in data["responses"]]
+
+    write_paths = [
+        call.args["file_path"]
+        for resp in responses
+        for call in resp.tool_calls
+        if call.name in ("write_file", "edit_file", "delete")
+    ]
+    assert write_paths == ["/workspace/plan.md", "/workspace/plan.txt"]
+
+    tool_names = {call.name for resp in responses for call in resp.tool_calls}
+    assert tool_names == {"write_file"}
+    assert responses[-1].tool_calls == []

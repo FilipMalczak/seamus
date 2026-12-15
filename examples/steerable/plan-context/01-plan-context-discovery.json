@@ -1,0 +1,38 @@
+{
+  "instance_id": "session:demo-plan-context:agent",
+  "exported_at": "2026-12-14T00:00:00.000Z",
+  "strategy": "wait",
+  "responses": [
+    {
+      "text": null,
+      "reasoning": "Writing the active Plan-mode document so the next turn has a plan.md to discover.",
+      "tool_calls": [
+        {
+          "name": "write_file",
+          "args": {
+            "file_path": "/workspace/plan.md",
+            "content": "# Demo Plan\n\n## Goal\n\nProve that `/workspace/plan.md` shows up in `<discovered_context>`.\n\n## Steps\n\n1. Write this file.\n2. Write `/workspace/plan.txt` so precedence is visible.\n3. Inspect the Prompt tab.\n"
+          }
+        }
+      ]
+    },
+    {
+      "text": null,
+      "reasoning": "Adding a second candidate so the demo shows that plan.md wins over plan.txt.",
+      "tool_calls": [
+        {
+          "name": "write_file",
+          "args": {
+            "file_path": "/workspace/plan.txt",
+            "content": "PLAN.TXT SHOULD NOT APPEAR WHILE PLAN.MD EXISTS\n"
+          }
+        }
+      ]
+    },
+    {
+      "text": "Done. Both plan candidates are on disk, so the next inference turn has something to discover.\n\nTo verify:\n\n1. Open the **Inspector → Prompt** tab. `<discovered_context>` contains exactly one plan item, `/workspace/plan.md` (rendered from the markdown above). `/workspace/plan.txt` is absent because `plan.md` wins.\n2. Continue the conversation (any short prompt). The plan item is re-injected every turn, after the configured `rules_patterns` matches.\n3. Delete `/workspace/plan.md` (for example with `delete`) and prompt again. `/workspace/plan.txt` now appears instead.\n\nThe fallback is workspace-only and least important: a `rules_patterns` entry that already matches `plan.md` keeps the file in the user-pattern position, and a mounted repository's own `plan.md` under `/projects/...` is never injected.",
+      "reasoning": null,
+      "tool_calls": []
+    }
+  ]
+}
