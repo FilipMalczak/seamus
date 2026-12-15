@@ -746,7 +746,13 @@ Persistent record of work intentionally left outstanding across the project, mai
 
 - session and agent metadata and search - not just label, but also notes on agent/session/thread + notes inlined in event stream
 
-- autocontinue/-retry daemon should be more granular - eg should be able to express "wait for <amount of time> and retry" or "present <instructions> to the user, let UI expose them to the user with 'I followed them' button", retry on click"
+- autocontinue/-retry daemon should be more granular - eg should be able to express "wait for <amount of time> and retry" or "present <instructions> to the user, let UI expose them to the user with 'I followed them' button", retry on click"  // NOT SURE IF THIS STILL APPLIES AT ALL
+
+- In scenario examples/steerable/budgeting/03-grace-then-pause.json the supervisor message about busget has duplicated line
+- More thorough manual testing is needed
+- "no thresholds" should be allowed
+
+- costs per thread should be summed across thread attempts; they should always sum to total cost of session (so, session cost is also taken across attempts)
 
 - when looking up archived agents and sessions:
   - we cannot see the external repo details
