@@ -1,7 +1,6 @@
 import {
   ArrowDownRight,
   ArrowUpLeft,
-  GitBranch,
   Loader2,
 } from "lucide-react";
 import type {
@@ -10,6 +9,7 @@ import type {
   GitDetailsMatrixEdgeStatus,
   GitDetailsMatrixRow,
 } from "../api/types";
+import { BranchName } from "./BranchName";
 
 interface BranchSyncMatrixProps {
   rows: GitDetailsMatrixRow[];
@@ -118,10 +118,7 @@ export function BranchSyncMatrix({
               >
                 <td className="git-matrix-td-branch" colSpan={1}>
                   <div className="git-matrix-branch-cell">
-                    <GitBranch className="git-icon-xs git-branch-icon" />
-                    <span className="git-branch-name" title={row.branch}>
-                      {row.branch}
-                    </span>
+                    <BranchName name={row.branch} title={row.branch} />
                     <div className="git-branch-badges">
                       {row.is_initial && (
                         <span

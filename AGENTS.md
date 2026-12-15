@@ -118,6 +118,7 @@ Maintain these knowledge files:
 - `architecture.md` — components, responsibilities, dependencies, and data flows.
 - `abstractions.md` — interfaces, protocols, ABCs, implementations, package boundaries, and extension points.
 - `conventions.md` — project-specific implementation conventions not already enforced by tooling.
+- `design.md` — the UI design-rule contract (`UI-NNN` rules) that applies to new and changed UI.
 - `backlog.md` — outstanding work, classified under the three sections and maintained according to the rules below.
 
 ### Backlog Maintenance
