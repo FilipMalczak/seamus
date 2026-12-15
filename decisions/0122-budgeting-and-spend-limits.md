@@ -116,6 +116,14 @@ thresholds silently — money spent before this process started observing must n
 advisories or an immediate pause. `agent` scope is additionally re-aggregated from SQL before each
 model step, because other sessions of the same agent are spending concurrently.
 
+Priming absorbs *threshold state only* and deliberately keeps queued advisories, because the meter
+is re-seeded at the start of **every** turn, not just the first. An advisory is queued by the
+`on_usage` check of the call that crossed the threshold and is delivered by the next `before_model`;
+clearing the queue while priming would silently swallow every crossing made by the previous turn's
+usage, so the operator would never hear about a threshold until the following call happened to cross
+another one. "Start-up replay" is suppressed by the fired-threshold set alone, which is exactly what
+the seeding is for.
+
 
 ### 5. Exhaustion is edge-triggered with a latch
 
@@ -163,6 +171,11 @@ Directive text carries **percentages and rounded remaining units only — never 
 A model told "$3.41 left" optimizes against that number; a model told "82% of the allowance used"
 converges without learning prices. The operator-facing surfaces (inspector, chip, events) do carry
 USD.
+
+Queued advisories are **invalidated by any meter mutation** (`reset`, `extend`, `disable`). Those
+percentages describe the allowance as it was before the operator acted, so delivering one after a
+reset would report "80% used" of a meter that was just zeroed. Mutations therefore drop the queue
+and, where the new state still warrants an advisory, recompute it from the post-mutation counter.
 
 
 ### 7. No new schema

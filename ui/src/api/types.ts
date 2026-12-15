@@ -162,7 +162,7 @@ export type BudgetTokenKind =
   | "input"
   | "output"
   | "cached_input"
-  | "reasoning"
+  | "uncached_input"
   | "total";
 
 export type BudgetOnExhausted = "pause" | "grace_then_pause" | "autoresume";

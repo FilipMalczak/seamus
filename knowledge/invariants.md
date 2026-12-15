@@ -602,13 +602,13 @@ Properties and rules that must always hold across the repository.
 - **Statement**:
   1. **Single accounting path**: Every budget increment derives from the `llm_usage` choke point (`_record_raw_usage`), so a call is never counted twice and never missed. Seeding is the only SQL read; afterwards the meter accumulates in memory.
   2. **One offset**: The enforced counter of every rule is `spend_total − allowance_offset`, and the session carries exactly one `allowance_offset` shared by all rules. A reset moves the offset and never mutates a configured limit.
-  3. **Coalesced advisories**: One check yields at most one advisory message, listing every rule that crossed. Advisories are deferred while a tool call awaits its result.
+  3. **Coalesced advisories**: One check yields at most one advisory message, listing every rule that crossed. Advisories are deferred while a tool call awaits its result, and any queued advisory is discarded when the meter is mutated (`reset`, `extend`, `disable`) so a stale percentage is never delivered.
   4. **No dollars to the model**: Model-facing advisory text contains percentages and rounded remaining units only. USD appears solely on operator surfaces and events.
   5. **Edge-triggered latch**: Crossing a limit latches the rule once per allowance. The latch clears only on reset, extend, disable, or a conforming policy on resume — never on the mere passage of a turn.
   6. **Pause is user-released**: A budget drain persists `session.paused` and must not set `_pending_pause_wake`; resuming is always a user action.
   7. **Budget is not identity**: `budget` is excluded from `execution_fingerprint()`, so a budget edit never forks a `RECONFIGURE` Attempt, and budgets never reset on an Attempt fork.
   8. **Events never branch**: `BUDGET_THRESHOLD`, `BUDGET_EXHAUSTED`, `BUDGET_EXTENDED`, `BUDGET_RESET`, `BUDGET_DISABLED` are structural-flush events, are not branchable bubbles, and are not rewind-plan anchors. `BUDGET_UPDATED` is never persisted.
-  9. **Seed silently**: Spend observed before the meter starts is primed as already-fired thresholds; it must not emit advisories or pause the session on start-up.
+  9. **Seed silently, deliver what was crossed**: Spend observed before the meter starts is primed as already-fired thresholds and must not emit advisories or pause the session on start-up. Priming never discards an advisory queued by a crossing this process observed, because the meter is re-seeded at every turn start and the advisory is delivered one model step later.
   10. **Opt-in scripted usage**: A steerable response with zero declared tokens emits no usage, so existing queues behave identically.
 - **Rationale**: A cost guardrail that can double-count, leak dollars into prompts, livelock against auto-unpause, or fork attempts when edited is worse than none — each failure mode is silent and only visible after money is spent.
 - **Justification**: [REQ-079](./requirements.md#req-079-spend-budgets-and-exhaustion-policies), [0122-budgeting-and-spend-limits.md](../decisions/0122-budgeting-and-spend-limits.md).

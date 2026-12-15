@@ -5072,6 +5072,9 @@ class SessionAgentRunner:
         self._turn_created_artifact_ids.clear()
         self._pending_phase_transition = None
         self._active_usage_thread_id = thread.id
+        # Seed the meter from persisted usage before the first model step: counters are
+        # rebuilt rather than recomputed, so a resumed session must not restart from zero.
+        await self._seed_budget_meter(thread)
         if isinstance(self._llm, ReasoningChatOpenAI):
             self._llm._openrouter_request_context = self.build_openrouter_context(
                 role="agent",

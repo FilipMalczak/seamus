@@ -393,6 +393,45 @@ def test_seeding_both_daemon_views_keeps_exclusion_correct() -> None:
     assert evaluator.snapshot().rules[0].counter == 500.0
 
 
+def test_reseeding_between_turns_preserves_queued_advisories() -> None:
+    """A crossing is reported on the next model step, so re-seeding must keep its advisory."""
+    rule = BudgetRule(scope="session", token_limit=1000, token_kind="total", thresholds=[0.5])
+    evaluator = _evaluator(BudgetConfig(rules=[rule], on_exhausted="pause"))
+    evaluator.set_active_context(thread_id=uuid4(), attempt_id=None)
+
+    check = evaluator.on_usage(_record(input_tokens=600))
+    assert len(check.advisories) == 1
+    assert check.newly_crossed == [(rule.id, 0.5)]
+
+    # Start of the following turn: the runner rebuilds counters from persisted usage and
+    # absorbs the already-crossed threshold. The advisory queued by that crossing must
+    # still be deliverable, or the operator never hears about it.
+    evaluator.seed("session", {"input_tokens": 600, "output_tokens": 0})
+    evaluator.prime_after_seed()
+
+    assert evaluator.drain_pending_advisories() == check.advisories
+
+
+@pytest.mark.parametrize("mutation", ["reset", "extend", "disable"])
+def test_mutation_clears_advisories_queued_before_it(mutation: str) -> None:
+    rule = BudgetRule(scope="session", token_limit=1000, token_kind="total", thresholds=[0.5])
+    evaluator = _evaluator(BudgetConfig(rules=[rule], on_exhausted="pause"))
+    evaluator.set_active_context(thread_id=uuid4(), attempt_id=None)
+    evaluator.on_usage(_record(input_tokens=800))
+    assert len(evaluator._pending_advisories) == 1
+
+    if mutation == "reset":
+        evaluator.reset()
+    elif mutation == "extend":
+        evaluator.extend(rule.id, token_limit=5000)
+    else:
+        evaluator.disable()
+
+    # Reporting "80% used" of a limit the operator has just zeroed, raised, or disarmed would
+    # be actively misleading, so the queued advisory must be dropped.
+    assert evaluator.drain_pending_advisories() == []
+
+
 def test_prime_after_seed_suppresses_startup_replay() -> None:
     rule = BudgetRule(scope="session", token_limit=1000, token_kind="total", thresholds=[0.5, 0.9])
     evaluator = _evaluator(BudgetConfig(rules=[rule], on_exhausted="pause"))

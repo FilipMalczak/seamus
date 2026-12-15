@@ -236,6 +236,63 @@ test("ConfigModal exposes a Spend Budgets card that edits and validates rules", 
 });
 
 
+test("threshold input keeps separators so \"50, 80\" can be typed character by character", async () => {
+  const { container, unmount } = await renderComponent(
+    React.createElement(ConfigModal, {
+      isOpen: true,
+      title: "Edit Config",
+      initialConfig: baseConfig({
+        budget: {
+          rules: [
+            {
+              id: "r1",
+              scope: "session",
+              token_limit: 10000,
+              token_kind: "total",
+              thresholds: [],
+            },
+          ],
+          on_exhausted: "pause",
+        },
+      }),
+      onClose: () => {},
+      onSave: async () => {},
+    })
+  );
+
+  const budgetToggle = Array.from(container.querySelectorAll("button")).find((btn) =>
+    btn.textContent?.includes("Spend Budgets")
+  );
+  assert.ok(budgetToggle);
+  await click(budgetToggle);
+
+  const input = Array.from(container.querySelectorAll('input[type="text"]')).find(
+    (el) => el.placeholder === "80, 95"
+  );
+  assert.ok(input, "the Report At (%) input must be present");
+
+  // Type the way a human does: one character at a time so the raw draft text is re-parsed
+  // between keystrokes. Non-digit characters must survive, not be swallowed.
+  for (const typed of ["5", "50", "50,", "50, ", "50, 8", "50, 80"]) {
+    await type(input, typed);
+    assert.equal(
+      input.value,
+      typed,
+      `the field must show "${typed}" exactly as typed, got "${input.value}"`
+    );
+  }
+
+  // The format must be discoverable from the label alone, not just a low-contrast hint.
+  const label = Array.from(container.querySelectorAll("label")).find((el) =>
+    el.textContent?.includes("Report At")
+  );
+  assert.ok(label, "the Report At label must be present");
+  assert.match(label.textContent, /comma-separated/i);
+
+  await unmount();
+});
+
+
 test("validateConfigDraft mirrors the backend budget rule validators", () => {
   const base = baseConfig({
     budget: {

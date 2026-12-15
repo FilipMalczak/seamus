@@ -31,9 +31,9 @@ const SCOPES: BudgetScope[] = ["session", "thread", "attempt", "agent", "mode"];
 const TOKEN_KINDS: BudgetTokenKind[] = [
   "total",
   "input",
-  "output",
+  "uncached_input",
   "cached_input",
-  "reasoning",
+  "output",
 ];
 
 
@@ -76,6 +76,24 @@ export function BudgetSection({ draft, initialConfig, updateDraft }: BudgetSecti
       const b = ensureBudget(d);
       b.rules[index] = { ...b.rules[index], ...patch };
     });
+  };
+
+  // Thresholds are edited as free text. Deriving the input value from the parsed numbers
+  // would erase a trailing separator on the next keystroke, making "50, 80" impossible to
+  // type; the raw string is kept per rule and parsed into `thresholds` as the operator types.
+  const [thresholdText, setThresholdText] = useState<Record<string, string>>({});
+  const thresholdValue = (rule: BudgetRule): string =>
+    thresholdText[rule.id] ??
+    (rule.thresholds ?? []).map((t) => Math.round(t * 100)).join(", ");
+
+  const applyThresholdText = (index: number, rule: BudgetRule, raw: string) => {
+    setThresholdText((prev) => ({ ...prev, [rule.id]: raw }));
+    const parsed = raw
+      .split(",")
+      .map((part) => parseFloat(part.trim()))
+      .filter((value) => !Number.isNaN(value) && value > 0 && value < 100)
+      .map((value) => value / 100);
+    updateRule(index, { thresholds: parsed });
   };
 
   const setBudgetField = (patch: Partial<BudgetConfig>) => {
@@ -278,21 +296,18 @@ export function BudgetSection({ draft, initialConfig, updateDraft }: BudgetSecti
             )}
 
             <div className="config-field">
-              <label className="config-label">Report At (%)</label>
+              <label className="config-label">Report At (%) — comma-separated</label>
               <input
                 type="text"
                 className="config-input"
-                value={(rule.thresholds ?? []).map((t) => Math.round(t * 100)).join(", ")}
+                value={thresholdValue(rule)}
                 placeholder="80, 95"
-                onChange={(e) => {
-                  const parsed = e.target.value
-                    .split(",")
-                    .map((part) => parseFloat(part.trim()))
-                    .filter((value) => !Number.isNaN(value) && value > 0 && value < 100)
-                    .map((value) => value / 100);
-                  updateRule(index, { thresholds: parsed });
-                }}
+                onChange={(e) => applyThresholdText(index, rule, e.target.value)}
               />
+              <span className="config-hint">
+                Comma-separated percentages, e.g. <code>50, 80</code>. Each one sends a single
+                advisory the first time spend crosses it.
+              </span>
             </div>
 
             <div className="config-field">

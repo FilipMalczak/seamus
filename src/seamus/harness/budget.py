@@ -337,13 +337,16 @@ class BudgetEvaluator:
         Spend that happened before this process observed the meter must not produce a burst
         of advisories for thresholds the operator already knew about, and must not pause the
         session on start-up: exhaustion stays edge-triggered from the moment of seeding.
+
+        Pending advisories are deliberately preserved. The runner re-seeds the meter at the
+        start of every turn, so clearing them here would silently swallow a threshold crossed
+        by the previous turn's usage before any model step could report it.
         """
         self._fired = {}
         for rule in self._config.rules:
             self._fired[rule.id] = {
                 threshold for threshold in rule.thresholds if self._fraction_of(rule) >= threshold
             }
-        self._pending_advisories.clear()
 
     # ------------------------------------------------------------------ usage
 
@@ -595,6 +598,9 @@ class BudgetEvaluator:
         self._suspended = False
         self._grace_remaining = None
         self._inferences_since_complaint = 0
+        # Queued advisories describe the allowance as it was before the mutation; delivering
+        # them after a reset would report a percentage the operator has just discarded.
+        self._pending_advisories.clear()
 
     def extend(
         self,
@@ -618,6 +624,8 @@ class BudgetEvaluator:
         self._suspended = False
         self._grace_remaining = None
         self._inferences_since_complaint = 0
+        # Percentages queued before the raise are now wrong; recomputed crossings re-queue.
+        self._pending_advisories.clear()
 
     def disable(self) -> None:
         """Disarm all rules for this session without touching accumulated spend."""
@@ -626,6 +634,7 @@ class BudgetEvaluator:
         self._suspended = False
         self._grace_remaining = None
         self._inferences_since_complaint = 0
+        self._pending_advisories.clear()
 
     # ------------------------------------------------------------------ persistence
 
