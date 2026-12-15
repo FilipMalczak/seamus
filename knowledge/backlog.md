@@ -771,7 +771,7 @@ Persistent record of work intentionally left outstanding across the project, mai
   - the active|archived toggle moves to the right in archived mode and to the middle of the column in active mode
 - unarchiving is yet to be supported
 
-- message overlap on thread switch may not work when discarding a phase
+- message overlap on thread switch may not work when calling `resume_discussing()` (formerly `discard()`)
 
 -limit FS-related tool exposure (agents tend to do `execute(grep | ...)` and often do `execute(X)` instead of calling X tool, like `write_file`; also, `write/edit` is misleading)
 

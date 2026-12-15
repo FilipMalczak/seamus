@@ -37,7 +37,8 @@ ALL_HARNESS_TOOLS: frozenset[str] = frozenset(
         "wait_for_click",
         "plan",
         "start_executing",
-        "discard",
+        "resume_discussing",
+        "enter_plan_mode",
     }
 )
 
@@ -83,7 +84,7 @@ CHAT_MODE = ModeDescriptor(
         "Direct conversational and coding mode for answering questions, exploring code, "
         "and applying minimal, verified changes."
     ),
-    tools=("make_artifact", "make_questionnaire", "wait_for_click"),
+    tools=("make_artifact", "make_questionnaire", "wait_for_click", "enter_plan_mode"),
     phases=(),
     default_phase=None,
 )
@@ -95,7 +96,14 @@ PLAN_DISCUSS_PHASE = PhaseDescriptor(
         "Explore the codebase, clarify requirements and trade-offs with the user, and record "
         "self-sufficient notes in `/workspace` before calling `plan()`."
     ),
-    tools=("make_artifact", "make_questionnaire", "make_form", "plan", "discard", "wait_for_click"),
+    tools=(
+        "make_artifact",
+        "make_questionnaire",
+        "make_form",
+        "plan",
+        "resume_discussing",
+        "wait_for_click",
+    ),
 )
 
 PLAN_MAKE_PHASE = PhaseDescriptor(
@@ -105,14 +113,14 @@ PLAN_MAKE_PHASE = PhaseDescriptor(
         "Synthesize Discuss notes from `/workspace` into a self-contained Markdown implementation "
         "plan and await user approval before execution."
     ),
-    tools=("make_plan", "update_plan", "edit_plan", "start_executing", "discard"),
+    tools=("make_plan", "update_plan", "edit_plan", "start_executing", "resume_discussing"),
 )
 
 PLAN_EXECUTE_PHASE = PhaseDescriptor(
     name=PlanPhase.EXECUTE.value,
     title="Execute",
     description="Implement and verify the approved plan surgically.",
-    tools=("discard",),
+    tools=("resume_discussing",),
 )
 
 PLAN_MODE = ModeDescriptor(

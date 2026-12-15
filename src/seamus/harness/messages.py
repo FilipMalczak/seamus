@@ -37,7 +37,8 @@ EMPTY_TURN_EXEMPT_TOOLS: frozenset[str] = frozenset(
         "wait_for_click",
         "plan",
         "start_executing",
-        "discard",
+        "resume_discussing",
+        "enter_plan_mode",
     }
 )
 

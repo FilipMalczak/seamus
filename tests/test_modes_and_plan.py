@@ -42,6 +42,8 @@ def test_modes_domain_registration_and_normalization() -> None:
     assert "make_artifact" in chat_desc.tools
     assert "make_questionnaire" in chat_desc.tools
     assert "wait_for_click" in chat_desc.tools
+    assert "enter_plan_mode" in chat_desc.tools
+    assert "resume_discussing" not in chat_desc.tools
 
     plan_desc = get_mode_descriptor("plan")
     assert plan_desc.name == "plan"
@@ -84,7 +86,8 @@ def test_available_harness_tools_resolution() -> None:
     assert "wait_for_click" in chat_tools
     assert "plan" not in chat_tools
     assert "make_plan" not in chat_tools
-    assert "discard" not in chat_tools
+    assert "resume_discussing" not in chat_tools
+    assert "enter_plan_mode" in chat_tools
 
     # Plan/Discuss
     disc_tools = resolve_available_harness_tools("plan", "discuss")
@@ -92,7 +95,8 @@ def test_available_harness_tools_resolution() -> None:
     assert "make_questionnaire" in disc_tools
     assert "make_form" in disc_tools
     assert "plan" in disc_tools
-    assert "discard" in disc_tools
+    assert "resume_discussing" in disc_tools
+    assert "enter_plan_mode" not in disc_tools
     assert "wait_for_click" in disc_tools
     assert "make_plan" not in disc_tools
 
@@ -101,7 +105,7 @@ def test_available_harness_tools_resolution() -> None:
     assert "make_plan" in make_no_plan
     assert "update_plan" not in make_no_plan
     assert "edit_plan" not in make_no_plan
-    assert "discard" in make_no_plan
+    assert "resume_discussing" in make_no_plan
     assert "wait_for_click" in make_no_plan
 
     # Plan/Make with active plan: make_plan disappears, update/edit appear
@@ -109,11 +113,11 @@ def test_available_harness_tools_resolution() -> None:
     assert "make_plan" not in make_with_plan
     assert "update_plan" in make_with_plan
     assert "edit_plan" in make_with_plan
-    assert "discard" in make_with_plan
+    assert "resume_discussing" in make_with_plan
 
-    # Plan/Execute: no special inquiry or plan authoring tools, only discard
+    # Plan/Execute: no special inquiry or plan authoring tools, only resume_discussing
     exec_tools = resolve_available_harness_tools("plan", "execute")
-    assert "discard" in exec_tools
+    assert "resume_discussing" in exec_tools
     assert "make_artifact" not in exec_tools
     assert "make_questionnaire" not in exec_tools
     assert "make_form" not in exec_tools
@@ -127,22 +131,22 @@ def test_available_harness_tools_resolution_artifacts_none() -> None:
     chat_tools = resolve_available_harness_tools(
         "chat", artifacts_implementation=ArtifactsImplementation.NONE
     )
-    assert chat_tools == set()
+    assert chat_tools == {"enter_plan_mode"}
 
     disc_tools = resolve_available_harness_tools(
         "plan", "discuss", artifacts_implementation=ArtifactsImplementation.NONE
     )
-    assert disc_tools == {"plan", "discard"}
+    assert disc_tools == {"plan", "resume_discussing"}
 
     make_tools_no_plan = resolve_available_harness_tools(
         "plan", "make", has_active_plan=False, artifacts_implementation=ArtifactsImplementation.NONE
     )
-    assert make_tools_no_plan == {"start_executing", "discard"}
+    assert make_tools_no_plan == {"start_executing", "resume_discussing"}
 
     make_tools_with_plan = resolve_available_harness_tools(
         "plan", "make", has_active_plan=True, artifacts_implementation=ArtifactsImplementation.NONE
     )
-    assert make_tools_with_plan == {"start_executing", "discard"}
+    assert make_tools_with_plan == {"start_executing", "resume_discussing"}
 
     assert "start_executing" not in chat_tools
     assert "start_executing" not in disc_tools
@@ -150,7 +154,7 @@ def test_available_harness_tools_resolution_artifacts_none() -> None:
     exec_tools = resolve_available_harness_tools(
         "plan", "execute", artifacts_implementation=ArtifactsImplementation.NONE
     )
-    assert exec_tools == {"discard"}
+    assert exec_tools == {"resume_discussing"}
 
     # When artifacts_implementation is SEAMUS, start_executing is never exposed
     assert "start_executing" not in resolve_available_harness_tools(
@@ -371,6 +375,7 @@ async def test_session_mode_switch_and_phase_transitions() -> None:
     runner._pending_phase_transition = None
     make_thread = await runner.transition_to_phase(mode, phase, auto_wake=auto_wake)
     assert make_thread.phase == "make"
+    assert session.config.mode == "plan"
 
     # Calling make_plan sets active_plan_id and tab title
     plan_res = runner.handle_make_plan(
@@ -380,10 +385,10 @@ async def test_session_mode_switch_and_phase_transitions() -> None:
     assert "Created plan" in plan_res
     assert session.active_plan_id is not None
 
-    # Discarding resets to discuss and clears active plan
+    # Resuming discussing resets to discuss and clears active plan
     (data_dir / "plan.md").write_text("# Discarded plan", encoding="utf-8")
-    discard_res = runner.handle_discard()
-    assert "Discarded active plan" in discard_res
+    resume_res = runner.handle_resume_discussing()
+    assert "Closed the active plan" in resume_res
     assert session.active_plan_id is None
     assert runner._pending_phase_transition == ("plan", "discuss", False)
     assert (data_dir / "past-plans" / "plan-2.md").read_text(encoding="utf-8") == "# Discarded plan"
@@ -394,6 +399,30 @@ async def test_session_mode_switch_and_phase_transitions() -> None:
     runner._pending_phase_transition = None
     disc_thread = await runner.transition_to_phase(mode, phase, auto_wake=auto_wake)
     assert disc_thread.phase == "discuss"
+    assert session.config.mode == "plan"
+
+    # Chat mode can escalate back into Plan/Discuss via enter_plan_mode()
+    updated_session = store.switch_session_mode(
+        str(agent.id),
+        str(session.id),
+        mode=ModeName.CHAT.value,
+    )
+    chat_thread = updated_session.get_open_thread()
+    assert chat_thread.mode == "chat"
+    assert chat_thread.phase is None
+    assert updated_session.config.mode == "chat"
+    chat_thread.append_event({"type": "TEXT_MESSAGE_CHUNK", "delta": "Let's plan this."})
+
+    enter_res = runner.handle_enter_plan_mode()
+    assert "Plan/Discuss" in enter_res
+    assert runner._pending_phase_transition == ("plan", "discuss", True)
+
+    mode, phase, auto_wake = runner._pending_phase_transition
+    runner._pending_phase_transition = None
+    entered_thread = await runner.transition_to_phase(mode, phase, auto_wake=auto_wake)
+    assert entered_thread.mode == "plan"
+    assert entered_thread.phase == "discuss"
+    assert session.config.mode == "plan"
 
 
 def test_workspace_and_repo_volumes_always_read_write(tmp_path: Path) -> None:
@@ -503,3 +532,55 @@ def test_plan_tool_preconditions_duplicate_plan_and_edit_plan(
     assert session.active_plan_id is not None
     plan_md = artifacts_dir / "plans" / session.active_plan_id / "plan.md"
     assert "Step 1: Implemented" in plan_md.read_text(encoding="utf-8")
+
+
+def test_enter_plan_mode_gating_and_transition(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """enter_plan_mode() is chat-only and queues a Plan/Discuss transition with auto-wake."""
+    from seamus.persistence import GitWorkspaceManager, reset_workspace_manager
+
+    monkeypatch.setenv("SEAMUS_PERSISTENCE_ENABLED", "false")
+    ws_mgr = GitWorkspaceManager()
+    ws_mgr.workspace_root = tmp_path
+    reset_workspace_manager(ws_mgr)
+
+    store = HarnessStore()
+    agent = store.create_agent(config=make_config(), name="agent-enter-plan")
+    session = store.create_session(agent_identifier=str(agent.id), name="session-enter-plan")
+    runner = SessionAgentRunner(session=session)
+    thread = session.get_open_thread()
+
+    # Default Plan mode rejects the chat-only tool
+    with pytest.raises(ValueError, match="Chat mode"):
+        runner.handle_enter_plan_mode()
+
+    thread.mode = ModeName.CHAT.value
+    thread.phase = None
+    result = runner.handle_enter_plan_mode(retained_skills=["browser"])
+    assert "Plan/Discuss" in result
+    assert runner._pending_phase_transition == ("plan", "discuss", True)
+    assert runner._pending_retained_skills == ["browser"]
+
+
+def test_resume_discussing_rejects_chat_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """resume_discussing() stays restricted to Plan mode."""
+    from seamus.persistence import GitWorkspaceManager, reset_workspace_manager
+
+    monkeypatch.setenv("SEAMUS_PERSISTENCE_ENABLED", "false")
+    ws_mgr = GitWorkspaceManager()
+    ws_mgr.workspace_root = tmp_path
+    reset_workspace_manager(ws_mgr)
+
+    store = HarnessStore()
+    agent = store.create_agent(config=make_config(), name="agent-resume-chat")
+    session = store.create_session(agent_identifier=str(agent.id), name="session-resume-chat")
+    thread = session.get_open_thread()
+    thread.mode = ModeName.CHAT.value
+    thread.phase = None
+    runner = SessionAgentRunner(session=session)
+
+    with pytest.raises(ValueError, match="Plan mode"):
+        runner.handle_resume_discussing()

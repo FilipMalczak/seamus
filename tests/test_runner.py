@@ -668,7 +668,8 @@ def test_session_agent_runner_artifacts_implementation_toggle(
     assert "wait_for_click" not in none_tool_names
     assert "plan" in none_tool_names
     assert "start_executing" in none_tool_names
-    assert "discard" in none_tool_names
+    assert "resume_discussing" in none_tool_names
+    assert "enter_plan_mode" in none_tool_names
 
 
 def test_handle_start_executing_gating_and_transition(
@@ -1293,3 +1294,71 @@ async def test_run_loop_persists_failure_reason_when_agent_yields_run_error(
     assert session.status == SessionStatus.FAILED
     assert session.head_attempt.status == AttemptStatus.FAILED
     assert session.head_attempt.failure_reason == "Error code: 403 - Key limit exceeded"
+
+
+@pytest.mark.asyncio
+async def test_enter_plan_mode_seeds_chat_overlap() -> None:
+    """enter_plan_mode() opens a plan/discuss thread seeded with trailing chat messages."""
+    from unittest.mock import MagicMock
+
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    from seamus.domain.entities import Agent
+    from seamus.domain.modes import ModeName
+    from seamus.harness.runner import SessionAgentRunner
+
+    mock_graph = MagicMock()
+    mock_graph.nodes = {}
+    mock_agent = MagicMock()
+    mock_agent.graph = mock_graph
+    mock_agent.config = {}
+    mock_agent.clone.return_value = mock_agent
+
+    config = AgentConfig(
+        inference=InferenceConfig(credential="mock-key"),
+        model_name="mock-model",
+        thread_message_overlap=3,
+    )
+    agent = Agent(config=config, name="agent-enter-plan-overlap")
+    session = agent.create_session(name="sess-enter-plan-overlap")
+    chat_thread = session.get_open_thread()
+    chat_thread.mode = ModeName.CHAT.value
+    chat_thread.phase = None
+    chat_thread.append_event({"type": "TEXT_MESSAGE_CHUNK", "delta": "Let's plan it."})
+    session.config.mode = ModeName.CHAT.value
+
+    runner = SessionAgentRunner(session=session, agent=mock_agent)
+
+    m1 = HumanMessage(content="hello")
+    m2 = AIMessage(content="hi")
+    m3 = HumanMessage(content="plan a refactor")
+    m4 = AIMessage(content="sure")
+
+    def mock_get_state(config_arg: dict[str, Any]) -> MagicMock:
+        snap = MagicMock()
+        tid = config_arg.get("configurable", {}).get("thread_id")
+        if tid == chat_thread.id.hex:
+            snap.values = {"messages": [m1, m2, m3, m4]}
+        else:
+            snap.values = {"messages": []}
+        return snap
+
+    mock_graph.get_state.side_effect = mock_get_state
+
+    assert "Plan/Discuss" in runner.handle_enter_plan_mode()
+    assert runner._pending_phase_transition == ("plan", "discuss", True)
+
+    new_thread = await runner.transition_to_phase("plan", "discuss", auto_wake=False)
+    assert new_thread.mode == ModeName.PLAN.value
+    assert new_thread.phase == "discuss"
+    assert session.config.mode == ModeName.PLAN.value
+
+    thread_list = list(session.resolve_attempt_threads())
+    assert thread_list[-1] is new_thread
+    assert thread_list[-2] is chat_thread
+
+    runner._seed_thread_overlap(new_thread)
+    mock_graph.update_state.assert_called_once_with(
+        {"configurable": {"thread_id": new_thread.id.hex}},
+        {"messages": [m2, m3, m4]},
+    )

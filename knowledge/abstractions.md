@@ -209,7 +209,8 @@ Interfaces, protocols, abstract base classes, implementations, package boundarie
 - `make_plan`: Specialized atomic plan builder tool creating `manifest.json`, `body.json`, and canonical `plan.md` with inline commenting support.
 - `wait_for_click`: Agent wait tool realizing explicit Human-In-The-Loop suspension until a button click arrives.
 - `plan`: Agent tool transitioning session from Discuss phase to Make phase in a fresh thread.
-- `discard`: Agent tool available across all Plan phases resetting session to Discuss and clearing active plans.
+- `resume_discussing`: Agent tool available across all Plan phases closing the active plan and resetting the session to a fresh Discuss thread (formerly `discard`).
+- `enter_plan_mode`: Chat-mode agent tool escalating the session into Plan/Discuss in a new thread with auto-wake.
 
 ### State Archive Subsystem (`seamus.ops`)
 - `StateManifest` (`seamus.ops.state_archive`): Frozen, slotted dataclass and the archive's contract. Carries `created_at`, `compose_project`, `seamus_repo`, `databases`, `volumes`, `repos`, `users`, `orgs`, `fingerprint`, `counts`, `system_state`, `entries` (per-member SHA-256), plus optional `versions`, `warnings`, `excluded`, and `format_version`. `to_dict`/`from_dict` and `manifest_to_json`/`from_json` define the on-disk `manifest.json`; `read_manifest`/`write_manifest` add file I/O.

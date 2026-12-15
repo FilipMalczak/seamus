@@ -25,8 +25,9 @@ Certain modes are multi-phased state machines (e.g., `plan` mode progresses thro
   - Instructs the agent to implement minimal, well-tested changes and verify them with project checks.
   - Guides the agent to ask clarifying questions when genuinely blocked.
 - **Tool Availability**:
-  - **Enabled**: Full filesystem/shell engineering suite plus `make_artifact`, `make_questionnaire`, and `wait_for_click` (when `artifacts_implementation="seamus"`).
-  - **Walled Off**: Plan-management tools (`plan`, `make_plan`, `update_plan`, `edit_plan`, `start_executing`, `discard`).
+  - **Enabled**: Full filesystem/shell engineering suite plus `make_artifact`, `make_questionnaire`, `wait_for_click` (when `artifacts_implementation="seamus"`), and `enter_plan_mode()` (escalates chat work into Plan/Discuss).
+  - **Walled Off**: Plan-management tools (`plan`, `make_plan`, `update_plan`, `edit_plan`, `start_executing`, `resume_discussing`).
+- **Escalation**: `enter_plan_mode()` leaves Chat for `plan/discuss` in a new thread seeded with trailing chat messages ([0125](../decisions/0125-chat-to-plan-transition-and-resume-discussing-tool.md)). It is the only agent-driven route out of Chat, and it neither closes artifacts nor archives plan files.
 - **Filesystem & Mount Policy**:
   - `/workspace` and `/projects/*`: Mounted **read-write**.
 - **Artifacts & Surfaces**:
@@ -43,9 +44,9 @@ When `artifacts_implementation="seamus"`, all three phases share a single sessio
 flowchart LR
     Discuss["Discuss Phase<br/>(plan/discuss)<br/>Explore & Note"] -->|plan()| Make["Make Phase<br/>(plan/make)<br/>Draft Plan"]
     Make -->|"Proceed" (User)| Execute["Execute Phase<br/>(plan/execute)<br/>Implement & Test"]
-    Discuss -->|discard()| Discuss
-    Make -->|discard()| Discuss
-    Execute -->|discard()| Discuss
+    Discuss -->|resume_discussing()| Discuss
+    Make -->|resume_discussing()| Discuss
+    Execute -->|resume_discussing()| Discuss
 ```
 
 #### Phase 1: `discuss` (`plan/discuss`)
@@ -59,7 +60,7 @@ flowchart LR
   - Instructs the agent to record self-sufficient notes in `/workspace` (requirements, decisions, exact file paths, symbols/signatures, constraints, and remaining checks if needed) so `plan/make` rarely re-reads the codebase.
   - Prompts the agent to call `plan()` once all necessary context has been collected to advance to the plan-drafting phase.
 - **Tool Availability**:
-  - **Enabled**: `make_artifact`, `make_questionnaire`, `make_form`, `wait_for_click` (when `artifacts_implementation="seamus"`), `plan()` (transitions session to `plan/make`), `discard()` (resets planning state), plus workspace file/shell tools.
+  - **Enabled**: `make_artifact`, `make_questionnaire`, `make_form`, `wait_for_click` (when `artifacts_implementation="seamus"`), `plan()` (transitions session to `plan/make`), `resume_discussing()` (closes the plan and resets to Discuss), plus workspace file/shell tools.
   - **Walled Off**: Plan authoring and execution-transition tools (`make_plan`, `update_plan`, `edit_plan`, `start_executing`).
 - **Filesystem & Mount Policy**:
   - `/workspace` (`data/`) and `/projects/*`: Mounted **read-write**. Notes and specifications can be placed anywhere in `/workspace`.
@@ -76,7 +77,7 @@ flowchart LR
   - Injects active plan metadata (`ActivePlanPromptContext`: `plan_id`, `plan_title`, `plan_artifact_directory`, `plan_path`) if a draft already exists, instructing the agent to apply updates via `update_plan` / `edit_plan`.
   - Prohibits switching into code implementation until the plan is approved (enforced via prompt discipline).
 - **Tool Availability**:
-  - **Enabled**: When `artifacts_implementation="seamus"`: `make_plan` (before a plan exists) or `update_plan` + `edit_plan` (once an active plan exists), `wait_for_click`, and `discard()`. When `artifacts_implementation="none"`: `start_executing` and `discard()`.
+  - **Enabled**: When `artifacts_implementation="seamus"`: `make_plan` (before a plan exists) or `update_plan` + `edit_plan` (once an active plan exists), `wait_for_click`, and `resume_discussing()`. When `artifacts_implementation="none"`: `start_executing` and `resume_discussing()`.
   - **Walled Off**: `plan()`, `make_artifact`, `make_questionnaire`, `make_form` (plus `start_executing` when `artifacts_implementation="seamus"`, or all artifact tools when `none`).
 - **Filesystem & Mount Policy**:
   - `/workspace` and `/projects/*`: Mounted **read-write** (no container recycle on phase transition). `/artifacts` remains **read-only**.
@@ -92,7 +93,7 @@ flowchart LR
   - Instructs the agent to implement each plan step surgically, run verification tests, and resolve failures.
   - Reminds the agent to adhere to testing invariants and repository conventions before completing execution.
 - **Tool Availability**:
-  - **Enabled**: Full software engineering suite (`read_file`, `write_file`, `edit_file`, shell `execute`, todo-tracking, skills, web search) plus `discard()`.
+  - **Enabled**: Full software engineering suite (`read_file`, `write_file`, `edit_file`, shell `execute`, todo-tracking, skills, web search) plus `resume_discussing()`.
   - **Walled Off**: `plan()`, `make_plan`, `update_plan`, `edit_plan`, `start_executing`, `make_artifact`, `make_questionnaire`, `make_form`, `wait_for_click`.
 - **Filesystem & Mount Policy**:
   - `/workspace` and `/projects/*`: Mounted **read-write**. `/artifacts` remains **read-only**.
@@ -211,10 +212,10 @@ A **Persona** represents an agent's enduring identity, operational philosophy, d
 
 | Mode / Phase | Persona Customization | `/workspace` & `/projects/*` Mounts | Enabled Special Tools | Gated / Walled Tools | Primary Surface |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **`chat`** | Direct conversational & coding | **Read-Write** | `make_artifact`, `make_questionnaire`, `wait_for_click` | `plan`, `make_plan`, `update_plan`, `edit_plan`, `start_executing`, `discard` | Conversation stream + Changes Diff |
-| **`plan/discuss`** | Exploratory investigator | **Read-Write** | `make_artifact`, `make_questionnaire`, `make_form`, `wait_for_click`, `plan()`, `discard()` | `make_plan`, `update_plan`, `edit_plan`, `start_executing` | Stream + Notes |
-| **`plan/make`** | Methodical plan author | **Read-Write** *(prompt-enforced non-mutation)* | `make_plan` (or `update_plan`, `edit_plan`), `wait_for_click`, `discard()` *(or `start_executing`, `discard()` when `artifacts=none`)* | `plan()`, `make_artifact`, `make_questionnaire`, `make_form` | A2UI Tabbed Plan *(or `/workspace/plan.md` + chat)* |
-| **`plan/execute`** | Disciplined implementer | **Read-Write** | `discard()`, full engineering suite | `plan()`, `make_plan`, `update_plan`, `edit_plan`, `start_executing`, `make_artifact`, `make_questionnaire`, `make_form`, `wait_for_click` | A2UI Tabbed Plan + Changes Diff |
+| **`chat`** | Direct conversational & coding | **Read-Write** | `make_artifact`, `make_questionnaire`, `wait_for_click`, `enter_plan_mode()` | `plan`, `make_plan`, `update_plan`, `edit_plan`, `start_executing`, `resume_discussing` | Conversation stream + Changes Diff |
+| **`plan/discuss`** | Exploratory investigator | **Read-Write** | `make_artifact`, `make_questionnaire`, `make_form`, `wait_for_click`, `plan()`, `resume_discussing()` | `make_plan`, `update_plan`, `edit_plan`, `start_executing`, `enter_plan_mode` | Stream + Notes |
+| **`plan/make`** | Methodical plan author | **Read-Write** *(prompt-enforced non-mutation)* | `make_plan` (or `update_plan`, `edit_plan`), `wait_for_click`, `resume_discussing()` *(or `start_executing`, `resume_discussing()` when `artifacts=none`)* | `plan()`, `make_artifact`, `make_questionnaire`, `make_form` | A2UI Tabbed Plan *(or `/workspace/plan.md` + chat)* |
+| **`plan/execute`** | Disciplined implementer | **Read-Write** | `resume_discussing()`, full engineering suite | `plan()`, `make_plan`, `update_plan`, `edit_plan`, `start_executing`, `make_artifact`, `make_questionnaire`, `make_form`, `wait_for_click` | A2UI Tabbed Plan + Changes Diff |
 | **`act`** *(planned)* | Direct, prompt implementer | **Read-Write** | Full engineering suite | `plan`, `make_plan`, `make_questionnaire` | Changes Diff |
 | **`analyse`** *(planned)* | Diagnostic auditor / reviewer | **Read-Only** | Search, call graphs, inspection | All mutation tools (`write_file`, `edit_file`, shell writes) | Diagnostic Report |
 | **`routing`** *(planned)* | Intent classifier | None | Intent dispatch tool | All workspace and file tools | Internal Dispatch |

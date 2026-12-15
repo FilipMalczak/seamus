@@ -71,6 +71,11 @@ def test_get_default_tools_inspect_info() -> None:
     for expected in expected_tools:
         assert expected in tool_names
 
+    # Mode transition tools are exposed with their renamed/added names
+    assert "resume_discussing" in tool_names
+    assert "enter_plan_mode" in tool_names
+    assert "discard" not in tool_names
+
     # Filesystem and execute tools should target opensandbox
     sandbox_tools = {
         "ls",

@@ -38,7 +38,8 @@ const EMPTY_TURN_EXEMPT_TOOLS = new Set<string>([
   "wait_for_click",
   "plan",
   "start_executing",
-  "discard",
+  "resume_discussing",
+  "enter_plan_mode",
 ]);
 
 function findLastIndex<T>(arr: T[], predicate: (val: T) => boolean): number {

@@ -914,3 +914,26 @@ def test_plan_phase_handoff_contracts_and_exploration_caps() -> None:
     )
     assert "/workspace/plan.md" in exec_none
     assert "Exploration cap" in exec_none
+    assert "resume_discussing" in discuss_prompt
+    assert "discard()" not in discuss_prompt
+    assert "resume_discussing" in make_seamus
+    assert "discard()" not in make_seamus
+    assert "resume_discussing" in make_none
+    assert "discard()" not in make_none
+    assert "resume_discussing" in exec_none
+    assert "discard()" not in exec_none
+
+
+def test_chat_prompt_advertises_enter_plan_mode() -> None:
+    """Chat mode advertises enter_plan_mode() for work that warrants the Plan workflow."""
+    from seamus.config.models import ArtifactsImplementation
+
+    for impl in (ArtifactsImplementation.SEAMUS, ArtifactsImplementation.NONE):
+        chat_prompt = build_effective_system_prompt(
+            mode="chat",
+            artifacts_implementation=impl,
+            include_dynamic_context=False,
+        )
+        assert "enter_plan_mode" in chat_prompt
+        assert "discard()" not in chat_prompt
+        assert "resume_discussing" not in chat_prompt

@@ -544,13 +544,14 @@ def get_default_tools_inspect_info() -> list[ToolInspectInfo]:
         from pydantic import SecretStr
 
         from seamus.harness.runner import (
-            DiscardInput,
             EditPlanInput,
+            EnterPlanModeInput,
             MakeArtifactInput,
             MakeFormInput,
             MakePlanInput,
             MakeQuestionnaireInput,
             PlanTransitionInput,
+            ResumeDiscussingInput,
             SeamusTodoListMiddleware,
             StartExecutingInput,
             UpdatePlanInput,
@@ -628,13 +629,18 @@ def get_default_tools_inspect_info() -> list[ToolInspectInfo]:
                 args_schema=EditPlanInput,
             ),
             StructuredTool.from_function(
-                name="discard",
+                name="resume_discussing",
                 description=(
-                    "Discard any active session plan and open a new thread back in "
-                    "the Discuss phase."
+                    "Close any active session plan and open a new thread back in the Discuss phase."
                 ),
                 func=lambda *args, **kwargs: "OK",
-                args_schema=DiscardInput,
+                args_schema=ResumeDiscussingInput,
+            ),
+            StructuredTool.from_function(
+                name="enter_plan_mode",
+                description=("Transition the session from Chat to Plan/Discuss in a new thread."),
+                func=lambda *args, **kwargs: "OK",
+                args_schema=EnterPlanModeInput,
             ),
             StructuredTool.from_function(
                 name="create_todo_item",

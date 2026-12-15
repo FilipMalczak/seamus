@@ -1047,8 +1047,17 @@ class EditPlanInput(BaseModel):
     new_string: str = Field(description="Replacement string to substitute in place of old_string.")
 
 
-class DiscardInput(BaseModel):
-    """Input schema for the discard() tool across Plan mode phases."""
+class EnterPlanModeInput(BaseModel):
+    """Input schema for the enter_plan_mode() tool available in Chat mode."""
+
+    retained_skills: list[str] = Field(
+        default_factory=list,
+        description="Optional list of active skill names to retain into the new thread.",
+    )
+
+
+class ResumeDiscussingInput(BaseModel):
+    """Input schema for the resume_discussing() tool across Plan mode phases."""
 
 
 class SeamusTodoListMiddleware(TodoListMiddleware):
@@ -1660,21 +1669,32 @@ class SessionAgentRunner:
             args_schema=EditPlanInput,
         )
 
-        discard_tool = StructuredTool.from_function(
-            name="discard",
+        resume_discussing_tool = StructuredTool.from_function(
+            name="resume_discussing",
             description=(
-                "Discard any active session plan and open a new thread back in the Discuss "
+                "Close any active session plan and open a new thread back in the Discuss "
                 "phase. Use ONLY when explicitly commanded by the user."
             ),
-            func=self.handle_discard,
-            args_schema=DiscardInput,
+            func=self.handle_resume_discussing,
+            args_schema=ResumeDiscussingInput,
+        )
+
+        enter_plan_mode_tool = StructuredTool.from_function(
+            name="enter_plan_mode",
+            description=(
+                "Transition the session from Chat to Plan/Discuss in a new thread. Use when the "
+                "work needs a phased explore -> plan -> execute workflow."
+            ),
+            func=self.handle_enter_plan_mode,
+            args_schema=EnterPlanModeInput,
         )
 
         if self.session.config.artifacts_implementation == ArtifactsImplementation.NONE:
             artifact_tools = [
                 plan_tool,
                 start_executing_tool,
-                discard_tool,
+                resume_discussing_tool,
+                enter_plan_mode_tool,
             ]
         else:
             artifact_tools = [
@@ -1686,7 +1706,8 @@ class SessionAgentRunner:
                 make_plan_tool,
                 update_plan_tool,
                 edit_plan_tool,
-                discard_tool,
+                resume_discussing_tool,
+                enter_plan_mode_tool,
             ]
 
         if self.session.config.web_search == WebSearchImplementation.DUCKDUCKGO:
@@ -4236,6 +4257,19 @@ class SessionAgentRunner:
             except Exception:
                 logger.debug("Failed clearing pending_wait in SQL for thread %s", thread.id)
 
+    def handle_enter_plan_mode(self, retained_skills: list[str] | None = None) -> str:
+        """Transition from Chat to Plan/Discuss in a new thread and auto-wake."""
+        open_thread = self.session.get_open_thread()
+        if open_thread.mode != ModeName.CHAT.value:
+            raise ValueError("The 'enter_plan_mode' tool can only be called in Chat mode.")
+        self._pending_phase_transition = (
+            ModeName.PLAN.value,
+            PlanPhase.DISCUSS.value,
+            True,
+        )
+        self._pending_retained_skills = retained_skills
+        return "Transitioning session to Plan/Discuss phase in a new thread."
+
     def handle_plan(self, retained_skills: list[str] | None = None) -> str:
         """Transition from Plan/Discuss to Plan/Make in a new thread and auto-wake."""
         open_thread = self.session.get_open_thread()
@@ -4377,11 +4411,11 @@ class SessionAgentRunner:
         self.broadcaster.broadcast_sync(close_event)
         return plan_id
 
-    def handle_discard(self) -> str:
-        """Discard any active session plan and open a new thread back in Plan/Discuss."""
+    def handle_resume_discussing(self) -> str:
+        """Close any active session plan and open a new thread back in Plan/Discuss."""
         open_thread = self.session.get_open_thread()
         if open_thread.mode != ModeName.PLAN.value:
-            raise ValueError("discard is only available in Plan mode.")
+            raise ValueError("resume_discussing is only available in Plan mode.")
 
         closed_plan_id = self.close_active_plan()
         if closed_plan_id:
@@ -4415,14 +4449,14 @@ class SessionAgentRunner:
             ws_mgr.archive_session_plan_files(self.session.agent_id, self.session.id)
         except Exception:
             logger.debug(
-                "Failed to archive plan files on discard for session %s",
+                "Failed to archive plan files on resume_discussing for session %s",
                 self.session.id,
                 exc_info=True,
             )
 
         self._pending_phase_transition = (ModeName.PLAN.value, PlanPhase.DISCUSS.value, False)
         self._pending_retained_skills = None
-        return "Discarded active plan and resetting session to a new Plan/Discuss thread."
+        return "Closed the active plan and reset the session to a new Plan/Discuss thread."
 
     async def transition_to_phase(
         self,
@@ -4439,6 +4473,9 @@ class SessionAgentRunner:
             phase=resolved_phase,
             retained_skills=retained_skills,
         )
+        # Keep the persisted config in sync with the open thread (INV-028).
+        self.session.config.mode = resolved_mode
+        self.session.touch()
         if auto_wake and not self.session.paused:
             new_thread.status = AgentStatus.AWAITING_LLM
 
@@ -4473,6 +4510,28 @@ class SessionAgentRunner:
                     pending_wait_json=new_thread.pending_wait,
                     created_at=new_thread.created_at,
                     touched_at=new_thread.last_touched_at,
+                )
+                await _tr_repo.upsert_session(
+                    _conn,
+                    session_id=self.session.id,
+                    agent_id=self.session.agent_id,
+                    custom_name=self.session.custom_name,
+                    daemon_name=self.session.daemon_name,
+                    head_attempt_id=self.session.head_attempt_id,
+                    config_json=self.session.config.model_dump(mode="json"),
+                    status=self.session.status.value,
+                    paused=self.session.paused,
+                    active_plan_id=self.session.active_plan_id,
+                    provenance_json=(
+                        self.session.provenance.model_dump(mode="json")
+                        if self.session.provenance
+                        else None
+                    ),
+                    lineage_json=[p.model_dump(mode="json") for p in self.session.lineage],
+                    total_exchange_count=self.session.total_exchange_count,
+                    archived=getattr(self.session, "archived", False),
+                    created_at=self.session.created_at,
+                    touched_at=self.session.last_touched_at,
                 )
         except Exception:
             logger.exception("Failed to persist thread transition for session %s", self.session.id)

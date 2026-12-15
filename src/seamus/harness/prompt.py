@@ -88,7 +88,7 @@ class OperationalModeSection(BaseModel):
     phase_workflow: list[str] = Field(default_factory=list)
     plan_document_specification: PlanDocumentSpec | None = None
     active_plan_context: ActivePlanPromptContext | None = None
-    transition_and_discard_rules: list[str] | None = None
+    transition_rules: list[str] | None = None
 
 
 class DynamicContext(BaseModel):
@@ -370,10 +370,21 @@ def build_operational_mode_section(
                     "changes directly."
                 ),
                 ask_rule,
+                (
+                    "Escalate via `enter_plan_mode()` when the work needs the phased "
+                    "explore -> plan -> execute workflow; stay in chat for direct answers and "
+                    "small edits."
+                ),
             ],
             phase_workflow=[
                 f"Read relevant files in {codebase_ref} before editing.",
                 "Implement minimal changes and verify with project checks.",
+            ],
+            transition_rules=[
+                (
+                    "Call `enter_plan_mode()` when the work warrants Plan mode; keep small, direct "
+                    "tasks in chat."
+                )
             ],
         )
 
@@ -442,8 +453,11 @@ def build_operational_mode_section(
                 "2. Batch any uninferable questions into one focused inquiry.",
                 f"3. Save self-sufficient notes in {notes_target}, then call `plan()`.",
             ],
-            transition_and_discard_rules=[
-                "Call `plan()` once notes are saved; call `discard()` ONLY on user instruction."
+            transition_rules=[
+                (
+                    "Call `plan()` once notes are saved; call `resume_discussing()` ONLY on user "
+                    "instruction."
+                )
             ],
         )
 
@@ -475,7 +489,7 @@ def build_operational_mode_section(
             ]
             make_rules = [
                 "No agent tool advances to Execute; the user clicks **Proceed** on the Plan tab.",
-                "Call `discard()` ONLY when explicitly instructed by the user.",
+                "Call `resume_discussing()` ONLY when explicitly instructed by the user.",
             ]
         else:
             phase_desc_text = (
@@ -500,7 +514,7 @@ def build_operational_mode_section(
                     "Transition via `start_executing()` only after presenting the plan and "
                     "receiving user approval."
                 ),
-                "Call `discard()` ONLY when explicitly instructed by the user.",
+                "Call `resume_discussing()` ONLY when explicitly instructed by the user.",
             ]
 
         return OperationalModeSection(
@@ -517,7 +531,7 @@ def build_operational_mode_section(
                 mounted_projects=mounted_projects, workdir=workdir
             ),
             active_plan_context=active_plan_ctx if artifacts_enabled else None,
-            transition_and_discard_rules=make_rules,
+            transition_rules=make_rules,
         )
 
     # PlanPhase.EXECUTE
@@ -562,9 +576,9 @@ def build_operational_mode_section(
             "4. Summarize changes and verification results concisely for Sync PR review.",
         ],
         active_plan_context=active_plan_ctx if artifacts_enabled else None,
-        transition_and_discard_rules=[
+        transition_rules=[
             sync_rule,
-            "Call `discard()` ONLY when explicitly instructed by the user.",
+            "Call `resume_discussing()` ONLY when explicitly instructed by the user.",
         ],
     )
 
