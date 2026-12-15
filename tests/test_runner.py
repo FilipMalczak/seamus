@@ -1,6 +1,7 @@
 """Unit tests for SessionAgentRunner, EventBroadcaster, and status lifecycle."""
 
 import asyncio
+import gc
 from collections.abc import AsyncGenerator
 from pathlib import Path
 from typing import Any
@@ -840,7 +841,6 @@ async def test_seamus_langgraph_agent_resumes_from_checkpoint_on_recursion_limit
     from langgraph.checkpoint.memory import MemorySaver
     from langgraph.graph import END, START, MessagesState, StateGraph
 
-    from seamus.harness import runner as runner_mod
     from seamus.harness.runner import SeamusLangGraphAgent
 
     class LoopState(MessagesState):
@@ -860,14 +860,14 @@ async def test_seamus_langgraph_agent_resumes_from_checkpoint_on_recursion_limit
     compiled = graph_builder.compile(checkpointer=MemorySaver())
 
     gc_calls = 0
-    real_collect = runner_mod.gc.collect
+    real_collect = gc.collect
 
     def spy_collect(*args: Any, **kwargs: Any) -> int:
         nonlocal gc_calls
         gc_calls += 1
         return real_collect(*args, **kwargs)
 
-    monkeypatch.setattr(runner_mod.gc, "collect", spy_collect)
+    monkeypatch.setattr(gc, "collect", spy_collect)
 
     agent = SeamusLangGraphAgent(
         name="recursion-resume-test",
@@ -927,7 +927,7 @@ async def test_seamus_langgraph_agent_recursion_resume_stops_on_drain_or_no_chec
     )
     run_control = RunControl()
     run_control.request_drain("paused")
-    agent_drain._run_control = run_control  # type: ignore[attr-defined]
+    agent_drain._run_control = run_control
 
     events_drain = [
         ev
