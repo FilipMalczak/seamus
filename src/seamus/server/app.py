@@ -54,7 +54,7 @@ async def _background_hydration_and_recovery() -> None:
         except asyncio.CancelledError:
             raise
         except Exception:
-            logger.debug("Background startup hydration retry failed", exc_info=True)
+            logger.warning("Background startup hydration retry failed", exc_info=True)
         await asyncio.sleep(2.0)
 
 
@@ -105,7 +105,7 @@ async def _app_lifespan(_app: FastAPI) -> AsyncIterator[None]:
             else:
                 recovery_task = asyncio.create_task(_background_hydration_and_recovery())
     except Exception:
-        logger.debug("Startup recovery hook encountered an error", exc_info=True)
+        logger.exception("Startup recovery hook encountered an error")
 
     try:
         yield
