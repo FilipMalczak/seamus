@@ -756,8 +756,83 @@ async def test_pre_0087_additive_sql_migration_and_multi_attempt_roundtrip(
         assert t_id in s2.attempts[a1.id].threads
         assert t2.id in s2.threads
         assert t_id not in s2.threads
+
+        # User metadata columns and the thread_comments table are added additively.
+        from sqlalchemy import inspect as sa_inspect
+
+        async with upgraded_db.engine.connect() as conn:
+            columns = await conn.run_sync(
+                lambda sync_conn: {
+                    table: {col["name"] for col in sa_inspect(sync_conn).get_columns(table)}
+                    for table in ("agents", "sessions", "threads")
+                }
+            )
+            table_names = await conn.run_sync(
+                lambda sync_conn: set(sa_inspect(sync_conn).get_table_names())
+            )
+        assert "metadata_json" in columns["agents"]
+        assert "metadata_json" in columns["sessions"]
+        assert "metadata_json" in columns["threads"]
+        assert "thread_comments" in table_names
     finally:
         await upgraded_db.close()
+
+
+async def test_metadata_and_comments_sql_roundtrip(
+    sql_repo: SqlPersistenceRepository,
+) -> None:
+    """User metadata and thread comments survive a backfill -> hydrate round trip."""
+    from seamus.config.models import AgentConfig, InferenceConfig, InferenceFormat
+    from seamus.domain.entities import ThreadComment
+    from seamus.harness.store import HarnessStore
+    from seamus.persistence.backfill import backfill_store_to_sql
+    from seamus.persistence.db.engine import reset_db_manager
+
+    reset_db_manager(sql_repo.db)
+    store = HarnessStore()
+    cfg = AgentConfig(
+        inference=InferenceConfig(format=InferenceFormat.STEERABLE, base_url="http://steerable"),
+        model_name="test-model",
+    )
+    agent = store.create_agent(cfg, name="meta-agent")
+    session = store.create_session(str(agent.id), name="meta-session")
+    thread = session.get_open_thread()
+    thread.append_event({"type": "USER_MESSAGE", "id": "u1", "content": "hi"})
+
+    agent.metadata.notes = "agent note"
+    agent.metadata.labels = ["infra"]
+    agent.metadata.properties = {"priority": 3, "pinned": True, "owner": None}
+    session.metadata.labels = ["needs-review"]
+    thread.metadata.notes = "thread note"
+    comment = ThreadComment(thread_id=thread.id, text="anchored", anchor_seq=1)
+    thread.comments.append(comment)
+
+    assert await backfill_store_to_sql(store, repo=sql_repo) is True
+
+    hydrated = HarnessStore()
+    assert await hydrated.hydrate_from_sql() is True
+    restored_agent = hydrated._agents[agent.id]
+    restored_session = restored_agent.sessions[session.id]
+    restored_thread = restored_session.threads[thread.id]
+
+    assert restored_agent.metadata.notes == "agent note"
+    assert restored_agent.metadata.labels == ["infra"]
+    assert restored_agent.metadata.properties == {"priority": 3, "pinned": True, "owner": None}
+    assert restored_session.metadata.labels == ["needs-review"]
+    assert restored_thread.metadata.notes == "thread note"
+
+    # Comments hydrate lazily on first access, never on the cold hydration path.
+    assert restored_thread.comments_loaded is False
+    await hydrated.ensure_thread_events_loaded(restored_session, restored_thread.id)
+    assert restored_thread.comments_loaded is True
+    assert [c.text for c in restored_thread.comments] == ["anchored"]
+    assert restored_thread.comments[0].anchor_seq == 1
+
+    # Purging a session removes its comments.
+    async with sql_repo.db.transaction() as conn:
+        await sql_repo.purge_thread_comments_for_session(conn, [thread.id])
+    rows = await sql_repo.list_thread_comments(thread.id)
+    assert rows == []
 
 
 async def test_session_position_additive_migration_backfills_once(tmp_path: Path) -> None:

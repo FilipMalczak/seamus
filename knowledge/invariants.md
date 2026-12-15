@@ -35,8 +35,8 @@ Properties and rules that must always hold across the repository.
 - **Enforcement**: Slug validation in domain entities and scope check in the repository store.
 
 ### INV-007: Scoped Resource Deletion Invariant
-- **Statement**: HTTP DELETE operations are strictly prohibited across the entire API surface, with the sole exception of explicit Agent (`DELETE /api/v-alpha/agent/{agent_identifier}`) and Session (`DELETE /api/v-alpha/agent/{agent_identifier}/session/{session_identifier}`) lifecycle hard deletion. Threads, messages, checkpoints, artifacts, secrets, and steerable queues cannot be deleted via HTTP DELETE.
-- **Justification**: [REQ-007](./requirements.md#req-007-safe-non-destructive-api-surface), [0002-SUPERSEDED-harness-server-mvp.md](../decisions/0002-SUPERSEDED-harness-server-mvp.md), [0069-SUPERSEDED-archive-and-delete-lifecycle.md](../decisions/0069-SUPERSEDED-archive-and-delete-lifecycle.md).
+- **Statement**: HTTP DELETE operations are strictly prohibited across the entire API surface, with the sole exceptions being explicit Agent (`DELETE /api/v-alpha/agent/{agent_identifier}`) and Session (`DELETE /api/v-alpha/agent/{agent_identifier}/session/{session_identifier}`) lifecycle hard deletion, and deletion of a single user-authored annotation (thread comment) via `DELETE .../comments/{comment_id}`. Threads, messages, checkpoints, artifacts, secrets, steerable queues, and agent-visible conversation events cannot be deleted via HTTP DELETE. Comment deletion is exempt because comments are user-side annotations that are never part of a thread's event stream, checkpoints, or prompts, so removing one cannot corrupt or rewrite conversation history; the exemption is scoped to the comment collection only and must not be widened to any other resource.
+- **Justification**: [REQ-007](./requirements.md#req-007-safe-non-destructive-api-surface), [0002-SUPERSEDED-harness-server-mvp.md](../decisions/0002-SUPERSEDED-harness-server-mvp.md), [0069-SUPERSEDED-archive-and-delete-lifecycle.md](../decisions/0069-SUPERSEDED-archive-and-delete-lifecycle.md), [REQ-080](./requirements.md#req-080-user-only-entity-metadata-and-inline-thread-comments).
 - **Enforcement**: Server router definitions and route method verification in `tests/test_server.py::test_no_delete_invariant_on_routes`.
 
 ### INV-008: UI Client-Side Busy Guard
@@ -569,6 +569,17 @@ Properties and rules that must always hold across the repository.
 - **Justification**: [REQ-074](./requirements.md#req-074-read-only-browsing-and-inspection-of-archived-agents-and-sessions), [0114-archived-agents-and-sessions-browser.md](../decisions/0114-archived-agents-and-sessions-browser.md), [0087-session-attempt-layer.md](../decisions/0087-session-attempt-layer.md).
 - **Enforcement**: `src/seamus/harness/archive.py` (`resolve_display_thread`, `ArchiveWorkspaceCache`, `load_thread_events`), `src/seamus/harness/inspector.py` (`build_inspect_report` with `read_only=True`), `src/seamus/server/routes/archive.py`, `src/seamus/persistence/db/repository.py` (`load_archived_entities`), `tests/test_archive.py`, `ui/tests/archiveBrowser.test.mjs`.
 
+### INV-094: Metadata and Comments Are User-Only, Never Agent-Visible
+- **Statement**:
+  1. **Metadata Scope**: `notes`, `labels`, and `properties` exist only on `Agent`, `Session`, and `Thread`. They must never be attached to `Attempt`, must never be emitted into AG-UI events, and must never be read while composing a model prompt, a system prompt, a checkpoint payload, or a `format_thread_history` projection.
+  2. **Comments Never Enter the Event Log**: Thread comments live only in the `thread_comments` SQL table and the in-memory `Thread.comments` cache. They are never appended to `thread.events`, never serialized into checkpoints, never written into the `thread_events` table, and never reach `format_thread_history`. Any code path that reads `thread.events` — branch extraction, retry extraction, rewind, checkpoint restore, forking — therefore observes exactly the pre-comment stream.
+  3. **Splice at Aggregation Only**: Comments appear in a chat stream only because `splice_comments_into_events` inserts synthetic `COMMENT` pseudo-events immediately before aggregation, keyed by `anchor_seq`. `anchor_seq` counts the resolved owning-thread events preceding the comment and is clamped to `[0, len(events)]`; out-of-range anchors are rejected with HTTP 400 instead of silently landing somewhere else. Multiple comments sharing an anchor render in ascending `(sort_order, created_at, id)` order.
+  4. **Owning-Thread Anchoring**: A comment's `anchor_seq` is always resolved against the resolved event stream of the thread that owns it. In merged session views, a comment authored against an attempt's thread is rendered when that attempt's events are aggregated and must never be re-anchored onto a different thread.
+  5. **Read-Only Archive**: Archived surfaces expose metadata and comments for reading only; metadata PATCH and comment mutations are limited to live entities and are absent from the archive router.
+- **Rationale**: These are user work aids. If they leaked into the event log or the prompt, they would change model behaviour, invalidate checkpoint and branch reproducibility, and corrupt the storage split between user-visible state and harness state ([INV-018](#inv-018-authoritative-git-vs-sql-storage-split--checkpoint-isolation)).
+- **Justification**: [REQ-080](./requirements.md#req-080-user-only-entity-metadata-and-inline-thread-comments), [0124-user-metadata-and-comments.md](../decisions/0124-user-metadata-and-comments.md), [0087-session-attempt-layer.md](../decisions/0087-session-attempt-layer.md), [0088-storage-split-and-event-dedup.md](../decisions/0088-storage-split-and-event-dedup.md).
+- **Enforcement**: `src/seamus/harness/messages.py` (`splice_comments_into_events`, `build_thread_chat_messages`, `COMMENT` handling in `aggregate_events_to_chat_messages`), `src/seamus/harness/comments.py` (`resolve_anchor_seq`, `find_bubble_event_span`), `src/seamus/harness/store.py` (comment CRUD that touches only `Thread.comments` and SQL), `src/seamus/domain/entities.py` (`EntityMetadata` attached to Agent/Session/Thread only), `tests/test_metadata_comments.py`.
+
 
 ### INV-091: Session Ownership Is a Single Replicated Fact
 - **Statement**:
@@ -695,4 +706,5 @@ Properties and rules that must always hold across the repository.
 - [0115-session-movability-and-manual-ordering.md](../decisions/0115-session-movability-and-manual-ordering.md)
 - [0116-collapsed-row-action-group.md](../decisions/0116-collapsed-row-action-group.md)
 - [0122-budgeting-and-spend-limits.md](../decisions/0122-budgeting-and-spend-limits.md)
+- [0124-user-metadata-and-comments.md](../decisions/0124-user-metadata-and-comments.md)
 - [persistence.md](./persistence.md)

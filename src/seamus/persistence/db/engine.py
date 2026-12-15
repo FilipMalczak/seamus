@@ -62,6 +62,8 @@ def _apply_additive_migrations(sync_conn: Any) -> None:
                 )
                 """
             )
+        if "metadata_json" not in agent_cols:
+            sync_conn.exec_driver_sql(f"ALTER TABLE agents ADD COLUMN metadata_json {json_col_ddl}")
 
     if "sessions" in existing_tables:
         session_cols = {col["name"] for col in inspector.get_columns("sessions")}
@@ -88,6 +90,10 @@ def _apply_additive_migrations(sync_conn: Any) -> None:
                            OR (s2.created_at = sessions.created_at AND s2.id < sessions.id))
                 )
                 """
+            )
+        if "metadata_json" not in session_cols:
+            sync_conn.exec_driver_sql(
+                f"ALTER TABLE sessions ADD COLUMN metadata_json {json_col_ddl}"
             )
 
     if "attempts" in existing_tables:
@@ -119,6 +125,10 @@ def _apply_additive_migrations(sync_conn: Any) -> None:
         if "pending_wait_json" not in thread_cols:
             sync_conn.exec_driver_sql(
                 f"ALTER TABLE threads ADD COLUMN pending_wait_json {json_col_ddl}"
+            )
+        if "metadata_json" not in thread_cols:
+            sync_conn.exec_driver_sql(
+                f"ALTER TABLE threads ADD COLUMN metadata_json {json_col_ddl}"
             )
 
     if "thread_events" in existing_tables:

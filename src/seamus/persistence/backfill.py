@@ -29,7 +29,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 BACKFILL_STATE_KEY = "sql_backfill_status"
-BACKFILL_SCHEMA_VERSION = 3
+BACKFILL_SCHEMA_VERSION = 4
 
 
 def _event_type_and_payload(event: Any) -> tuple[str, dict[str, Any]]:
@@ -89,6 +89,7 @@ async def backfill_store_to_sql(
                 generated_name=agent.generated_name or "",
                 config_json=agent.config.model_dump(mode="json"),
                 credentials_snapshot_json=_credentials_snapshot_dict(agent.config),
+                metadata_json=agent.metadata.model_dump(mode="json"),
                 archived=getattr(agent, "archived", False),
                 created_at=agent.created_at,
                 updated_at=getattr(agent, "updated_at", agent.created_at),
@@ -117,6 +118,7 @@ async def backfill_store_to_sql(
                     lineage_json=[p.model_dump(mode="json") for p in session.lineage],
                     head_attempt_id=session.head_attempt_id,
                     total_exchange_count=session.total_exchange_count,
+                    metadata_json=session.metadata.model_dump(mode="json"),
                     archived=getattr(session, "archived", False),
                     created_at=session.created_at,
                     touched_at=session.last_touched_at,
@@ -185,9 +187,22 @@ async def backfill_store_to_sql(
                                 else thread.persisted_event_count
                             ),
                             pending_wait_json=thread.pending_wait,
+                            metadata_json=thread.metadata.model_dump(mode="json"),
                             created_at=thread.created_at,
                             touched_at=thread.last_touched_at,
                         )
+                        if thread.comments_loaded:
+                            for comment in thread.comments:
+                                await sql_repo.upsert_thread_comment(
+                                    conn,
+                                    comment_id=comment.id,
+                                    thread_id=thread.id,
+                                    text=comment.text,
+                                    anchor_seq=comment.anchor_seq,
+                                    sort_order=comment.sort_order,
+                                    created_at=comment.created_at,
+                                    updated_at=comment.updated_at,
+                                )
                         existing_events = await sql_repo.get_thread_events(thread.id)
                         if len(thread.events) > len(existing_events):
                             tail_rows: list[
@@ -424,6 +439,7 @@ async def persist_entities_to_sql(
             generated_name=agent.generated_name or "",
             config_json=agent.config.model_dump(mode="json"),
             credentials_snapshot_json=_credentials_snapshot_dict(agent.config),
+            metadata_json=agent.metadata.model_dump(mode="json"),
             archived=getattr(agent, "archived", False),
             created_at=agent.created_at,
             updated_at=getattr(agent, "last_touched_at", agent.created_at),
@@ -449,6 +465,7 @@ async def persist_entities_to_sql(
                 lineage_json=[p.model_dump(mode="json") for p in session.lineage],
                 head_attempt_id=session.head_attempt_id,
                 total_exchange_count=session.total_exchange_count,
+                metadata_json=session.metadata.model_dump(mode="json"),
                 archived=getattr(session, "archived", False),
                 created_at=session.created_at,
                 touched_at=session.last_touched_at,
@@ -511,9 +528,22 @@ async def persist_entities_to_sql(
                     base_commit_sha=th.base_commit_sha,
                     event_count=(len(th.events) if th.events_loaded else th.persisted_event_count),
                     pending_wait_json=th.pending_wait,
+                    metadata_json=th.metadata.model_dump(mode="json"),
                     created_at=th.created_at,
                     touched_at=th.last_touched_at,
                 )
+                if th.comments_loaded:
+                    for comment in th.comments:
+                        await sql_repo.upsert_thread_comment(
+                            conn,
+                            comment_id=comment.id,
+                            thread_id=th.id,
+                            text=comment.text,
+                            anchor_seq=comment.anchor_seq,
+                            sort_order=comment.sort_order,
+                            created_at=comment.created_at,
+                            updated_at=comment.updated_at,
+                        )
                 if th.events:
                     existing = await sql_repo.get_thread_events(th.id)
                     if len(th.events) > len(existing):

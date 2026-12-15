@@ -20,12 +20,20 @@ import {
   Plus,
   Settings,
   Sparkles,
+  StickyNote,
+  Tag,
   Trash2,
   Wrench,
 } from "lucide-react";
 import { getAgent, getSession } from "../api/client";
-import type { AgentConfig, AgentStatus, SystemInfoResponse } from "../api/types";
+import type {
+  AgentConfig,
+  AgentStatus,
+  EntityMetadata,
+  SystemInfoResponse,
+} from "../api/types";
 import type { FullAgentNode } from "../hooks/useAgentsTree";
+import type { MetadataScope } from "./MetadataModal";
 import { RowActionGroup } from "./RowActionGroup";
 import { formatCost } from "../utils/formatCost";
 import {
@@ -81,6 +89,12 @@ interface SidebarProps {
   ) => Promise<void>;
   onReorderSessions?: (agentId: string, orderedSessionIds: string[]) => Promise<void>;
   onReorderAgents?: (orderedAgentIds: string[]) => Promise<void>;
+  onOpenMetadata?: (
+    scope: MetadataScope,
+    agentId: string,
+    sessionId?: string | null,
+    threadId?: string | null
+  ) => void;
 }
 
 export function Sidebar({
@@ -114,6 +128,7 @@ export function Sidebar({
   onMoveSession,
   onReorderSessions,
   onReorderAgents,
+  onOpenMetadata,
 }: SidebarProps) {
   const expandedAgentsKey =
     mode === "archived" ? `${TREE_EXPANDED_AGENTS_KEY}.archived` : TREE_EXPANDED_AGENTS_KEY;
@@ -360,7 +375,6 @@ export function Sidebar({
   useEffect(() => {
     writeExpansionMap(expandedAgentsKey, expandedAgents);
   }, [expandedAgents, expandedAgentsKey]);
-
   useEffect(() => {
     writeExpansionMap(expandedSessionsKey, expandedSessions);
   }, [expandedSessions, expandedSessionsKey]);
@@ -432,6 +446,43 @@ export function Sidebar({
       setEditingKey(null);
     }
   };
+
+  const renderMetadataIndicators = (metadata?: EntityMetadata | null) => {
+    if (!metadata) return null;
+    const hasNotes = Boolean(metadata.notes?.trim());
+    const hasProperties = Object.keys(metadata.properties ?? {}).length > 0;
+    const hasLabels = (metadata.labels?.length ?? 0) > 0;
+    if (!hasNotes && !hasProperties && !hasLabels) return null;
+    return (
+      <span className="node-metadata-icons">
+        {hasNotes && (
+          <span className="node-metadata-icon" title="Has notes">
+            <StickyNote className="size-3 text-amber-300" />
+          </span>
+        )}
+        {hasProperties && (
+          <span className="node-metadata-icon" title="Has properties">
+            <Tag className="size-3 text-emerald-300" />
+          </span>
+        )}
+      </span>
+    );
+  };
+
+
+  const renderLabelPills = (metadata?: EntityMetadata | null) => {
+    if (!metadata || (metadata.labels?.length ?? 0) === 0) return null;
+    return (
+      <div className="metadata-tree-labels">
+        {metadata.labels.map((label) => (
+          <span key={label} className="metadata-label-pill">
+            {label}
+          </span>
+        ))}
+      </div>
+    );
+  };
+
 
   const renderSessionStatusIcon = (st: AgentStatus) => {
     switch (st) {
@@ -699,6 +750,7 @@ export function Sidebar({
                   )}
 
                   <div className="node-actions">
+                    {renderMetadataIndicators(agent.metadata)}
                     {!readOnly && (
                       <button
                         type="button"
@@ -715,6 +767,19 @@ export function Sidebar({
                     <RowActionGroup
                       actions={
                         <>
+                          {!readOnly && (
+                            <button
+                              type="button"
+                              className="icon-action-btn"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onOpenMetadata?.("agent", agent.id);
+                              }}
+                              title="Agent Metadata"
+                            >
+                              <Tag className="size-3" />
+                            </button>
+                          )}
                           {!readOnly && !isEditingAgent && (
                             <button
                               type="button"
@@ -797,6 +862,7 @@ export function Sidebar({
                     />
                   </div>
                 </div>
+                {renderLabelPills(agent.metadata)}
 
                 {isAgentExpanded && (
                   <div className="tree-sessions-container">
@@ -1000,9 +1066,23 @@ export function Sidebar({
                               </span>
 
                               <div className="node-actions">
+                                {renderMetadataIndicators(session.metadata)}
                                 <RowActionGroup
                                   actions={
                                     <>
+                                      {!readOnly && (
+                                        <button
+                                          type="button"
+                                          className="icon-action-btn"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            onOpenMetadata?.("session", agent.id, session.id);
+                                          }}
+                                          title="Session Metadata"
+                                        >
+                                          <Tag className="size-3" />
+                                        </button>
+                                      )}
                                       {!readOnly && !isEditingSession && (
                                         <button
                                           type="button"
@@ -1108,6 +1188,7 @@ export function Sidebar({
                                 />
                               </div>
                             </div>
+                            {renderLabelPills(session.metadata)}
 
                             {isSessionExpanded && (
                               <div className="tree-threads-container">
@@ -1220,6 +1301,7 @@ export function Sidebar({
                                         </button>
 
                                         <div className="thread-right-actions">
+                                          {renderMetadataIndicators(thread.metadata)}
                                           {(thread.attempt_count ?? 1) > 1 && (
                                             <span
                                               className="thread-attempts-badge"
@@ -1245,22 +1327,40 @@ export function Sidebar({
                                             <RowActionGroup
                                               compact
                                               actions={
-                                                !isEditingThread ? (
+                                                <>
                                                   <button
                                                     type="button"
                                                     className="icon-action-btn"
                                                     onClick={(e) => {
                                                       e.stopPropagation();
-                                                      startEditing(
-                                                        `thread:${thread.id}`,
-                                                        thread.name
+                                                      onOpenMetadata?.(
+                                                        "thread",
+                                                        agent.id,
+                                                        session.id,
+                                                        thread.id
                                                       );
                                                     }}
-                                                    title="Edit Thread Name"
+                                                    title="Thread Metadata"
                                                   >
-                                                    <Pencil className="size-2.5" />
+                                                    <Tag className="size-2.5" />
                                                   </button>
-                                                ) : undefined
+                                                  {!isEditingThread ? (
+                                                    <button
+                                                      type="button"
+                                                      className="icon-action-btn"
+                                                      onClick={(e) => {
+                                                        e.stopPropagation();
+                                                        startEditing(
+                                                          `thread:${thread.id}`,
+                                                          thread.name
+                                                        );
+                                                      }}
+                                                      title="Edit Thread Name"
+                                                    >
+                                                      <Pencil className="size-2.5" />
+                                                    </button>
+                                                  ) : undefined}
+                                                </>
                                               }
                                               pinned={
                                                 isEditingThread ? (

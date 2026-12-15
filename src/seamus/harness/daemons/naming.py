@@ -153,6 +153,7 @@ async def execute_thread_naming(runner: SessionAgentRunner, thread: Thread) -> s
                 event_count=(
                     len(thread.events) if thread.events_loaded else thread.persisted_event_count
                 ),
+                metadata_json=thread.metadata.model_dump(mode="json"),
                 pending_wait_json=thread.pending_wait,
                 created_at=thread.created_at,
                 touched_at=thread.last_touched_at,
@@ -261,6 +262,7 @@ async def execute_session_naming(runner: SessionAgentRunner) -> str | None:
                 ),
                 lineage_json=[p.model_dump(mode="json") for p in runner.session.lineage],
                 total_exchange_count=runner.session.total_exchange_count,
+                metadata_json=runner.session.metadata.model_dump(mode="json"),
                 archived=getattr(runner.session, "archived", False),
                 created_at=runner.session.created_at,
                 touched_at=runner.session.last_touched_at,

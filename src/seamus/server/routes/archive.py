@@ -43,8 +43,8 @@ from seamus.harness.archive import (
 from seamus.harness.artifacts import ArtifactResolver
 from seamus.harness.inspector import AgentInspectReport, InspectDirs, build_inspect_report
 from seamus.harness.messages import (
-    aggregate_events_to_chat_messages,
     build_attempt_chat_messages,
+    build_thread_chat_messages,
     paginate_chat_messages,
 )
 from seamus.persistence.workspace import get_workspace_manager
@@ -64,6 +64,7 @@ from seamus.server.schemas import (
     ArchiveWorkspaceState,
     AttemptDetailResponse,
     AttemptSummaryResponse,
+    EntityMetadataSchema,
     PaginatedMessagesResponse,
     SessionDiffResponse,
     TreeSessionResponse,
@@ -175,6 +176,7 @@ async def get_archive_tree() -> list[AgentTreeResponse]:
                     ],
                     cost_usd=float(s_cost) if s_cost is not None else None,
                     archived=True,
+                    metadata=EntityMetadataSchema.model_validate(s.metadata),
                 )
             )
         # Archived agents only report their archived sessions; their cost totals stay live-only.
@@ -190,6 +192,7 @@ async def get_archive_tree() -> list[AgentTreeResponse]:
                 cost_usd=float(active_cost) if active_cost is not None else None,
                 total_cost_usd=float(total_cost) if total_cost is not None else None,
                 archived=index.is_agent_archived(agent),
+                metadata=EntityMetadataSchema.model_validate(agent.metadata),
             )
         )
     return trees
@@ -337,8 +340,11 @@ async def get_archived_thread_messages(
         limit = get_system_settings_store().get_settings().api_batch_size
 
     attempts_by_id = {str(a.id): a for a in session.attempts.values()}
-    chat_messages = aggregate_events_to_chat_messages(
-        session.resolve_thread_events(thread.id), attempts_by_id=attempts_by_id
+    chat_messages = build_thread_chat_messages(
+        thread,
+        session.resolve_thread_events(thread.id),
+        comments=session.resolve_thread_comments(thread.id),
+        attempts_by_id=attempts_by_id,
     )
     return paginate_chat_messages(
         chat_messages,
@@ -368,6 +374,8 @@ async def get_archived_transcript(
     include_health: bool | None = None,
     include_errors: bool | None = None,
     include_inference_stopped: bool | None = None,
+    include_daemons: bool | None = None,
+    include_comments: bool | None = None,
     include_reasoning: bool | None = None,
     include_tool_calls: bool | None = None,
     include_timestamps: bool | None = None,
@@ -394,6 +402,8 @@ async def get_archived_transcript(
             "include_health": include_health,
             "include_errors": include_errors,
             "include_inference_stopped": include_inference_stopped,
+            "include_daemons": include_daemons,
+            "include_comments": include_comments,
             "include_reasoning": include_reasoning,
             "include_tool_calls": include_tool_calls,
             "include_timestamps": include_timestamps,

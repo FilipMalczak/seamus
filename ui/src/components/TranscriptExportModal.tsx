@@ -28,6 +28,7 @@ const FLAGS: TranscriptFlag[] = [
   { key: "include_errors", label: "Run errors", defaultValue: true },
   { key: "include_inference_stopped", label: "Inference-stopped markers", defaultValue: true },
   { key: "include_daemons", label: "Daemon answers", defaultValue: true },
+  { key: "include_comments", label: "User comments", defaultValue: true },
   { key: "include_reasoning", label: "Reasoning", defaultValue: false },
   { key: "include_tool_calls", label: "Tool call names", defaultValue: false },
   { key: "include_health", label: "Health events", defaultValue: false },
@@ -86,6 +87,7 @@ const PRESETS: {
       include_hidden_summaries: false,
       include_rewound: false,
       include_daemons: false,
+      include_comments: false,
     }),
   },
 ];

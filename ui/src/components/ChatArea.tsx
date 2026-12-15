@@ -46,6 +46,14 @@ import {
   writeComposerDraft,
 } from "../utils/composerDraft";
 import { useThreadStream } from "../hooks/useThreadStream";
+import {
+  createSessionComment,
+  createThreadComment,
+  deleteSessionComment,
+  deleteThreadComment,
+  updateSessionComment,
+  updateThreadComment,
+} from "../api/client";
 import { TranscriptExportModal } from "./TranscriptExportModal";import { useInteractionNotifications } from "../hooks/useInteractionNotifications";
 import { useAutoGrowTextarea } from "../hooks/useAutoGrowTextarea";
 import { computeBubbleSequenceIndices, TRAILING_GAP_KEY, computeCompactGaps, extractBubblesFromMessages } from "../utils/sequence";
@@ -204,6 +212,11 @@ export function ChatArea({
     setInputText(readComposerDraft(draftKey));
   }
   const [composerExpanded, setComposerExpanded] = useState<boolean>(false);
+  const [commentDraft, setCommentDraft] = useState<{
+    anchor: { afterBubbleId?: string; beforeBubbleId?: string; afterCommentId?: string };
+    text: string;
+  } | null>(null);
+  const [commentBusy, setCommentBusy] = useState(false);
   const viewportRef = useRef<HTMLDivElement>(null);
   const viewportEndRef = useRef<HTMLDivElement>(null);
   const { textareaRef } = useAutoGrowTextarea({
@@ -266,6 +279,7 @@ export function ChatArea({
     jumpToLatest,
     syncVisibilityWindow,
     pruneMemory,
+    refreshMessages,
     trailingHiddenRef,
   } = useThreadStream(
     agentId,
@@ -286,6 +300,86 @@ export function ChatArea({
       onSessionPausedChange,
       onUsageUpdate,
     }
+  );
+
+  const handleAddComment = useCallback(
+    async (anchor: {
+      afterBubbleId?: string;
+      beforeBubbleId?: string;
+      afterCommentId?: string;
+      threadId?: string;
+    }) => {
+      setCommentDraft({
+        anchor: {
+          afterBubbleId: anchor.afterBubbleId,
+          beforeBubbleId: anchor.beforeBubbleId,
+          afterCommentId: anchor.afterCommentId,
+        },
+        text: "",
+      });
+    },
+    []
+  );
+
+  const submitCommentDraft = useCallback(async () => {
+    if (!commentDraft || !commentDraft.text.trim() || !agentId || !sessionId) return;
+    if (archived) return;
+    setCommentBusy(true);
+    try {
+      const payload = {
+        text: commentDraft.text.trim(),
+        ...(commentDraft.anchor.afterBubbleId
+          ? { after_bubble_id: commentDraft.anchor.afterBubbleId }
+          : {}),
+        ...(commentDraft.anchor.beforeBubbleId
+          ? { before_bubble_id: commentDraft.anchor.beforeBubbleId }
+          : {}),
+        ...(commentDraft.anchor.afterCommentId
+          ? { after_comment_id: commentDraft.anchor.afterCommentId }
+          : {}),
+      };
+      if (isSessionView || !thread) {
+        await createSessionComment(agentId, sessionId, {
+          ...payload,
+          ...(selectedAttemptId ? { attempt_id: selectedAttemptId } : {}),
+          ...(thread?.id ? { thread_id: thread.id } : {}),
+        });
+      } else {
+        await createThreadComment(agentId, sessionId, thread.id, payload);
+      }
+      setCommentDraft(null);
+      await refreshMessages();
+    } catch (err) {
+      console.error("Failed to create comment:", err);
+    } finally {
+      setCommentBusy(false);
+    }
+  }, [archived, commentDraft, agentId, sessionId, isSessionView, thread, selectedAttemptId, refreshMessages]);
+
+  const handleEditComment = useCallback(
+    async (commentId: string, text: string) => {
+      if (!agentId || !sessionId || archived) return;
+      if (isSessionView || !thread) {
+        await updateSessionComment(agentId, sessionId, commentId, { text });
+      } else {
+        await updateThreadComment(agentId, sessionId, thread.id, commentId, { text });
+      }
+      await refreshMessages();
+    },
+    [agentId, sessionId, archived, isSessionView, thread, refreshMessages]
+  );
+
+  const handleDeleteComment = useCallback(
+    async (commentId: string) => {
+      if (!agentId || !sessionId || archived) return;
+      if (isSessionView || !thread) {
+        await deleteSessionComment(agentId, sessionId, commentId);
+      } else {
+        await deleteThreadComment(agentId, sessionId, thread.id, commentId);
+      }
+      await refreshMessages();
+    },
+    [agentId, sessionId, archived, isSessionView, thread, refreshMessages]
   );
 
   const handleSubmitArtifact = useCallback(
@@ -1367,7 +1461,18 @@ export function ChatArea({
                 <div
                   key={msg.id}
                   data-bubble-id={msg.role === "user" ? msg.id : undefined}
+                  className="message-row-wrapper"
                 >
+                  {!archived && !msg.comment && agentId && sessionId && (
+                    <button
+                      type="button"
+                      className="message-comment-btn"
+                      title="Add comment after this message"
+                      onClick={() => handleAddComment({ afterBubbleId: msg.id })}
+                    >
+                      + comment
+                    </button>
+                  )}
                   <MessageItem
                     message={msg}
                     sequenceIndex={sequenceIndices.get(msg.id)}
@@ -1395,6 +1500,9 @@ export function ChatArea({
                     compactGaps={compactGaps ?? undefined}
                     isSessionPaused={isToolsPaused}
                     readOnly={archived}
+                    onAddComment={handleAddComment}
+                    onEditComment={handleEditComment}
+                    onDeleteComment={handleDeleteComment}
                   />
                 </div>
               );
@@ -1425,6 +1533,37 @@ export function ChatArea({
               onNavigateToSession={onNavigateToSession}
             />
           ))}
+        {commentDraft && !archived && (
+          <div className="comment-composer">
+            <textarea
+              className="comment-textarea"
+              placeholder="Write a comment..."
+              value={commentDraft.text}
+              onChange={(event) =>
+                setCommentDraft((prev) => (prev ? { ...prev, text: event.target.value } : prev))
+              }
+              rows={2}
+            />
+            <div className="comment-editor-actions">
+              <button
+                type="button"
+                className="comment-save-btn"
+                onClick={submitCommentDraft}
+                disabled={!commentDraft.text.trim() || commentBusy}
+              >
+                Save
+              </button>
+              <button
+                type="button"
+                className="comment-cancel-btn"
+                onClick={() => setCommentDraft(null)}
+                disabled={commentBusy}
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        )}
         {trailingCompact && (trailingCompact.reasoningCount > 0 || trailingCompact.toolCount > 0) && (
           <CompactStreamSeparator
             reasoningCount={trailingCompact.reasoningCount}

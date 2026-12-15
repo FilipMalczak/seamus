@@ -205,6 +205,7 @@ async function renderChatArea(options = {}) {
         phase: null,
       },
       isSessionView: options.isSessionView ?? false,
+      archived: options.archived ?? false,
       showReasoning: options.showReasoning ?? true,
       showToolCalls: options.showToolCalls ?? true,
     })
@@ -1135,4 +1136,106 @@ test("REQ-073: App persists showDaemons and wires it to both toggle surfaces", a
     (appSource.match(/showDaemons=\{showDaemons\}/g) || []).length >= 2,
     "ChatArea and ChatStreamToggles must both receive showDaemons"
   );
+});
+
+
+// ---------------------------------------------------------------------------
+// Inline thread comments (REQ-080 / INV-094)
+// ---------------------------------------------------------------------------
+
+const COMMENT_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+
+
+/** A messages response carrying one user bubble and one anchored comment. */
+function commentMessagesResponse() {
+  return new Response(
+    JSON.stringify({
+      messages: [
+        {
+          id: "u-1",
+          role: "user",
+          text: "hello",
+          timestamp: "2026-01-01T00:00:00Z",
+        },
+        {
+          id: `comment-${COMMENT_ID}`,
+          role: "system",
+          text: "existing note",
+          timestamp: "2026-01-01T00:00:05Z",
+          comment: {
+            id: COMMENT_ID,
+            thread_id: THREAD_ID,
+            text: "existing note",
+            anchor_seq: 1,
+            sort_order: 1024,
+            created_at: "2026-01-01T00:00:05Z",
+            updated_at: "2026-01-01T00:00:05Z",
+          },
+        },
+      ],
+      total_bubbles: 2,
+      has_more_before: false,
+      has_more_after: false,
+      oldest_bubble_id: "u-1",
+      newest_bubble_id: `comment-${COMMENT_ID}`,
+    }),
+    { status: 200, headers: { "Content-Type": "application/json" } }
+  );
+}
+
+
+test("REQ-080: a resolved comment renders inline in the chat stream", async () => {
+  const { container, unmount } = await renderChatArea({
+    onMessages: () => commentMessagesResponse(),
+  });
+
+  const card = container.querySelector(".comment-card");
+  assert.ok(card, "expected an inline comment card");
+  assert.match(card.textContent, /existing note/);
+
+  await unmount();
+});
+
+
+test("REQ-080: adding a comment posts to the thread comment endpoint", async () => {
+  const { container, unmount, calls } = await renderChatArea({
+    onMessages: () => commentMessagesResponse(),
+  });
+
+  const addButton = container.querySelector(".message-comment-btn");
+  assert.ok(addButton, "expected a per-message comment affordance");
+  await click(addButton);
+
+  const textarea = container.querySelector(".comment-composer .comment-textarea");
+  assert.ok(textarea, "expected an inline comment composer");
+  await type(textarea, "brand new note");
+
+  await click(container.querySelector(".comment-composer .comment-save-btn"));
+
+  const post = calls.find(
+    (call) => call.url.includes("/comments") && call.init?.method === "POST"
+  );
+  assert.ok(post, "expected a POST to the comment endpoint");
+  assert.match(post.url, new RegExp(`/thread/${THREAD_ID}/comments$`));
+  assert.deepEqual(JSON.parse(post.init.body), {
+    text: "brand new note",
+    after_bubble_id: "u-1",
+  });
+
+  await unmount();
+});
+
+
+test("REQ-080: archived chat offers no comment affordances or controls", async () => {
+  const { container, unmount } = await renderChatArea({
+    onMessages: () => commentMessagesResponse(),
+    archived: true,
+  });
+
+  assert.equal(container.querySelector(".message-comment-btn"), null);
+  assert.equal(container.querySelector(".comment-add-btn"), null);
+  assert.equal(container.querySelector("[aria-label='Edit comment']"), null);
+  assert.equal(container.querySelector("[aria-label='Delete comment']"), null);
+
+  await unmount();
 });

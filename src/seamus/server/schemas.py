@@ -1,11 +1,11 @@
 """Pydantic schemas for the Seamus REST API under /api/v-alpha/."""
 
-from datetime import datetime
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from seamus.config.models import AgentConfig, HealthMode, OperationalMode, SessionHealthConfig
 from seamus.config.settings import SystemSettings
@@ -15,6 +15,7 @@ from seamus.domain.entities import (
     AttemptProvenance,
     AttemptStatus,
     AttemptTrigger,
+    JsonPrimitive,
     SessionBranchProvenance,
     SessionStatus,
 )
@@ -47,7 +48,10 @@ __all__ = [
     "ArchiveSessionDetailResponse",
     "ArchiveWorkspaceState",
     "BranchSessionRequest",
+    "CommentInfoSchema",
     "ConfigTemplateResponse",
+    "EntityMetadataSchema",
+    "EntityMetadataUpdateRequest",
     "GitInspectInfo",
     "HistoryInspectInfo",
     "InferenceInspectInfo",
@@ -73,6 +77,9 @@ __all__ = [
     "SystemLogfireInfo",
     "SystemSettingsResponse",
     "SystemVaultInfo",
+    "ThreadCommentCreateRequest",
+    "ThreadCommentSchema",
+    "ThreadCommentUpdateRequest",
     "ThreadCreateRequest",
     "ThreadResponse",
     "ThreadUpdateRequest",
@@ -220,6 +227,83 @@ class UserInputRequest(BaseModel):
         return val.strip()
 
 
+class EntityMetadataSchema(BaseModel):
+    """User-only metadata attached to an agent, session, or thread."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    notes: str = ""
+    labels: list[str] = Field(default_factory=list)
+    properties: dict[str, JsonPrimitive] = Field(default_factory=dict)
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+
+class EntityMetadataUpdateRequest(BaseModel):
+    """Partial update payload for user metadata; only provided fields are replaced."""
+
+    notes: str | None = None
+    labels: list[str] | None = None
+    properties: dict[str, JsonPrimitive] | None = None
+
+
+class CommentInfoSchema(BaseModel):
+    """User comment anchored within a thread's resolved conversation stream."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    thread_id: UUID
+    text: str
+    anchor_seq: int = 0
+    sort_order: int = 0
+    created_at: datetime
+    updated_at: datetime
+
+
+ThreadCommentSchema = CommentInfoSchema
+
+
+class ThreadCommentCreateRequest(BaseModel):
+    """Create payload for an inline comment anchored to a bubble, comment, or event index."""
+
+    text: str
+    anchor_seq: int | None = Field(default=None, ge=0)
+    thread_id: UUID | None = None
+    attempt_id: str | None = None
+    after_bubble_id: str | None = None
+    before_bubble_id: str | None = None
+    after_comment_id: str | None = None
+    before_comment_id: str | None = None
+
+    @model_validator(mode="after")
+    def _validate_text(self) -> "ThreadCommentCreateRequest":
+        if not self.text.strip():
+            msg = "Comment text cannot be empty."
+            raise ValueError(msg)
+        return self
+
+
+class ThreadCommentUpdateRequest(BaseModel):
+    """Update payload for an inline comment."""
+
+    text: str | None = None
+    anchor_seq: int | None = Field(default=None, ge=0)
+    thread_id: UUID | None = None
+    attempt_id: str | None = None
+    after_bubble_id: str | None = None
+    before_bubble_id: str | None = None
+    after_comment_id: str | None = None
+    before_comment_id: str | None = None
+
+    @model_validator(mode="after")
+    def _validate_text(self) -> "ThreadCommentUpdateRequest":
+        if self.text is not None and not self.text.strip():
+            msg = "Comment text cannot be empty."
+            raise ValueError(msg)
+        return self
+
+
 class ThreadResponse(BaseModel):
     """Response model for a thread."""
 
@@ -234,6 +318,7 @@ class ThreadResponse(BaseModel):
     mode_label: str = "chat"
     attempt_count: int = 1
     cost_usd: float | None = None
+    metadata: EntityMetadataSchema = Field(default_factory=EntityMetadataSchema)
 
 
 class RunErrorInfoSchema(BaseModel):
@@ -323,6 +408,7 @@ class SessionSummaryResponse(BaseModel):
     head_attempt_id: UUID | None = None
     attempt_count: int = 1
     attempts: list[AttemptSummaryResponse] = Field(default_factory=list)
+    metadata: EntityMetadataSchema = Field(default_factory=EntityMetadataSchema)
 
 
 class SessionDetailResponse(BaseModel):
@@ -345,6 +431,7 @@ class SessionDetailResponse(BaseModel):
     attempts: list[AttemptSummaryResponse] = Field(default_factory=list)
     threads: list[ThreadResponse]
     runnability: RunnabilityStatus = Field(default_factory=RunnabilityStatus)
+    metadata: EntityMetadataSchema = Field(default_factory=EntityMetadataSchema)
 
 
 class ArchiveWorkspaceState(BaseModel):
@@ -370,6 +457,7 @@ class AgentSummaryResponse(BaseModel):
     created_at: datetime
     last_touched_at: datetime
     config: AgentConfig
+    metadata: EntityMetadataSchema = Field(default_factory=EntityMetadataSchema)
 
 
 class AgentDetailResponse(BaseModel):
@@ -381,6 +469,7 @@ class AgentDetailResponse(BaseModel):
     last_touched_at: datetime
     config: AgentConfig
     sessions: list[SessionSummaryResponse]
+    metadata: EntityMetadataSchema = Field(default_factory=EntityMetadataSchema)
 
 
 class TreeSessionResponse(BaseModel):
@@ -406,6 +495,7 @@ class TreeSessionResponse(BaseModel):
     runnability: RunnabilityStatus = Field(default_factory=RunnabilityStatus)
     cost_usd: float | None = None
     archived: bool = False
+    metadata: EntityMetadataSchema = Field(default_factory=EntityMetadataSchema)
 
 
 class AgentTreeResponse(BaseModel):
@@ -420,6 +510,7 @@ class AgentTreeResponse(BaseModel):
     cost_usd: float | None = None
     total_cost_usd: float | None = None
     archived: bool = False
+    metadata: EntityMetadataSchema = Field(default_factory=EntityMetadataSchema)
 
 
 class SystemLogfireInfo(BaseModel):
@@ -862,6 +953,7 @@ class ChatMessageResponse(BaseModel):
     inferenceStopped: InferenceStoppedInfoSchema | None = None
     healthEvent: HealthEventInfoSchema | None = None
     daemon: DaemonMessageInfoSchema | None = None
+    comment: CommentInfoSchema | None = None
     hiddenBefore: dict[str, HiddenContentSummarySchema] | None = None
 
 

@@ -1649,3 +1649,103 @@ test("read-only rows keep non-mutating groups without edit affordances", async (
 
   await unmount();
 });
+
+
+// User metadata indicators (REQ-080 / INV-094)
+// ---------------------------------------------------------------------------
+
+function metadata(overrides = {}) {
+  return {
+    notes: "",
+    labels: [],
+    properties: {},
+    created_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-01T00:00:00Z",
+    ...overrides,
+  };
+}
+
+
+test("agent, session and thread node actions open the metadata editor", async () => {
+  const calls = [];
+  const { container, unmount } = await renderComponent(
+    React.createElement(Sidebar, {
+      agents: [agent()],
+      selectedAgentId: AGENT_ID,
+      selectedSessionId: SESSION_ID,
+      selectedThreadId: null,
+      onCreateAgent: async () => {},
+      onCreateSession: async () => {},
+      onUpdateAgentName: async () => {},
+      onUpdateSessionName: async () => {},
+      onUpdateThreadName: async () => {},
+      onEditConfig: () => {},
+      onOpenMetadata: (...args) => calls.push(args),
+    })
+  );
+
+  await click(buttonByTitle(container, "Agent Metadata"));
+  await click(buttonByTitle(container, "Session Metadata"));
+  await click(buttonByTitle(container, "Thread Metadata"));
+
+  assert.deepEqual(calls, [
+    ["agent", AGENT_ID],
+    ["session", AGENT_ID, SESSION_ID],
+    ["thread", AGENT_ID, SESSION_ID, THREAD_ID],
+  ]);
+
+  await unmount();
+});
+
+
+test("metadata indicators and label pills reflect non-empty metadata", async () => {
+  const flaggedAgent = agent({
+    metadata: metadata({ notes: "keep an eye on this", labels: ["infra"] }),
+  });
+  const { container, unmount } = await renderSidebar({ agents: [flaggedAgent] });
+
+  const icons = container.querySelectorAll(".tree-agent-node .node-metadata-icons");
+  assert.equal(icons.length, 1);
+
+  const pills = [...container.querySelectorAll(".metadata-tree-labels .metadata-label-pill")].map(
+    (node) => node.textContent
+  );
+  assert.deepEqual(pills, ["infra"]);
+
+  await unmount();
+});
+
+
+test("empty metadata renders no indicators, pills, or read-only edit action", async () => {
+  const { container, unmount } = await renderSidebar({
+    agents: [agent({ metadata: metadata() })],
+  });
+  assert.equal(container.querySelectorAll(".node-metadata-icons").length, 0);
+  assert.equal(container.querySelectorAll(".metadata-tree-labels").length, 0);
+
+  const calls = [];
+  const archived = await renderComponent(
+    React.createElement(Sidebar, {
+      agents: [agent({ metadata: metadata({ notes: "archived note", labels: ["done"] }) })],
+      selectedAgentId: AGENT_ID,
+      selectedSessionId: SESSION_ID,
+      selectedThreadId: null,
+      readOnly: true,
+      onCreateAgent: async () => {},
+      onCreateSession: async () => {},
+      onUpdateAgentName: async () => {},
+      onUpdateSessionName: async () => {},
+      onUpdateThreadName: async () => {},
+      onEditConfig: () => {},
+      onOpenMetadata: (...args) => calls.push(args),
+    })
+  );
+
+  // Read-only archive mode keeps the indicators but removes the edit entry points.
+  assert.equal(archived.container.querySelectorAll(".node-metadata-icons").length, 1);
+  assert.equal(buttonByTitle(archived.container, "Agent Metadata"), null);
+  assert.deepEqual(calls, []);
+
+  await unmount();
+  await archived.unmount();
+});

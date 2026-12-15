@@ -1,0 +1,37 @@
+{
+  "instance_id": "session:demo-metadata-comments:agent",
+  "exported_at": "2026-12-15T00:00:00.000Z",
+  "strategy": "wait",
+  "responses": [
+    {
+      "text": null,
+      "reasoning": "Writing a short checklist so the conversation has several distinct bubbles to annotate.",
+      "tool_calls": [
+        {
+          "name": "write_file",
+          "args": {
+            "file_path": "/workspace/review-checklist.md",
+            "content": "# Review Checklist\n\n- [ ] Confirm the migration is additive\n- [ ] Check the archive path stays read-only\n- [ ] Verify comments never reach the model\n"
+          }
+        }
+      ]
+    },
+    {
+      "text": "I wrote `/workspace/review-checklist.md` with three review items: additive migration, read-only archive path, and model isolation for comments.",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": null,
+      "reasoning": "Reading the checklist back so the operator has a text bubble after the tool bubble.",
+      "tool_calls": [
+        { "name": "read_file", "args": { "file_path": "/workspace/review-checklist.md" } }
+      ]
+    },
+    {
+      "text": "The checklist is intact and still has all three unchecked items. Nothing else in `/workspace` needs to change for this demo.",
+      "reasoning": null,
+      "tool_calls": []
+    }
+  ]
+}

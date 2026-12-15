@@ -36,6 +36,7 @@ agents_table = Table(
     Column("credentials_snapshot_json", JSONVariant, nullable=True),
     Column("archived", Boolean, nullable=False, server_default=sql.false()),
     Column("position", Integer, nullable=False, server_default="0"),
+    Column("metadata_json", JSONVariant, nullable=True),
     Column("created_at", DateTime(timezone=True), nullable=False),
     Column("updated_at", DateTime(timezone=True), nullable=False),
 )
@@ -70,6 +71,7 @@ sessions_table = Table(
     Column("head_attempt_id", Uuid(as_uuid=True), nullable=True),
     Column("total_exchange_count", Integer, nullable=False, server_default="0"),
     Column("archived", Boolean, nullable=False, server_default=sql.false()),
+    Column("metadata_json", JSONVariant, nullable=True),
     Column("created_at", DateTime(timezone=True), nullable=False),
     Column("touched_at", DateTime(timezone=True), nullable=False),
 )
@@ -157,6 +159,7 @@ threads_table = Table(
     Column("active_skills_json", JSONVariant, nullable=False),
     Column("todos_json", JSONVariant, nullable=False),
     Column("pending_wait_json", JSONVariant, nullable=True),
+    Column("metadata_json", JSONVariant, nullable=True),
     Column("created_at", DateTime(timezone=True), nullable=False),
     Column("touched_at", DateTime(timezone=True), nullable=False),
 )
@@ -167,6 +170,30 @@ Index(
     unique=True,
     postgresql_where=threads_table.c.is_open.is_(True),
     sqlite_where=threads_table.c.is_open.is_(True),
+)
+
+thread_comments_table = Table(
+    "thread_comments",
+    metadata,
+    Column("id", Uuid(as_uuid=True), primary_key=True),
+    Column(
+        "thread_id",
+        Uuid(as_uuid=True),
+        ForeignKey("threads.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    ),
+    Column("text", Text, nullable=False),
+    Column("anchor_seq", Integer, nullable=False, server_default="0"),
+    Column("sort_order", Integer, nullable=False, server_default="0"),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+)
+Index(
+    "ix_thread_comments_thread_anchor",
+    thread_comments_table.c.thread_id,
+    thread_comments_table.c.anchor_seq,
+    thread_comments_table.c.sort_order,
 )
 
 thread_events_table = Table(

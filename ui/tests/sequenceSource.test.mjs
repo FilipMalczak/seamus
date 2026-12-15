@@ -389,3 +389,55 @@ test("computeCompactGaps resets hidden content at a daemon answer", () => {
   assert.equal(gaps.get("a-1-text").reasoningCount, 1);
   assert.equal(gaps.get("a-2-text").reasoningCount, 1);
 });
+
+
+// ---------------------------------------------------------------------------
+// Inline comments are boundaries (REQ-080 / INV-094)
+// ---------------------------------------------------------------------------
+
+function commentMessage(id, text = "note") {
+  return {
+    id: `comment-${id}`,
+    role: "system",
+    text,
+    timestamp: "2026-01-02T03:04:05.000Z",
+    comment: {
+      id,
+      thread_id: "33333333-3333-4333-8333-333333333333",
+      text,
+      anchor_seq: 0,
+      sort_order: 1024,
+      created_at: "2026-01-02T03:04:05.000Z",
+      updated_at: "2026-01-02T03:04:05.000Z",
+    },
+  };
+}
+
+
+test("extractBubblesFromMessages treats comments as boundary bubbles", () => {
+  const bubbles = sequence.extractBubblesFromMessages([
+    userMessage("u-1"),
+    commentMessage("c-1"),
+    assistantTextMessage("a-1"),
+  ]);
+  assert.deepEqual(
+    bubbles.map((b) => b.role),
+    ["user", "boundary", "assistant"]
+  );
+  assert.equal(bubbles[1].key, "comment-c-1");
+});
+
+
+test("computeCompactGaps does not hide content behind a comment boundary", () => {
+  const messages = [
+    userMessage("u-1"),
+    commentMessage("c-1"),
+    assistantTextMessage("a-1"),
+  ];
+  const gaps = sequence.computeCompactGaps(messages, null);
+  // The comment resets the pending counter, so nothing between it and the
+  // following bubble can be summarized away.
+  const afterComment = gaps.get("a-1-text");
+  assert.equal(afterComment?.reasoningCount ?? 0, 0);
+  assert.equal(afterComment?.toolCount ?? 0, 0);
+});

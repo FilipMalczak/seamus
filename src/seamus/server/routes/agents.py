@@ -19,6 +19,8 @@ from seamus.server.schemas import (
     AgentSummaryResponse,
     AgentTreeResponse,
     AgentUpdateRequest,
+    EntityMetadataSchema,
+    EntityMetadataUpdateRequest,
     SessionOrderRequest,
     SessionSummaryResponse,
     TreeSessionResponse,
@@ -49,6 +51,7 @@ def _to_agent_detail(agent: Agent) -> AgentDetailResponse:
                 head_attempt_id=s.head_attempt_id,
                 attempt_count=len(attempts),
                 attempts=attempts,
+                metadata=EntityMetadataSchema.model_validate(s.metadata),
             )
         )
     return AgentDetailResponse(
@@ -58,6 +61,7 @@ def _to_agent_detail(agent: Agent) -> AgentDetailResponse:
         last_touched_at=agent.last_touched_at,
         config=agent.config,
         sessions=sessions,
+        metadata=EntityMetadataSchema.model_validate(agent.metadata),
     )
 
 
@@ -121,6 +125,7 @@ async def get_agents_tree() -> list[AgentTreeResponse]:
                         for t in sorted(s.resolve_attempt_threads(), key=lambda t: t.created_at)
                     ],
                     cost_usd=float(s_cost) if s_cost is not None else None,
+                    metadata=EntityMetadataSchema.model_validate(s.metadata),
                 )
             )
         active_cost, total_cost = agent_costs.get(agent.id, (None, None))
@@ -134,6 +139,7 @@ async def get_agents_tree() -> list[AgentTreeResponse]:
                 sessions=tree_sessions,
                 cost_usd=float(active_cost) if active_cost is not None else None,
                 total_cost_usd=float(total_cost) if total_cost is not None else None,
+                metadata=EntityMetadataSchema.model_validate(agent.metadata),
             )
         )
     return trees
@@ -151,6 +157,7 @@ async def list_agents() -> list[AgentSummaryResponse]:
             created_at=a.created_at,
             last_touched_at=a.last_touched_at,
             config=a.config,
+            metadata=EntityMetadataSchema.model_validate(a.metadata),
         )
         for a in store.list_agents()
     ]
@@ -185,6 +192,7 @@ async def create_agent(payload: AgentCreateRequest) -> AgentSummaryResponse:
         created_at=agent.created_at,
         last_touched_at=agent.last_touched_at,
         config=agent.config,
+        metadata=EntityMetadataSchema.model_validate(agent.metadata),
     )
 
 
@@ -243,6 +251,29 @@ async def reorder_sessions(agent_identifier: str, payload: SessionOrderRequest) 
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
+@router.patch("/agent/{agent_identifier}/metadata", response_model=AgentDetailResponse)
+async def update_agent_metadata(
+    agent_identifier: str,
+    payload: EntityMetadataUpdateRequest,
+) -> AgentDetailResponse:
+    """Apply a partial user-metadata patch to an agent."""
+    store = get_harness_store()
+    try:
+        agent = await store.update_agent_metadata_async(
+            agent_identifier,
+            notes=payload.notes,
+            labels=payload.labels,
+            properties=payload.properties,
+            fields_set=set(payload.model_fields_set),
+        )
+    except EntityNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    return _to_agent_detail(agent)
 
 
 @router.post("/agent/{agent_identifier}/archive", status_code=status.HTTP_204_NO_CONTENT)

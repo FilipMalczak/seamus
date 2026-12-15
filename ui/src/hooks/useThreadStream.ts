@@ -2853,6 +2853,7 @@ export function useThreadStream(
     jumpToLatest,
     syncVisibilityWindow,
     pruneMemory,
+    refreshMessages: jumpToLatest,
     trailingHiddenRef,
   };
 }

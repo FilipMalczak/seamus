@@ -741,3 +741,78 @@ test("DaemonMessageBlock renders daemon prompt collapsed by default inside expan
     dom.cleanup();
   }
 });
+
+
+// ---------------------------------------------------------------------------
+// Inline user comments (REQ-080 / INV-094)
+// ---------------------------------------------------------------------------
+
+/** A comment message as produced by the backend COMMENT pseudo-event. */
+function commentMessage(overrides = {}) {
+  return baseMessage({
+    id: "comment-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    role: "system",
+    text: "please revisit this",
+    comment: {
+      id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      thread_id: "33333333-3333-4333-8333-333333333333",
+      text: "please revisit this",
+      anchor_seq: 3,
+      sort_order: 1024,
+      created_at: "2026-01-02T03:04:05.000Z",
+      updated_at: "2026-01-02T03:04:05.000Z",
+    },
+    ...overrides,
+  });
+}
+
+
+test("a comment message renders as a comment card, not a chat bubble", () => {
+  const markup = render(h(MessageItem, { message: commentMessage() }));
+  assert.match(markup, /comment-row/);
+  assert.match(markup, /comment-card/);
+  assert.match(markup, /please revisit this/);
+  assert.doesNotMatch(markup, /assistant-bubble/);
+});
+
+
+test("comment edit and delete controls are hidden when read-only", () => {
+  const withHandlers = render(
+    h(MessageItem, {
+      message: commentMessage(),
+      onEditComment: () => {},
+      onDeleteComment: () => {},
+    })
+  );
+  assert.match(withHandlers, /Edit comment/);
+  assert.match(withHandlers, /Delete comment/);
+
+  const readOnly = render(
+    h(MessageItem, {
+      message: commentMessage(),
+      readOnly: true,
+      onEditComment: () => {},
+      onDeleteComment: () => {},
+    })
+  );
+  assert.doesNotMatch(readOnly, /Edit comment/);
+  assert.doesNotMatch(readOnly, /Delete comment/);
+});
+
+
+test("a comment offers a follow-up comment affordance unless read-only", () => {
+  const markup = render(
+    h(MessageItem, { message: commentMessage(), onAddComment: () => {} })
+  );
+  assert.match(markup, /comment-add-btn/);
+  assert.match(markup, /\+ comment/);
+
+  const readOnly = render(
+    h(MessageItem, {
+      message: commentMessage(),
+      readOnly: true,
+      onAddComment: () => {},
+    })
+  );
+  assert.doesNotMatch(readOnly, /comment-add-btn/);
+});

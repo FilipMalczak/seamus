@@ -379,3 +379,34 @@ test("REQ-073: daemon answers are an exportable flag, off in PR and Minimal", as
 
   await unmount();
 });
+
+
+test("REQ-080: user comments are an exportable flag, off in Minimal only", async () => {
+  const { container, unmount, calls } = await renderModal();
+
+  const optionsToggle = Array.from(container.querySelectorAll("button")).find(
+    (node) => node.textContent.trim() === "Options"
+  );
+  await click(optionsToggle);
+  await settle();
+
+  // PR is the default preset and keeps user comments.
+  const commentFlag = flagCheckbox(container, "User comments");
+  assert.ok(commentFlag, "expected a User comments flag");
+  assert.equal(commentFlag.checked, true);
+
+  await click(container.querySelector("[data-testid='transcript-generate']"));
+  await settle();
+  assert.match(calls[0], /include_comments=true/);
+
+  await click(container.querySelector("[data-testid='transcript-preset-minimal']"));
+  await settle();
+  assert.equal(flagCheckbox(container, "User comments").checked, false);
+
+  await click(container.querySelector("[data-testid='transcript-generate']"));
+  await settle();
+  assert.match(calls[1], /preset=minimal/);
+  assert.match(calls[1], /include_comments=false/);
+
+  await unmount();
+});

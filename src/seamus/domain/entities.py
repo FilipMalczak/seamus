@@ -15,6 +15,115 @@ from seamus.domain.modes import ModeName, PlanPhase, normalize_mode_and_phase
 
 SLUG_PATTERN = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 
+JsonPrimitive = str | int | float | bool | None
+
+
+def _validate_metadata_labels(values: Any) -> list[str]:
+    if values is None:
+        return []
+    if not isinstance(values, (list, tuple)):
+        msg = "Metadata labels must be a list of slug strings."
+        raise ValueError(msg)
+    normalized: list[str] = []
+    seen: set[str] = set()
+    for raw in values:
+        if not isinstance(raw, str):
+            msg = "Metadata labels must be strings."
+            raise ValueError(msg)
+        slug = validate_slug(raw)
+        if slug is None or slug in seen:
+            continue
+        seen.add(slug)
+        normalized.append(slug)
+    return normalized
+
+
+def _validate_metadata_properties(values: Any) -> dict[str, JsonPrimitive]:
+    if values is None:
+        return {}
+    if not isinstance(values, dict):
+        msg = "Metadata properties must be a mapping of string keys to JSON primitives."
+        raise ValueError(msg)
+    normalized: dict[str, JsonPrimitive] = {}
+    for key, val in values.items():
+        if not isinstance(key, str):
+            msg = "Metadata property keys must be strings."
+            raise ValueError(msg)
+        if val is None or isinstance(val, (bool, str, int, float)):
+            if isinstance(val, float) and (val != val or val in (float("inf"), float("-inf"))):
+                msg = "Metadata property values must be finite."
+                raise ValueError(msg)
+            normalized[key] = val
+            continue
+        msg = (
+            "Metadata property values must be JSON primitives "
+            "(string, number, boolean, or null); collections are not supported."
+        )
+        raise ValueError(msg)
+    return normalized
+
+
+class EntityMetadata(BaseModel):
+    """User-only metadata attached to an Agent, Session, or Thread.
+
+    Never exposed to the model; persisted only in SQL. ``labels`` are validated slugs and
+    ``properties`` is a flat mapping restricted to JSON primitive values.
+    """
+
+    notes: str = ""
+    labels: list[str] = Field(default_factory=list)
+    properties: dict[str, JsonPrimitive] = Field(default_factory=dict)
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+    @field_validator("labels", mode="before")
+    @classmethod
+    def _normalize_labels(cls, values: Any) -> list[str]:
+        return _validate_metadata_labels(values)
+
+    @field_validator("properties", mode="before")
+    @classmethod
+    def _normalize_properties(cls, values: Any) -> dict[str, JsonPrimitive]:
+        return _validate_metadata_properties(values)
+
+    @field_validator("notes", mode="before")
+    @classmethod
+    def _normalize_notes(cls, values: Any) -> str:
+        if values is None:
+            return ""
+        return str(values)
+
+    @property
+    def is_empty(self) -> bool:
+        """True when no user-visible metadata content is present."""
+        return not self.notes.strip() and not self.labels and not self.properties
+
+
+class ThreadComment(BaseModel):
+    """User comment anchored to a position in a thread's resolved event stream."""
+
+    id: UUID = Field(default_factory=uuid4)
+    thread_id: UUID
+    text: str
+    anchor_seq: int = Field(default=0, ge=0)
+    sort_order: int = 0
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+    @field_validator("text", mode="before")
+    @classmethod
+    def _normalize_text(cls, value: Any) -> str:
+        trimmed = str(value or "").strip()
+        if not trimmed:
+            msg = "Comment text cannot be empty."
+            raise ValueError(msg)
+        return trimmed
+
+
+def comment_sort_key(comment: ThreadComment) -> tuple[int, int, datetime, str]:
+    """Deterministic ordering key for comments in a resolved thread stream."""
+    return (comment.anchor_seq, comment.sort_order, comment.created_at, str(comment.id))
+
 
 def validate_slug(name: str | None) -> str | None:
     """Validate that an optional name follows the lowercase slug format."""
@@ -144,7 +253,10 @@ class Thread(BaseModel):
     base_commit_sha: str | None = None
     persisted_event_count: int = 0
     events_loaded: bool = True
+    comments: list[ThreadComment] = Field(default_factory=list)
+    comments_loaded: bool = True
     pending_wait: dict[str, Any] | None = None
+    metadata: EntityMetadata = Field(default_factory=EntityMetadata)
 
     def __init__(self, *args: Any, name: str | None = None, **kwargs: Any) -> None:
         if name is not None and "custom_name" not in kwargs:
@@ -426,6 +538,7 @@ class Session(BaseModel):
     lineage: list[SessionBranchProvenance] = Field(default_factory=list)
     attempts: dict[UUID, Attempt] = Field(default_factory=dict)
     head_attempt_id: UUID | None = None
+    metadata: EntityMetadata = Field(default_factory=EntityMetadata)
 
     def __init__(self, *args: Any, name: str | None = None, **kwargs: Any) -> None:
         if name is not None and "custom_name" not in kwargs:
@@ -555,6 +668,46 @@ class Session(BaseModel):
                 prefix = resolved[:cut] if cut is not None else resolved
                 resolved = [*prefix, *th.events]
         return resolved
+
+    def resolve_thread_comments(self, thread_id: UUID) -> list[ThreadComment]:
+        """Resolve comments along ``thread_id``'s parent chain with cutoff filtering.
+
+        Each comment's ``anchor_seq`` indexes the resolved event stream of the thread that
+        owns it; ancestor comments beyond a child's ``parent_event_cutoff`` are dropped.
+        """
+        all_t = self.all_threads()
+        target = all_t.get(thread_id)
+        if target is None:
+            return []
+
+        chain: list[tuple[Thread, int | None]] = []
+        visited: set[UUID] = set()
+        curr: Thread | None = target
+        while curr is not None and curr.id not in visited:
+            visited.add(curr.id)
+            chain.append((curr, curr.parent_event_cutoff))
+            if curr.parent_thread_id is None:
+                break
+            curr = all_t.get(curr.parent_thread_id)
+
+        chain.reverse()
+        resolved_len = 0
+        collected: list[ThreadComment] = []
+        for idx, (th, _cutoff) in enumerate(chain):
+            if idx == 0:
+                resolved_len = len(th.events)
+            else:
+                cut = th.parent_event_cutoff
+                prefix_len = resolved_len if cut is None else min(resolved_len, cut)
+                # Ancestor comments only apply within the surviving prefix.
+                collected = [c for c in collected if c.anchor_seq <= prefix_len]
+                resolved_len = prefix_len + len(th.events)
+            if not th.comments_loaded:
+                continue
+            for comment in th.comments:
+                collected.append(comment)
+        collected.sort(key=comment_sort_key)
+        return collected
 
     def resolve_thread_event_count(self, thread_id: UUID) -> int:
         """Return total resolved event count for ``thread_id`` without copying events."""
@@ -765,6 +918,7 @@ class Agent(BaseModel):
     position: int = 0
     config: AgentConfig
     sessions: dict[UUID, Session] = Field(default_factory=dict)
+    metadata: EntityMetadata = Field(default_factory=EntityMetadata)
 
     def __init__(self, *args: Any, name: str | None = None, **kwargs: Any) -> None:
         if name is not None and "custom_name" not in kwargs:

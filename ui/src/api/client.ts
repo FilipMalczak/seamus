@@ -15,6 +15,7 @@ import type {
   CredentialItem,
   CredentialListResponse,
   CredentialType,
+  EntityMetadataUpdateRequest,
   HealthInspectInfo,
   HealthMode,
   PaginatedMessagesResponse,
@@ -29,6 +30,9 @@ import type {
   SteerableResponse,
   SystemInfoResponse,
   SystemSettings,
+  ThreadComment,
+  ThreadCommentCreateRequest,
+  ThreadCommentUpdateRequest,
   SystemSettingsResponse,
   TerminalCompleteResponse,
   TerminalInfoResponse,
@@ -142,6 +146,19 @@ export async function updateAgent(
   return handleResponse<AgentDetail>(res);
 }
 
+export async function updateAgentMetadata(
+  idOrSlug: string,
+  payload: EntityMetadataUpdateRequest
+): Promise<AgentDetail> {
+  const res = await fetch(`${BASE_URL}/agent/${encodeURIComponent(idOrSlug)}/metadata`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  return handleResponse<AgentDetail>(res);
+}
+
+
 export async function archiveAgent(idOrSlug: string): Promise<void> {
   const res = await fetch(`${BASE_URL}/agent/${encodeURIComponent(idOrSlug)}/archive`, {
     method: "POST",
@@ -196,6 +213,93 @@ export async function updateSession(
   );
   return handleResponse<SessionDetail>(res);
 }
+
+export async function updateSessionMetadata(
+  agentId: string,
+  sessionId: string,
+  payload: EntityMetadataUpdateRequest
+): Promise<SessionDetail> {
+  const res = await fetch(
+    `${BASE_URL}/agent/${encodeURIComponent(agentId)}/session/${encodeURIComponent(sessionId)}/metadata`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }
+  );
+  return handleResponse<SessionDetail>(res);
+}
+
+
+export async function listSessionComments(
+  agentId: string,
+  sessionId: string,
+  attemptId?: string
+): Promise<ThreadComment[]> {
+  const params = new URLSearchParams();
+  if (attemptId) params.set("attempt_id", attemptId);
+  const qs = params.toString() ? `?${params.toString()}` : "";
+  const res = await fetch(
+    `${BASE_URL}/agent/${encodeURIComponent(agentId)}/session/${encodeURIComponent(sessionId)}/comments${qs}`
+  );
+  return handleResponse<ThreadComment[]>(res);
+}
+
+
+export async function createSessionComment(
+  agentId: string,
+  sessionId: string,
+  payload: ThreadCommentCreateRequest
+): Promise<ThreadComment> {
+  const res = await fetch(
+    `${BASE_URL}/agent/${encodeURIComponent(agentId)}/session/${encodeURIComponent(sessionId)}/comments`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }
+  );
+  return handleResponse<ThreadComment>(res);
+}
+
+
+export async function updateSessionComment(
+  agentId: string,
+  sessionId: string,
+  commentId: string,
+  payload: ThreadCommentUpdateRequest
+): Promise<ThreadComment> {
+  const res = await fetch(
+    `${BASE_URL}/agent/${encodeURIComponent(agentId)}/session/${encodeURIComponent(sessionId)}/comments/${encodeURIComponent(commentId)}`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }
+  );
+  return handleResponse<ThreadComment>(res);
+}
+
+
+export async function deleteSessionComment(
+  agentId: string,
+  sessionId: string,
+  commentId: string,
+  threadId?: string
+): Promise<void> {
+  const params = new URLSearchParams();
+  if (threadId) params.set("thread_id", threadId);
+  const qs = params.toString() ? `?${params.toString()}` : "";
+  const res = await fetch(
+    `${BASE_URL}/agent/${encodeURIComponent(agentId)}/session/${encodeURIComponent(sessionId)}/comments/${encodeURIComponent(commentId)}${qs}`,
+    { method: "DELETE" }
+  );
+  if (!res.ok) {
+    const errorText = await res.text();
+    throw new Error(`Failed to delete comment (${res.status}): ${errorText}`);
+  }
+}
+
 
 export async function killSession(agentId: string, sessionId: string): Promise<SessionDetail> {
   const res = await fetch(
@@ -444,6 +548,90 @@ export async function updateThread(
   return handleResponse<ThreadInfo>(res);
 }
 
+export async function updateThreadMetadata(
+  agentId: string,
+  sessionId: string,
+  threadId: string,
+  payload: EntityMetadataUpdateRequest
+): Promise<ThreadInfo> {
+  const res = await fetch(
+    `${BASE_URL}/agent/${encodeURIComponent(agentId)}/session/${encodeURIComponent(sessionId)}/thread/${encodeURIComponent(threadId)}/metadata`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }
+  );
+  return handleResponse<ThreadInfo>(res);
+}
+
+
+export async function listThreadComments(
+  agentId: string,
+  sessionId: string,
+  threadId: string
+): Promise<ThreadComment[]> {
+  const res = await fetch(
+    `${BASE_URL}/agent/${encodeURIComponent(agentId)}/session/${encodeURIComponent(sessionId)}/thread/${encodeURIComponent(threadId)}/comments`
+  );
+  return handleResponse<ThreadComment[]>(res);
+}
+
+
+export async function createThreadComment(
+  agentId: string,
+  sessionId: string,
+  threadId: string,
+  payload: ThreadCommentCreateRequest
+): Promise<ThreadComment> {
+  const res = await fetch(
+    `${BASE_URL}/agent/${encodeURIComponent(agentId)}/session/${encodeURIComponent(sessionId)}/thread/${encodeURIComponent(threadId)}/comments`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }
+  );
+  return handleResponse<ThreadComment>(res);
+}
+
+
+export async function updateThreadComment(
+  agentId: string,
+  sessionId: string,
+  threadId: string,
+  commentId: string,
+  payload: ThreadCommentUpdateRequest
+): Promise<ThreadComment> {
+  const res = await fetch(
+    `${BASE_URL}/agent/${encodeURIComponent(agentId)}/session/${encodeURIComponent(sessionId)}/thread/${encodeURIComponent(threadId)}/comments/${encodeURIComponent(commentId)}`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }
+  );
+  return handleResponse<ThreadComment>(res);
+}
+
+
+export async function deleteThreadComment(
+  agentId: string,
+  sessionId: string,
+  threadId: string,
+  commentId: string
+): Promise<void> {
+  const res = await fetch(
+    `${BASE_URL}/agent/${encodeURIComponent(agentId)}/session/${encodeURIComponent(sessionId)}/thread/${encodeURIComponent(threadId)}/comments/${encodeURIComponent(commentId)}`,
+    { method: "DELETE" }
+  );
+  if (!res.ok) {
+    const errorText = await res.text();
+    throw new Error(`Failed to delete comment (${res.status}): ${errorText}`);
+  }
+}
+
+
 export async function acceptThread(
   agentId: string,
   sessionId: string,
@@ -549,6 +737,7 @@ export interface TranscriptExportOptions {
   include_errors?: boolean;
   include_inference_stopped?: boolean;
   include_daemons?: boolean;
+  include_comments?: boolean;
   include_reasoning?: boolean;
   include_tool_calls?: boolean;
   include_timestamps?: boolean;
