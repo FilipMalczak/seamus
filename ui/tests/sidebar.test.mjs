@@ -103,6 +103,8 @@ async function renderSidebar(options = {}) {
       selectedSessionId: options.selectedSessionId ?? SESSION_ID,
       selectedThreadId: options.selectedThreadId ?? null,
       activeStatus: options.activeStatus,
+      mode: options.mode ?? "active",
+      onChangeMode: options.onChangeMode,
       readOnly: options.readOnly,
       systemInfo: options.systemInfo,
       readOnly: options.readOnly ?? false,
@@ -152,6 +154,18 @@ async function renderSidebar(options = {}) {
 /** Find a button by its `title` attribute. */
 function buttonByTitle(container, title) {
   return container.querySelector(`button[title="${title}"]`);
+}
+
+/** The collapsible heading button of the group whose label is `group`. */
+function statusGroupHeadingButton(container, group) {
+  return statusGroupHeadingButtons(container, group)[0] ?? null;
+}
+
+/** Every heading button labelled `group`, in tree order (one per agent). */
+function statusGroupHeadingButtons(container, group) {
+  return Array.from(container.querySelectorAll(".tree-session-group-heading"))
+    .filter((heading) => heading.textContent === group)
+    .map((heading) => heading.querySelector(".tree-group-expand-btn"));
 }
 
 before(async () => {
@@ -862,6 +876,231 @@ const AGENT_C_ID = "99999999-9999-4999-8999-999999999999";
 const SESSION_A_ID = "55555555-5555-4555-8555-555555555555";
 const SESSION_B_ID_2 = "77777777-7777-4777-8777-777777777777";
 const SESSION_C_ID = "88888888-8888-4888-8888-888888888888";
+
+/** One IDLE, two WORKING and one ERROR session, in map order. */
+function groupedSessions() {
+  return {
+    [SESSION_A_ID]: session({
+      id: SESSION_A_ID,
+      name: "idle-first",
+      position: 0,
+      threads: [thread({ status: "AWAITING_USER" })],
+    }),
+    [SESSION_B_ID_2]: session({
+      id: SESSION_B_ID_2,
+      name: "working-first",
+      position: 1,
+      threads: [thread({ status: "AWAITING_LLM" })],
+    }),
+    [SESSION_C_ID]: session({
+      id: SESSION_C_ID,
+      name: "working-second",
+      position: 2,
+      threads: [thread({ status: "EXECUTING_TOOL" })],
+    }),
+    ["aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"]: session({
+      id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      name: "error-first",
+      position: 3,
+      threads: [thread({ status: "ERROR" })],
+    }),
+  };
+}
+
+/** Render the tree with grouping enabled and the given agents. */
+async function renderGrouped(options = {}) {
+  const handle = await renderSidebar(options);
+  await click(buttonByTitle(handle.container, "Group sessions by status"));
+  return handle;
+}
+
+test("collapsible groups: headings start expanded and collapse only their own sessions", async () => {
+  const { container, unmount } = await renderGrouped({
+    agents: [agent({ sessionsMap: groupedSessions() })],
+  });
+
+  assert.deepEqual(sessionLabels(container), [
+    "idle-first",
+    "working-first",
+    "working-second",
+    "error-first",
+  ]);
+  assert.equal(statusGroupHeadingButton(container, "IDLE").getAttribute("aria-expanded"), "true");
+  assert.equal(statusGroupHeadingButton(container, "IDLE").getAttribute("title"), "Collapse IDLE group");
+
+  await click(statusGroupHeadingButton(container, "IDLE"));
+  assert.equal(statusGroupHeadingButton(container, "IDLE").getAttribute("aria-expanded"), "false");
+  assert.equal(statusGroupHeadingButton(container, "IDLE").getAttribute("title"), "Expand IDLE group");
+  assert.deepEqual(sessionLabels(container), ["working-first", "working-second", "error-first"]);
+  assert.deepEqual(
+    Array.from(container.querySelectorAll(".tree-session-group-heading"), (h) => h.textContent),
+    ["IDLE", "WORKING", "ERROR"]
+  );
+
+  await click(statusGroupHeadingButton(container, "IDLE"));
+  assert.deepEqual(sessionLabels(container), [
+    "idle-first",
+    "working-first",
+    "working-second",
+    "error-first",
+  ]);
+
+  await unmount();
+});
+
+test("collapsible groups: a collapsed group stays collapsed after a remount", async () => {
+  const first = await renderGrouped({
+    agents: [agent({ sessionsMap: groupedSessions() })],
+  });
+  await click(statusGroupHeadingButton(first.container, "IDLE"));
+  await first.unmount();
+
+  assert.deepEqual(
+    JSON.parse(localStorage.getItem(treeExpansion.TREE_EXPANDED_STATUS_GROUPS_KEY)),
+    { [treeExpansion.statusGroupExpansionId(AGENT_ID, "IDLE")]: false }
+  );
+
+  const second = await renderGrouped({
+    agents: [agent({ sessionsMap: groupedSessions() })],
+  });
+  assert.equal(statusGroupHeadingButton(second.container, "IDLE").getAttribute("aria-expanded"), "false");
+  assert.deepEqual(sessionLabels(second.container), [
+    "working-first",
+    "working-second",
+    "error-first",
+  ]);
+
+  await second.unmount();
+});
+
+test("collapsible groups: collapse state is scoped per agent", async () => {
+  const { container, unmount } = await renderGrouped({
+    agents: [
+      agent({ sessionsMap: groupedSessions() }),
+      agent({
+        id: AGENT_B_ID,
+        name: "writer",
+        sessionsMap: {
+          [SESSION_B_ID]: session({
+            id: SESSION_B_ID,
+            agent_id: AGENT_B_ID,
+            name: "writer-idle",
+            threads: [thread({ status: "AWAITING_USER" })],
+          }),
+        },
+      }),
+    ],
+  });
+
+  await click(statusGroupHeadingButton(container, "IDLE"));
+  assert.deepEqual(sessionLabels(container), [
+    "working-first",
+    "working-second",
+    "error-first",
+    "writer-idle",
+  ]);
+
+  const secondIdle = statusGroupHeadingButtons(container, "IDLE")[1];
+  await click(secondIdle);
+
+  assert.deepEqual(sessionLabels(container), [
+    "working-first",
+    "working-second",
+    "error-first",
+  ]);
+
+  await unmount();
+});
+
+test("collapsible groups: the archived tree keeps its own collapse map", async () => {
+  const archived = await renderGrouped({
+    agents: [agent({ sessionsMap: groupedSessions() })],
+    mode: "archived",
+  });
+  await click(statusGroupHeadingButton(archived.container, "IDLE"));
+
+  assert.deepEqual(
+    JSON.parse(localStorage.getItem(`${treeExpansion.TREE_EXPANDED_STATUS_GROUPS_KEY}.archived`)),
+    { [treeExpansion.statusGroupExpansionId(AGENT_ID, "IDLE")]: false }
+  );
+  assert.deepEqual(
+    JSON.parse(localStorage.getItem(treeExpansion.TREE_EXPANDED_STATUS_GROUPS_KEY) ?? "{}"),
+    {}
+  );
+  await archived.unmount();
+
+  const active = await renderGrouped({
+    agents: [agent({ sessionsMap: groupedSessions() })],
+  });
+  assert.equal(statusGroupHeadingButton(active.container, "IDLE").getAttribute("aria-expanded"), "true");
+  assert.ok(sessionLabels(active.container).includes("idle-first"));
+
+  await active.unmount();
+});
+
+test("collapsible groups: group and session collapse state stay independent", async () => {
+  const agents = [
+    agent({
+      sessionsMap: {
+        [SESSION_A_ID]: session({
+          id: SESSION_A_ID,
+          name: "idle-first",
+          position: 0,
+          threads: [thread({ status: "AWAITING_USER" })],
+        }),
+      },
+    }),
+  ];
+
+  const { container, unmount } = await renderGrouped({ agents });
+
+  await click(statusGroupHeadingButton(container, "IDLE"));
+  assert.deepEqual(
+    JSON.parse(localStorage.getItem(treeExpansion.TREE_EXPANDED_SESSIONS_KEY) ?? "{}"),
+    {},
+    "collapsing a group must not touch the session expansion map"
+  );
+
+  await click(statusGroupHeadingButton(container, "IDLE"));
+  await click(sessionExpandButton(container, 0));
+
+  assert.equal(container.querySelector(".tree-thread-node"), null);
+  assert.equal(statusGroupHeadingButton(container, "IDLE").getAttribute("aria-expanded"), "true");
+
+  await unmount();
+});
+
+test("collapsible groups: corrupt stored group state is ignored", async () => {
+  localStorage.setItem(treeExpansion.TREE_EXPANDED_STATUS_GROUPS_KEY, "[1,2,3]");
+
+  let handle = await renderGrouped({
+    agents: [agent({ sessionsMap: groupedSessions() })],
+  });
+  assert.equal(statusGroupHeadingButton(handle.container, "IDLE").getAttribute("aria-expanded"), "true");
+  assert.equal(sessionLabels(handle.container).length, 4);
+  await handle.unmount();
+
+  localStorage.setItem(treeExpansion.TREE_EXPANDED_STATUS_GROUPS_KEY, "not-json");
+  handle = await renderGrouped({
+    agents: [agent({ sessionsMap: groupedSessions() })],
+  });
+  assert.equal(statusGroupHeadingButton(handle.container, "IDLE").getAttribute("aria-expanded"), "true");
+  assert.equal(sessionLabels(handle.container).length, 4);
+  await handle.unmount();
+});
+
+test("collapsible groups: the flat tree renders no group headings", async () => {
+  localStorage.setItem(treeExpansion.TREE_EXPANDED_STATUS_GROUPS_KEY, "not-json");
+
+  const { container, unmount } = await renderSidebar({
+    agents: [agent({ sessionsMap: groupedSessions() })],
+  });
+
+  assert.equal(container.querySelector(".tree-session-group-heading"), null);
+  assert.equal(sessionLabels(container).length, 4);
+
+  await unmount();
+});
 
 
 /** Flush promise-driven React updates. */
