@@ -1,5 +1,5 @@
 /**
- * Component tests for the generalized spend-budget UI (decision 0116).
+ * Component tests for the generalized spend-budget UI (decision 0120).
  *
  * Covers the three surfaces the feature adds:
  *
@@ -412,7 +412,11 @@ test("ChatArea shows the budget chip from live BUDGET_UPDATED events", async () 
     const chip = container.querySelector('[data-testid="chat-budget-chip"]');
     assert.ok(chip, "a chip must appear once a budget snapshot arrives");
     assert.match(chip.textContent, /Budget 120%/);
+    // UI-005: a latched rule must not be signalled by colour alone.
+    assert.match(chip.textContent, /exhausted/);
+    assert.ok(chip.classList.contains("budget-latched"));
     assert.ok(chip.getAttribute("title").includes("total spend $4.40"));
+    assert.match(chip.getAttribute("title"), /limit reached/);
 
 
     await unmount();

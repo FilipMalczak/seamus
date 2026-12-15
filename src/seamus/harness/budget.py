@@ -14,7 +14,7 @@ Two quantities are tracked per session:
 
 Exhaustion is *edge triggered*: crossing latches a rule so that a user unpause cannot
 immediately re-pause the session, because ``dispatch_user_input`` auto-unpauses (see
-decision 0116).
+decision 0120).
 """
 
 from __future__ import annotations
@@ -498,7 +498,7 @@ class BudgetEvaluator:
         percent = max(0, min(999, int(round(fraction * 100))))
         scope = self._describe_scope(rule)
         if rule_unit(rule) == USD_METRIC:
-            # Model-facing text never carries monetary amounts (decision 0116).
+            # Model-facing text never carries monetary amounts (decision 0120).
             return f"- {scope} cost allowance: {percent}% used."
         remaining = limit - enforced
         if remaining < 0:
@@ -579,7 +579,7 @@ class BudgetEvaluator:
             return check
 
         # "nothing" / "complain": this allowance stays suspended so the session cannot
-        # re-pause on the same spend (edge-triggered latch, decision 0116).
+        # re-pause on the same spend (edge-triggered latch, decision 0120).
         self._suspended = True
         return check
 

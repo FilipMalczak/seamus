@@ -1471,6 +1471,7 @@ export function AgentInspector({
                                   : "none"}
                               </span>
                               {rule.suspended && <span>suspended</span>}
+                              {rule.latched && <span>exhausted</span>}
                               <button
                                 type="button"
                                 className="config-clear-btn"

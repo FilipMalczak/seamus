@@ -1010,9 +1010,13 @@ export function ChatArea({
                 tightestBudgetRule.mode ? `/${tightestBudgetRule.mode}` : ""
               }): ${Math.round(tightestBudgetRule.fraction * 100)}% of ${tightestBudgetRule.limit.toLocaleString()} ${
                 tightestBudgetRule.unit
-              } used — total spend $${(liveBudget.spend_total_usd ?? 0).toFixed(2)}`}
+              } used — total spend $${(liveBudget.spend_total_usd ?? 0).toFixed(2)}${
+                tightestBudgetRule.latched ? " — limit reached, session paused" : ""
+              }`}
             >
-              {`Budget ${Math.round(tightestBudgetRule.fraction * 100)}%`}
+              {`Budget ${Math.round(tightestBudgetRule.fraction * 100)}%${
+                tightestBudgetRule.latched ? " · exhausted" : ""
+              }`}
             </span>
           )}
           {(threadCostUsd != null || sessionCostUsd != null) && (

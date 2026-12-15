@@ -372,7 +372,7 @@ The Chat-mode daemon (`ChatPromptPrepSupervisor`, attributed as `chat_prompt_pre
 `ScheduleDefer.NEXT_USER_MESSAGE`, a scheduler return value meaning "suspend until the user speaks again" as opposed to `None` ("never schedule again"). It persists as `awaiting_user_message` on the schedule entry and re-arms on the next non-directive `HumanMessage` ([0110-chat-mode-supervision.md](../decisions/0110-chat-mode-supervision.md)).
 
 ### Spend Budget
-A declarative cap on LLM spend within one usage scope, expressed as "spend at most X of Y, report at thresholds T1, T2, …" where the scope (`agent`, `session`, `thread`, `attempt`, `mode`) bounds the spend and the unit is either USD or one token metric. Several spend budgets may be active at once; each reports and latches independently ([0116-budgeting-and-spend-limits.md](../decisions/0116-budgeting-and-spend-limits.md)).
+A declarative cap on LLM spend within one usage scope, expressed as "spend at most X of Y, report at thresholds T1, T2, …" where the scope (`agent`, `session`, `thread`, `attempt`, `mode`) bounds the spend and the unit is either USD or one token metric. Several spend budgets may be active at once; each reports and latches independently ([0120-budgeting-and-spend-limits.md](../decisions/0120-budgeting-and-spend-limits.md)).
 
 
 ### Budget Rule
@@ -432,7 +432,7 @@ The nested transcript block rendered inside a parent `task` tool card for one de
 - [0102-agent-supervision-middleware.md](../decisions/0102-agent-supervision-middleware.md)
 - [0103-subagent-visibility.md](../decisions/0103-subagent-visibility.md)
 - [0114-archived-agents-and-sessions-browser.md](../decisions/0114-archived-agents-and-sessions-browser.md)
-- [0116-budgeting-and-spend-limits.md](../decisions/0116-budgeting-and-spend-limits.md)
+- [0120-budgeting-and-spend-limits.md](../decisions/0120-budgeting-and-spend-limits.md)
 - [artifacts.md](./artifacts.md)
 - [threads_modes_personas.md](./threads_modes_personas.md)
 - [architecture.md](./architecture.md)
