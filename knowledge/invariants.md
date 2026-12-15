@@ -611,7 +611,7 @@ Properties and rules that must always hold across the repository.
   9. **Seed silently**: Spend observed before the meter starts is primed as already-fired thresholds; it must not emit advisories or pause the session on start-up.
   10. **Opt-in scripted usage**: A steerable response with zero declared tokens emits no usage, so existing queues behave identically.
 - **Rationale**: A cost guardrail that can double-count, leak dollars into prompts, livelock against auto-unpause, or fork attempts when edited is worse than none — each failure mode is silent and only visible after money is spent.
-- **Justification**: [REQ-077](./requirements.md#req-077-spend-budgets-and-exhaustion-policies), [0120-budgeting-and-spend-limits.md](../decisions/0120-budgeting-and-spend-limits.md).
+- **Justification**: [REQ-079](./requirements.md#req-079-spend-budgets-and-exhaustion-policies), [0122-budgeting-and-spend-limits.md](../decisions/0122-budgeting-and-spend-limits.md).
 - **Enforcement**: `src/seamus/harness/budget.py` (`BudgetEvaluator`, `BudgetMiddleware`, `_compose_advisory`), `src/seamus/harness/runner.py` (`_budget_on_usage`, `_persist_budget_pause`, `_handle_budget_unpause`, `_seed_budget_meter`), `src/seamus/config/models.py` (`BudgetRule._validate_rule`, `execution_fingerprint`), `src/seamus/persistence/events.py`, `src/seamus/harness/messages.py`, `src/seamus/persistence/checkpointer.py`, `tests/test_budget.py`, `tests/test_config.py`, `tests/test_session_pause.py`, `tests/test_steerable.py`.
 
 
@@ -694,5 +694,5 @@ Properties and rules that must always hold across the repository.
 - [0114-archived-agents-and-sessions-browser.md](../decisions/0114-archived-agents-and-sessions-browser.md)
 - [0115-session-movability-and-manual-ordering.md](../decisions/0115-session-movability-and-manual-ordering.md)
 - [0116-collapsed-row-action-group.md](../decisions/0116-collapsed-row-action-group.md)
-- [0120-budgeting-and-spend-limits.md](../decisions/0120-budgeting-and-spend-limits.md)
+- [0122-budgeting-and-spend-limits.md](../decisions/0122-budgeting-and-spend-limits.md)
 - [persistence.md](./persistence.md)

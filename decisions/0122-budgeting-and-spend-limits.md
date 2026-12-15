@@ -1,4 +1,4 @@
-# 0120 — Generalized Spend Budgets and Exhaustion Policies
+# 0122 — Generalized Spend Budgets and Exhaustion Policies
 
 
 ## Context
@@ -259,7 +259,7 @@ that report no cost are deliberately out of scope and recorded in
 ## Cross-References
 
 
-- [REQ-077](../knowledge/requirements.md#req-077-spend-budgets-and-exhaustion-policies)
+- [REQ-079](../knowledge/requirements.md#req-079-spend-budgets-and-exhaustion-policies)
 - [INV-093](../knowledge/invariants.md#inv-093-budget-accounting-and-edge-triggered-exhaustion)
 - [vocabulary.md — Spend Budget](../knowledge/vocabulary.md#spend-budget)
 - [abstractions.md](../knowledge/abstractions.md) (`BudgetConfig`, `BudgetRule`, `BudgetEvaluator`,

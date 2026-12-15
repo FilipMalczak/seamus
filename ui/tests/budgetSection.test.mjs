@@ -1,5 +1,5 @@
 /**
- * Component tests for the generalized spend-budget UI (decision 0120).
+ * Component tests for the generalized spend-budget UI (decision 0122).
  *
  * Covers the three surfaces the feature adds:
  *
