@@ -469,6 +469,162 @@ def test_discover_context_files_size_and_binary_safeguards(tmp_path: Path) -> No
     assert paths == ["/workspace/AGENTS.md"]
 
 
+def test_discover_context_files_injects_workspace_plan_fallback(tmp_path: Path) -> None:
+    """The workspace plan document is injected even when no rules pattern matches."""
+    from seamus.harness.prompt import discover_context_files
+
+    workspace_dir = tmp_path / "workspace"
+    workspace_dir.mkdir(parents=True)
+    (workspace_dir / "plan.md").write_text("\n\n# Plan\n\nDo the thing.\n", encoding="utf-8")
+    (workspace_dir / "plan.txt").write_text("Plain text plan", encoding="utf-8")
+
+    discovered = discover_context_files(
+        workspace_data_dir=workspace_dir,
+        rules_patterns=["AGENTS.md"],
+    )
+
+    assert [item.path for item in discovered] == ["/workspace/plan.md"]
+    assert discovered[0].content == "# Plan\n\nDo the thing."
+
+
+def test_discover_context_files_plan_txt_used_when_md_missing_or_blank(tmp_path: Path) -> None:
+    """plan.txt is the fallback when plan.md is absent or blank."""
+    from seamus.harness.prompt import discover_context_files
+
+    workspace_dir = tmp_path / "workspace"
+    workspace_dir.mkdir(parents=True)
+    (workspace_dir / "plan.txt").write_text("Plain text plan", encoding="utf-8")
+
+    only_txt = discover_context_files(
+        workspace_data_dir=workspace_dir, rules_patterns=["AGENTS.md"]
+    )
+    assert [item.path for item in only_txt] == ["/workspace/plan.txt"]
+    assert only_txt[0].content == "Plain text plan"
+
+    (workspace_dir / "plan.md").write_text("   \n\t\n", encoding="utf-8")
+    blank_md = discover_context_files(
+        workspace_data_dir=workspace_dir, rules_patterns=["AGENTS.md"]
+    )
+    assert [item.path for item in blank_md] == ["/workspace/plan.txt"]
+
+
+def test_discover_context_files_plan_fallback_is_least_important(tmp_path: Path) -> None:
+    """A user pattern matching plan.md keeps the earliest (pattern) position."""
+    from seamus.config.models import ExternalRepositoryConfig
+    from seamus.harness.prompt import discover_context_files
+
+    workspace_dir = tmp_path / "workspace"
+    projects_dir = tmp_path / "projects"
+    workspace_dir.mkdir(parents=True)
+    repo_dir = projects_dir / "repo-alpha"
+    repo_dir.mkdir(parents=True)
+    (workspace_dir / "plan.md").write_text("Workspace plan", encoding="utf-8")
+    (repo_dir / "AGENTS.md").write_text("Repo Alpha AGENTS", encoding="utf-8")
+    (repo_dir / "plan.md").write_text("Repo plan", encoding="utf-8")
+
+    repos = [
+        ExternalRepositoryConfig(
+            id="alpha", url="https://github.com/org/repo-alpha.git", branch="main"
+        ),
+    ]
+
+    discovered = discover_context_files(
+        workspace_data_dir=workspace_dir,
+        repositories=repos,
+        projects_dir=projects_dir,
+        rules_patterns=["**/*.md"],
+    )
+
+    paths = [item.path for item in discovered]
+    assert paths.count("/workspace/plan.md") == 1
+    assert paths[0] == "/workspace/plan.md"
+    assert paths[1:] == [
+        "/projects/repo-alpha/AGENTS.md",
+        "/projects/repo-alpha/plan.md",
+    ]
+
+
+def test_discover_context_files_plan_fallback_ignores_project_plans(tmp_path: Path) -> None:
+    """Mounted repositories' own plan.md files are never discovered."""
+    from seamus.config.models import ExternalRepositoryConfig
+    from seamus.harness.prompt import discover_context_files
+
+    workspace_dir = tmp_path / "workspace"
+    projects_dir = tmp_path / "projects"
+    workspace_dir.mkdir(parents=True)
+    repo_dir = projects_dir / "repo-alpha"
+    repo_dir.mkdir(parents=True)
+    (repo_dir / "plan.md").write_text("Repo plan", encoding="utf-8")
+
+    repos = [
+        ExternalRepositoryConfig(
+            id="alpha", url="https://github.com/org/repo-alpha.git", branch="main"
+        ),
+    ]
+
+    discovered = discover_context_files(
+        workspace_data_dir=workspace_dir,
+        repositories=repos,
+        projects_dir=projects_dir,
+        rules_patterns=["AGENTS.md"],
+    )
+
+    assert discovered == []
+
+
+def test_discover_context_files_plan_fallback_respects_empty_patterns(
+    tmp_path: Path,
+) -> None:
+    """The plan fallback runs even when rules_patterns is an explicit empty list."""
+    from seamus.harness.prompt import discover_context_files
+
+    workspace_dir = tmp_path / "workspace"
+    workspace_dir.mkdir(parents=True)
+    (workspace_dir / "plan.md").write_text("Workspace plan", encoding="utf-8")
+
+    discovered = discover_context_files(workspace_data_dir=workspace_dir, rules_patterns=[])
+    assert [item.path for item in discovered] == ["/workspace/plan.md"]
+
+    empty_workspace = tmp_path / "empty-workspace"
+    empty_workspace.mkdir(parents=True)
+    assert discover_context_files(workspace_data_dir=empty_workspace, rules_patterns=[]) == []
+
+
+def test_discover_context_files_plan_fallback_skips_oversized(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """An oversized plan.md is skipped with a warning and plan.txt is used instead."""
+    import logging
+
+    from seamus.harness.prompt import discover_context_files
+
+    workspace_dir = tmp_path / "workspace"
+    workspace_dir.mkdir(parents=True)
+    (workspace_dir / "plan.md").write_text("X" * 200, encoding="utf-8")
+    (workspace_dir / "plan.txt").write_text("small plan", encoding="utf-8")
+
+    with caplog.at_level(logging.WARNING, logger="seamus.harness.prompt"):
+        discovered = discover_context_files(
+            workspace_data_dir=workspace_dir,
+            rules_patterns=["AGENTS.md"],
+            max_file_size_bytes=50,
+        )
+
+    assert [item.path for item in discovered] == ["/workspace/plan.txt"]
+    assert "Skipping context file /workspace/plan.md" in caplog.text
+
+    (workspace_dir / "plan.txt").unlink()
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="seamus.harness.prompt"):
+        oversized_only = discover_context_files(
+            workspace_data_dir=workspace_dir,
+            rules_patterns=["AGENTS.md"],
+            max_file_size_bytes=50,
+        )
+    assert oversized_only == []
+    assert "Skipping context file /workspace/plan.md" in caplog.text
+
+
 def test_discovered_context_prompt_xml_serialization() -> None:
     """Verify system prompt includes <discovered_context> when items exist, omitted when empty."""
     from seamus.harness.prompt import DiscoveredContextItem, build_effective_system_prompt
