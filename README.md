@@ -278,7 +278,7 @@ uv run ruff check --fix .
 ├── uv.lock              # Deterministic Python lockfile
 ├── .env.template        # Environment configuration template
 ├── decisions/           # Architectural and project-direction decision records (ADRs)
-├── knowledge/           # Durable implementation knowledge (abstractions, architecture, etc.)
+├── knowledge/           # Durable implementation knowledge (abstractions, architecture, design rules, etc.)
 ├── opensandbox/         # OpenSandbox container configuration and Dockerfile
 ├── src/
 │   └── seamus/          # Python backend package
