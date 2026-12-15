@@ -41,6 +41,27 @@ def _dialect_upsert(conn: AsyncConnection, table: Any) -> Any:
     return sqlite_insert(table)
 
 
+def _strip_nul_bytes(value: Any) -> Any:
+    """Recursively strip NUL (\\x00) bytes from JSON-serializable values.
+
+    PostgreSQL ``JSONB`` rejects ``\\u0000`` escape sequences with
+    ``UntranslatableCharacter``; model outputs or binary-ish tool arguments
+    restored from ``BYTEA`` checkpoints can contain them.
+    """
+    if isinstance(value, str):
+        return value.replace("\x00", "") if "\x00" in value else value
+    if isinstance(value, dict):
+        return {
+            (_strip_nul_bytes(k) if isinstance(k, str) else k): _strip_nul_bytes(v)
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [_strip_nul_bytes(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_strip_nul_bytes(item) for item in value)
+    return value
+
+
 class SqlPersistenceRepository:
     """Async repository encapsulating SQL reads/writes for Seamus persistence."""
 
@@ -788,7 +809,7 @@ class SqlPersistenceRepository:
                     "thread_id": thread_id,
                     "seq": seq,
                     "event_type": ev_type,
-                    "payload_json": payload,
+                    "payload_json": _strip_nul_bytes(payload),
                     "git_commit_sha": sha,
                     "checkpoint_id": cp_id,
                     "created_at": now,
@@ -856,7 +877,7 @@ class SqlPersistenceRepository:
                     "thread_id": thread_id,
                     "seq": seq,
                     "event_type": ev_type,
-                    "payload_json": payload,
+                    "payload_json": _strip_nul_bytes(payload),
                     "git_commit_sha": sha,
                     "checkpoint_id": cp_id,
                     "created_at": now,

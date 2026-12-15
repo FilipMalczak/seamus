@@ -809,3 +809,46 @@ async def test_schema_v3_compaction_migration(tmp_path: Path) -> None:
         reset_workspace_manager()
         await db.close()
         reset_db_manager()
+
+
+@pytest.mark.asyncio
+async def test_thread_events_strip_nul_bytes(tmp_path: Path) -> None:
+    """append_thread_events_batch and replace_thread_events strip NUL bytes for JSONB."""
+    db, repo = await _init_sqlite_db(tmp_path)
+    try:
+        _agent, _session, _att, th = await _seed_session_in_sql(repo)
+        dirty_payload = {
+            "type": "TOOL_CALL_ARGS",
+            "delta": "prefix\x00suffix",
+            "nested": {"key\x00name": ["a\x00b", 123, {"deep": "x\x00y"}]},
+        }
+        async with repo.db.transaction() as conn:
+            await repo.append_thread_events_batch(
+                conn,
+                thread_id=th.id,
+                rows=[(0, "TOOL_CALL_ARGS", dirty_payload, None, None)],
+            )
+        stored = await repo.get_thread_events(th.id)
+        assert len(stored) == 1
+        assert stored[0]["payload_json"] == {
+            "type": "TOOL_CALL_ARGS",
+            "delta": "prefixsuffix",
+            "nested": {"keyname": ["ab", 123, {"deep": "xy"}]},
+        }
+
+        async with repo.db.transaction() as conn:
+            await repo.replace_thread_events(
+                conn,
+                thread_id=th.id,
+                events=[(0, "TOOL_CALL_ARGS", dirty_payload, None, None)],
+            )
+        replaced = await repo.get_thread_events(th.id)
+        assert len(replaced) == 1
+        assert replaced[0]["payload_json"] == {
+            "type": "TOOL_CALL_ARGS",
+            "delta": "prefixsuffix",
+            "nested": {"keyname": ["ab", 123, {"deep": "xy"}]},
+        }
+    finally:
+        await db.close()
+        reset_db_manager()
