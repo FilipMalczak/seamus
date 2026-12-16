@@ -1769,7 +1769,7 @@ function statusFilterItem(container, group) {
 }
 
 
-test("REQ-080: sidebar exposes Pinned first in [Pinned | Active | Archived]", async () => {
+test("REQ-081: sidebar exposes Pinned first in [Pinned | Active | Archived]", async () => {
   const modes = [];
   const { container, unmount } = await renderSidebar({
     onChangeMode: (mode) => modes.push(mode),
@@ -1789,7 +1789,7 @@ test("REQ-080: sidebar exposes Pinned first in [Pinned | Active | Archived]", as
 });
 
 
-test("REQ-080: pinned mode renders a flat cross-agent roster of pinned sessions only", async () => {
+test("REQ-081: pinned mode renders a flat cross-agent roster of pinned sessions only", async () => {
   const agentsList = [
     agent({
       name: "alpha",
@@ -1862,7 +1862,7 @@ test("REQ-080: pinned mode renders a flat cross-agent roster of pinned sessions 
 });
 
 
-test("REQ-080: pinned mode with no pinned sessions shows a dedicated empty state", async () => {
+test("REQ-081: pinned mode with no pinned sessions shows a dedicated empty state", async () => {
   const { container, unmount } = await renderSidebar({ mode: "pinned" });
 
 
@@ -1874,7 +1874,7 @@ test("REQ-080: pinned mode with no pinned sessions shows a dedicated empty state
 });
 
 
-test("REQ-080: the pin action toggles with a flipped value and is absent when read-only", async () => {
+test("REQ-081: the pin action toggles with a flipped value and is absent when read-only", async () => {
   const first = await renderSidebar();
   const pinBtn = buttonByTitle(first.container, "Pin session");
   assert.ok(pinBtn, "expected a pin action in Active mode");
@@ -1904,7 +1904,7 @@ test("REQ-080: the pin action toggles with a flipped value and is absent when re
 });
 
 
-test("REQ-080: pinned mode disables drag reordering and hides Move to agent", async () => {
+test("REQ-081: pinned mode disables drag reordering and hides Move to agent", async () => {
   const agentsList = [
     agent({ name: "alpha" }),
     agent({
@@ -1936,7 +1936,7 @@ test("REQ-080: pinned mode disables drag reordering and hides Move to agent", as
 });
 
 
-test("REQ-080: group-by-status works in pinned mode with its own collapse scope", async () => {
+test("REQ-081: group-by-status works in pinned mode with its own collapse scope", async () => {
   const pinnedSessions = {};
   for (const [id, s] of Object.entries(groupedSessions())) {
     pinnedSessions[id] = { ...s, agent_id: AGENT_ID, pinned: true };
@@ -1981,7 +1981,7 @@ test("REQ-080: group-by-status works in pinned mode with its own collapse scope"
 });
 
 
-test("REQ-080: status filter defaults to all shown and hides unchecked groups", async () => {
+test("REQ-081: status filter defaults to all shown and hides unchecked groups", async () => {
   const { container, unmount } = await renderSidebar({
     agents: [agent({ sessionsMap: groupedSessions() })],
   });
@@ -2034,7 +2034,7 @@ test("REQ-080: status filter defaults to all shown and hides unchecked groups", 
 });
 
 
-test("REQ-080: the status filter composes on top of the pinned filter", async () => {
+test("REQ-081: the status filter composes on top of the pinned filter", async () => {
   const sessions = {
     [SESSION_A_ID]: session({
       id: SESSION_A_ID,
@@ -2080,7 +2080,7 @@ test("REQ-080: the status filter composes on top of the pinned filter", async ()
 });
 
 
-test("REQ-080: status filter state is local and resets on remount", async () => {
+test("REQ-081: status filter state is local and resets on remount", async () => {
   const options = { agents: [agent({ sessionsMap: groupedSessions() })] };
 
 

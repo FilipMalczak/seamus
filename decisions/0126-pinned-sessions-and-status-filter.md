@@ -4,7 +4,7 @@
 ## Context
 
 
-Operators repeatedly shuttle between a handful of sessions across many agents; the navigation tree lists sessions per agent and the Active/Archived toggle ([0114](0114-archived-agents-and-sessions-browser.md)) only splits by lifecycle, so frequently used sessions still sink below newer ones. A **Pinned** mode gives a flat, cross-agent roster of the sessions the operator cares about, without changing any persisted ordering ([REQ-080](../knowledge/requirements.md#req-080-pinned-sessions-and-status-filter)).
+Operators repeatedly shuttle between a handful of sessions across many agents; the navigation tree lists sessions per agent and the Active/Archived toggle ([0114](0114-archived-agents-and-sessions-browser.md)) only splits by lifecycle, so frequently used sessions still sink below newer ones. A **Pinned** mode gives a flat, cross-agent roster of the sessions the operator cares about, without changing any persisted ordering ([REQ-081](../knowledge/requirements.md#req-081-pinned-sessions-and-status-filter)).
 
 
 Separately, [0117](0117-session-status-grouping.md) groups sessions by status but offers no way to *hide* groups: an operator uninterested in `WORKING` noise must collapse each agent's group individually. A status-filter dropdown composes over every tree view instead.
@@ -58,8 +58,8 @@ No `examples/steerable/` scenario is prepared for this feature: pinning is pure 
 ## Traceability
 
 
-- [REQ-080: Pinned Sessions and Status Filter](../knowledge/requirements.md#req-080-pinned-sessions-and-status-filter)
-- [INV-094: Pinned Visibility, Resolution, and Filter-Only Semantics](../knowledge/invariants.md#inv-094-pinned-visibility-resolution-and-filter-only-semantics)
+- [REQ-081: Pinned Sessions and Status Filter](../knowledge/requirements.md#req-081-pinned-sessions-and-status-filter)
+- [INV-095: Pinned Visibility, Resolution, and Filter-Only Semantics](../knowledge/invariants.md#inv-095-pinned-visibility-resolution-and-filter-only-semantics)
 - [0117: Opt-In Session Status Grouping](0117-session-status-grouping.md)
 - [0120: Collapsible Session Status Groups](0120-collapsible-status-groups.md)
 - [0114: Archived Agents and Sessions Browser](0114-archived-agents-and-sessions-browser.md)
