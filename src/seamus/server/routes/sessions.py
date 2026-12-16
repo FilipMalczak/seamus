@@ -663,6 +663,8 @@ async def _resolve_session_comment_target(
     thread_id: str | None,
     after_bubble_id: str | None,
     before_bubble_id: str | None,
+    after_comment_id: str | None = None,
+    before_comment_id: str | None = None,
 ) -> tuple[Any, list[Any]]:
     """Resolve which owning thread a session-merged comment anchors into and its events."""
     attempt = resolve_attempt(session, attempt_id) if attempt_id else session.head_attempt
@@ -671,20 +673,33 @@ async def _resolve_session_comment_target(
         candidates = [resolve_thread(session, thread_id)]
     else:
         candidates = threads
-    for thread in candidates:
-        await store.ensure_thread_events_loaded(session, thread.id)
-        events = session.resolve_thread_events(thread.id)
-        if not after_bubble_id and not before_bubble_id:
-            return thread, events
-        anchor = resolve_anchor_seq(
-            events, after_bubble_id=after_bubble_id, before_bubble_id=before_bubble_id
-        )
-        if anchor is not None:
-            return thread, events
-    # A merged view with no anchoring bubble appends to the last visible thread.
     if not candidates:
         msg = "Session has no threads to anchor a comment."
         raise EntityNotFoundError(msg)
+
+    target_comment_id = after_comment_id or before_comment_id
+    if target_comment_id and not after_bubble_id and not before_bubble_id:
+        for thread in candidates:
+            await store.ensure_thread_events_loaded(session, thread.id)
+            resolved_comments = session.resolve_thread_comments(thread.id)
+            if any(str(c.id) == str(target_comment_id) for c in resolved_comments):
+                return thread, session.resolve_thread_events(thread.id)
+        msg = "Could not resolve comment anchor."
+        raise ValueError(msg)
+
+    if after_bubble_id or before_bubble_id:
+        for thread in candidates:
+            await store.ensure_thread_events_loaded(session, thread.id)
+            events = session.resolve_thread_events(thread.id)
+            anchor = resolve_anchor_seq(
+                events, after_bubble_id=after_bubble_id, before_bubble_id=before_bubble_id
+            )
+            if anchor is not None:
+                return thread, events
+        msg = "Could not resolve comment anchor."
+        raise ValueError(msg)
+
+    # A merged view with no bubble/comment anchor targets the last visible thread.
     thread = candidates[-1]
     await store.ensure_thread_events_loaded(session, thread.id)
     return thread, session.resolve_thread_events(thread.id)
@@ -712,12 +727,17 @@ async def create_session_comment(
             thread_id=str(payload.thread_id) if payload.thread_id else None,
             after_bubble_id=payload.after_bubble_id,
             before_bubble_id=payload.before_bubble_id,
+            after_comment_id=payload.after_comment_id,
+            before_comment_id=payload.before_comment_id,
         )
         anchor = resolve_anchor_seq(
             events,
             anchor_seq=payload.anchor_seq,
             after_bubble_id=payload.after_bubble_id,
             before_bubble_id=payload.before_bubble_id,
+            after_comment_id=payload.after_comment_id,
+            before_comment_id=payload.before_comment_id,
+            comments=session.resolve_thread_comments(thread.id),
         )
         if anchor is None:
             msg = "Could not resolve comment anchor."
@@ -762,12 +782,21 @@ async def update_session_comment(
             raise EntityNotFoundError(msg)
         await store.ensure_thread_events_loaded(session, thread.id)
         anchor: int | None = None
-        if payload.anchor_seq is not None or payload.after_bubble_id or payload.before_bubble_id:
+        if (
+            payload.anchor_seq is not None
+            or payload.after_bubble_id
+            or payload.before_bubble_id
+            or payload.after_comment_id
+            or payload.before_comment_id
+        ):
             anchor = resolve_anchor_seq(
                 session.resolve_thread_events(thread.id),
                 anchor_seq=payload.anchor_seq,
                 after_bubble_id=payload.after_bubble_id,
                 before_bubble_id=payload.before_bubble_id,
+                after_comment_id=payload.after_comment_id,
+                before_comment_id=payload.before_comment_id,
+                comments=session.resolve_thread_comments(thread.id),
             )
             if anchor is None:
                 msg = "Could not resolve comment anchor."

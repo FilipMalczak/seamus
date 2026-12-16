@@ -350,11 +350,15 @@ async def create_thread_comment(
         thread = resolve_thread(session, thread_identifier)
         await store.ensure_thread_events_loaded(session, thread.id)
         events = session.resolve_thread_events(thread.id)
+        resolved_comments = session.resolve_thread_comments(thread.id)
         anchor = resolve_anchor_seq(
             events,
             anchor_seq=payload.anchor_seq,
             after_bubble_id=payload.after_bubble_id,
             before_bubble_id=payload.before_bubble_id,
+            after_comment_id=payload.after_comment_id,
+            before_comment_id=payload.before_comment_id,
+            comments=resolved_comments,
         )
         if anchor is None:
             msg = "Could not resolve comment anchor."
@@ -395,13 +399,22 @@ async def update_thread_comment(
         thread = resolve_thread(session, thread_identifier)
         await store.ensure_thread_events_loaded(session, thread.id)
         anchor: int | None = None
-        if payload.anchor_seq is not None or payload.after_bubble_id or payload.before_bubble_id:
+        if (
+            payload.anchor_seq is not None
+            or payload.after_bubble_id
+            or payload.before_bubble_id
+            or payload.after_comment_id
+            or payload.before_comment_id
+        ):
             events = session.resolve_thread_events(thread.id)
             anchor = resolve_anchor_seq(
                 events,
                 anchor_seq=payload.anchor_seq,
                 after_bubble_id=payload.after_bubble_id,
                 before_bubble_id=payload.before_bubble_id,
+                after_comment_id=payload.after_comment_id,
+                before_comment_id=payload.before_comment_id,
+                comments=session.resolve_thread_comments(thread.id),
             )
             if anchor is None:
                 msg = "Could not resolve comment anchor."

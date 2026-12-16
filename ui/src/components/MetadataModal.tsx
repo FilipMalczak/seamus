@@ -140,6 +140,11 @@ export function MetadataModal({
 
 
   const handleSave = async () => {
+    const finalLabels = [...labels];
+    const pendingSlug = labelDraft.trim();
+    if (pendingSlug && SLUG_PATTERN.test(pendingSlug) && !finalLabels.includes(pendingSlug)) {
+      finalLabels.push(pendingSlug);
+    }
     const properties: Record<string, JsonPrimitive> = {};
     for (const row of rows) {
       const key = row.key.trim();
@@ -154,7 +159,7 @@ export function MetadataModal({
     setBusy(true);
     setError(null);
     try {
-      await onSave({ notes, labels, properties });
+      await onSave({ notes, labels: finalLabels, properties });
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -272,9 +277,16 @@ export function MetadataModal({
                     className="metadata-property-kind"
                     value={row.kind}
                     disabled={readOnly}
-                    onChange={(event) =>
-                      updateRow(row.id, { kind: event.target.value as PropertyRow["kind"] })
-                    }
+                    onChange={(event) => {
+                      const nextKind = event.target.value as PropertyRow["kind"];
+                      updateRow(row.id, {
+                        kind: nextKind,
+                        ...(nextKind === "boolean" && row.value !== "true" && row.value !== "false"
+                          ? { value: "true" }
+                          : {}),
+                        ...(nextKind === "null" ? { value: "" } : {}),
+                      });
+                    }}
                   >
                     {PROPERTY_KINDS.map((kind) => (
                       <option key={kind.id} value={kind.id}>
@@ -282,15 +294,27 @@ export function MetadataModal({
                       </option>
                     ))}
                   </select>
-                  <input
-                    type="text"
-                    className="metadata-property-value"
-                    value={row.value}
-                    readOnly={readOnly || row.kind === "null"}
-                    disabled={row.kind === "null"}
-                    placeholder={row.kind === "boolean" ? "true | false" : "value"}
-                    onChange={(event) => updateRow(row.id, { value: event.target.value })}
-                  />
+                  {row.kind === "boolean" ? (
+                    <select
+                      className="metadata-property-value"
+                      value={row.value === "false" ? "false" : "true"}
+                      disabled={readOnly}
+                      onChange={(event) => updateRow(row.id, { value: event.target.value })}
+                    >
+                      <option value="true">true</option>
+                      <option value="false">false</option>
+                    </select>
+                  ) : (
+                    <input
+                      type="text"
+                      className="metadata-property-value"
+                      value={row.value}
+                      readOnly={readOnly || row.kind === "null"}
+                      disabled={row.kind === "null"}
+                      placeholder={row.kind === "null" ? "null" : "value"}
+                      onChange={(event) => updateRow(row.id, { value: event.target.value })}
+                    />
+                  )}
                   {!readOnly && (
                     <button
                       type="button"

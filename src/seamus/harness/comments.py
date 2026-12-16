@@ -57,11 +57,25 @@ def find_bubble_event_span(
         if bubble.rep_id in candidates or bubble.associated_ids.intersection(candidates):
             return (bubble.start_idx, bubble.end_idx)
 
-    # Fallback for bubbles whose rendered id is derived directly from event ids.
+    # Fallback for bubbles whose rendered id is derived directly from event ids
+    # or synthetic prefixes (e.g. daemon-<id>, artifact-<id>, task-<run_id>).
+    expanded: list[str] = []
     for candidate in candidates:
+        expanded.append(candidate)
+        for prefix in ("daemon-", "artifact-", "task-"):
+            if candidate.startswith(prefix) and len(candidate) > len(prefix):
+                expanded.append(candidate[len(prefix) :])
+
+    for candidate in expanded:
         matched: list[int] = []
         for idx, ev in enumerate(events):
-            if candidate in _event_ids(ev):
+            data = _event_dict(ev)
+            ids = _event_ids(ev)
+            if data.get("subagent_run_id"):
+                ids.add(str(data["subagent_run_id"]))
+            if data.get("subagentRunId"):
+                ids.add(str(data["subagentRunId"]))
+            if candidate in ids:
                 matched.append(idx)
         if matched:
             return (matched[0], matched[-1])
@@ -74,12 +88,15 @@ def resolve_anchor_seq(
     anchor_seq: int | None = None,
     after_bubble_id: str | None = None,
     before_bubble_id: str | None = None,
+    after_comment_id: UUID | str | None = None,
+    before_comment_id: UUID | str | None = None,
+    comments: Sequence[ThreadComment] | None = None,
 ) -> int | None:
-    """Resolve an explicit or bubble-relative anchor to a boundary count.
+    """Resolve an explicit, bubble-relative, or comment-relative anchor to a boundary count.
 
     ``anchor_seq`` counts resolved events preceding the comment (0 = before the first
-    event, ``len(events)`` = after the last). Returns ``None`` when a supplied bubble id
-    cannot be matched.
+    event, ``len(events)`` = after the last). Returns ``None`` when a supplied bubble or
+    comment id cannot be matched.
     """
     if after_bubble_id:
         span = find_bubble_event_span(events, after_bubble_id)
@@ -91,6 +108,16 @@ def resolve_anchor_seq(
         if span is None:
             return None
         return span[0]
+    if after_comment_id is not None:
+        target = find_comment(comments or (), after_comment_id)
+        if target is None:
+            return None
+        return max(0, min(target.anchor_seq, len(events)))
+    if before_comment_id is not None:
+        target = find_comment(comments or (), before_comment_id)
+        if target is None:
+            return None
+        return max(0, min(target.anchor_seq, len(events)))
     if anchor_seq is not None:
         if anchor_seq < 0 or anchor_seq > len(events):
             return None

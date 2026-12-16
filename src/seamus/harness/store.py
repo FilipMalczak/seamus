@@ -934,23 +934,25 @@ class HarnessStore:
         *,
         after_comment_id: UUID | None,
         before_comment_id: UUID | None,
-    ) -> int:
+    ) -> tuple[int, list[ThreadComment]]:
         previous, nxt = compute_insertion_neighbors(
             siblings, after_comment_id=after_comment_id, before_comment_id=before_comment_id
         )
         if previous is None and nxt is None:
             if siblings:
-                return max(c.sort_order for c in siblings) + SORT_ORDER_STEP
-            return SORT_ORDER_STEP
+                return max(c.sort_order for c in siblings) + SORT_ORDER_STEP, []
+            return SORT_ORDER_STEP, []
+        renumbered: list[ThreadComment] = []
         if needs_renumber(previous, nxt):
             ordered = sorted(siblings, key=comment_sort_key)
             for idx, sibling in enumerate(ordered):
                 sibling.sort_order = (idx + 1) * SORT_ORDER_STEP
+                renumbered.append(sibling)
             # Recompute bounds after renumbering.
             previous, nxt = compute_insertion_neighbors(
                 ordered, after_comment_id=after_comment_id, before_comment_id=before_comment_id
             )
-        return midpoint_sort_order(previous, nxt)
+        return midpoint_sort_order(previous, nxt), renumbered
 
     async def create_thread_comment(
         self,
@@ -972,7 +974,7 @@ class HarnessStore:
             )
             raise ValueError(msg)
         siblings = [c for c in thread.comments if c.anchor_seq == anchor_seq]
-        sort_order = self._choose_sort_order(
+        sort_order, renumbered = self._choose_sort_order(
             siblings,
             after_comment_id=after_comment_id,
             before_comment_id=before_comment_id,
@@ -993,6 +995,14 @@ class HarnessStore:
 
         repo = SqlPersistenceRepository()
         async with repo.db.transaction() as conn:
+            for sibling in renumbered:
+                await repo.update_thread_comment(
+                    conn,
+                    comment_id=sibling.id,
+                    thread_id=sibling.thread_id,
+                    sort_order=sibling.sort_order,
+                    updated_at=now,
+                )
             await repo.create_thread_comment(
                 conn,
                 comment_id=comment.id,
@@ -1032,8 +1042,9 @@ class HarnessStore:
             new_anchor = anchor_seq
         new_text = target.text if text is None else text
         now = datetime.now(UTC)
+        renumbered: list[ThreadComment] = []
         if new_anchor != target.anchor_seq:
-            target.sort_order = self._choose_sort_order(
+            target.sort_order, renumbered = self._choose_sort_order(
                 [c for c in thread.comments if c.id != target.id and c.anchor_seq == new_anchor],
                 after_comment_id=None,
                 before_comment_id=None,
@@ -1047,6 +1058,14 @@ class HarnessStore:
 
         repo = SqlPersistenceRepository()
         async with repo.db.transaction() as conn:
+            for sibling in renumbered:
+                await repo.update_thread_comment(
+                    conn,
+                    comment_id=sibling.id,
+                    thread_id=sibling.thread_id,
+                    sort_order=sibling.sort_order,
+                    updated_at=now,
+                )
             await repo.update_thread_comment(
                 conn,
                 comment_id=target.id,

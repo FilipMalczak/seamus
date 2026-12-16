@@ -19,6 +19,7 @@ import {
   Pencil,
   Plus,
   Settings,
+  SlidersHorizontal,
   Sparkles,
   StickyNote,
   Tag,
@@ -451,8 +452,7 @@ export function Sidebar({
     if (!metadata) return null;
     const hasNotes = Boolean(metadata.notes?.trim());
     const hasProperties = Object.keys(metadata.properties ?? {}).length > 0;
-    const hasLabels = (metadata.labels?.length ?? 0) > 0;
-    if (!hasNotes && !hasProperties && !hasLabels) return null;
+    if (!hasNotes && !hasProperties) return null;
     return (
       <span className="node-metadata-icons">
         {hasNotes && (
@@ -462,7 +462,7 @@ export function Sidebar({
         )}
         {hasProperties && (
           <span className="node-metadata-icon" title="Has properties">
-            <Tag className="size-3 text-emerald-300" />
+            <SlidersHorizontal className="size-3 text-emerald-300" />
           </span>
         )}
       </span>
@@ -470,10 +470,10 @@ export function Sidebar({
   };
 
 
-  const renderLabelPills = (metadata?: EntityMetadata | null) => {
+  const renderLabelPills = (metadata?: EntityMetadata | null, extraClass = "") => {
     if (!metadata || (metadata.labels?.length ?? 0) === 0) return null;
     return (
-      <div className="metadata-tree-labels">
+      <div className={`metadata-tree-labels${extraClass ? ` ${extraClass}` : ""}`}>
         {metadata.labels.map((label) => (
           <span key={label} className="metadata-label-pill">
             {label}
@@ -1215,13 +1215,13 @@ export function Sidebar({
                                       thread.status === "AWAITING_USER";
 
                                     return (
-                                      <div
-                                        key={thread.id}
-                                        className={`tree-node tree-thread-node ${
-                                          isThreadSelected
-                                            ? "selected-thread"
-                                            : ""
-                                        }`}
+                                      <div key={thread.id} className="tree-thread-item">
+                                        <div
+                                          className={`tree-node tree-thread-node ${
+                                            isThreadSelected
+                                              ? "selected-thread"
+                                              : ""
+                                          }`}
                                         onClick={() => {
                                           if (!isEditingThread) {
                                             onSelectThread(
@@ -1385,6 +1385,8 @@ export function Sidebar({
                                           )}
                                         </div>
                                       </div>
+                                      {renderLabelPills(thread.metadata, "metadata-tree-labels-thread")}
+                                    </div>
                                     );
                                   })
                                 )}

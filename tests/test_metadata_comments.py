@@ -335,3 +335,54 @@ def test_transcript_include_comments_toggle(
     minimal = client.get(base + "/transcript?preset=minimal")
     assert minimal.status_code == 200
     assert "transcript comment" not in minimal.text
+
+
+def test_comment_relative_to_existing_comment_inherits_anchor(
+    client: TestClient, seeded: tuple[Any, Any, Any]
+) -> None:
+    agent, session, thread = seeded
+    base = f"{BASE}/agent/{agent.id}/session/{session.id}"
+
+    first = client.post(
+        base + f"/thread/{thread.id}/comments",
+        json={"text": "first at 2", "anchor_seq": 2},
+    )
+    assert first.status_code == 201, first.text
+    first_id = first.json()["id"]
+
+    # Adding after_comment_id without anchor_seq must inherit anchor_seq=2.
+    second = client.post(
+        base + f"/thread/{thread.id}/comments",
+        json={"text": "second after first", "after_comment_id": first_id},
+    )
+    assert second.status_code == 201, second.text
+    assert second.json()["anchor_seq"] == 2
+    assert second.json()["sort_order"] > first.json()["sort_order"]
+
+    # Same via session-merged endpoint without thread_id or anchor_seq.
+    third = client.post(
+        base + "/comments",
+        json={"text": "between via session", "after_comment_id": first_id},
+    )
+    assert third.status_code == 201, third.text
+    assert third.json()["thread_id"] == str(thread.id)
+    assert third.json()["anchor_seq"] == 2
+    assert first.json()["sort_order"] < third.json()["sort_order"] < second.json()["sort_order"]
+
+
+def test_session_comment_resolves_earlier_thread_without_thread_id(
+    client: TestClient, seeded: tuple[Any, Any, Any]
+) -> None:
+    agent, session, first_thread = seeded
+    store = get_harness_store()
+    second_thread = store.create_thread(str(agent.id), str(session.id))
+    second_thread.append_event({"type": "USER_MESSAGE", "id": "later-m0", "content": "later"})
+
+    base = f"{BASE}/agent/{agent.id}/session/{session.id}"
+    created = client.post(
+        base + "/comments",
+        json={"text": "on earlier thread", "after_bubble_id": "m1"},
+    )
+    assert created.status_code == 201, created.text
+    assert created.json()["thread_id"] == str(first_thread.id)
+    assert created.json()["anchor_seq"] == 2

@@ -10270,6 +10270,11 @@ a.changes-pr-badge:hover {
 }
 
 
+.metadata-tree-labels-thread {
+  padding-left: 1.5rem;
+}
+
+
 .metadata-label-pill {
   display: inline-flex;
   align-items: center;
@@ -10468,32 +10473,47 @@ a.changes-pr-badge:hover {
   width: 100%;
   display: flex;
   flex-direction: column;
+  gap: 0.2rem;
 }
 
 
-.message-comment-btn {
-  position: absolute;
-  top: -4px;
-  right: 0;
+.message-comment-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding-left: 2.5rem;
   opacity: 0;
   transition: opacity 0.12s ease;
+}
+
+
+.message-row-wrapper-user .message-comment-actions {
+  justify-content: flex-end;
+  padding-left: 0;
+  padding-right: 0.25rem;
+}
+
+
+.message-row-wrapper:hover .message-comment-actions,
+.message-row-wrapper:focus-within .message-comment-actions {
+  opacity: 1;
+}
+
+
+.message-comment-btn,
+.message-comment-before-btn {
   background: var(--bg-tertiary);
   border: 1px solid var(--border-color);
   border-radius: 999px;
   color: var(--text-secondary);
   cursor: pointer;
   font-size: 0.65rem;
-  padding: 1px 7px;
-  z-index: 2;
+  padding: 1px 8px;
 }
 
 
-.message-row-wrapper:hover .message-comment-btn {
-  opacity: 1;
-}
-
-
-.message-comment-btn:hover {
+.message-comment-btn:hover,
+.message-comment-before-btn:hover {
   color: var(--text-primary);
   border-color: #fbbf24;
 }
@@ -10667,11 +10687,25 @@ a.changes-pr-badge:hover {
   cursor: pointer;
   font-size: 0.68rem;
   padding: 0 0 0 2.2rem;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+
+
+.comment-row-wrapper:hover .comment-add-btn,
+.comment-row-wrapper:focus-within .comment-add-btn {
+  opacity: 1;
 }
 
 
 .comment-add-btn:hover {
   color: #fbbf24;
+}
+
+
+.comment-error {
+  font-size: 0.72rem;
+  color: #fca5a5;
 }
 
 
