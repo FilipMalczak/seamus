@@ -11,8 +11,8 @@
  *   - Fetched-pruned messages (backend `hiddenBefore` maps) use the backend
  *     summaries verbatim; live messages compute gaps from full local parts,
  *     seeded once with the fetch's trailing summary;
- *   - A hidden-only in-memory message renders its own contribution as a
- *     standalone separator row (not `null`, not the list-global trailing gap);
+ *   - Hidden-only live messages contribute only to the per-gap map; the open
+ *     gap renders once at the tail or above its next visible text anchor;
  *   - Separators never carry a `data-bubble-id` (INV-078);
  *   - The pixel trace is capped at 25 slots with exactly 3 gray omitted
  *     middle squares when truncated.
@@ -198,28 +198,23 @@ test("user bubble anchors a gap too: separator renders above the user row", () =
   assert.ok(sepIdx !== -1 && sepIdx < userBubble && userBubble < textIdx);
 });
 
-test("hidden-only in-memory message renders its own contribution as a standalone row", () => {
+test("hidden-only live message renders no standalone separator row", () => {
   const message = baseMessage({
     parts: [
       reasoningPart("p-r1", "secret thoughts"),
       toolPart("p-c1", "tc-1"),
     ],
   });
-  const gaps = new Map([
-    ["__trailing__", { reasoningCount: 5, toolCount: 5, pixels: [] }],
-  ]);
   const markup = renderMessage(message, {
     compactMode: true,
     showReasoning: false,
     showToolCalls: false,
-    compactGaps: gaps,
+    compactGaps: new Map([
+      ["__trailing__", { reasoningCount: 1, toolCount: 1, pixels: ["reasoning", "tool"] }],
+    ]),
   });
 
-  assert.match(markup, /compact-stream-separator/);
-  assert.match(markup, /message-row/);
-  // Own contribution, NOT the list-global trailing gap (5/5).
-  assert.match(markup, /1 reasoning section, 1 tool call/);
-  assert.doesNotMatch(markup, /5 reasoning sections/);
+  assert.equal(countSeparators(markup), 0);
   assert.doesNotMatch(markup, /reasoning-card/);
 });
 
@@ -401,6 +396,95 @@ test("computeCompactGaps: backend region uses maps verbatim; live region seeds o
   assert.ok(trailing);
   assert.equal(trailing.reasoningCount, 0);
   assert.equal(trailing.toolCount, 0);
+});
+
+test("computeCompactGaps: fetched-only trailing seed is shown once, including zero suppression", () => {
+  const { computeCompactGaps, TRAILING_GAP_KEY } = sequenceMod;
+  const fetched = baseMessage({
+    id: "fetched",
+    parts: [textPart("fetched-text", "Fetched")],
+    hiddenBefore: { "fetched-text": { reasoningCount: 0, toolCallCount: 0, pixelKinds: [] } },
+  });
+
+  const nonzero = computeCompactGaps([fetched], {
+    reasoningCount: 2,
+    toolCallCount: 1,
+    pixelKinds: ["reasoning", "tool", "reasoning"],
+  }).get(TRAILING_GAP_KEY);
+  assert.deepEqual(nonzero, {
+    reasoningCount: 2,
+    toolCount: 1,
+    pixels: ["reasoning", "tool", "reasoning"],
+  });
+
+  const zero = computeCompactGaps([fetched], {
+    reasoningCount: 0,
+    toolCallCount: 0,
+    pixelKinds: [],
+  }).get(TRAILING_GAP_KEY);
+  assert.deepEqual(zero, { reasoningCount: 0, toolCount: 0, pixels: [] });
+});
+
+test("computeCompactGaps: live hidden-only activity joins fetched seed once", () => {
+  const { computeCompactGaps, TRAILING_GAP_KEY } = sequenceMod;
+  const fetched = baseMessage({
+    id: "fetched",
+    parts: [textPart("fetched-text", "Fetched")],
+    hiddenBefore: { "fetched-text": { reasoningCount: 0, toolCallCount: 0, pixelKinds: [] } },
+  });
+  const hiddenOnly = baseMessage({
+    id: "live-hidden",
+    parts: [reasoningPart("live-reasoning", "hidden"), toolPart("live-tool", "tc")],
+  });
+  const seed = { reasoningCount: 2, toolCallCount: 1, pixelKinds: ["reasoning", "tool", "reasoning"] };
+
+  const trailing = computeCompactGaps([fetched, hiddenOnly], seed).get(TRAILING_GAP_KEY);
+  assert.deepEqual(trailing, {
+    reasoningCount: 3,
+    toolCount: 2,
+    pixels: ["reasoning", "tool", "reasoning", "reasoning", "tool"],
+  });
+
+  const following = baseMessage({
+    id: "live-text",
+    parts: [textPart("live-visible", "Visible")],
+  });
+  const anchored = computeCompactGaps([fetched, hiddenOnly, following], seed);
+  assert.deepEqual(anchored.get("live-visible"), {
+    reasoningCount: 3,
+    toolCount: 2,
+    pixels: ["reasoning", "tool", "reasoning", "reasoning", "tool"],
+  });
+  assert.deepEqual(anchored.get(TRAILING_GAP_KEY), {
+    reasoningCount: 0,
+    toolCount: 0,
+    pixels: [],
+  });
+});
+
+test("computeCompactGaps: a structural boundary discards an unapplied fetched seed", () => {
+  const { computeCompactGaps, TRAILING_GAP_KEY } = sequenceMod;
+  const fetched = baseMessage({
+    id: "fetched",
+    parts: [textPart("fetched-text", "Fetched")],
+    hiddenBefore: { "fetched-text": { reasoningCount: 0, toolCallCount: 0, pixelKinds: [] } },
+  });
+  const live = baseMessage({ id: "live", parts: [textPart("live-text", "Live")] });
+  const seed = { reasoningCount: 2, toolCallCount: 1, pixelKinds: ["reasoning", "tool", "reasoning"] };
+  const boundaries = [
+    { threadTransition: { threadId: "next" } },
+    { attemptTransition: { toAttemptId: "next" } },
+    { runError: { message: "failed" } },
+    { inferenceStopped: {} },
+    { daemon: {} },
+    { text: "<SYNTHETIC MESSAGE INDICATOR> event" },
+    { text: "<SUPERVISORY MESSAGE INDICATOR> directive" },
+  ];
+
+  for (const boundary of boundaries) {
+    const tail = computeCompactGaps([fetched, baseMessage(boundary), live], seed).get(TRAILING_GAP_KEY);
+    assert.deepEqual(tail, { reasoningCount: 0, toolCount: 0, pixels: [] });
+  }
 });
 
 test("computeCompactGaps: hidden-only live turn lands in the trailing gap", () => {

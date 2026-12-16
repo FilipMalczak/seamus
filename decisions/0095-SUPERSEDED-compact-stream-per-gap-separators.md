@@ -1,10 +1,12 @@
+> Superseded by [0126-compact-stream-gap-separator-ownership.md](./0126-compact-stream-gap-separator-ownership.md).
+
 # 0095. Compact Stream Per-Gap Separators (Hidden-Before Maps & Trailing Summary)
 
 Date: 2026-12-06
 
 ## Status
 
-Accepted
+Superseded by [0126-compact-stream-gap-separator-ownership.md](./0126-compact-stream-gap-separator-ownership.md).
 
 Supersedes [0094-SUPERSEDED-compact-stream-mode.md](./0094-SUPERSEDED-compact-stream-mode.md) for separator placement and hidden-content reporting only. The 0094 toggle state model (ellipsis toggle, R/T coupling, fetch-omission plumbing, `ChatStreamToggles` extraction) and the `CompactStreamSeparator` visual design (non-bubble row, full-viewport-width rule, pixel trace capped at 25 slots with exactly 3 gray omitted middle squares when truncated) remain in force.
 

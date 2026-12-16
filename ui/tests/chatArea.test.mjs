@@ -208,6 +208,7 @@ async function renderChatArea(options = {}) {
       archived: options.archived ?? false,
       showReasoning: options.showReasoning ?? true,
       showToolCalls: options.showToolCalls ?? true,
+      compactMode: options.compactMode ?? false,
     })
   );
 
@@ -240,6 +241,59 @@ beforeEach(() => {
   // persisted in localStorage, so state would otherwise leak between cases.
   localStorage.clear();
   globalThis.alert = () => {};
+});
+
+test("compact stream shows a fetched trailing summary immediately", async () => {
+  const fetchedSummary = {
+    reasoningCount: 2,
+    toolCallCount: 1,
+    pixelKinds: ["reasoning", "tool", "reasoning"],
+  };
+  const stub = installFetchStub({
+    onMessages: () => new Response(JSON.stringify({
+      messages: [{
+        id: "fetched",
+        role: "assistant",
+        text: "Fetched text",
+        parts: [{ type: "text", id: "fetched-text", content: "Fetched text" }],
+        hiddenBefore: { "fetched-text": { reasoningCount: 0, toolCallCount: 0, pixelKinds: [] } },
+        timestamp: "2026-01-01T00:00:00Z",
+      }],
+      total_bubbles: 1,
+      has_more_before: false,
+      has_more_after: false,
+      oldest_bubble_id: "fetched-text",
+      newest_bubble_id: "fetched-text",
+      trailingHidden: fetchedSummary,
+    }), { status: 200, headers: { "Content-Type": "application/json" } }),
+  });
+  const handle = await renderComponent(React.createElement(ChatArea, {
+    agentId: AGENT_ID,
+    agentName: "agent",
+    sessionId: SESSION_ID,
+    sessionName: "session",
+    sessionStatus: "ACTIVE",
+    compactMode: true,
+    showReasoning: false,
+    showToolCalls: false,
+    thread: {
+      id: THREAD_ID,
+      name: "thread",
+      created_at: "2026-01-01T00:00:00Z",
+      last_touched_at: "2026-01-01T00:00:00Z",
+      is_open: true,
+      status: "AWAITING_USER",
+    },
+  }));
+
+  await settleInAct(50);
+  for (let attempt = 0; attempt < 20 && stub.stream.listeners.length === 0; attempt += 1) {
+    await settleInAct(25);
+  }
+  assert.equal(handle.container.querySelectorAll(".compact-stream-separator").length, 1);
+  assert.match(handle.container.textContent, /2 reasoning sections, 1 tool call/);
+
+  await handle.unmount();
 });
 
 test("INV-008: the composer is enabled for an open, idle thread", async () => {
