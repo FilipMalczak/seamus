@@ -10254,24 +10254,73 @@ a.changes-pr-badge:hover {
    =========================== */
 
 
+.tree-node-label-group {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  overflow: hidden;
+}
+
+
+.tree-node-label-group > .node-label {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+
+.tree-node-meta-stack {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  flex: 1;
+  min-width: 0;
+  gap: 1px;
+}
+
+
+.tree-node-meta-cost {
+  line-height: 1.05;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+
+.tree-node-meta-cost .tree-agent-cost,
+.tree-node-meta-cost .tree-session-cost,
+.tree-node-meta-cost .tree-thread-cost {
+  margin-left: 0;
+  font-size: 0.62rem;
+  line-height: 1.05;
+}
+
+
+.tree-node-metadata-row {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  min-width: 0;
+  line-height: 1;
+}
+
+
 .node-metadata-icons {
   display: inline-flex;
   align-items: center;
   gap: 0.2rem;
-  margin-right: 0.25rem;
+  flex-shrink: 0;
 }
 
 
 .metadata-tree-labels {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.25rem;
-  padding: 0 0 0.3rem 2.4rem;
-}
-
-
-.metadata-tree-labels-thread {
-  padding-left: 1.5rem;
+  display: block;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 
@@ -10279,14 +10328,16 @@ a.changes-pr-badge:hover {
   display: inline-flex;
   align-items: center;
   gap: 0.2rem;
-  font-size: 0.65rem;
-  line-height: 1.2;
-  padding: 1px 6px;
+  font-size: 0.56rem;
+  line-height: 1.1;
+  padding: 0 5px;
   border-radius: 999px;
   background: rgba(56, 189, 248, 0.16);
   border: 1px solid rgba(56, 189, 248, 0.35);
   color: #7dd3fc;
   white-space: nowrap;
+  vertical-align: middle;
+  margin-right: 0.2rem;
 }
 
 

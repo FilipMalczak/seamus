@@ -1,10 +1,11 @@
-import { useEffect, useState, type KeyboardEvent } from "react";
+import { useEffect, useState, type KeyboardEvent, type ReactNode } from "react";
 import {
   AlertCircle,
   AlertTriangle,
   Archive,
   Ban,
   Bot,
+  Braces,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -19,7 +20,6 @@ import {
   Pencil,
   Plus,
   Settings,
-  SlidersHorizontal,
   Sparkles,
   StickyNote,
   Tag,
@@ -448,38 +448,43 @@ export function Sidebar({
     }
   };
 
-  const renderMetadataIndicators = (metadata?: EntityMetadata | null) => {
-    if (!metadata) return null;
-    const hasNotes = Boolean(metadata.notes?.trim());
-    const hasProperties = Object.keys(metadata.properties ?? {}).length > 0;
-    if (!hasNotes && !hasProperties) return null;
+  const renderMetaStack = (costNode: ReactNode, metadata?: EntityMetadata | null) => {
+    const hasNotes = Boolean(metadata?.notes?.trim());
+    const hasProperties = Object.keys(metadata?.properties ?? {}).length > 0;
+    const labels = metadata?.labels ?? [];
+    const hasMeta = hasNotes || hasProperties || labels.length > 0;
+    if (!costNode && !hasMeta) return null;
     return (
-      <span className="node-metadata-icons">
-        {hasNotes && (
-          <span className="node-metadata-icon" title="Has notes">
-            <StickyNote className="size-3 text-amber-300" />
-          </span>
-        )}
-        {hasProperties && (
-          <span className="node-metadata-icon" title="Has properties">
-            <SlidersHorizontal className="size-3 text-emerald-300" />
+      <span className="tree-node-meta-stack">
+        {costNode && <span className="tree-node-meta-cost">{costNode}</span>}
+        {hasMeta && (
+          <span className="tree-node-metadata-row">
+            {(hasNotes || hasProperties) && (
+              <span className="node-metadata-icons">
+                {hasNotes && (
+                  <span className="node-metadata-icon" title="Has notes">
+                    <StickyNote className="size-2.5 text-amber-300" />
+                  </span>
+                )}
+                {hasProperties && (
+                  <span className="node-metadata-icon" title="Has properties">
+                    <Braces className="size-2.5 text-emerald-300" />
+                  </span>
+                )}
+              </span>
+            )}
+            {labels.length > 0 && (
+              <span className="metadata-tree-labels" title={labels.join(", ")}>
+                {labels.map((label) => (
+                  <span key={label} className="metadata-label-pill">
+                    {label}
+                  </span>
+                ))}
+              </span>
+            )}
           </span>
         )}
       </span>
-    );
-  };
-
-
-  const renderLabelPills = (metadata?: EntityMetadata | null, extraClass = "") => {
-    if (!metadata || (metadata.labels?.length ?? 0) === 0) return null;
-    return (
-      <div className={`metadata-tree-labels${extraClass ? ` ${extraClass}` : ""}`}>
-        {metadata.labels.map((label) => (
-          <span key={label} className="metadata-label-pill">
-            {label}
-          </span>
-        ))}
-      </div>
     );
   };
 
@@ -733,24 +738,27 @@ export function Sidebar({
                       placeholder={agent.id}
                     />
                   ) : (
-                    <span className="node-label" title={`Agent: ${agentDisplay}`}>
-                      {agentDisplay}
-                      {showTreeCosts &&
-                        (agent.cost_usd != null || agent.total_cost_usd != null) && (
-                        <span
-                          className="tree-agent-cost"
-                          title="Active sessions cost (All sessions incl. archived)"
-                        >
-                          {" "}
-                          {formatCost(agent.cost_usd ?? 0)} (
-                          {formatCost(agent.total_cost_usd ?? agent.cost_usd ?? 0)})
-                        </span>
+                    <span className="tree-node-label-group">
+                      <span className="node-label" title={`Agent: ${agentDisplay}`}>
+                        {agentDisplay}
+                      </span>
+                      {renderMetaStack(
+                        showTreeCosts &&
+                          (agent.cost_usd != null || agent.total_cost_usd != null) ? (
+                          <span
+                            className="tree-agent-cost"
+                            title="Active sessions cost (All sessions incl. archived)"
+                          >
+                            {formatCost(agent.cost_usd ?? 0)} (
+                            {formatCost(agent.total_cost_usd ?? agent.cost_usd ?? 0)})
+                          </span>
+                        ) : null,
+                        agent.metadata
                       )}
                     </span>
                   )}
 
                   <div className="node-actions">
-                    {renderMetadataIndicators(agent.metadata)}
                     {!readOnly && (
                       <button
                         type="button"
@@ -862,7 +870,6 @@ export function Sidebar({
                     />
                   </div>
                 </div>
-                {renderLabelPills(agent.metadata)}
 
                 {isAgentExpanded && (
                   <div className="tree-sessions-container">
@@ -1024,19 +1031,23 @@ export function Sidebar({
                                   placeholder={session.id}
                                 />
                               ) : (
-                                <span
-                                  className="node-label"
-                                  title={`Session: ${sessionDisplay}`}
-                                >
-                                  {sessionDisplay}
-                                  {showTreeCosts && session.cost_usd != null && (
-                                    <span
-                                      className="tree-session-cost"
-                                      title="Session cost (incl. daemons)"
-                                    >
-                                      {" "}
-                                      {formatCost(session.cost_usd)}
-                                    </span>
+                                <span className="tree-node-label-group">
+                                  <span
+                                    className="node-label"
+                                    title={`Session: ${sessionDisplay}`}
+                                  >
+                                    {sessionDisplay}
+                                  </span>
+                                  {renderMetaStack(
+                                    showTreeCosts && session.cost_usd != null ? (
+                                      <span
+                                        className="tree-session-cost"
+                                        title="Session cost (incl. daemons)"
+                                      >
+                                        {formatCost(session.cost_usd)}
+                                      </span>
+                                    ) : null,
+                                    session.metadata
                                   )}
                                 </span>
                               )}
@@ -1066,7 +1077,6 @@ export function Sidebar({
                               </span>
 
                               <div className="node-actions">
-                                {renderMetadataIndicators(session.metadata)}
                                 <RowActionGroup
                                   actions={
                                     <>
@@ -1188,7 +1198,6 @@ export function Sidebar({
                                 />
                               </div>
                             </div>
-                            {renderLabelPills(session.metadata)}
 
                             {isSessionExpanded && (
                               <div className="tree-threads-container">
@@ -1215,13 +1224,13 @@ export function Sidebar({
                                       thread.status === "AWAITING_USER";
 
                                     return (
-                                      <div key={thread.id} className="tree-thread-item">
-                                        <div
-                                          className={`tree-node tree-thread-node ${
-                                            isThreadSelected
-                                              ? "selected-thread"
-                                              : ""
-                                          }`}
+                                      <div
+                                        key={thread.id}
+                                        className={`tree-node tree-thread-node ${
+                                          isThreadSelected
+                                            ? "selected-thread"
+                                            : ""
+                                        }`}
                                         onClick={() => {
                                           if (!isEditingThread) {
                                             onSelectThread(
@@ -1285,23 +1294,26 @@ export function Sidebar({
                                               placeholder={thread.id}
                                             />
                                           ) : (
-                                            <span className="thread-name">
-                                              {threadDisplay}
-                                              {showTreeCosts && thread.cost_usd != null && (
-                                                <span
-                                                  className="tree-thread-cost"
-                                                  title="Thread cost"
-                                                >
-                                                  {" "}
-                                                  {formatCost(thread.cost_usd)}
-                                                </span>
+                                            <>
+                                              <span className="thread-name">
+                                                {threadDisplay}
+                                              </span>
+                                              {renderMetaStack(
+                                                showTreeCosts && thread.cost_usd != null ? (
+                                                  <span
+                                                    className="tree-thread-cost"
+                                                    title="Thread cost"
+                                                  >
+                                                    {formatCost(thread.cost_usd)}
+                                                  </span>
+                                                ) : null,
+                                                thread.metadata
                                               )}
-                                            </span>
+                                            </>
                                           )}
                                         </button>
 
                                         <div className="thread-right-actions">
-                                          {renderMetadataIndicators(thread.metadata)}
                                           {(thread.attempt_count ?? 1) > 1 && (
                                             <span
                                               className="thread-attempts-badge"
@@ -1385,8 +1397,6 @@ export function Sidebar({
                                           )}
                                         </div>
                                       </div>
-                                      {renderLabelPills(thread.metadata, "metadata-tree-labels-thread")}
-                                    </div>
                                     );
                                   })
                                 )}
