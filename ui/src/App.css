@@ -10276,11 +10276,16 @@ a.changes-pr-badge:hover {
   justify-content: center;
   flex: 1;
   min-width: 0;
-  gap: 1px;
+  gap: 2px;
+  font-size: 0.6rem;
+  line-height: 1;
+  max-height: 28px;
+  overflow: hidden;
 }
 
 
 .tree-node-meta-cost {
+  font-size: 0.6rem;
   line-height: 1.05;
   white-space: nowrap;
   overflow: hidden;
@@ -10292,7 +10297,7 @@ a.changes-pr-badge:hover {
 .tree-node-meta-cost .tree-session-cost,
 .tree-node-meta-cost .tree-thread-cost {
   margin-left: 0;
-  font-size: 0.62rem;
+  font-size: 0.6rem;
   line-height: 1.05;
 }
 
@@ -10302,7 +10307,9 @@ a.changes-pr-badge:hover {
   align-items: center;
   gap: 0.25rem;
   min-width: 0;
+  font-size: 0.56rem;
   line-height: 1;
+  height: 13px;
 }
 
 
@@ -10321,6 +10328,8 @@ a.changes-pr-badge:hover {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+  font-size: 0.55rem;
+  line-height: 1;
 }
 
 
@@ -10328,9 +10337,9 @@ a.changes-pr-badge:hover {
   display: inline-flex;
   align-items: center;
   gap: 0.2rem;
-  font-size: 0.56rem;
-  line-height: 1.1;
-  padding: 0 5px;
+  font-size: 0.55rem;
+  line-height: 1;
+  padding: 1px 4px;
   border-radius: 999px;
   background: rgba(56, 189, 248, 0.16);
   border: 1px solid rgba(56, 189, 248, 0.35);
