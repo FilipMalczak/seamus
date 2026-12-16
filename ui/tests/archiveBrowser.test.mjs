@@ -272,12 +272,12 @@ test("REQ-073: the sidebar toggles between Active and Archived", async () => {
   const tabs = toggle.querySelectorAll('[role="tab"]');
   assert.deepEqual(
     Array.from(tabs).map((tab) => tab.textContent),
-    ["Active", "Archived"]
+    ["Pinned", "Active", "Archived"]
   );
-  assert.equal(tabs[1].getAttribute("aria-selected"), "true");
+  assert.equal(tabs[2].getAttribute("aria-selected"), "true");
 
 
-  await click(tabs[0]);
+  await click(tabs[1]);
   assert.deepEqual(modes, ["active"]);
 
 

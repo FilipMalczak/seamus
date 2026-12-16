@@ -1133,3 +1133,42 @@ async def test_session_move_and_order_endpoints(client: TestClient) -> None:
         json={"session_ids": reversed_ids[:1]},
     )
     assert bad_order.status_code == 400
+
+
+def test_pin_session_endpoint(client: TestClient) -> None:
+    """POST /pin toggles the persisted flag, surfaces it on /tree, and 404s archived."""
+    agent = client.post("/api/v-alpha/agents", json={"name": "pin-agent"}).json()
+    session = client.post(
+        f"/api/v-alpha/agent/{agent['id']}/session", json={"name": "pin-session"}
+    ).json()
+    session_id = session["id"]
+    pin_url = f"/api/v-alpha/agent/{agent['id']}/session/{session_id}/pin"
+
+    assert session["pinned"] is False
+
+    # Pin -> detail reflects it and /tree carries pinned: true
+    pin_res = client.post(pin_url, json={"pinned": True})
+    assert pin_res.status_code == 200
+    assert pin_res.json()["pinned"] is True
+    tree = client.get("/api/v-alpha/tree").json()
+    node = next(a for a in tree if a["id"] == agent["id"])
+    assert next(s for s in node["sessions"] if s["id"] == session_id)["pinned"] is True
+
+    # Unpin -> false everywhere
+    unpin_res = client.post(pin_url, json={"pinned": False})
+    assert unpin_res.status_code == 200
+    assert unpin_res.json()["pinned"] is False
+    tree = client.get("/api/v-alpha/tree").json()
+    node = next(a for a in tree if a["id"] == agent["id"])
+    assert next(s for s in node["sessions"] if s["id"] == session_id)["pinned"] is False
+
+    # Invalid bodies are rejected by schema validation
+    assert client.post(pin_url, json={"pinned": "not-a-bool"}).status_code == 422
+    assert client.post(pin_url, json={}).status_code == 422
+
+    # Archived sessions are not resolvable in the store -> 404
+    assert (
+        client.post(f"/api/v-alpha/agent/{agent['id']}/session/{session_id}/archive").status_code
+        == 204
+    )
+    assert client.post(pin_url, json={"pinned": True}).status_code == 404

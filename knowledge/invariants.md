@@ -626,6 +626,18 @@ Properties and rules that must always hold across the repository.
 - **Enforcement**: `src/seamus/harness/budget.py` (`BudgetEvaluator`, `BudgetMiddleware`, `_compose_advisory`), `src/seamus/harness/runner.py` (`_budget_on_usage`, `_persist_budget_pause`, `_handle_budget_unpause`, `_seed_budget_meter`), `src/seamus/config/models.py` (`BudgetRule._validate_rule`, `execution_fingerprint`), `src/seamus/persistence/events.py`, `src/seamus/harness/messages.py`, `src/seamus/persistence/checkpointer.py`, `tests/test_budget.py`, `tests/test_config.py`, `tests/test_session_pause.py`, `tests/test_steerable.py`.
 
 
+### INV-095: Pinned Visibility, Resolution, and Filter-Only Semantics
+- **Statement**:
+  1. **Archived is never pinned-visible**: The Pinned roster sources only from the active tree (`GET /tree`), so an archived session can never be surfaced as pinned even though archiving leaves the `pinned` column untouched.
+  2. **Pin updates resolve through the store**: `POST …/pin` on a session the store cannot resolve (archived) must fail with 404; only store-resolved sessions can change their flag.
+  3. **No silent flag resets**: Every `upsert_session` call site that carries `paused` must also carry `pinned`, and the column is part of the conflict set — an omitted field must never silently revert a pin.
+  4. **Pinning is filter-only**: Toggling `pinned` never reorders any persisted list; row order in every mode comes solely from `(position, created_at)` (and agent order).
+  5. **Status filter composes, never reclassifies**: The status filter only hides sessions of the unchecked groups before grouping, in every mode; it never changes a session's group, the group order, or any persisted state, and it resets on remount.
+- **Rationale**: The pin flag is advisory UI state; if it could leak into ordering, be silently reset by persistence, or show archived rows, operators would learn to distrust it — and a status filter that reclassified sessions would break grouping semantics.
+- **Justification**: [REQ-081](./requirements.md#req-081-pinned-sessions-and-status-filter), [0126-pinned-sessions-and-status-filter.md](../decisions/0126-pinned-sessions-and-status-filter.md).
+- **Enforcement**: `src/seamus/persistence/db/repository.py` (`upsert_session` conflict set, `update_session_pinned`), `src/seamus/persistence/db/engine.py` (additive migration), `src/seamus/harness/store.py` (`set_session_pinned_async`), `src/seamus/server/routes/sessions.py` (`pin_session`), `ui/src/components/Sidebar.tsx` (pinned roster, status filter), `tests/test_server.py`, `tests/test_sql_persistence.py`, `tests/test_archive.py`, `ui/tests/sidebar.test.mjs`.
+
+
 ## Cross-References
 - [backlog.md](./backlog.md)
 - [requirements.md](./requirements.md)

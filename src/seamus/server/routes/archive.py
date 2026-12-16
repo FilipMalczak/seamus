@@ -156,6 +156,7 @@ async def get_archive_tree() -> list[AgentTreeResponse]:
                     config=None,
                     status=s.status,
                     paused=s.paused,
+                    pinned=s.pinned,
                     active_plan_id=s.active_plan_id,
                     provenance=s.provenance,
                     lineage=s.lineage,

@@ -94,6 +94,7 @@ async function renderSidebar(options = {}) {
     moveSession: [],
     reorderSessions: [],
     reorderAgents: [],
+    togglePin: [],
   };
 
   const handle = await renderComponent(
@@ -144,6 +145,11 @@ async function renderSidebar(options = {}) {
         ? options.onReorderAgents
         : async (...args) => {
             calls.reorderAgents.push(args);
+          },
+      onTogglePin: options.onTogglePin
+        ? options.onTogglePin
+        : async (agentId, sessionId, pinned) => {
+            calls.togglePin.push([agentId, sessionId, pinned]);
           },
     })
   );
@@ -1748,4 +1754,372 @@ test("empty metadata renders no indicators, pills, or read-only edit action", as
 
   await unmount();
   await archived.unmount();
+});
+/** The status-filter dropdown trigger button. */
+function statusFilterTrigger(container) {
+  return container.querySelector('[aria-haspopup="menu"]');
+}
+
+
+/** The dropdown item labelled `group`. */
+function statusFilterItem(container, group) {
+  return Array.from(container.querySelectorAll('[role="menuitemcheckbox"]')).find(
+    (item) => item.textContent.trim() === group
+  );
+}
+
+
+test("REQ-081: sidebar exposes Pinned first in [Pinned | Active | Archived]", async () => {
+  const modes = [];
+  const { container, unmount } = await renderSidebar({
+    onChangeMode: (mode) => modes.push(mode),
+  });
+
+
+  const tabs = Array.from(container.querySelectorAll('.sidebar-mode-toggle [role="tab"]'));
+  assert.deepEqual(tabs.map((tab) => tab.textContent), ["Pinned", "Active", "Archived"]);
+  assert.equal(tabs[1].getAttribute("aria-selected"), "true");
+
+
+  await click(tabs[0]);
+  assert.deepEqual(modes, ["pinned"]);
+
+
+  await unmount();
+});
+
+
+test("REQ-081: pinned mode renders a flat cross-agent roster of pinned sessions only", async () => {
+  const agentsList = [
+    agent({
+      name: "alpha",
+      sessionsMap: {
+        [SESSION_A_ID]: session({
+          id: SESSION_A_ID,
+          name: "keep-me",
+          agent_id: AGENT_ID,
+          pinned: true,
+          position: 1,
+        }),
+        [SESSION_B_ID_2]: session({
+          id: SESSION_B_ID_2,
+          name: "not-pinned",
+          agent_id: AGENT_ID,
+          position: 0,
+        }),
+      },
+    }),
+    agent({
+      id: AGENT_B_ID,
+      name: "beta",
+      sessionsMap: {
+        [SESSION_B_ID]: session({
+          id: SESSION_B_ID,
+          name: "beta-pinned",
+          agent_id: AGENT_B_ID,
+          pinned: true,
+        }),
+      },
+    }),
+    agent({
+      id: "55555555-5555-4555-8555-555555555555",
+      name: "gamma",
+      sessionsMap: {
+        [SESSION_C_ID]: session({
+          id: SESSION_C_ID,
+          name: "gamma-none",
+          agent_id: "55555555-5555-4555-8555-555555555555",
+        }),
+      },
+    }),
+  ];
+
+
+  const { container, unmount } = await renderSidebar({
+    agents: agentsList,
+    mode: "pinned",
+  });
+
+
+  // Flat: pinned sessions only, in agent order, no agent headers, no unpinned rows.
+  assert.deepEqual(sessionLabels(container), ["keep-me", "beta-pinned"]);
+  assert.equal(container.querySelector(".tree-agent-node"), null);
+  assert.equal(container.querySelector(".tree-pinned-list") != null, true);
+
+
+  // Every row carries an agent-context chip.
+  const chips = container.querySelectorAll(".tree-session-agent-chip");
+  assert.equal(chips.length, 2);
+  assert.equal(chips[0].textContent, "alpha");
+  assert.equal(chips[1].textContent, "beta");
+
+
+  // Header badge counts pinned rows, not agents.
+  assert.equal(container.querySelector(".badge-count").textContent, "2");
+
+
+  await unmount();
+});
+
+
+test("REQ-081: pinned mode with no pinned sessions shows a dedicated empty state", async () => {
+  const { container, unmount } = await renderSidebar({ mode: "pinned" });
+
+
+  assert.match(container.textContent, /No pinned sessions yet\./);
+  assert.ok(!container.textContent.includes("Create First Agent"));
+
+
+  await unmount();
+});
+
+
+test("REQ-081: the pin action toggles with a flipped value and is absent when read-only", async () => {
+  const first = await renderSidebar();
+  const pinBtn = buttonByTitle(first.container, "Pin session");
+  assert.ok(pinBtn, "expected a pin action in Active mode");
+  assert.equal(pinBtn.getAttribute("aria-label"), "Pin session");
+  assert.equal(pinBtn.classList.contains("session-pin-btn"), true);
+  await click(pinBtn);
+  assert.deepEqual(first.calls.togglePin, [[AGENT_ID, SESSION_ID, true]]);
+  // The toggle reflects the click once the store feeds the flipped flag back.
+  await first.rerender(
+    React.createElement(Sidebar, {
+      agents: [agent({ sessionsMap: { [SESSION_ID]: session({ pinned: true }) } })],
+      selectedAgentId: AGENT_ID,
+      selectedSessionId: SESSION_ID,
+      selectedThreadId: null,
+      mode: "active",
+      onChangeMode: () => {},
+      readOnly: false,
+      enableDelete: false,
+      onCreateAgent: async () => {},
+      onCreateSession: async () => {},
+      onUpdateAgentName: async () => {},
+      onUpdateSessionName: async () => {},
+      onUpdateThreadName: async () => {},
+      onEditConfig: () => {},
+      onTogglePin: async (agentId, sessionId, pinned) => {
+        first.calls.togglePin.push([agentId, sessionId, pinned]);
+      },
+    })
+  );
+  const unpinBtn = buttonByTitle(first.container, "Unpin session");
+  assert.ok(unpinBtn, "expected the label to flip to Unpin session");
+  assert.equal(unpinBtn.getAttribute("aria-label"), "Unpin session");
+  assert.equal(unpinBtn.classList.contains("pinned"), true);
+  await first.unmount();
+
+
+
+
+  const archived = await renderSidebar({ mode: "archived", readOnly: true });
+  assert.equal(buttonByTitle(archived.container, "Pin session"), null);
+  assert.equal(buttonByTitle(archived.container, "Unpin session"), null);
+  await archived.unmount();
+});
+
+
+test("REQ-081: pinned mode disables drag reordering and hides Move to agent", async () => {
+  const agentsList = [
+    agent({ name: "alpha" }),
+    agent({
+      id: AGENT_B_ID,
+      name: "beta",
+      sessionsMap: {
+        [SESSION_B_ID]: session({
+          id: SESSION_B_ID,
+          agent_id: AGENT_B_ID,
+          pinned: true,
+        }),
+      },
+    }),
+  ];
+
+
+  const pinned = await renderSidebar({ agents: agentsList, mode: "pinned" });
+  const row = pinned.container.querySelector(".tree-session-node");
+  assert.equal(row.draggable, false);
+  assert.equal(buttonByTitle(pinned.container, "Move to agent…"), null);
+  await pinned.unmount();
+
+
+  const active = await renderSidebar({ agents: agentsList, mode: "active" });
+  assert.ok(buttonByTitle(active.container, "Move to agent…"));
+  const activeRow = active.container.querySelector(".tree-session-node");
+  assert.equal(activeRow.draggable, true);
+  await active.unmount();
+});
+
+
+test("REQ-081: group-by-status works in pinned mode with its own collapse scope", async () => {
+  const pinnedSessions = {};
+  for (const [id, s] of Object.entries(groupedSessions())) {
+    pinnedSessions[id] = { ...s, agent_id: AGENT_ID, pinned: true };
+  }
+
+
+  const { container, unmount } = await renderSidebar({
+    agents: [agent({ sessionsMap: pinnedSessions })],
+    mode: "pinned",
+  });
+
+
+  await click(buttonByTitle(container, "Group sessions by status"));
+  assert.deepEqual(sessionLabels(container), [
+    "idle-first",
+    "working-first",
+    "working-second",
+    "error-first",
+  ]);
+  assert.equal(
+    container.querySelectorAll(".tree-pinned-list .tree-session-group-heading").length,
+    3
+  );
+
+
+  await click(statusGroupHeadingButton(container, "IDLE"));
+  const idleBtn = statusGroupHeadingButton(container, "IDLE");
+  assert.equal(idleBtn.getAttribute("aria-expanded"), "false");
+  assert.deepEqual(sessionLabels(container), ["working-first", "working-second", "error-first"]);
+
+
+  const collapseKey = treeExpansion.statusGroupExpansionId("__pinned__", "IDLE");
+  assert.equal(
+    JSON.parse(localStorage.getItem(treeExpansion.TREE_EXPANDED_STATUS_GROUPS_KEY))[
+      collapseKey
+    ],
+    false
+  );
+
+
+  await unmount();
+});
+
+
+test("REQ-081: status filter defaults to all shown and hides unchecked groups", async () => {
+  const { container, unmount } = await renderSidebar({
+    agents: [agent({ sessionsMap: groupedSessions() })],
+  });
+
+
+  const trigger = statusFilterTrigger(container);
+  assert.ok(trigger, "expected a status filter trigger");
+  assert.equal(trigger.getAttribute("aria-expanded"), "false");
+
+
+  await click(trigger);
+  assert.equal(trigger.getAttribute("aria-expanded"), "true");
+  const items = Array.from(container.querySelectorAll('[role="menuitemcheckbox"]'));
+  assert.deepEqual(
+    items.map((item) => item.textContent.trim()),
+    ["IDLE", "WORKING", "FINISHED", "ERROR"]
+  );
+  assert.ok(items.every((item) => item.getAttribute("aria-checked") === "true"));
+
+
+  // Ungrouped: unchecking WORKING hides only working sessions.
+  await click(statusFilterItem(container, "WORKING"));
+  assert.equal(statusFilterItem(container, "WORKING").getAttribute("aria-checked"), "false");
+  assert.deepEqual(sessionLabels(container), ["idle-first", "error-first"]);
+
+
+  // Grouped: only groups with visible sessions render headings.
+  await click(buttonByTitle(container, "Group sessions by status"));
+  assert.deepEqual(sessionLabels(container), ["idle-first", "error-first"]);
+  assert.deepEqual(
+    Array.from(
+      container.querySelectorAll(".tree-session-group-heading"),
+      (h) => h.textContent
+    ),
+    ["IDLE", "ERROR"]
+  );
+
+
+  // Re-checking restores the hidden rows (the menu stays open between item clicks).
+  await click(statusFilterItem(container, "WORKING"));
+  assert.deepEqual(sessionLabels(container), [
+    "idle-first",
+    "working-first",
+    "working-second",
+    "error-first",
+  ]);
+
+
+  await unmount();
+});
+
+
+test("REQ-081: the status filter composes on top of the pinned filter", async () => {
+  const sessions = {
+    [SESSION_A_ID]: session({
+      id: SESSION_A_ID,
+      name: "pinned-working",
+      pinned: true,
+      threads: [thread({ status: "AWAITING_LLM" })],
+    }),
+    [SESSION_B_ID_2]: session({
+      id: SESSION_B_ID_2,
+      name: "pinned-idle",
+      pinned: true,
+      threads: [thread({ status: "AWAITING_USER" })],
+    }),
+    [SESSION_C_ID]: session({
+      id: SESSION_C_ID,
+      name: "unpinned-error",
+      threads: [thread({ status: "ERROR" })],
+    }),
+  };
+
+
+  const { container, unmount } = await renderSidebar({
+    agents: [agent({ sessionsMap: sessions })],
+    mode: "pinned",
+  });
+
+
+  // The pin filter alone already drops the unpinned session.
+  assert.deepEqual(sessionLabels(container), ["pinned-working", "pinned-idle"]);
+
+
+  // The status filter narrows the pinned rows further.
+  await click(statusFilterTrigger(container));
+  await click(statusFilterItem(container, "WORKING"));
+  assert.deepEqual(sessionLabels(container), ["pinned-idle"]);
+
+
+  await click(statusFilterItem(container, "WORKING"));
+  assert.deepEqual(sessionLabels(container), ["pinned-working", "pinned-idle"]);
+
+
+  await unmount();
+});
+
+
+test("REQ-081: status filter state is local and resets on remount", async () => {
+  const options = { agents: [agent({ sessionsMap: groupedSessions() })] };
+
+
+  const first = await renderSidebar(options);
+  await click(statusFilterTrigger(first.container));
+  await click(statusFilterItem(first.container, "ERROR"));
+  assert.deepEqual(sessionLabels(first.container), [
+    "idle-first",
+    "working-first",
+    "working-second",
+  ]);
+  await first.unmount();
+
+
+  const second = await renderSidebar(options);
+  assert.deepEqual(sessionLabels(second.container), [
+    "idle-first",
+    "working-first",
+    "working-second",
+    "error-first",
+  ]);
+  await click(statusFilterTrigger(second.container));
+  const items = Array.from(second.container.querySelectorAll('[role="menuitemcheckbox"]'));
+  assert.ok(items.every((item) => item.getAttribute("aria-checked") === "true"));
+  await second.unmount();
 });

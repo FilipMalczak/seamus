@@ -1108,3 +1108,93 @@ async def test_upsert_session_position_round_trip_and_default_guard(
     _agents, sessions_rows, _threads = await sql_repo.load_all_active_entities()
     assert [r["id"] for r in sessions_rows] == [session_b, session_a]
     assert {r["id"]: r["position"] for r in sessions_rows}[session_a] == 1
+
+
+async def test_pinned_additive_migration_and_round_trip(tmp_path: Path) -> None:
+    """A legacy schema gains ``pinned`` (default FALSE) and the flag round-trips."""
+    import json
+
+    from seamus.persistence.db.tables import sessions_table
+
+    legacy_db_url = f"sqlite+aiosqlite:///{tmp_path}/pinned.db"
+    cfg = {"model_name": "legacy-model"}
+    a_id = uuid4()
+    s_id = uuid4()
+    now = datetime(2024, 1, 1, tzinfo=UTC)
+
+    legacy_db = DatabaseManager(DatabaseSettings(database_url=legacy_db_url))
+    async with legacy_db.engine.begin() as conn:
+        await conn.exec_driver_sql(
+            """
+            CREATE TABLE sessions (
+                id CHAR(32) PRIMARY KEY,
+                agent_id CHAR(32) NOT NULL,
+                custom_name TEXT,
+                daemon_name TEXT,
+                config_json JSON NOT NULL,
+                status TEXT NOT NULL,
+                paused BOOLEAN NOT NULL DEFAULT 0,
+                active_plan_id TEXT,
+                provenance_json JSON,
+                lineage_json JSON NOT NULL,
+                total_exchange_count INTEGER NOT NULL DEFAULT 0,
+                archived BOOLEAN NOT NULL DEFAULT 0,
+                created_at DATETIME NOT NULL,
+                touched_at DATETIME NOT NULL
+            )
+            """
+        )
+        await conn.exec_driver_sql(
+            "INSERT INTO sessions (id, agent_id, custom_name, daemon_name, config_json, "
+            "status, paused, active_plan_id, provenance_json, lineage_json, total_exchange_count, "
+            "archived, created_at, touched_at) "
+            "VALUES (?, ?, NULL, NULL, ?, 'ACTIVE', 0, NULL, NULL, '[]', 0, 0, ?, ?)",
+            (s_id.hex, a_id.hex, json.dumps(cfg), now.isoformat(), now.isoformat()),
+        )
+    await legacy_db.close()
+
+    upgraded_db = DatabaseManager(DatabaseSettings(database_url=legacy_db_url))
+    await upgraded_db.init_schema()
+    repo = SqlPersistenceRepository(upgraded_db)
+
+    async with upgraded_db.connection() as conn:
+        first = (await conn.execute(sessions_table.select())).first()
+    assert first is not None
+    assert dict(first._mapping)["pinned"] is False
+
+    # Dedicated flag update persists, then an upsert repeating the value keeps it.
+    async with upgraded_db.transaction() as conn:
+        await repo.update_session_pinned(conn, session_id=s_id, pinned=True, touched_at=now)
+    async with upgraded_db.transaction() as conn:
+        await repo.upsert_session(
+            conn,
+            session_id=s_id,
+            agent_id=a_id,
+            custom_name=None,
+            daemon_name=None,
+            config_json=cfg,
+            status="ACTIVE",
+            active_plan_id=None,
+            provenance_json=None,
+            lineage_json=[],
+            total_exchange_count=0,
+            archived=False,
+            created_at=now,
+            touched_at=now,
+            paused=False,
+            pinned=True,
+        )
+    async with upgraded_db.connection() as conn:
+        res = await conn.execute(sessions_table.select().where(sessions_table.c.id == s_id))
+        pinned_row = res.first()
+    assert pinned_row is not None
+    assert dict(pinned_row._mapping)["pinned"] is True
+
+    # A conflicting upsert omitting the flag must not silently reset it via the column
+    # default: the value comes from the caller's pinned argument, so pass it explicitly.
+    async with upgraded_db.transaction() as conn:
+        await repo.update_session_pinned(conn, session_id=s_id, pinned=False, touched_at=now)
+    _agents, sessions_rows, _threads = await repo.load_all_active_entities()
+    assert {r["id"]: r["pinned"] for r in sessions_rows}[s_id] is False
+
+    await upgraded_db.close()
