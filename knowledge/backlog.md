@@ -32,6 +32,20 @@ Persistent record of work intentionally left outstanding across the project, mai
 
 ## Deferred
 
+### Search and Filtering over User Metadata and Comments
+- **Description**: Provide a way to find annotated work by its own annotations: query/filter agents, sessions, and threads by `labels` and `properties`, free-text search over `notes`, and jump-to-hit over thread comments from the sidebar and the merged session view. Would need a SQL-side query surface (JSONB/GIN indexes on `metadata_json` in PostgreSQL, with a degraded fallback on SQLite) plus matching UI affordances.
+- **Why Deferred**: [0124-user-metadata-and-comments.md](../decisions/0124-user-metadata-and-comments.md) ships metadata and comments as *read and write* annotation only. The tree is small enough that indicators and pills are sufficient for discovery, and designing the query surface before real annotation habits exist risks indexing the wrong thing. The JSON representation and the slug/property validation are already in place, so the storage work stays additive.
+- **Revisit Trigger**: When annotations accumulate to the point that scanning the navigation tree or archive browser no longer finds the work being looked for, or when a multi-operator setup needs to slice work by label.
+- **Provenance**: [0124-user-metadata-and-comments.md](../decisions/0124-user-metadata-and-comments.md), [REQ-080](./requirements.md#req-080-user-only-entity-metadata-and-inline-thread-comments), [INV-094](./invariants.md#inv-094-metadata-and-comments-are-user-only-never-agent-visible), `src/seamus/domain/entities.py`, `src/seamus/persistence/db/tables.py`.
+
+
+### Exposing User Metadata and Comments to the Agent
+- **Description**: Optionally make entity metadata and/or thread comments visible to the model — e.g. injecting a task-relevant subset of `labels`/`properties` into the system prompt, or letting the agent read and author comments as a first-class tool. Requires an explicit per-session opt-in because it breaks the current guarantee that annotations are user-only.
+- **Why Deferred**: [INV-094](./invariants.md#inv-094-metadata-and-comments-are-user-only-never-agent-visible) deliberately keeps annotations out of `thread.events`, checkpoints, prompts, and `format_thread_history` so that inference stays reproducible from the durable event stream and so an operator can label work candidly (including "discard this", "wrong approach", "review later"). Making annotations model-visible is a semantic change to what an annotation *is*, not an additive feature, and it needs its own decision entry covering prompt-injection surface, branch/fork semantics for injected metadata, and how agent-authored comments would interact with the splice-only rendering invariant.
+- **Revisit Trigger**: When a concrete workflow needs the agent to act on operator annotations (for example handing a labelled "needs tests" thread to the agent), or when deciding whether the operator's annotation layer should become a general collaboration channel.
+- **Provenance**: [0124-user-metadata-and-comments.md](../decisions/0124-user-metadata-and-comments.md), [REQ-080](./requirements.md#req-080-user-only-entity-metadata-and-inline-thread-comments), [INV-094](./invariants.md#inv-094-metadata-and-comments-are-user-only-never-agent-visible).
+
+
 ### Read-Only `/projects/*` Mounts During Early Planning Phases (`plan/discuss`, `plan/make`)
 - **Description**: Carefully explore enforcing read-only (`readOnly=True`) mounts on mounted external repositories (`/projects/{mount_name}`) during early planning phases (`plan/discuss` and `plan/make`) while keeping `/workspace` read-write for notes and `/workspace/plan.md`. Must account for build/diagnostic tools that write temporary files, `git` read-only invocations, and avoiding disruptive sandbox container recycles when transitioning into `plan/execute`.
 - **Why Deferred**: Removing `MountPolicy` and making `/workspace` and `/projects/*` uniformly read-write ([0096-prompt-overhaul-and-rw-mounts.md](../decisions/0096-prompt-overhaul-and-rw-mounts.md)) eliminates inverted RO `/workspace` vs. RW `/projects/*` behavior and needless container teardown/recreation at the current stage of maturity. Adding RO enforcement specifically for `/projects/*` requires careful sandbox and toolchain ergonomics testing.
@@ -764,7 +778,9 @@ Persistent record of work intentionally left outstanding across the project, mai
 - More thorough manual testing is needed
 - "no thresholds" should be allowed
 
-- costs per thread should be summed across thread attempts; they should always sum to total cost of session (so, session cost is also taken across attempts)
+- costs per thread should be summed across thread attempts; they should always sum to toal cost of session (so, session cost is also taken across attempts)
+
+- comments should be addable in arbitrary place in bubble stream; they can be added only at specific points (around text message bubbles)
 
 - when looking up archived agents and sessions:
   - we cannot see the external repo details

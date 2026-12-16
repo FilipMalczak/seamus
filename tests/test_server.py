@@ -126,7 +126,7 @@ def test_ui_root_serving(tmp_path: Path) -> None:
 
 
 def test_no_delete_invariant_on_routes() -> None:
-    """Enforce INV-007: DELETE routes are restricted strictly to Agent and Session lifecycle."""
+    """Enforce INV-007: DELETE is restricted to Agent/Session lifecycle and thread comments."""
     app = create_app()
     # The OpenAPI schema is the authoritative route table: it includes routes
     # mounted through nested routers, which a scan of `app.routes` alone misses.
@@ -134,6 +134,10 @@ def test_no_delete_invariant_on_routes() -> None:
     allowed_delete_paths = {
         "/api/v-alpha/agent/{agent_identifier}",
         "/api/v-alpha/agent/{agent_identifier}/session/{session_identifier}",
+        # User-authored annotations are not conversation state: removing one cannot
+        # rewrite events, checkpoints, or prompts (REQ-080 / INV-094).
+        "/api/v-alpha/agent/{agent_identifier}/session/{session_identifier}/thread/{thread_identifier}/comments/{comment_id}",
+        "/api/v-alpha/agent/{agent_identifier}/session/{session_identifier}/comments/{comment_id}",
     }
     for path, operations in paths.items():
         if "delete" in operations:

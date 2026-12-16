@@ -15,6 +15,7 @@ import type {
   AgentConfig,
   AgentStatus,
   ArtifactInfo,
+  EntityMetadataUpdateRequest,
   HealthMode,
   SystemInfoResponse,
   SystemSettings,
@@ -28,6 +29,7 @@ import { ChatStreamToggles } from "./components/ChatStreamToggles";
 import { ConfigModal } from "./components/ConfigModal";
 import { GitDetailsView } from "./components/GitDetailsView";
 import { Header } from "./components/Header";
+import { MetadataModal, type MetadataScope } from "./components/MetadataModal";
 import { SettingsModal } from "./components/SettingsModal";
 import { Sidebar } from "./components/Sidebar";
 import { TerminalView } from "./components/TerminalView";
@@ -261,6 +263,16 @@ export function App() {
   });
   const [isSettingsModalOpen, setIsSettingsModalOpen] = useState<boolean>(false);
 
+  // Metadata editor state. The target is resolved at render time from the live tree so a
+  // refresh never leaves the modal pointing at a stale copy.
+  const [metadataTarget, setMetadataTarget] = useState<{
+    scope: MetadataScope;
+    agentId: string;
+    sessionId?: string | null;
+    threadId?: string | null;
+    title: string;
+  } | null>(null);
+
   // Split pane state (default 1:2 tree-to-chat split)
   const [sidebarRatio, setSidebarRatio] = useState<number>(() => {
     try {
@@ -347,6 +359,9 @@ export function App() {
     moveSession,
     reorderSessions,
     reorderAgents,
+    updateAgentMetadata,
+    updateSessionMetadata,
+    updateThreadMetadata,
     refreshTree,
   } = useAgentsTree(archiveMode ? "archived" : "active");
 
@@ -638,6 +653,53 @@ export function App() {
     setIsModalOpen(true);
   };
 
+  const handleOpenMetadata = (
+    scope: MetadataScope,
+    agentId: string,
+    sessionId?: string | null,
+    threadId?: string | null
+  ) => {
+    const agent = agents.find((item) => item.id === agentId);
+    const session = sessionId ? agent?.sessionsMap?.[sessionId] : undefined;
+    const thread = threadId ? session?.threads?.find((item) => item.id === threadId) : undefined;
+    const display =
+      (scope === "agent" ? agent?.name : scope === "session" ? session?.name : thread?.name) ||
+      (scope === "agent" ? agentId : scope === "session" ? sessionId : threadId) ||
+      "";
+    const label =
+      scope === "agent" ? "Agent" : scope === "session" ? "Session" : "Thread";
+    setMetadataTarget({ scope, agentId, sessionId, threadId, title: `${label} Metadata (${display})` });
+  };
+
+  const metadataSource = useMemo(() => {
+    if (!metadataTarget) return null;
+    const agent = agents.find((item) => item.id === metadataTarget.agentId);
+    if (!agent) return null;
+    if (metadataTarget.scope === "agent") return agent.metadata ?? null;
+    const session = metadataTarget.sessionId
+      ? agent.sessionsMap?.[metadataTarget.sessionId]
+      : undefined;
+    if (!session) return null;
+    if (metadataTarget.scope === "session") return session.metadata ?? null;
+    return session.threads?.find((item) => item.id === metadataTarget.threadId)?.metadata ?? null;
+  }, [agents, metadataTarget]);
+
+  const handleSaveMetadata = async (payload: EntityMetadataUpdateRequest) => {
+    if (!metadataTarget) return;
+    if (metadataTarget.scope === "agent") {
+      await updateAgentMetadata(metadataTarget.agentId, payload);
+    } else if (metadataTarget.scope === "session" && metadataTarget.sessionId) {
+      await updateSessionMetadata(metadataTarget.agentId, metadataTarget.sessionId, payload);
+    } else if (metadataTarget.scope === "thread" && metadataTarget.sessionId && metadataTarget.threadId) {
+      await updateThreadMetadata(
+        metadataTarget.agentId,
+        metadataTarget.sessionId,
+        metadataTarget.threadId,
+        payload
+      );
+    }
+  };
+
   const handleNavigateToSession = (
     targetSessionId: string,
     parentAgentId?: string | null
@@ -687,6 +749,7 @@ export function App() {
           onMoveSession={moveSession}
           onReorderSessions={reorderSessions}
           onReorderAgents={reorderAgents}
+          onOpenMetadata={handleOpenMetadata}
         />
 
         <div
@@ -1121,6 +1184,16 @@ export function App() {
           setRequestedInspectorSubTab(subTab);
           setActiveMainTab("inspector");
         }}
+      />
+
+      <MetadataModal
+        isOpen={Boolean(metadataTarget)}
+        title={metadataTarget?.title ?? "Metadata"}
+        scope={metadataTarget?.scope ?? "agent"}
+        metadata={metadataSource}
+        readOnly={archiveMode}
+        onClose={() => setMetadataTarget(null)}
+        onSave={handleSaveMetadata}
       />
 
       <SettingsModal

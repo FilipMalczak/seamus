@@ -28,6 +28,7 @@ from seamus.persistence.db.tables import (
     llm_usage_table,
     sessions_table,
     system_state_table,
+    thread_comments_table,
     thread_events_table,
     thread_external_checkpoints_table,
     threads_table,
@@ -81,6 +82,7 @@ class SqlPersistenceRepository:
         generated_name: str,
         config_json: dict[str, Any],
         credentials_snapshot_json: dict[str, Any] | None = None,
+        metadata_json: dict[str, Any] | None = None,
         archived: bool,
         created_at: datetime,
         updated_at: datetime,
@@ -92,6 +94,7 @@ class SqlPersistenceRepository:
             generated_name=generated_name,
             config_json=config_json,
             credentials_snapshot_json=credentials_snapshot_json,
+            metadata_json=metadata_json,
             archived=archived,
             created_at=created_at,
             position=0 if position is None else position,
@@ -104,6 +107,10 @@ class SqlPersistenceRepository:
             "credentials_snapshot_json": func.coalesce(
                 stmt.excluded.credentials_snapshot_json,
                 agents_table.c.credentials_snapshot_json,
+            ),
+            "metadata_json": func.coalesce(
+                stmt.excluded.metadata_json,
+                agents_table.c.metadata_json,
             ),
             "archived": stmt.excluded.archived,
             "updated_at": stmt.excluded.updated_at,
@@ -136,6 +143,7 @@ class SqlPersistenceRepository:
         head_attempt_id: UUID | None = None,
         paused: bool = False,
         position: int | None = None,
+        metadata_json: dict[str, Any] | None = None,
     ) -> None:
         stmt = _dialect_upsert(conn, sessions_table).values(
             id=session_id,
@@ -152,6 +160,7 @@ class SqlPersistenceRepository:
             head_attempt_id=head_attempt_id,
             total_exchange_count=total_exchange_count,
             archived=archived,
+            metadata_json=metadata_json,
             created_at=created_at,
             touched_at=touched_at,
         )
@@ -173,6 +182,9 @@ class SqlPersistenceRepository:
             ),
             "total_exchange_count": stmt.excluded.total_exchange_count,
             "archived": stmt.excluded.archived,
+            "metadata_json": func.coalesce(
+                stmt.excluded.metadata_json, sessions_table.c.metadata_json
+            ),
             "touched_at": stmt.excluded.touched_at,
         }
         if position is not None:
@@ -358,6 +370,7 @@ class SqlPersistenceRepository:
         active_skills_json: list[str],
         todos_json: list[dict[str, Any]],
         pending_wait_json: dict[str, Any] | None = None,
+        metadata_json: dict[str, Any] | None = None,
         created_at: datetime,
         touched_at: datetime,
     ) -> None:
@@ -392,6 +405,7 @@ class SqlPersistenceRepository:
             active_skills_json=active_skills_json,
             todos_json=todos_json,
             pending_wait_json=pending_wait_json,
+            metadata_json=metadata_json,
             created_at=created_at,
             touched_at=touched_at,
         )
@@ -424,6 +438,9 @@ class SqlPersistenceRepository:
                 "todos_json": stmt.excluded.todos_json,
                 "pending_wait_json": func.coalesce(
                     stmt.excluded.pending_wait_json, threads_table.c.pending_wait_json
+                ),
+                "metadata_json": func.coalesce(
+                    stmt.excluded.metadata_json, threads_table.c.metadata_json
                 ),
                 "touched_at": stmt.excluded.touched_at,
             },
@@ -467,6 +484,185 @@ class SqlPersistenceRepository:
             update(threads_table)
             .where(threads_table.c.id == thread_id)
             .values(status=status, touched_at=datetime.now(UTC))
+        )
+
+    async def update_agent_metadata(
+        self,
+        conn: AsyncConnection,
+        *,
+        agent_id: UUID,
+        metadata_json: dict[str, Any],
+        updated_at: datetime,
+    ) -> None:
+        await conn.execute(
+            update(agents_table)
+            .where(agents_table.c.id == agent_id)
+            .values(metadata_json=metadata_json, updated_at=updated_at)
+        )
+
+    async def update_session_metadata(
+        self,
+        conn: AsyncConnection,
+        *,
+        session_id: UUID,
+        metadata_json: dict[str, Any],
+        touched_at: datetime,
+    ) -> None:
+        await conn.execute(
+            update(sessions_table)
+            .where(sessions_table.c.id == session_id)
+            .values(metadata_json=metadata_json, touched_at=touched_at)
+        )
+
+    async def update_thread_metadata(
+        self,
+        conn: AsyncConnection,
+        *,
+        thread_id: UUID,
+        metadata_json: dict[str, Any],
+        touched_at: datetime,
+    ) -> None:
+        await conn.execute(
+            update(threads_table)
+            .where(threads_table.c.id == thread_id)
+            .values(metadata_json=metadata_json, touched_at=touched_at)
+        )
+
+    # ------------------------------------------------------------------
+    # Thread Comments
+    # ------------------------------------------------------------------
+
+    async def list_thread_comments(self, thread_id: UUID) -> list[dict[str, Any]]:
+        async with self.db.connection() as conn:
+            return await self.list_thread_comments_on_conn(conn, thread_id)
+
+    async def list_thread_comments_on_conn(
+        self, conn: AsyncConnection, thread_id: UUID
+    ) -> list[dict[str, Any]]:
+        res = await conn.execute(
+            select(thread_comments_table)
+            .where(thread_comments_table.c.thread_id == thread_id)
+            .order_by(
+                thread_comments_table.c.anchor_seq,
+                thread_comments_table.c.sort_order,
+                thread_comments_table.c.created_at,
+                thread_comments_table.c.id,
+            )
+        )
+        return [dict(r._mapping) for r in res]
+
+    async def create_thread_comment(
+        self,
+        conn: AsyncConnection,
+        *,
+        comment_id: UUID,
+        thread_id: UUID,
+        text: str,
+        anchor_seq: int,
+        sort_order: int,
+        created_at: datetime,
+        updated_at: datetime,
+    ) -> None:
+        await conn.execute(
+            insert(thread_comments_table).values(
+                id=comment_id,
+                thread_id=thread_id,
+                text=text,
+                anchor_seq=anchor_seq,
+                sort_order=sort_order,
+                created_at=created_at,
+                updated_at=updated_at,
+            )
+        )
+
+    async def upsert_thread_comment(
+        self,
+        conn: AsyncConnection,
+        *,
+        comment_id: UUID,
+        thread_id: UUID,
+        text: str,
+        anchor_seq: int,
+        sort_order: int,
+        created_at: datetime,
+        updated_at: datetime,
+    ) -> None:
+        stmt = _dialect_upsert(conn, thread_comments_table).values(
+            id=comment_id,
+            thread_id=thread_id,
+            text=text,
+            anchor_seq=anchor_seq,
+            sort_order=sort_order,
+            created_at=created_at,
+            updated_at=updated_at,
+        )
+        stmt = stmt.on_conflict_do_update(
+            index_elements=[thread_comments_table.c.id],
+            set_={
+                "text": stmt.excluded.text,
+                "anchor_seq": stmt.excluded.anchor_seq,
+                "sort_order": stmt.excluded.sort_order,
+                "updated_at": stmt.excluded.updated_at,
+            },
+        )
+        await conn.execute(stmt)
+
+    async def update_thread_comment(
+        self,
+        conn: AsyncConnection,
+        *,
+        comment_id: UUID,
+        thread_id: UUID,
+        text: str | None = None,
+        anchor_seq: int | None = None,
+        sort_order: int | None = None,
+        updated_at: datetime,
+    ) -> bool:
+        values: dict[str, Any] = {"updated_at": updated_at}
+        if text is not None:
+            values["text"] = text
+        if anchor_seq is not None:
+            values["anchor_seq"] = anchor_seq
+        if sort_order is not None:
+            values["sort_order"] = sort_order
+        res = await conn.execute(
+            update(thread_comments_table)
+            .where(
+                and_(
+                    thread_comments_table.c.id == comment_id,
+                    thread_comments_table.c.thread_id == thread_id,
+                )
+            )
+            .values(**values)
+        )
+        return bool(res.rowcount)
+
+    async def delete_thread_comment(
+        self,
+        conn: AsyncConnection,
+        *,
+        comment_id: UUID,
+        thread_id: UUID,
+    ) -> bool:
+        res = await conn.execute(
+            delete(thread_comments_table).where(
+                and_(
+                    thread_comments_table.c.id == comment_id,
+                    thread_comments_table.c.thread_id == thread_id,
+                )
+            )
+        )
+        return bool(res.rowcount)
+
+    async def purge_thread_comments_for_session(
+        self, conn: AsyncConnection, thread_ids: Sequence[UUID]
+    ) -> None:
+        if not thread_ids:
+            return
+        await conn.execute(
+            delete(thread_comments_table).where(
+                thread_comments_table.c.thread_id.in_(list(thread_ids))
+            )
         )
 
     async def delete_agent(self, conn: AsyncConnection, agent_id: UUID) -> None:
@@ -584,6 +780,11 @@ class SqlPersistenceRepository:
 
         thread_ids: list[UUID] = [r[0] for r in t_rows]
         if thread_ids:
+            await conn.execute(
+                delete(thread_comments_table).where(
+                    thread_comments_table.c.thread_id.in_(thread_ids)
+                )
+            )
             await conn.execute(
                 delete(thread_events_table).where(thread_events_table.c.thread_id.in_(thread_ids))
             )

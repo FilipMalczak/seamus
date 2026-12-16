@@ -4471,6 +4471,7 @@ class SessionAgentRunner:
                     base_commit_sha=new_thread.base_commit_sha,
                     event_count=len(new_thread.events),
                     pending_wait_json=new_thread.pending_wait,
+                    metadata_json=new_thread.metadata.model_dump(mode="json"),
                     created_at=new_thread.created_at,
                     touched_at=new_thread.last_touched_at,
                 )
@@ -6066,6 +6067,7 @@ class SessionAgentRunner:
                     ),
                     lineage_json=[p.model_dump(mode="json") for p in self.session.lineage],
                     total_exchange_count=self.session.total_exchange_count,
+                    metadata_json=self.session.metadata.model_dump(mode="json"),
                     archived=getattr(self.session, "archived", False),
                     created_at=self.session.created_at,
                     touched_at=self.session.last_touched_at,

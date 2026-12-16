@@ -32,6 +32,7 @@ import {
   type RunErrorInfo,
   type SessionBranchProvenance,
 } from "../api/types";
+import { CommentBlock } from "./CommentBlock";
 import { formatBubbleTime, formatFullDate } from "../utils/sequence";
 import { isBackendGapRegionMessage, type CompactGap } from "../utils/sequence";
 import { ArtifactRenderer } from "./ArtifactRenderer";
@@ -1017,6 +1018,9 @@ export function MessageItem({
   compactGaps,
   isSessionPaused = false,
   readOnly = false,
+  onEditComment,
+  onDeleteComment,
+  onAddComment,
 }: {
   message: ChatMessage;
   sequenceIndex?: number;
@@ -1040,7 +1044,16 @@ export function MessageItem({
   isSessionPaused?: boolean;
   /** Archived sessions render artifacts without any submit path. */
   readOnly?: boolean;
+  onEditComment?: (commentId: string, text: string) => Promise<void> | void;
+  onDeleteComment?: (commentId: string) => Promise<void> | void;
+  onAddComment?: (anchor: {
+    afterBubbleId?: string;
+    beforeBubbleId?: string;
+    afterCommentId?: string;
+    threadId?: string;
+  }) => Promise<void> | void;
 }) {
+  const isComment = Boolean(message.comment);
   const isSynthetic = Boolean(
     message.text?.startsWith(SYNTHETIC_MESSAGE_INDICATOR)
   );
@@ -1241,6 +1254,30 @@ export function MessageItem({
       />
     ));
   };
+
+  if (isComment && message.comment) {
+    return (
+      <div className="comment-row-wrapper">
+        <CommentBlock
+          comment={message.comment}
+          readOnly={readOnly}
+          onEdit={onEditComment}
+          onDelete={onDeleteComment}
+        />
+        {!readOnly && onAddComment && (
+          <button
+            type="button"
+            className="comment-add-btn"
+            onClick={() => onAddComment({ afterCommentId: message.comment?.id })}
+            title="Add comment after this"
+          >
+            + comment
+          </button>
+        )}
+      </div>
+    );
+  }
+
 
   return (
     <div

@@ -2544,7 +2544,58 @@ export function useThreadStream(
     } catch (err) {
       console.error("Failed to jump to latest messages:", err);
     }
-  }, [agentId, sessionId, threadId, apiBatchSize]);
+  }, [agentId, sessionId, threadId, apiBatchSize, attemptId, archived]);
+
+  const refreshMessages = useCallback(
+    async (anchorBubbleId?: string | null) => {
+      if (!agentId || !sessionId) return;
+      try {
+        const useWindow =
+          hasMoreAfterRef.current &&
+          Boolean(anchorBubbleId || newestBubbleIdRef.current || oldestBubbleIdRef.current);
+        const targetAround =
+          anchorBubbleId || newestBubbleIdRef.current || oldestBubbleIdRef.current || undefined;
+        const queryOpts = {
+          ...(useWindow && targetAround ? { aroundId: targetAround } : { tail: true }),
+          limit: apiBatchSize,
+          includeReasoning: showReasoningRef.current,
+          includeToolCalls: showToolCallsRef.current,
+          includeHealth: showHealthRef.current,
+          ...(attemptId && !threadId ? { attemptId } : {}),
+        };
+        const res = threadId
+          ? archived
+            ? await getArchivedThreadMessages(agentId, sessionId, threadId, queryOpts)
+            : await getThreadMessages(agentId, sessionId, threadId, queryOpts)
+          : archived
+            ? await getArchivedSessionMessages(agentId, sessionId, queryOpts)
+            : await getSessionMessages(agentId, sessionId, queryOpts);
+
+        hasOmittedReasoningRef.current = !queryOpts.includeReasoning;
+        hasOmittedToolCallsRef.current = !queryOpts.includeToolCalls;
+        hasOmittedHealthRef.current = !queryOpts.includeHealth;
+        setMessages(res.messages || []);
+        setHasMoreBefore(Boolean(res.has_more_before));
+        hasMoreBeforeRef.current = Boolean(res.has_more_before);
+        setHasMoreAfter(Boolean(res.has_more_after));
+        hasMoreAfterRef.current = Boolean(res.has_more_after);
+        setOldestBubbleId(res.oldest_bubble_id || null);
+        oldestBubbleIdRef.current = res.oldest_bubble_id || null;
+        setNewestBubbleId(res.newest_bubble_id || null);
+        newestBubbleIdRef.current = res.newest_bubble_id || null;
+        if (typeof res.total_bubbles === "number") {
+          setTotalBubbles(res.total_bubbles);
+        }
+        trailingHiddenRef.current =
+          (!queryOpts.includeReasoning || !queryOpts.includeToolCalls) && res.has_more_after
+            ? null
+            : (res.trailingHidden ?? null);
+      } catch (err) {
+        console.error("Failed to refresh messages:", err);
+      }
+    },
+    [agentId, sessionId, threadId, apiBatchSize, attemptId, archived]
+  );
 
   const syncVisibilityWindow = useCallback(
     async ({
@@ -2853,6 +2904,7 @@ export function useThreadStream(
     jumpToLatest,
     syncVisibilityWindow,
     pruneMemory,
+    refreshMessages,
     trailingHiddenRef,
   };
 }

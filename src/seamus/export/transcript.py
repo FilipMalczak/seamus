@@ -42,6 +42,7 @@ BubbleKind = Literal[
     "inference_stopped",
     "health",
     "daemon",
+    "comment",
 ]
 
 
@@ -81,6 +82,7 @@ class TranscriptOptions:
     include_errors: bool = True
     include_inference_stopped: bool = True
     include_daemons: bool = True
+    include_comments: bool = True
     include_reasoning: bool = False
     include_tool_calls: bool = False
     include_timestamps: bool = False
@@ -141,6 +143,7 @@ PRESETS: dict[str, TranscriptOptions] = {
         include_hidden_summaries=False,
         include_rewound=False,
         include_daemons=False,
+        include_comments=False,
         max_message_chars=0,
     ),
 }
@@ -518,6 +521,8 @@ class _Renderer:
             blocks.extend(self._health(message))
         elif kind == "daemon" and self.options.include_daemons:
             blocks.extend(self._daemon(message))
+        elif kind == "comment" and self.options.include_comments:
+            blocks.extend(self._comment(message))
 
         blocks.extend(self._branch_markers(item.bubble_id, "after"))
         return blocks
@@ -647,6 +652,14 @@ class _Renderer:
                 self._timestamp_suffix(message),
             )
         ]
+
+    def _comment(self, message: ChatMessageResponse) -> list[str]:
+        comment = message.comment
+        if comment is None:
+            return []
+        self._previous = "comment"
+        body = _truncate(comment.text or message.text or "", self.options.max_message_chars)
+        return [f"> **Comment**{self._timestamp_suffix(message)}\n>\n{_quote(body)}"]
 
     # -- traversal ----------------------------------------------------------------------
 

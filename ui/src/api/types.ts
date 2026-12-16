@@ -307,6 +307,32 @@ export type SessionBranchProvenance = {
   commit_sha?: string | null;
 };
 
+export type JsonPrimitive = string | number | boolean | null;
+
+
+export type EntityMetadata = {
+  notes: string;
+  labels: string[];
+  properties: Record<string, JsonPrimitive>;
+  created_at: string;
+  updated_at: string;
+};
+
+
+export type ThreadComment = {
+  id: string;
+  thread_id: string;
+  text: string;
+  anchor_seq: number;
+  sort_order: number;
+  created_at: string;
+  updated_at: string;
+};
+
+
+export type CommentInfo = ThreadComment;
+
+
 export type ThreadInfo = {
   id: string;
   name: string | null;
@@ -319,6 +345,7 @@ export type ThreadInfo = {
   mode_label?: string;
   attempt_count?: number;
   cost_usd?: number | null;
+  metadata?: EntityMetadata;
 };
 
 export type SessionSummary = {
@@ -337,6 +364,7 @@ export type SessionSummary = {
   head_attempt_id?: string | null;
   attempt_count?: number;
   attempts?: AttemptSummary[];
+  metadata?: EntityMetadata;
 };
 
 export type SessionDetail = {
@@ -361,6 +389,7 @@ export type SessionDetail = {
   cost_usd?: number | null;
   archived?: boolean;
   workspace?: ArchiveWorkspaceState;
+  metadata?: EntityMetadata;
 };
 
 export type ArchiveWorkspaceState = {
@@ -378,6 +407,7 @@ export type AgentSummary = {
   cost_usd?: number | null;
   total_cost_usd?: number | null;
   archived?: boolean;
+  metadata?: EntityMetadata;
 };
 
 export type AgentDetail = {
@@ -387,6 +417,7 @@ export type AgentDetail = {
   last_touched_at: string;
   config: AgentConfig;
   sessions: SessionSummary[];
+  metadata?: EntityMetadata;
 };
 
 export type ToolCallStatus = "pending" | "wip" | "paused" | "done" | "error";
@@ -561,6 +592,37 @@ export type DaemonMessageInfo = {
   prompt?: string | null;
 };
 
+export type EntityMetadataUpdateRequest = {
+  notes?: string | null;
+  labels?: string[] | null;
+  properties?: Record<string, JsonPrimitive> | null;
+};
+
+
+export type ThreadCommentCreateRequest = {
+  text: string;
+  anchor_seq?: number | null;
+  thread_id?: string | null;
+  attempt_id?: string | null;
+  after_bubble_id?: string | null;
+  before_bubble_id?: string | null;
+  after_comment_id?: string | null;
+  before_comment_id?: string | null;
+};
+
+
+export type ThreadCommentUpdateRequest = {
+  text?: string | null;
+  anchor_seq?: number | null;
+  thread_id?: string | null;
+  attempt_id?: string | null;
+  after_bubble_id?: string | null;
+  before_bubble_id?: string | null;
+  after_comment_id?: string | null;
+  before_comment_id?: string | null;
+};
+
+
 export type HiddenContentSummary = {
   reasoningCount: number;
   toolCallCount: number;
@@ -582,6 +644,7 @@ export type ChatMessage = {
   inferenceStopped?: InferenceStoppedInfo | null;
   healthEvent?: HealthEventInfo | null;
   daemon?: DaemonMessageInfo | null;
+  comment?: CommentInfo | null;
   /** Per-gap hidden-content summaries keyed by closing text-bubble id. */
   hiddenBefore?: Record<string, HiddenContentSummary> | null;
 };

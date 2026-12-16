@@ -32,6 +32,7 @@ from seamus.export.transcript import (
 )
 from seamus.harness.artifacts import ArtifactResolver
 from seamus.harness.budget import BudgetEvaluator
+from seamus.harness.comments import resolve_anchor_seq
 from seamus.harness.health import HealthSnapshot, SessionHealthSupervisor
 from seamus.harness.inspector import (
     AgentInspectReport,
@@ -54,6 +55,8 @@ from seamus.server.schemas import (
     AttemptSummaryResponse,
     BranchSessionRequest,
     BudgetExtendRequest,
+    EntityMetadataSchema,
+    EntityMetadataUpdateRequest,
     InspectorToolToggleRequest,
     MountedRepoBranchInfo,
     MountedRepoCommitInfo,
@@ -78,6 +81,9 @@ from seamus.server.schemas import (
     TerminalCompleteResponse,
     TerminalInfoResponse,
     TerminalStreamRequest,
+    ThreadCommentCreateRequest,
+    ThreadCommentSchema,
+    ThreadCommentUpdateRequest,
     ThreadResponse,
     UserInputRequest,
 )
@@ -108,6 +114,7 @@ def thread_to_response(
         mode_label=thread.mode_label,
         attempt_count=attempt_count,
         cost_usd=cost_usd,
+        metadata=EntityMetadataSchema.model_validate(thread.metadata),
     )
 
 
@@ -174,6 +181,7 @@ def _to_session_detail(session: Any, *, evaluate_runnability: bool = True) -> Se
         attempts=attempts,
         threads=threads,
         runnability=runnability,
+        metadata=EntityMetadataSchema.model_validate(session.metadata),
     )
 
 
@@ -423,6 +431,7 @@ async def get_session_transcript(
     include_errors: bool | None = None,
     include_inference_stopped: bool | None = None,
     include_daemons: bool | None = None,
+    include_comments: bool | None = None,
     include_reasoning: bool | None = None,
     include_tool_calls: bool | None = None,
     include_timestamps: bool | None = None,
@@ -449,6 +458,7 @@ async def get_session_transcript(
             "include_errors": include_errors,
             "include_inference_stopped": include_inference_stopped,
             "include_daemons": include_daemons,
+            "include_comments": include_comments,
             "include_reasoning": include_reasoning,
             "include_tool_calls": include_tool_calls,
             "include_timestamps": include_timestamps,
@@ -581,6 +591,248 @@ async def update_session(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
     return _to_session_detail(session)
+
+
+@router.patch("/{session_identifier}/metadata", response_model=SessionDetailResponse)
+async def update_session_metadata(
+    agent_identifier: str,
+    session_identifier: str,
+    payload: EntityMetadataUpdateRequest,
+) -> SessionDetailResponse:
+    """Apply a partial user-metadata patch to a session."""
+    store = get_harness_store()
+    try:
+        session = await store.update_session_metadata_async(
+            agent_identifier,
+            session_identifier,
+            notes=payload.notes,
+            labels=payload.labels,
+            properties=payload.properties,
+            fields_set=set(payload.model_fields_set),
+        )
+    except EntityNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    return _to_session_detail(session)
+
+
+def _find_owning_thread(session: Any, comment_id: UUID, thread_id: str | None = None) -> Any:
+    """Locate the thread that owns ``comment_id`` in the live store."""
+    candidates = (
+        [resolve_thread(session, thread_id)] if thread_id else session.all_threads().values()
+    )
+    for thread in candidates:
+        if any(comment.id == comment_id for comment in thread.comments):
+            return thread
+    return None
+
+
+@router.get("/{session_identifier}/comments", response_model=list[ThreadCommentSchema])
+async def list_session_comments(
+    agent_identifier: str,
+    session_identifier: str,
+    attempt_id: str | None = None,
+) -> list[ThreadCommentSchema]:
+    """List comments resolved across an attempt's visible thread timeline."""
+    store = get_harness_store()
+    try:
+        agent = store.resolve_agent(agent_identifier)
+        session = resolve_session(agent, session_identifier)
+        attempt = resolve_attempt(session, attempt_id) if attempt_id else session.head_attempt
+    except EntityNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    seen: set[UUID] = set()
+    resolved: list[ThreadCommentSchema] = []
+    for thread in session.resolve_attempt_threads(attempt):
+        await store.ensure_thread_events_loaded(session, thread.id)
+        for comment in session.resolve_thread_comments(thread.id):
+            if comment.id in seen:
+                continue
+            seen.add(comment.id)
+            resolved.append(ThreadCommentSchema.model_validate(comment))
+    return resolved
+
+
+async def _resolve_session_comment_target(
+    store: Any,
+    session: Any,
+    *,
+    attempt_id: str | None,
+    thread_id: str | None,
+    after_bubble_id: str | None,
+    before_bubble_id: str | None,
+    after_comment_id: str | None = None,
+    before_comment_id: str | None = None,
+) -> tuple[Any, list[Any]]:
+    """Resolve which owning thread a session-merged comment anchors into and its events."""
+    attempt = resolve_attempt(session, attempt_id) if attempt_id else session.head_attempt
+    threads = session.resolve_attempt_threads(attempt)
+    if thread_id:
+        candidates = [resolve_thread(session, thread_id)]
+    else:
+        candidates = threads
+    if not candidates:
+        msg = "Session has no threads to anchor a comment."
+        raise EntityNotFoundError(msg)
+
+    target_comment_id = after_comment_id or before_comment_id
+    if target_comment_id and not after_bubble_id and not before_bubble_id:
+        for thread in candidates:
+            await store.ensure_thread_events_loaded(session, thread.id)
+            resolved_comments = session.resolve_thread_comments(thread.id)
+            if any(str(c.id) == str(target_comment_id) for c in resolved_comments):
+                return thread, session.resolve_thread_events(thread.id)
+        msg = "Could not resolve comment anchor."
+        raise ValueError(msg)
+
+    if after_bubble_id or before_bubble_id:
+        for thread in candidates:
+            await store.ensure_thread_events_loaded(session, thread.id)
+            events = session.resolve_thread_events(thread.id)
+            anchor = resolve_anchor_seq(
+                events, after_bubble_id=after_bubble_id, before_bubble_id=before_bubble_id
+            )
+            if anchor is not None:
+                return thread, events
+        msg = "Could not resolve comment anchor."
+        raise ValueError(msg)
+
+    # A merged view with no bubble/comment anchor targets the last visible thread.
+    thread = candidates[-1]
+    await store.ensure_thread_events_loaded(session, thread.id)
+    return thread, session.resolve_thread_events(thread.id)
+
+
+@router.post(
+    "/{session_identifier}/comments",
+    response_model=ThreadCommentSchema,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_session_comment(
+    agent_identifier: str,
+    session_identifier: str,
+    payload: ThreadCommentCreateRequest,
+) -> ThreadCommentSchema:
+    """Create a comment from the merged session view, resolving its owning thread."""
+    store = get_harness_store()
+    try:
+        agent = store.resolve_agent(agent_identifier)
+        session = resolve_session(agent, session_identifier)
+        thread, events = await _resolve_session_comment_target(
+            store,
+            session,
+            attempt_id=payload.attempt_id,
+            thread_id=str(payload.thread_id) if payload.thread_id else None,
+            after_bubble_id=payload.after_bubble_id,
+            before_bubble_id=payload.before_bubble_id,
+            after_comment_id=payload.after_comment_id,
+            before_comment_id=payload.before_comment_id,
+        )
+        anchor = resolve_anchor_seq(
+            events,
+            anchor_seq=payload.anchor_seq,
+            after_bubble_id=payload.after_bubble_id,
+            before_bubble_id=payload.before_bubble_id,
+            after_comment_id=payload.after_comment_id,
+            before_comment_id=payload.before_comment_id,
+            comments=session.resolve_thread_comments(thread.id),
+        )
+        if anchor is None:
+            msg = "Could not resolve comment anchor."
+            raise ValueError(msg)
+        comment = await store.create_thread_comment(
+            session,
+            thread,
+            text=payload.text,
+            anchor_seq=anchor,
+            after_comment_id=(UUID(payload.after_comment_id) if payload.after_comment_id else None),
+            before_comment_id=(
+                UUID(payload.before_comment_id) if payload.before_comment_id else None
+            ),
+        )
+    except EntityNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    return ThreadCommentSchema.model_validate(comment)
+
+
+@router.patch(
+    "/{session_identifier}/comments/{comment_id}",
+    response_model=ThreadCommentSchema,
+)
+async def update_session_comment(
+    agent_identifier: str,
+    session_identifier: str,
+    comment_id: UUID,
+    payload: ThreadCommentUpdateRequest,
+) -> ThreadCommentSchema:
+    """Update a comment addressed from the merged session view."""
+    store = get_harness_store()
+    try:
+        agent = store.resolve_agent(agent_identifier)
+        session = resolve_session(agent, session_identifier)
+        thread = _find_owning_thread(
+            session, comment_id, str(payload.thread_id) if payload.thread_id else None
+        )
+        if thread is None:
+            msg = f"Comment '{comment_id}' not found in session '{session.id}'."
+            raise EntityNotFoundError(msg)
+        await store.ensure_thread_events_loaded(session, thread.id)
+        anchor: int | None = None
+        if (
+            payload.anchor_seq is not None
+            or payload.after_bubble_id
+            or payload.before_bubble_id
+            or payload.after_comment_id
+            or payload.before_comment_id
+        ):
+            anchor = resolve_anchor_seq(
+                session.resolve_thread_events(thread.id),
+                anchor_seq=payload.anchor_seq,
+                after_bubble_id=payload.after_bubble_id,
+                before_bubble_id=payload.before_bubble_id,
+                after_comment_id=payload.after_comment_id,
+                before_comment_id=payload.before_comment_id,
+                comments=session.resolve_thread_comments(thread.id),
+            )
+            if anchor is None:
+                msg = "Could not resolve comment anchor."
+                raise ValueError(msg)
+        comment = await store.update_thread_comment(
+            session, thread, comment_id, text=payload.text, anchor_seq=anchor
+        )
+    except EntityNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    return ThreadCommentSchema.model_validate(comment)
+
+
+@router.delete(
+    "/{session_identifier}/comments/{comment_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+async def delete_session_comment(
+    agent_identifier: str,
+    session_identifier: str,
+    comment_id: UUID,
+    thread_id: str | None = None,
+) -> None:
+    """Delete a comment addressed from the merged session view."""
+    store = get_harness_store()
+    try:
+        agent = store.resolve_agent(agent_identifier)
+        session = resolve_session(agent, session_identifier)
+        thread = _find_owning_thread(session, comment_id, thread_id)
+        if thread is None:
+            msg = f"Comment '{comment_id}' not found in session '{session.id}'."
+            raise EntityNotFoundError(msg)
+        await store.delete_thread_comment(session, thread, comment_id)
+    except EntityNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
 
 @router.post("/{session_identifier}/kill", response_model=SessionDetailResponse)

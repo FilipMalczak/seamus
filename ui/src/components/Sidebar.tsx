@@ -1,10 +1,11 @@
-import { useEffect, useState, type KeyboardEvent } from "react";
+import { useEffect, useState, type KeyboardEvent, type ReactNode } from "react";
 import {
   AlertCircle,
   AlertTriangle,
   Archive,
   Ban,
   Bot,
+  Braces,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -20,12 +21,20 @@ import {
   Plus,
   Settings,
   Sparkles,
+  StickyNote,
+  Tag,
   Trash2,
   Wrench,
 } from "lucide-react";
 import { getAgent, getSession } from "../api/client";
-import type { AgentConfig, AgentStatus, SystemInfoResponse } from "../api/types";
+import type {
+  AgentConfig,
+  AgentStatus,
+  EntityMetadata,
+  SystemInfoResponse,
+} from "../api/types";
 import type { FullAgentNode } from "../hooks/useAgentsTree";
+import type { MetadataScope } from "./MetadataModal";
 import { RowActionGroup } from "./RowActionGroup";
 import { formatCost } from "../utils/formatCost";
 import {
@@ -81,6 +90,12 @@ interface SidebarProps {
   ) => Promise<void>;
   onReorderSessions?: (agentId: string, orderedSessionIds: string[]) => Promise<void>;
   onReorderAgents?: (orderedAgentIds: string[]) => Promise<void>;
+  onOpenMetadata?: (
+    scope: MetadataScope,
+    agentId: string,
+    sessionId?: string | null,
+    threadId?: string | null
+  ) => void;
 }
 
 export function Sidebar({
@@ -114,6 +129,7 @@ export function Sidebar({
   onMoveSession,
   onReorderSessions,
   onReorderAgents,
+  onOpenMetadata,
 }: SidebarProps) {
   const expandedAgentsKey =
     mode === "archived" ? `${TREE_EXPANDED_AGENTS_KEY}.archived` : TREE_EXPANDED_AGENTS_KEY;
@@ -360,7 +376,6 @@ export function Sidebar({
   useEffect(() => {
     writeExpansionMap(expandedAgentsKey, expandedAgents);
   }, [expandedAgents, expandedAgentsKey]);
-
   useEffect(() => {
     writeExpansionMap(expandedSessionsKey, expandedSessions);
   }, [expandedSessions, expandedSessionsKey]);
@@ -432,6 +447,47 @@ export function Sidebar({
       setEditingKey(null);
     }
   };
+
+  const renderMetaStack = (costNode: ReactNode, metadata?: EntityMetadata | null) => {
+    const hasNotes = Boolean(metadata?.notes?.trim());
+    const hasProperties = Object.keys(metadata?.properties ?? {}).length > 0;
+    const labels = metadata?.labels ?? [];
+    const hasMeta = hasNotes || hasProperties || labels.length > 0;
+    if (!costNode && !hasMeta) return null;
+    return (
+      <span className="tree-node-meta-stack">
+        {costNode && <span className="tree-node-meta-cost">{costNode}</span>}
+        {hasMeta && (
+          <span className="tree-node-metadata-row">
+            {(hasNotes || hasProperties) && (
+              <span className="node-metadata-icons">
+                {hasNotes && (
+                  <span className="node-metadata-icon" title="Has notes">
+                    <StickyNote size={11} className="text-amber-300" />
+                  </span>
+                )}
+                {hasProperties && (
+                  <span className="node-metadata-icon" title="Has properties">
+                    <Braces size={11} className="text-emerald-300" />
+                  </span>
+                )}
+              </span>
+            )}
+            {labels.length > 0 && (
+              <span className="metadata-tree-labels" title={labels.join(", ")}>
+                {labels.map((label) => (
+                  <span key={label} className="metadata-label-pill">
+                    {label}
+                  </span>
+                ))}
+              </span>
+            )}
+          </span>
+        )}
+      </span>
+    );
+  };
+
 
   const renderSessionStatusIcon = (st: AgentStatus) => {
     switch (st) {
@@ -682,18 +738,22 @@ export function Sidebar({
                       placeholder={agent.id}
                     />
                   ) : (
-                    <span className="node-label" title={`Agent: ${agentDisplay}`}>
-                      {agentDisplay}
-                      {showTreeCosts &&
-                        (agent.cost_usd != null || agent.total_cost_usd != null) && (
-                        <span
-                          className="tree-agent-cost"
-                          title="Active sessions cost (All sessions incl. archived)"
-                        >
-                          {" "}
-                          {formatCost(agent.cost_usd ?? 0)} (
-                          {formatCost(agent.total_cost_usd ?? agent.cost_usd ?? 0)})
-                        </span>
+                    <span className="tree-node-label-group">
+                      <span className="node-label" title={`Agent: ${agentDisplay}`}>
+                        {agentDisplay}
+                      </span>
+                      {renderMetaStack(
+                        showTreeCosts &&
+                          (agent.cost_usd != null || agent.total_cost_usd != null) ? (
+                          <span
+                            className="tree-agent-cost"
+                            title="Active sessions cost (All sessions incl. archived)"
+                          >
+                            {formatCost(agent.cost_usd ?? 0)} (
+                            {formatCost(agent.total_cost_usd ?? agent.cost_usd ?? 0)})
+                          </span>
+                        ) : null,
+                        agent.metadata
                       )}
                     </span>
                   )}
@@ -715,6 +775,19 @@ export function Sidebar({
                     <RowActionGroup
                       actions={
                         <>
+                          {!readOnly && (
+                            <button
+                              type="button"
+                              className="icon-action-btn"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onOpenMetadata?.("agent", agent.id);
+                              }}
+                              title="Agent Metadata"
+                            >
+                              <Tag className="size-3" />
+                            </button>
+                          )}
                           {!readOnly && !isEditingAgent && (
                             <button
                               type="button"
@@ -958,19 +1031,23 @@ export function Sidebar({
                                   placeholder={session.id}
                                 />
                               ) : (
-                                <span
-                                  className="node-label"
-                                  title={`Session: ${sessionDisplay}`}
-                                >
-                                  {sessionDisplay}
-                                  {showTreeCosts && session.cost_usd != null && (
-                                    <span
-                                      className="tree-session-cost"
-                                      title="Session cost (incl. daemons)"
-                                    >
-                                      {" "}
-                                      {formatCost(session.cost_usd)}
-                                    </span>
+                                <span className="tree-node-label-group">
+                                  <span
+                                    className="node-label"
+                                    title={`Session: ${sessionDisplay}`}
+                                  >
+                                    {sessionDisplay}
+                                  </span>
+                                  {renderMetaStack(
+                                    showTreeCosts && session.cost_usd != null ? (
+                                      <span
+                                        className="tree-session-cost"
+                                        title="Session cost (incl. daemons)"
+                                      >
+                                        {formatCost(session.cost_usd)}
+                                      </span>
+                                    ) : null,
+                                    session.metadata
                                   )}
                                 </span>
                               )}
@@ -1003,6 +1080,19 @@ export function Sidebar({
                                 <RowActionGroup
                                   actions={
                                     <>
+                                      {!readOnly && (
+                                        <button
+                                          type="button"
+                                          className="icon-action-btn"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            onOpenMetadata?.("session", agent.id, session.id);
+                                          }}
+                                          title="Session Metadata"
+                                        >
+                                          <Tag className="size-3" />
+                                        </button>
+                                      )}
                                       {!readOnly && !isEditingSession && (
                                         <button
                                           type="button"
@@ -1204,18 +1294,22 @@ export function Sidebar({
                                               placeholder={thread.id}
                                             />
                                           ) : (
-                                            <span className="thread-name">
-                                              {threadDisplay}
-                                              {showTreeCosts && thread.cost_usd != null && (
-                                                <span
-                                                  className="tree-thread-cost"
-                                                  title="Thread cost"
-                                                >
-                                                  {" "}
-                                                  {formatCost(thread.cost_usd)}
-                                                </span>
+                                            <>
+                                              <span className="thread-name">
+                                                {threadDisplay}
+                                              </span>
+                                              {renderMetaStack(
+                                                showTreeCosts && thread.cost_usd != null ? (
+                                                  <span
+                                                    className="tree-thread-cost"
+                                                    title="Thread cost"
+                                                  >
+                                                    {formatCost(thread.cost_usd)}
+                                                  </span>
+                                                ) : null,
+                                                thread.metadata
                                               )}
-                                            </span>
+                                            </>
                                           )}
                                         </button>
 
@@ -1245,22 +1339,40 @@ export function Sidebar({
                                             <RowActionGroup
                                               compact
                                               actions={
-                                                !isEditingThread ? (
+                                                <>
                                                   <button
                                                     type="button"
                                                     className="icon-action-btn"
                                                     onClick={(e) => {
                                                       e.stopPropagation();
-                                                      startEditing(
-                                                        `thread:${thread.id}`,
-                                                        thread.name
+                                                      onOpenMetadata?.(
+                                                        "thread",
+                                                        agent.id,
+                                                        session.id,
+                                                        thread.id
                                                       );
                                                     }}
-                                                    title="Edit Thread Name"
+                                                    title="Thread Metadata"
                                                   >
-                                                    <Pencil className="size-2.5" />
+                                                    <Tag className="size-2.5" />
                                                   </button>
-                                                ) : undefined
+                                                  {!isEditingThread ? (
+                                                    <button
+                                                      type="button"
+                                                      className="icon-action-btn"
+                                                      onClick={(e) => {
+                                                        e.stopPropagation();
+                                                        startEditing(
+                                                          `thread:${thread.id}`,
+                                                          thread.name
+                                                        );
+                                                      }}
+                                                      title="Edit Thread Name"
+                                                    >
+                                                      <Pencil className="size-2.5" />
+                                                    </button>
+                                                  ) : undefined}
+                                                </>
                                               }
                                               pinned={
                                                 isEditingThread ? (

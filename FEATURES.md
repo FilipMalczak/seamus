@@ -32,6 +32,7 @@ Seamus is an open, self-hosted, deep agent execution harness and developer works
    - [17. Session Health Monitoring & Stall Recovery](#17-session-health-monitoring--stall-recovery)
    - [18. Archived Agents & Sessions Browser](#18-archived-agents--sessions-browser)
    - [19. Spend Budgets & Adaptive Exhaustion Policies](#19-spend-budgets--adaptive-exhaustion-policies)
+   - [20. User Metadata & Inline Thread Comments](#20-user-metadata--inline-thread-comments)
 3. [Every Goddamn Flag (Exhaustive Configuration & Reference Manual)](#every-goddamn-flag-exhaustive-configuration--reference-manual)
    - [CLI Flags & Scripts (`run.sh`)](#cli-flags--scripts-runsh)
    - [State Archive Scripts (`scripts/dump_state.py`, `scripts/restore_state.py`)](#state-archive-scripts-scriptsdump_statepy-scriptsrestore_statepy)
@@ -456,8 +457,20 @@ Session Health polices *behaviour*; spend budgets police *cost* ([0122](./decisi
 
 
 ---
+### 20. User Metadata & Inline Thread Comments
 
+Two operator-only annotation surfaces let a human record intent, status, and review remarks without ever touching the model's context ([0124](./decisions/0124-user-metadata-and-comments.md), [REQ-080](./knowledge/requirements.md#req-080-user-only-entity-metadata-and-inline-thread-comments), [INV-094](./knowledge/invariants.md#inv-094-metadata-and-comments-are-user-only-never-agent-visible)).
 
+- **Entity metadata on Agent / Session / Thread**: Each carries `{notes, labels, properties}` — never `Attempt`. `labels` are validated, deduplicated slugs; `properties` is a flat mapping of JSON primitives (collections and non-finite floats are rejected with `400`). Metadata is persisted in SQL (`metadata_json`), copied to new sessions and threads on branching/forking, returned on every read model, and mutated through `PATCH .../metadata` where an omitted field is untouched and an explicit `null` clears it.
+- **Spec notes editor**: `MetadataModal` edits notes, labels, and typed properties (string, number, boolean, null) in one place, reachable from the tag (`Tag`) metadata action in the row's actions on any agent, session, or thread row. Validation errors are reported inline before saving.
+- **Sidebar indicators**: Annotated tree rows carry a compact metadata subrow inside the node's label group: a 11px note icon when `notes` is non-empty, a 11px property icon (`Braces`) when `properties` is non-empty, and label pills; the row keeps a fixed 42px height so indicators stay discoverable without opening the modal.
+- **Inline thread comments**: A comment is anchored to a conversation position — `anchor_seq` counts the owning thread's resolved events preceding it (`0` before the first event, `N` after the last) and is resolvable from a bubble id or from another comment's id (inheriting its anchor boundary). Comments live in the `thread_comments` table and are *spliced* into the rendered chat only at aggregation time as synthetic `COMMENT` cards, so they never enter `thread.events`, checkpoints, prompts, `format_thread_history`, or branchable-bubble extraction.
+- **Comment lifecycle**: Add, edit, and delete a comment from either the thread route or the merged session view (`attempt_id` + `thread_id`, or an anchoring bubble/comment id); in chat, `+ comment` opens an inline composer after a bubble and `+ comment before` on the first bubble. Ordering is `(anchor_seq, sort_order, created_at, id)` with a sparse midpoint `sort_order` (`1024`) so insertions between neighbours need no renumbering; a collision triggers a renumber of that anchor group persisted in the same transaction. Single-comment deletion is the one scoped exception to [INV-007](./knowledge/invariants.md#inv-007-scoped-resource-deletion-invariant).
+- **Transcript export**: `include_comments` (default on for `pr`, `showcase`, and `audit`; off for `minimal`) renders comments as their own transcript blocks.
+- **Archive mode**: Metadata and comments are readable for archived entities and strictly read-only — no mutation route is mounted under `/api/v-alpha/archive` and the UI hides every comment affordance.
+- **Manual walkthrough**: `examples/steerable/metadata-comments/` ships a `steerable` queue that produces a short multi-bubble conversation plus a README covering metadata editing, comment anchoring (before/between/after, same-anchor ordering, merged view), transcript presets, and archived read-only behaviour.
+
+---
 ## Every Goddamn Flag (Exhaustive Configuration & Reference Manual)
 
 ### CLI Flags & Scripts (`run.sh`)
@@ -820,6 +833,7 @@ The backend exposes a clean, typed REST API under prefix `/api/v-alpha/`:
 - `POST /api/v-alpha/agents`: Creates a new agent with optional custom configuration and initial slug.
 - `GET /api/v-alpha/agent/{agent_id}`: Retrieves specific agent details and configuration.
 - `POST /api/v-alpha/agent/{agent_id}`: Updates agent configuration or display slug.
+- `PATCH /api/v-alpha/agent/{agent_id}/metadata`: Updates user-only agent metadata (`notes`, `labels`, `properties`); omitted fields are untouched, explicit `null` clears. Labels must be slugs and properties must be JSON primitives.
 - `POST /api/v-alpha/agent/{agent_id}/archive`: Archives the agent by prefixing its Gitea organization with `archived-agent-` and removing local files.
 - `DELETE /api/v-alpha/agent/{agent_id}`: Permanently deletes the agent, draining all repositories in its Gitea organization before deleting the organization itself.
 
@@ -829,6 +843,7 @@ The backend exposes a clean, typed REST API under prefix `/api/v-alpha/`:
 - `POST /api/v-alpha/agent/{agent_id}/session`: Spawns a new session with an isolated Git branch and repository.
 - `GET /api/v-alpha/agent/{agent_id}/session/{session_id}`: Retrieves session details, status, and config.
 - `POST /api/v-alpha/agent/{agent_id}/session/{session_id}`: Updates session config or slug.
+- `PATCH /api/v-alpha/agent/{agent_id}/session/{session_id}/metadata`: Updates user-only session metadata, with the same omitted-vs-null semantics as agent metadata.
 - `POST /api/v-alpha/agent/{agent_id}/session/{session_id}/pause`: Toggles or sets a session's `paused` state (`{"paused": true|false}` optional), draining active tools through the checkpointer before suspending new tool calls, inference requests, and background daemons while allowing live reconfiguration and user-message interruption (cancelling pending tools and auto-unpausing).
 - `POST /api/v-alpha/agent/{agent_id}/session/{session_id}/kill`: Manually terminates a session, preventing future turns and closing Sync PR.
 - `POST /api/v-alpha/agent/{agent_id}/session/{session_id}/move`: Moves a session to another agent (`{"target_agent_id": "..."}`), relocating its workspace directory, `session-{id}` and `project-*` forks, `llm_usage` rows, sync state and pending outbox payloads, and reopening its Sync PR in the target organization. Busy sessions are refused with 409.
@@ -847,12 +862,16 @@ The backend exposes a clean, typed REST API under prefix `/api/v-alpha/`:
 - `POST /api/v-alpha/agent/{agent_id}/session/{session_id}/budget/disable`: Disarm budget enforcement for the live session without discarding accumulated spend.
 - `POST /api/v-alpha/agent/{agent_id}/session/{session_id}/health/reseed`: Operator-triggered clean-point recovery fork incrementing `inference.resample_k` and carrying over context guidance (`AttemptTrigger.RECOVERY`).
 - `GET /api/v-alpha/agents/{agent_id}/sessions/{session_id}/messages`: Returns paginated, aggregated chat bubbles (`limit`, `before`, `after`, `tail`, `around_id`, `include_reasoning`, `include_tool_calls`, `include_health`, optional `attempt_id` defaulting to head Attempt).
-- `GET /api/v-alpha/agent/{agent_id}/session/{session_id}/transcript`: Returns the whole session's merged timeline as `text/markdown`, ready to paste into a PR description. Accepts `preset` (`pr` default, `showcase`, `audit`, `minimal`), an explicit `include_*` override for every rendering element (`include_daemons` defaults to `true`; `pr`/`minimal` set it false), and `max_message_chars` (`0` = unlimited, default `1000`; a capped message keeps `floor(n/2)` leading and `ceil(n/2)` trailing characters around an `_[… elided N characters]_` marker). Discarded fork content is emitted as collapsed `<details>` blocks.
+- `GET /api/v-alpha/agent/{agent_id}/session/{session_id}/transcript`: Returns the whole session's merged timeline as `text/markdown`, ready to paste into a PR description. Accepts `preset` (`pr` default, `showcase`, `audit`, `minimal`), an explicit `include_*` override for every rendering element (`include_daemons` defaults to `true`; `pr`/`minimal` set it false; `include_comments` defaults to `true`, and only `minimal` sets it false), and `max_message_chars` (`0` = unlimited, default `1000`; a capped message keeps `floor(n/2)` leading and `ceil(n/2)` trailing characters around an `_[… elided N characters]_` marker). Discarded fork content is emitted as collapsed `<details>` blocks.
 - `GET /api/v-alpha/agents/{agent_id}/sessions/{session_id}/stream`: Session-level SSE feed streaming unified events for the head Attempt (or historical read-only replay with `attempt_id`). Supports optional `replay=false` to omit historical events on reconnect.
 - `POST /api/v-alpha/agents/{agent_id}/sessions/{session_id}/terminal/stream`: Streams shell command execution inside the session's sandbox container via SSE.
 - `GET /api/v-alpha/agents/{agent_id}/sessions/{session_id}/terminal/info`: Returns active sandbox terminal status, operational directory, and configured idle timeout.
 - `POST /api/v-alpha/agents/{agent_id}/sessions/{session_id}/terminal/complete`: Returns shell autocomplete candidates (`token`, `common_prefix`, `candidates`) for the active sandbox working directory.
 - `POST /api/v-alpha/agents/{agent_id}/sessions/{session_id}/branch`: Branches a new child session from an arbitrary historical item (`target_id`, `position: "before" | "after"`, optional `item_type`, optional `attempt_id`), with backward-compatibility for legacy turn branching (`message_id`, `retry_inference`).
+- `GET /api/v-alpha/agent/{agent_id}/session/{session_id}/comments`: Lists comments for the merged session view (optional `attempt_id` and `thread_id`).
+- `POST /api/v-alpha/agent/{agent_id}/session/{session_id}/comments`: Creates a comment in the merged session view; the owning thread is resolved from `attempt_id` + `thread_id`, or from an anchoring bubble id.
+- `PATCH /api/v-alpha/agent/{agent_id}/session/{session_id}/comments/{comment_id}`: Edits a comment's text.
+- `DELETE /api/v-alpha/agent/{agent_id}/session/{session_id}/comments/{comment_id}`: Deletes one user-authored comment — one of the only deletes besides agent/session lifecycle ([INV-007](./knowledge/invariants.md#inv-007-scoped-resource-deletion-invariant)).
 
 #### Steerable Models
 
@@ -869,6 +888,11 @@ The backend exposes a clean, typed REST API under prefix `/api/v-alpha/`:
 - `GET /api/v-alpha/agents/{agent_id}/sessions/{session_id}/threads/{thread_id}/messages`: Returns paginated, aggregated chat bubbles for a single thread (`limit`, `before`, `after`, `tail`).
 - `POST /api/v-alpha/agents/{agent_id}/sessions/{session_id}/threads/{thread_id}/input`: Dispatches user prompt turn to active thread.
 - `POST /api/v-alpha/agents/{agent_id}/sessions/{session_id}/threads/{thread_id}/accept`: Executes human-in-the-loop thread acceptance (merges Sync PR to `main`).
+- `PATCH /api/v-alpha/agents/{agent_id}/sessions/{session_id}/threads/{thread_id}/metadata`: Updates user-only thread metadata.
+- `GET /api/v-alpha/agents/{agent_id}/sessions/{session_id}/threads/{thread_id}/comments`: Lists the thread's comments with their resolved `anchor_seq`.
+- `POST /api/v-alpha/agents/{agent_id}/sessions/{session_id}/threads/{thread_id}/comments`: Creates a comment anchored by `anchor_seq`, an event id, or a bubble id (`400` when unresolvable).
+- `PATCH /api/v-alpha/agents/{agent_id}/sessions/{session_id}/threads/{thread_id}/comments/{comment_id}`: Edits a comment's text or re-anchors it.
+- `DELETE /api/v-alpha/agents/{agent_id}/sessions/{session_id}/threads/{thread_id}/comments/{comment_id}`: Deletes one user-authored comment.
 - `GET /api/v-alpha/agents/{agent_id}/sessions/{session_id}/threads/{thread_id}/stream`: Thread-level SSE stream for real-time AG-UI events. Supports optional `replay=false` to omit historical events on reconnect.
 
 #### Artifacts

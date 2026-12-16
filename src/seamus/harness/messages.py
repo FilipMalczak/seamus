@@ -13,6 +13,7 @@ from seamus.harness.daemon_messages import daemon_info_from_event
 from seamus.server.schemas import (
     AttemptTransitionInfoSchema,
     ChatMessageResponse,
+    CommentInfoSchema,
     DaemonMessageInfoSchema,
     HealthEventInfoSchema,
     HiddenContentSummarySchema,
@@ -394,6 +395,25 @@ def aggregate_events_to_chat_messages(
             if lane_run is not None:
                 _apply_lane_event(lane_run, ev_type, ev, ev_time)
             # Lane events never contribute to the parent transcript or its bookkeeping.
+            continue
+
+        if ev_type == "COMMENT":
+            comment_payload = ev.get("comment")
+            if isinstance(comment_payload, Mapping):
+                try:
+                    comment_info = CommentInfoSchema.model_validate(comment_payload)
+                except Exception:
+                    comment_info = None
+                if comment_info is not None:
+                    messages.append(
+                        ChatMessageResponse(
+                            id=f"comment-{comment_info.id}",
+                            role="system",
+                            text=comment_info.text,
+                            timestamp=ev_time,
+                            comment=comment_info,
+                        )
+                    )
             continue
 
         if ev_type == "RUN_STARTED":
@@ -1216,6 +1236,9 @@ def _extract_typed_bubbles(
     """Extract ordered (bubble_id, message_index, bubble_kind) tuples for visual UI bubbles."""
     bubbles: list[tuple[str, int, str]] = []
     for m_idx, msg in enumerate(messages):
+        if msg.comment:
+            bubbles.append((msg.id, m_idx, "comment"))
+            continue
         if msg.threadTransition or msg.attemptTransition:
             bubbles.append((msg.id, m_idx, "transition"))
             continue
@@ -1307,6 +1330,11 @@ def _compute_hidden_before_map(
         pending_pixels = []
 
     for msg in messages:
+        if msg.comment is not None:
+            pending_reasoning = 0
+            pending_tools = 0
+            pending_pixels = []
+            continue
         if msg.threadTransition or msg.attemptTransition or msg.runError or msg.inferenceStopped:
             pending_reasoning = 0
             pending_tools = 0
@@ -1549,7 +1577,7 @@ def paginate_chat_messages(
                 result_messages.append(msg)
             continue
 
-        if msg.daemon is not None:
+        if msg.daemon is not None or msg.comment is not None:
             if msg.id in sliced_bubble_keys:
                 result_messages.append(
                     msg.model_copy(update={"hiddenBefore": hidden_before or None})
@@ -1634,7 +1662,91 @@ def paginate_chat_messages(
     )
 
 
-_THREAD_MSG_CACHE: dict[str, tuple[int, list[ChatMessageResponse]]] = {}
+def _comment_to_event(comment: Any) -> dict[str, Any]:
+    if hasattr(comment, "model_dump"):
+        payload = comment.model_dump(mode="json")
+    elif isinstance(comment, Mapping):
+        payload = dict(comment)
+    else:
+        payload = {
+            "id": str(getattr(comment, "id", "")),
+            "thread_id": str(getattr(comment, "thread_id", "")),
+            "text": str(getattr(comment, "text", "")),
+            "anchor_seq": int(getattr(comment, "anchor_seq", 0)),
+            "sort_order": int(getattr(comment, "sort_order", 0)),
+            "created_at": getattr(comment, "created_at", None),
+            "updated_at": getattr(comment, "updated_at", None),
+        }
+        for key in ("created_at", "updated_at"):
+            val = payload.get(key)
+            if val is not None and hasattr(val, "isoformat"):
+                payload[key] = val.isoformat()
+    return {
+        "type": "COMMENT",
+        "timestamp": payload.get("created_at"),
+        "comment": payload,
+    }
+
+
+def splice_comments_into_events(
+    events: Sequence[Any],
+    comments: Sequence[Any] | None,
+) -> list[Any]:
+    """Return resolved events with synthetic COMMENT events inserted at their anchors.
+
+    ``anchor_seq`` counts resolved events preceding the comment (0 = before the first
+    event, N = after the last). Comments sharing an anchor keep their given order.
+    """
+    if not comments:
+        return list(events)
+
+    def _field(comment: Any, key: str, default: Any = None) -> Any:
+        if isinstance(comment, Mapping):
+            return comment.get(key, default)
+        return getattr(comment, key, default)
+
+    ordered = sorted(
+        comments,
+        key=lambda c: (
+            int(_field(c, "anchor_seq", 0) or 0),
+            int(_field(c, "sort_order", 0) or 0),
+            str(_field(c, "created_at", "") or ""),
+            str(_field(c, "id", "") or ""),
+        ),
+    )
+    by_anchor: dict[int, list[Any]] = {}
+    total = len(events)
+    for comment in ordered:
+        anchor = max(0, min(int(_field(comment, "anchor_seq", 0) or 0), total))
+        by_anchor.setdefault(anchor, []).append(comment)
+    spliced: list[Any] = []
+    for idx in range(total + 1):
+        for comment in by_anchor.get(idx, []):
+            spliced.append(_comment_to_event(comment))
+        if idx < total:
+            spliced.append(events[idx])
+    return spliced
+
+
+def build_thread_chat_messages(
+    thread: Thread,
+    events: Sequence[Any] | None = None,
+    *,
+    comments: Sequence[Any] | None = None,
+    attempts_by_id: Mapping[str, Attempt] | None = None,
+) -> list[ChatMessageResponse]:
+    """Aggregate a thread's resolved events with its anchored comments spliced in."""
+    base_events = list(events) if events is not None else list(thread.events)
+    thread_comments = (
+        list(comments)
+        if comments is not None
+        else (list(thread.comments) if getattr(thread, "comments_loaded", True) else [])
+    )
+    spliced = splice_comments_into_events(base_events, thread_comments)
+    return aggregate_events_to_chat_messages(spliced, attempts_by_id=attempts_by_id)
+
+
+_THREAD_MSG_CACHE: dict[str, tuple[tuple[Any, ...], list[ChatMessageResponse]]] = {}
 
 
 def _resolve_thread_events_for_attempt(
@@ -1699,24 +1811,43 @@ def build_attempt_chat_messages(
                 "created_at": thread.created_at.isoformat(),
             }
         )
-        all_events.extend(
-            _resolve_thread_events_for_attempt(
-                thread, attempts_by_id=attempts_by_id, session=session
-            )
+        thread_events = _resolve_thread_events_for_attempt(
+            thread, attempts_by_id=attempts_by_id, session=session
         )
+        thread_comments: list[Any] = []
+        if session is not None and hasattr(session, "resolve_thread_comments"):
+            thread_comments = list(session.resolve_thread_comments(thread.id))
+        elif getattr(thread, "comments_loaded", True):
+            thread_comments = list(getattr(thread, "comments", []))
+        all_events.extend(splice_comments_into_events(thread_events, thread_comments))
     return aggregate_events_to_chat_messages(all_events, attempts_by_id=attempts_by_id)
 
 
-def get_cached_thread_messages(thread_id: str, events: list[Any]) -> list[ChatMessageResponse]:
-    """Return aggregated ChatMessageResponse list for a thread, cached by event count."""
+def get_cached_thread_messages(
+    thread_id: str,
+    events: list[Any],
+    *,
+    comments: Sequence[Any] | None = None,
+) -> list[ChatMessageResponse]:
+    """Return aggregated ChatMessageResponse list for a thread, cached by event/comment state."""
     ev_len = len(events)
+    comment_sig = tuple(
+        (
+            str(getattr(c, "id", "")),
+            int(getattr(c, "anchor_seq", 0)),
+            int(getattr(c, "sort_order", 0)),
+            str(getattr(c, "text", "")),
+        )
+        for c in (comments or [])
+    )
+    cache_key = (ev_len, comment_sig)
     cached = _THREAD_MSG_CACHE.get(thread_id)
-    if cached is not None and cached[0] == ev_len:
+    if cached is not None and cached[0] == cache_key:
         return list(cached[1])
-    aggregated = aggregate_events_to_chat_messages(events)
+    aggregated = aggregate_events_to_chat_messages(splice_comments_into_events(events, comments))
     if len(_THREAD_MSG_CACHE) > 2000:
         _THREAD_MSG_CACHE.clear()
-    _THREAD_MSG_CACHE[thread_id] = (ev_len, aggregated)
+    _THREAD_MSG_CACHE[thread_id] = (cache_key, aggregated)
     return list(aggregated)
 
 

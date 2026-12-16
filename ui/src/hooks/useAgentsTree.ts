@@ -21,10 +21,18 @@ import {
   switchSessionMode,
   togglePauseSession,
   updateAgent,
+  updateAgentMetadata,
   updateSession,
+  updateSessionMetadata,
   updateThread,
+  updateThreadMetadata,
 } from "../api/client";
-import type { AgentConfig, AgentSummary, SessionDetail } from "../api/types";
+import type {
+  AgentConfig,
+  AgentSummary,
+  EntityMetadataUpdateRequest,
+  SessionDetail,
+} from "../api/types";
 
 export type AgentsTreeMode = "active" | "archived";
 
@@ -334,6 +342,30 @@ export function useAgentsTree(mode: AgentsTreeMode = "active") {
     [agents, refreshTree]
   );
 
+  const handleUpdateAgentMetadata = useCallback(
+    async (agentId: string, payload: EntityMetadataUpdateRequest) => {
+      await updateAgentMetadata(agentId, payload);
+      await refreshTree();
+    },
+    [refreshTree]
+  );
+
+  const handleUpdateSessionMetadata = useCallback(
+    async (agentId: string, sessionId: string, payload: EntityMetadataUpdateRequest) => {
+      await updateSessionMetadata(agentId, sessionId, payload);
+      await refreshTree();
+    },
+    [refreshTree]
+  );
+
+  const handleUpdateThreadMetadata = useCallback(
+    async (agentId: string, sessionId: string, threadId: string, payload: EntityMetadataUpdateRequest) => {
+      await updateThreadMetadata(agentId, sessionId, threadId, payload);
+      await refreshTree();
+    },
+    [refreshTree]
+  );
+
   const handleKillSession = useCallback(
     async (agentId: string, sessionId: string) => {
       await killSession(agentId, sessionId);
@@ -548,6 +580,9 @@ export function useAgentsTree(mode: AgentsTreeMode = "active") {
     updateThreadName: handleUpdateThreadName,
     updateAgentConfig: handleUpdateAgentConfig,
     updateSessionConfig: handleUpdateSessionConfig,
+    updateAgentMetadata: handleUpdateAgentMetadata,
+    updateSessionMetadata: handleUpdateSessionMetadata,
+    updateThreadMetadata: handleUpdateThreadMetadata,
     refreshTree,
   };
 }

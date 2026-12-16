@@ -23,10 +23,12 @@ from seamus.domain.entities import (
     AttemptProvenance,
     AttemptStatus,
     AttemptTrigger,
+    EntityMetadata,
     Session,
     SessionBranchProvenance,
     SessionStatus,
     Thread,
+    ThreadComment,
     TodoItem,
     deterministic_legacy_attempt_id,
 )
@@ -85,6 +87,7 @@ def _agent_from_row(row: dict[str, Any]) -> Agent:
         config=AgentConfig.model_validate(row["config_json"]),
         created_at=row["created_at"],
         last_touched_at=row["updated_at"],
+        metadata=EntityMetadata.model_validate(row.get("metadata_json") or {}),
     )
 
 
@@ -153,7 +156,9 @@ def _thread_from_row(row: dict[str, Any]) -> Thread:
         base_commit_sha=row.get("base_commit_sha"),
         persisted_event_count=int(row.get("event_count") or 0),
         events_loaded=False,
+        comments_loaded=False,
         pending_wait=row.get("pending_wait_json"),
+        metadata=EntityMetadata.model_validate(row.get("metadata_json") or {}),
         created_at=row["created_at"],
         last_touched_at=row["touched_at"],
     )
@@ -219,6 +224,7 @@ def build_archive_graph(
                 head_attempt_id=head_attempt_id,
                 created_at=session_row["created_at"],
                 last_touched_at=session_row["touched_at"],
+                metadata=EntityMetadata.model_validate(session_row.get("metadata_json") or {}),
             )
             for thread_row in threads_by_session.get(session_id, []):
                 attempt_id = thread_row.get("attempt_id")
@@ -374,12 +380,15 @@ async def load_thread_events(
         current = thread.parent_thread_id
 
     for thread in reversed(chain):
-        if thread.events_loaded:
-            continue
-        rows = await sql_repo.get_thread_events(thread.id)
-        thread.events = [parse_stored_event(row["payload_json"]) for row in rows]
-        thread.persisted_event_count = max(thread.persisted_event_count, len(thread.events))
-        thread.events_loaded = True
+        if not thread.events_loaded:
+            rows = await sql_repo.get_thread_events(thread.id)
+            thread.events = [parse_stored_event(row["payload_json"]) for row in rows]
+            thread.persisted_event_count = max(thread.persisted_event_count, len(thread.events))
+            thread.events_loaded = True
+        if not thread.comments_loaded:
+            comment_rows = await sql_repo.list_thread_comments(thread.id)
+            thread.comments = [ThreadComment.model_validate(row) for row in comment_rows]
+            thread.comments_loaded = True
 
 
 async def load_all_session_events(

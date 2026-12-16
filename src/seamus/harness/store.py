@@ -26,10 +26,13 @@ from seamus.domain.entities import (
     AttemptProvenance,
     AttemptStatus,
     AttemptTrigger,
+    EntityMetadata,
     Session,
     SessionBranchProvenance,
     SessionStatus,
     Thread,
+    ThreadComment,
+    comment_sort_key,
 )
 from seamus.domain.modes import ModeName, normalize_mode_and_phase
 from seamus.domain.repositories import MountedRepositoryCheckpointRecord
@@ -41,6 +44,12 @@ from seamus.domain.resolution import (
     resolve_thread,
 )
 from seamus.harness.artifacts import ArtifactResolver, PlanBuilder
+from seamus.harness.comments import (
+    SORT_ORDER_STEP,
+    compute_insertion_neighbors,
+    midpoint_sort_order,
+    needs_renumber,
+)
 from seamus.persistence import (
     atomic_write_json,
     calculate_mount_paths,
@@ -282,7 +291,8 @@ class HarnessStore:
             return
 
         need_load = [th for th in reversed(chain) if not th.events_loaded]
-        if need_load:
+        need_comments = [th for th in reversed(chain) if not th.comments_loaded]
+        if need_load or need_comments:
             from seamus.persistence.db.repository import SqlPersistenceRepository
 
             sql_repo = SqlPersistenceRepository()
@@ -295,6 +305,10 @@ class HarnessStore:
                     await self._reconcile_thread_events_from_sql_checkpoints(
                         sql_repo, th, existing_rows=ev_rows
                     )
+            for th in need_comments:
+                comment_rows = await sql_repo.list_thread_comments(th.id)
+                th.comments = [ThreadComment.model_validate(row) for row in comment_rows]
+                th.comments_loaded = True
 
         for th in chain:
             if not th.is_open:
@@ -354,6 +368,7 @@ class HarnessStore:
                 config=AgentConfig.model_validate(ar["config_json"]),
                 created_at=ar["created_at"],
                 last_touched_at=ar["updated_at"],
+                metadata=EntityMetadata.model_validate(ar.get("metadata_json") or {}),
             )
             for sr in sessions_by_agent.get(a_id, []):
                 s_id: UUID = sr["id"]
@@ -435,6 +450,7 @@ class HarnessStore:
                     head_attempt_id=head_attempt_id,
                     created_at=sr["created_at"],
                     last_touched_at=sr["touched_at"],
+                    metadata=EntityMetadata.model_validate(sr.get("metadata_json") or {}),
                 )
                 hot_parent_ids: list[UUID] = []
                 for tr in threads_by_session.get(s_id, []):
@@ -480,7 +496,10 @@ class HarnessStore:
                         base_commit_sha=tr.get("base_commit_sha"),
                         persisted_event_count=ev_count,
                         events_loaded=events_loaded,
+                        comments=[],
+                        comments_loaded=False,
                         pending_wait=tr.get("pending_wait_json"),
+                        metadata=EntityMetadata.model_validate(tr.get("metadata_json") or {}),
                         created_at=tr["created_at"],
                         last_touched_at=tr["touched_at"],
                     )
@@ -683,6 +702,7 @@ class HarnessStore:
                             credentials_snapshot_json=_build_credentials_snapshot_dict(
                                 agent.config
                             ),
+                            metadata_json=agent.metadata.model_dump(mode="json"),
                             archived=getattr(agent, "archived", False),
                             created_at=agent.created_at,
                             updated_at=agent.last_touched_at,
@@ -720,12 +740,363 @@ class HarnessStore:
                 generated_name=agent.generated_name or "",
                 config_json=agent.config.model_dump(mode="json"),
                 credentials_snapshot_json=_build_credentials_snapshot_dict(agent.config),
+                metadata_json=agent.metadata.model_dump(mode="json"),
                 archived=getattr(agent, "archived", False),
                 created_at=agent.created_at,
                 updated_at=agent.last_touched_at,
                 position=agent.position,
             )
         return agent
+
+    def _apply_metadata_patch(
+        self,
+        metadata: EntityMetadata,
+        *,
+        notes: str | None,
+        labels: list[str] | None,
+        properties: dict[str, Any] | None,
+        fields_set: set[str],
+    ) -> EntityMetadata:
+        updates: dict[str, Any] = {}
+        if "notes" in fields_set:
+            updates["notes"] = notes or ""
+        if "labels" in fields_set:
+            updates["labels"] = labels or []
+        if "properties" in fields_set:
+            updates["properties"] = properties or {}
+        if not updates:
+            return metadata
+        candidate = EntityMetadata.model_validate({**metadata.model_dump(), **updates})
+        candidate.created_at = metadata.created_at
+        candidate.updated_at = datetime.now(UTC)
+        return candidate
+
+    def update_agent_metadata(
+        self,
+        agent_identifier: str,
+        *,
+        notes: str | None = None,
+        labels: list[str] | None = None,
+        properties: dict[str, Any] | None = None,
+        fields_set: set[str] | None = None,
+    ) -> Agent:
+        """Apply a partial user-metadata patch to an agent and persist it to SQL."""
+        agent = self.resolve_agent(agent_identifier)
+        applied = fields_set if fields_set is not None else {"notes", "labels", "properties"}
+        agent.metadata = self._apply_metadata_patch(
+            agent.metadata,
+            notes=notes,
+            labels=labels,
+            properties=properties,
+            fields_set=applied,
+        )
+        agent.touch()
+
+        from seamus.persistence.db.repository import SqlPersistenceRepository
+        from seamus.persistence.sql_checkpointer import _run_coro_sync
+
+        async def _persist() -> None:
+            repo = SqlPersistenceRepository()
+            async with repo.db.transaction() as conn:
+                await repo.update_agent_metadata(
+                    conn,
+                    agent_id=agent.id,
+                    metadata_json=agent.metadata.model_dump(mode="json"),
+                    updated_at=agent.last_touched_at,
+                )
+
+        _run_coro_sync(_persist())
+        return agent
+
+    async def update_agent_metadata_async(
+        self,
+        agent_identifier: str,
+        *,
+        notes: str | None = None,
+        labels: list[str] | None = None,
+        properties: dict[str, Any] | None = None,
+        fields_set: set[str] | None = None,
+    ) -> Agent:
+        agent = self.resolve_agent(agent_identifier)
+        applied = fields_set if fields_set is not None else {"notes", "labels", "properties"}
+        agent.metadata = self._apply_metadata_patch(
+            agent.metadata,
+            notes=notes,
+            labels=labels,
+            properties=properties,
+            fields_set=applied,
+        )
+        agent.touch()
+
+        from seamus.persistence.db.repository import SqlPersistenceRepository
+
+        repo = SqlPersistenceRepository()
+        async with repo.db.transaction() as conn:
+            await repo.update_agent_metadata(
+                conn,
+                agent_id=agent.id,
+                metadata_json=agent.metadata.model_dump(mode="json"),
+                updated_at=agent.last_touched_at,
+            )
+        return agent
+
+    async def update_session_metadata_async(
+        self,
+        agent_identifier: str,
+        session_identifier: str,
+        *,
+        notes: str | None = None,
+        labels: list[str] | None = None,
+        properties: dict[str, Any] | None = None,
+        fields_set: set[str] | None = None,
+    ) -> Session:
+        """Apply a partial user-metadata patch to a session and persist it to SQL."""
+        agent = self.resolve_agent(agent_identifier)
+        session = resolve_session(agent, session_identifier)
+        applied = fields_set if fields_set is not None else {"notes", "labels", "properties"}
+        session.metadata = self._apply_metadata_patch(
+            session.metadata,
+            notes=notes,
+            labels=labels,
+            properties=properties,
+            fields_set=applied,
+        )
+        session.touch()
+        agent.touch()
+
+        from seamus.persistence.db.repository import SqlPersistenceRepository
+
+        repo = SqlPersistenceRepository()
+        async with repo.db.transaction() as conn:
+            await repo.update_session_metadata(
+                conn,
+                session_id=session.id,
+                metadata_json=session.metadata.model_dump(mode="json"),
+                touched_at=session.last_touched_at,
+            )
+        return session
+
+    async def update_thread_metadata_async(
+        self,
+        agent_identifier: str,
+        session_identifier: str,
+        thread_identifier: str,
+        *,
+        notes: str | None = None,
+        labels: list[str] | None = None,
+        properties: dict[str, Any] | None = None,
+        fields_set: set[str] | None = None,
+    ) -> Thread:
+        """Apply a partial user-metadata patch to a thread and persist it to SQL."""
+        agent = self.resolve_agent(agent_identifier)
+        session = resolve_session(agent, session_identifier)
+        thread = resolve_thread(session, thread_identifier)
+        applied = fields_set if fields_set is not None else {"notes", "labels", "properties"}
+        thread.metadata = self._apply_metadata_patch(
+            thread.metadata,
+            notes=notes,
+            labels=labels,
+            properties=properties,
+            fields_set=applied,
+        )
+        thread.touch()
+        session.touch()
+        agent.touch()
+
+        from seamus.persistence.db.repository import SqlPersistenceRepository
+
+        repo = SqlPersistenceRepository()
+        async with repo.db.transaction() as conn:
+            await repo.update_thread_metadata(
+                conn,
+                thread_id=thread.id,
+                metadata_json=thread.metadata.model_dump(mode="json"),
+                touched_at=thread.last_touched_at,
+            )
+        return thread
+
+    async def list_thread_comments(
+        self,
+        session: Session,
+        thread: Thread,
+        *,
+        resolved: bool = False,
+    ) -> list[ThreadComment]:
+        """List comments for ``thread`` (own only, or resolved across its parent chain)."""
+        await self.ensure_thread_events_loaded(session, thread.id)
+        if resolved:
+            return session.resolve_thread_comments(thread.id)
+        return sorted(thread.comments, key=comment_sort_key)
+
+    def _choose_sort_order(
+        self,
+        siblings: Sequence[ThreadComment],
+        *,
+        after_comment_id: UUID | None,
+        before_comment_id: UUID | None,
+    ) -> tuple[int, list[ThreadComment]]:
+        previous, nxt = compute_insertion_neighbors(
+            siblings, after_comment_id=after_comment_id, before_comment_id=before_comment_id
+        )
+        if previous is None and nxt is None:
+            if siblings:
+                return max(c.sort_order for c in siblings) + SORT_ORDER_STEP, []
+            return SORT_ORDER_STEP, []
+        renumbered: list[ThreadComment] = []
+        if needs_renumber(previous, nxt):
+            ordered = sorted(siblings, key=comment_sort_key)
+            for idx, sibling in enumerate(ordered):
+                sibling.sort_order = (idx + 1) * SORT_ORDER_STEP
+                renumbered.append(sibling)
+            # Recompute bounds after renumbering.
+            previous, nxt = compute_insertion_neighbors(
+                ordered, after_comment_id=after_comment_id, before_comment_id=before_comment_id
+            )
+        return midpoint_sort_order(previous, nxt), renumbered
+
+    async def create_thread_comment(
+        self,
+        session: Session,
+        thread: Thread,
+        *,
+        text: str,
+        anchor_seq: int,
+        after_comment_id: UUID | None = None,
+        before_comment_id: UUID | None = None,
+    ) -> ThreadComment:
+        """Create an anchored comment on ``thread`` and persist it to SQL."""
+        await self.ensure_thread_events_loaded(session, thread.id)
+        resolved_events = session.resolve_thread_events(thread.id)
+        if anchor_seq < 0 or anchor_seq > len(resolved_events):
+            msg = (
+                f"anchor_seq {anchor_seq} is out of range for thread with "
+                f"{len(resolved_events)} events."
+            )
+            raise ValueError(msg)
+        siblings = [c for c in thread.comments if c.anchor_seq == anchor_seq]
+        sort_order, renumbered = self._choose_sort_order(
+            siblings,
+            after_comment_id=after_comment_id,
+            before_comment_id=before_comment_id,
+        )
+        now = datetime.now(UTC)
+        comment = ThreadComment(
+            thread_id=thread.id,
+            text=text,
+            anchor_seq=anchor_seq,
+            sort_order=sort_order,
+            created_at=now,
+            updated_at=now,
+        )
+        thread.comments.append(comment)
+        thread.touch()
+
+        from seamus.persistence.db.repository import SqlPersistenceRepository
+
+        repo = SqlPersistenceRepository()
+        async with repo.db.transaction() as conn:
+            for sibling in renumbered:
+                await repo.update_thread_comment(
+                    conn,
+                    comment_id=sibling.id,
+                    thread_id=sibling.thread_id,
+                    sort_order=sibling.sort_order,
+                    updated_at=now,
+                )
+            await repo.create_thread_comment(
+                conn,
+                comment_id=comment.id,
+                thread_id=comment.thread_id,
+                text=comment.text,
+                anchor_seq=comment.anchor_seq,
+                sort_order=comment.sort_order,
+                created_at=comment.created_at,
+                updated_at=comment.updated_at,
+            )
+        return comment
+
+    async def update_thread_comment(
+        self,
+        session: Session,
+        thread: Thread,
+        comment_id: UUID,
+        *,
+        text: str | None = None,
+        anchor_seq: int | None = None,
+    ) -> ThreadComment:
+        """Update a comment's text and/or anchor, persisting the change to SQL."""
+        await self.ensure_thread_events_loaded(session, thread.id)
+        target = next((c for c in thread.comments if c.id == comment_id), None)
+        if target is None:
+            msg = f"Comment '{comment_id}' not found on thread '{thread.id}'."
+            raise EntityNotFoundError(msg)
+        resolved_events = session.resolve_thread_events(thread.id)
+        new_anchor = target.anchor_seq
+        if anchor_seq is not None:
+            if anchor_seq < 0 or anchor_seq > len(resolved_events):
+                msg = (
+                    f"anchor_seq {anchor_seq} is out of range for thread with "
+                    f"{len(resolved_events)} events."
+                )
+                raise ValueError(msg)
+            new_anchor = anchor_seq
+        new_text = target.text if text is None else text
+        now = datetime.now(UTC)
+        renumbered: list[ThreadComment] = []
+        if new_anchor != target.anchor_seq:
+            target.sort_order, renumbered = self._choose_sort_order(
+                [c for c in thread.comments if c.id != target.id and c.anchor_seq == new_anchor],
+                after_comment_id=None,
+                before_comment_id=None,
+            )
+        target.text = new_text
+        target.anchor_seq = new_anchor
+        target.updated_at = now
+        thread.touch()
+
+        from seamus.persistence.db.repository import SqlPersistenceRepository
+
+        repo = SqlPersistenceRepository()
+        async with repo.db.transaction() as conn:
+            for sibling in renumbered:
+                await repo.update_thread_comment(
+                    conn,
+                    comment_id=sibling.id,
+                    thread_id=sibling.thread_id,
+                    sort_order=sibling.sort_order,
+                    updated_at=now,
+                )
+            await repo.update_thread_comment(
+                conn,
+                comment_id=target.id,
+                thread_id=target.thread_id,
+                text=target.text,
+                anchor_seq=target.anchor_seq,
+                sort_order=target.sort_order,
+                updated_at=target.updated_at,
+            )
+        return target
+
+    async def delete_thread_comment(
+        self,
+        session: Session,
+        thread: Thread,
+        comment_id: UUID,
+    ) -> None:
+        """Delete a comment from ``thread`` and SQL."""
+        await self.ensure_thread_events_loaded(session, thread.id)
+        target = next((c for c in thread.comments if c.id == comment_id), None)
+        if target is None:
+            msg = f"Comment '{comment_id}' not found on thread '{thread.id}'."
+            raise EntityNotFoundError(msg)
+        thread.comments = [c for c in thread.comments if c.id != comment_id]
+        thread.touch()
+
+        from seamus.persistence.db.repository import SqlPersistenceRepository
+
+        repo = SqlPersistenceRepository()
+        async with repo.db.transaction() as conn:
+            await repo.delete_thread_comment(conn, comment_id=comment_id, thread_id=thread.id)
 
     def archive_agent(self, agent_identifier: str) -> None:
         """Archive agent: archive all sessions, mark archived in SQL, rename Gitea org."""
@@ -1050,6 +1421,7 @@ class HarnessStore:
                 ),
                 lineage_json=[p.model_dump(mode="json") for p in session.lineage],
                 total_exchange_count=session.total_exchange_count,
+                metadata_json=session.metadata.model_dump(mode="json"),
                 archived=getattr(session, "archived", False),
                 created_at=session.created_at,
                 touched_at=session.last_touched_at,
@@ -1136,6 +1508,7 @@ class HarnessStore:
                 ),
                 lineage_json=[p.model_dump(mode="json") for p in session.lineage],
                 total_exchange_count=session.total_exchange_count,
+                metadata_json=session.metadata.model_dump(mode="json"),
                 archived=getattr(session, "archived", False),
                 created_at=session.created_at,
                 touched_at=session.last_touched_at,
@@ -2481,6 +2854,7 @@ class HarnessStore:
                 provenance=provenance,
                 lineage=inherited_lineage,
                 position=agent.next_session_position(),
+                metadata=parent_session.metadata.model_copy(deep=True),
             )
             from seamus.harness.todos import reconstruct_todos_at_slice
 
@@ -2498,6 +2872,7 @@ class HarnessStore:
                 events_loaded=True,
                 mode=target_thread.mode,
                 phase=target_thread.phase,
+                metadata=target_thread.metadata.model_copy(deep=True),
             )
             new_session.head_attempt.threads = {new_thread.id: new_thread}
             agent.sessions[new_session.id] = new_session
@@ -2874,6 +3249,7 @@ class HarnessStore:
             phase=effective_phase,
             active_skills=list(target_thread.active_skills),
             todos=inherited_todos,
+            metadata=target_thread.metadata.model_copy(deep=True),
         )
         new_attempt = Attempt(
             session_id=session.id,
@@ -3284,6 +3660,7 @@ class HarnessStore:
                 ),
                 lineage_json=[p.model_dump(mode="json") for p in session.lineage],
                 total_exchange_count=session.total_exchange_count,
+                metadata_json=session.metadata.model_dump(mode="json"),
                 archived=getattr(session, "archived", False),
                 created_at=session.created_at,
                 touched_at=session.last_touched_at,
@@ -3315,6 +3692,7 @@ class HarnessStore:
                     base_commit_sha=th.base_commit_sha,
                     event_count=len(th.events) if th.events_loaded else th.persisted_event_count,
                     pending_wait_json=th.pending_wait,
+                    metadata_json=th.metadata.model_dump(mode="json"),
                     created_at=th.created_at,
                     touched_at=th.last_touched_at,
                 )
@@ -3805,6 +4183,7 @@ class HarnessStore:
                 ),
                 lineage_json=[p.model_dump(mode="json") for p in session.lineage],
                 total_exchange_count=session.total_exchange_count,
+                metadata_json=session.metadata.model_dump(mode="json"),
                 archived=getattr(session, "archived", False),
                 created_at=session.created_at,
                 touched_at=session.last_touched_at,
@@ -3834,6 +4213,7 @@ class HarnessStore:
                     base_commit_sha=th.base_commit_sha,
                     event_count=len(th.events) if th.events_loaded else th.persisted_event_count,
                     pending_wait_json=th.pending_wait,
+                    metadata_json=th.metadata.model_dump(mode="json"),
                     created_at=th.created_at,
                     touched_at=th.last_touched_at,
                 )
