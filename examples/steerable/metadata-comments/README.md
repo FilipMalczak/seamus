@@ -33,11 +33,11 @@ Split-view check: metadata edited on a *thread* stays on that thread, while sess
 ## Exercising Inline Comments
 
 
-1. Hover a bubble in the chat stream and click **+ comment**. The composer opens anchored after that bubble; type a note and submit.
+1. Hover a bubble in the chat stream and click **+ comment** to open the inline composer right after that bubble (on the first bubble, **+ comment before** opens it before the first bubble); type a note and submit.
 2. The comment appears as its own card between bubbles, not as part of the message text. Edit and delete controls live on the card.
-3. Anchor a second comment to the **same** bubble and confirm both are kept with a stable relative order (the ordering is `(anchor_seq, sort_order)` with a sparse midpoint, so inserting between two comments does not renumber them).
+3. Anchor a second comment to the **same** bubble or to the first comment itself (+ comment on the first comment's context, or via the API with `after_comment_id`) and confirm both are kept with a stable relative order (the ordering is `(anchor_seq, sort_order)` with a sparse midpoint, so inserting between two comments does not renumber them; a collision renumbers in the same transaction).
 4. Comment on the first bubble (before the conversation) and on the last one (after it) to confirm anchors at `0` and `N` both work.
-5. Open the session's merged view (attempt-level chat including several threads) and add a comment there — the backend resolves the owning thread from the anchoring bubble, so the comment lands on the right thread rather than on the merged view.
+5. Open the session's merged view (attempt-level chat including several threads) and add a comment there — the backend resolves the owning thread from the anchoring bubble or comment, so the comment lands on the right thread rather than on the merged view; an anchor that resolves nowhere returns a 400 error instead of landing on the wrong thread.
 6. Switch the mode or accept the thread, then re-open the transcript export. Comments are included by default in the `pr`, `showcase`, and `audit` presets and excluded in `minimal`; toggle `include_comments` to see the difference.
 7. Archive the session and open it from the **Archived** tab: metadata icons and label pills still render and comments still appear in the stream, but every edit affordance is gone — the archived surface is read-only.
 

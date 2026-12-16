@@ -88,8 +88,13 @@ benefit). The exemption is scoped to the comment collection and must not be wide
 Comments sharing an anchor are ordered by `sort_order`, allocated in steps of `1024`:
 `_choose_sort_order()` takes the insertion point's neighbours (`after_comment_id` / `before_comment_id`)
 and picks `(prev + next) // 2`. When neighbours leave no gap (`needs_renumber`) the whole sibling group
-is renumbered `1024, 2048, ...` and the midpoint recomputed. Re-anchoring a comment recomputes its
-`sort_order` for the destination anchor.
+is renumbered `1024, 2048, ...` and the midpoint recomputed; those sibling rewrites are persisted in
+the **same SQL transaction** as the comment create/update so a crash cannot leave in-memory order
+ahead of stored order. Re-anchoring a comment recomputes its `sort_order` for the destination anchor.
+
+`after_comment_id` / `before_comment_id` are also anchor inputs in their own right: they resolve to the
+target comment's clamped `anchor_seq` (inheriting its anchor boundary) and order the new comment
+immediately after/before that target via the neighbour midpoint above.
 
 ### 5. Routes are collection-shaped, and the merged session view resolves the owning thread
 
@@ -98,27 +103,37 @@ Thread-scoped CRUD:
 Session-scoped equivalents (`.../session/{s}/comments[/{c}]`) exist because the merged session view
 renders several threads at once and the operator does not think in threads. On create, the owning
 thread is resolved from an explicit `thread_id`, else by scanning the resolved bubbles of the
-attempt's threads for `after_bubble_id` / `before_bubble_id`; `attempt_id` only selects which attempt's
-merged view the bubble id refers to. `GET .../session/{s}/comments` de-duplicates the resolved comments
-of every attempt thread.
+attempt's threads for `after_bubble_id` / `before_bubble_id`, else — when only a comment-relative
+anchor is given — by scanning candidate threads' resolved comments for the referenced comment id;
+`attempt_id` only selects which attempt's merged view the anchor refers to. If an anchor was supplied
+and matches nothing in any candidate thread, the request fails with HTTP 400 rather than falling back
+to the last thread; only an anchor-less merged-view comment targets the last visible thread.
+`GET .../session/{s}/comments` de-duplicates the resolved comments of every attempt thread.
 
-Bubble-relative anchors (`after_bubble_id`, `before_bubble_id`, `after_comment_id`, `before_comment_id`)
-are resolved server-side by `resolve_anchor_seq()` against the resolved event stream, using
-`extract_branchable_bubbles` (with an event-id fallback) to map a rendered bubble id to its inclusive
-event span. An unresolvable anchor is a 400, never a silently misplaced comment.
+Anchor resolution is server-side in `resolve_anchor_seq()` against the resolved event stream: a
+rendered bubble id is mapped to its inclusive event span by `find_bubble_event_span()`, which first
+consults `extract_branchable_bubbles` and then falls back to matching raw event ids (unwrapping the
+synthetic `daemon-` / `artifact-` / `task-` id prefixes and also matching `subagent_run_id`). An
+unresolvable anchor is a 400, never a silently misplaced comment.
 
 ### 6. UI: indicators, a shared modal, and inline cards
 
-The sidebar annotates each node with a note/property icon and renders label pills beneath the row;
-archived mode keeps the indicators and drops the edit entry points. A single `MetadataModal` serves all
-three scopes (notes textarea, label input with slug validation, typed key/value property rows) and
-refreshes the tree on save.
+The sidebar renders each node's cost and metadata in an inline stacked sub-column inside the label
+group: a metadata row holds the note icon (`StickyNote`, when `notes` is non-empty), the property icon
+(`Braces`, when `properties` is non-empty) and the label pills, scaled to 11px so the whole node row
+keeps a fixed 42px height and the existing row actions/layout are undisturbed. Archived mode keeps the
+indicators and drops the edit entry points. The metadata action inside the row's `RowActionGroup`
+opens the shared `MetadataModal` (notes textarea, label input with slug validation — an uncommitted
+valid slug draft is included on save — and typed key/value property rows where boolean is a
+`true`/`false` select), which refreshes the tree on save.
 
 In chat, a comment renders as an amber-accented `CommentBlock` card (`MessageItem` short-circuits on
 `message.comment` before any bubble logic) with hover edit/delete controls that are absent when
-`readOnly`/archived, plus a per-row `+ comment` affordance that opens an inline composer anchored to
-`after_bubble_id`. Every mutation re-fetches the message window rather than patching local state, so the
-rendered anchors always match the server's resolution.
+`readOnly`/archived. A per-row `+ comment` action opens an inline composer directly above or below the
+target row (`+ comment before` appears on the first bubble, anchoring `before_bubble_id`); save errors
+render inline in the composer. After any mutation the client calls `refreshMessages(anchorHint)`,
+re-fetching a window around the affected bubble (`aroundId` when earlier/later pages exist) instead of
+patching local state, so the rendered anchors always match the server's resolution.
 
 ### 7. Transcript export defaults to including comments
 
