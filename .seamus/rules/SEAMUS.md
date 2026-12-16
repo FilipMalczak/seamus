@@ -18,7 +18,7 @@ I often do manual testing of your work, per feature branch. I find using steerab
 > ### Feature Branches
 > Before implementation:
 
-That is actually "after implementation". See rule (above) about picking number late and using placeholders.
+That is actually "after implementation". Pick number late, see rule below.
 
 > ## Planning Agents
 > ### Feature Branches
@@ -35,9 +35,9 @@ If you notice that at any point (usually after some merge) we end up with multip
 > - Never commit unless explicitly instructed or an approved plan explicitly includes the commit. If a commit would otherwise be appropriate, stop and ask.
 > - When requesting commit approval, state the proposed commit message and included files.
 
-You're fully expected to commit without being asked. You should stop working only if your repos are not dirty (or are dirty with transient things).
+You're fully expected to commit without being asked. You should stop working only if your repos are not dirty (or are dirty with transient things). Seamus sandboxes are natively versioned, so I can revert easily. Be proactive, but give control easily.
 
 > ## Testing
 > - Execute test suites via `./test.sh` (`--backend`, `--e2e`, `--ui`, `--all`).
 
-Currently Seamus sandboxes have no support for Docker nor native GIT client; because of that non-in-memory tests often fail. Don't run `--e2e` tests and don't use `--docker`.
+Currently Seamus sandboxes have no support for Docker nor native GIT client; because of that non-in-memory tests often fail. Don't run `--e2e` tests and don't use `--docker`. Do run `--backend --in-memory`, `--ui` and `--static`.
