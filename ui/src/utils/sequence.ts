@@ -105,6 +105,7 @@ export function computeCompactGaps(
       msg.comment
     ) {
       pending = { reasoning: 0, tool: 0, pixels: [] };
+      seedApplied = true;
       continue;
     }
     if (
@@ -112,6 +113,7 @@ export function computeCompactGaps(
       msg.text?.startsWith(SUPERVISORY_MESSAGE_INDICATOR)
     ) {
       pending = { reasoning: 0, tool: 0, pixels: [] };
+      seedApplied = true;
       continue;
     }
 
@@ -164,6 +166,9 @@ export function computeCompactGaps(
     }
   }
 
+  // The fetched tail may be the entire in-memory stream. Keep its pending
+  // summary visible at the open tail unless a structural boundary discarded it.
+  applySeed();
   flush(TRAILING_GAP_KEY);
   return gaps;
 }
