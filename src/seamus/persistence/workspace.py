@@ -451,8 +451,8 @@ class GitWorkspaceManager:
     def archive_session_plan_files(self, agent_id: UUID, session_id: UUID) -> list[Path]:
         """Move workspace plan files into data/past-plans/plan-<n>.<ext>.
 
-        Best-effort: archival must never break mode switching or discard, so failures are
-        logged and skipped. Numbering is monotonic (max existing + 1) and never reuses gaps.
+        Best-effort: archival must never break mode switching or `resume_discussing`, so failures
+        are logged and skipped. Numbering is monotonic (max existing + 1) and never reuses gaps.
         """
         data_dir = self.get_session_data_dir(agent_id, session_id)
         if not data_dir.is_dir():

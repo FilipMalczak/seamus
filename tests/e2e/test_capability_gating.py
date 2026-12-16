@@ -100,7 +100,7 @@ async def test_disabling_artifacts_keeps_the_plan_lifecycle_tools(
     names = await _tool_names(client, ctx)
 
     assert "plan" in names
-    assert "discard" in names
+    assert "resume_discussing" in names
     assert "start_executing" not in names
     assert not (ARTIFACT_TOOLS & names)
 
@@ -119,7 +119,7 @@ async def test_disabling_artifacts_exposes_start_executing_in_plan_make(
     )
     names_none = await _tool_names(client, ctx_none)
     assert "start_executing" in names_none
-    assert "discard" in names_none
+    assert "resume_discussing" in names_none
     assert "make_plan" not in names_none
 
     ctx_seamus = make_session(

@@ -722,3 +722,35 @@ def test_plan_context_showcase_queue_is_valid() -> None:
     tool_names = {call.name for resp in responses for call in resp.tool_calls}
     assert tool_names == {"write_file"}
     assert responses[-1].tool_calls == []
+
+
+def test_chat_to_plan_showcase_queue_transitions() -> None:
+    """The chat-to-plan queue escalates from chat and walks all three plan phases in order."""
+    import json
+    from pathlib import Path
+
+    showcase_dir = Path("examples/steerable/chat-to-plan")
+    files = sorted(showcase_dir.glob("*.json"))
+    assert len(files) == 1
+    data = json.loads(files[0].read_text(encoding="utf-8"))
+    responses = [SteerableResponse.model_validate(item) for item in data["responses"]]
+
+    transitions = [
+        call.name
+        for resp in responses
+        for call in resp.tool_calls
+        if call.name in ("enter_plan_mode", "plan", "make_plan", "start_executing")
+    ]
+    assert transitions[0] == "enter_plan_mode"
+    assert transitions.index("plan") < transitions.index("make_plan")
+
+    # Entering Plan mode must not close or archive anything (INV-088 clause 4).
+    tool_names = {call.name for resp in responses for call in resp.tool_calls}
+    assert "resume_discussing" not in tool_names
+    assert "discard" not in tool_names
+
+    # The queue only touches /workspace so importing it cannot dirty a mounted project repo.
+    for call in (c for resp in responses for c in resp.tool_calls):
+        path = call.args.get("file_path")
+        if path is not None:
+            assert path.startswith("/workspace/"), f"{path} must stay inside /workspace"

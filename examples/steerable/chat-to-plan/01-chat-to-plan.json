@@ -1,0 +1,53 @@
+{
+  "instance_id": "session:demo-chat-to-plan:agent",
+  "exported_at": "2026-12-15T00:00:00.000Z",
+  "strategy": "wait",
+  "responses": [
+    {
+      "text": "This needs a short plan, so I'm switching the session into Plan mode.",
+      "reasoning": "Chat mode exposes enter_plan_mode; use it instead of editing files directly.",
+      "tool_calls": [{ "name": "enter_plan_mode", "args": { "retained_skills": [] } }]
+    },
+    {
+      "text": null,
+      "reasoning": "New plan/discuss thread; check what notes already exist in the workspace.",
+      "tool_calls": [{ "name": "ls", "args": { "path": "/workspace" } }]
+    },
+    {
+      "text": "Nothing to reuse in `/workspace`. Notes: add a single `NOTES.md` file with one heading line, then stop. No code changes, no tests, no verification runs are needed for this demo.",
+      "reasoning": "Record self-sufficient notes in /workspace before calling plan().",
+      "tool_calls": [{ "name": "plan", "args": { "retained_skills": [] } }]
+    },
+    {
+      "text": null,
+      "reasoning": "Plan/make phase: publish the plan artifact; the user approves it with Proceed.",
+      "tool_calls": [
+        {
+          "name": "make_plan",
+          "args": {
+            "title": "Add NOTES.md",
+            "content": "# Add NOTES.md\n\n## Goal\n\nCreate `/workspace/NOTES.md` with a single heading line, proving the chat -> plan -> execute handoff works end to end.\n\n## Steps\n\n1. Write `/workspace/NOTES.md` containing `# Demo Notes`.\n2. Run `ls /workspace` to confirm the file exists.\n3. Summarize the result in chat and stop.\n\n## Verification\n\n1. `ls /workspace` lists `NOTES.md`.\n"
+          }
+        }
+      ]
+    },
+    {
+      "text": "Writing the notes file now.",
+      "reasoning": "Execute phase: perform the approved plan, nothing more.",
+      "tool_calls": [
+        {
+          "name": "write_file",
+          "args": {
+            "file_path": "/workspace/NOTES.md",
+            "content": "# Demo Notes\n"
+          }
+        }
+      ]
+    },
+    {
+      "text": "Done. `/workspace/NOTES.md` now contains a single heading, and the run stopped after the approved step.",
+      "reasoning": null,
+      "tool_calls": []
+    }
+  ]
+}

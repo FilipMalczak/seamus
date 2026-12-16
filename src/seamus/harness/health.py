@@ -62,7 +62,8 @@ EXEMPT_FROM_TOOL_BAN: frozenset[str] = frozenset(
         "wait_for_click",
         "plan",
         "start_executing",
-        "discard",
+        "resume_discussing",
+        "enter_plan_mode",
         "create_todo_item",
         "edit_todo_item",
         "delete_todo_item",
@@ -79,7 +80,8 @@ _EMPTY_TURN_EXEMPT_TOOLS: frozenset[str] = frozenset(
         "wait_for_click",
         "plan",
         "start_executing",
-        "discard",
+        "resume_discussing",
+        "enter_plan_mode",
     }
 )
 

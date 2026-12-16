@@ -51,7 +51,7 @@ For inference-level message history, an in-session `Attempt` fork (`RETRY`, `REC
 
 ## 4. Thread Switches & Overlap Seeding
 
-Operational mode switches (`chat ↔ plan`) and Plan phase transitions (`discuss → make → execute`, or `discard()` → `discuss`) close the current thread and open a fresh successor thread `T_next` inside `session.head_attempt`.
+Operational mode switches (`chat ↔ plan`) and Plan phase transitions (`discuss → make → execute`, or `resume_discussing()` → `discuss`, or `enter_plan_mode()` → `plan/discuss`) close the current thread and open a fresh successor thread `T_next` inside `session.head_attempt`.
 
 ### How Overlap Seeding Works
 
@@ -75,7 +75,7 @@ Several valid `BaseMessage`s inside LangGraph checkpoints have no 1-to-1 AG-UI e
 | Checkpoint Message | Origin | Rewind (`_compute_rewind_plan`) Handling | Restart Reconciliation Handling |
 | :--- | :--- | :--- | :--- |
 | **Overlap seed prefix** | `_seed_thread_overlap` root checkpoint (`parent_config=None`, `source="update"`) | Detected via `get_thread_seed_messages()`, stripped from the prefix before validation via `strip_seed_prefix()`; seeded `HumanMessage` IDs excluded from `allowed_user_count`; empty `sliced_events` still preserves the seed checkpoint | Stripped via `strip_seed_prefix()` before `reconstruct_agui_events_from_messages()` so predecessor-phase messages never leak into `thread.events` |
-| **Empty short-circuit `AIMessage(content="")`** | `DynamicSystemPromptMiddleware` short-circuit on `plan()` / `start_executing()` / `discard()` | Skipped (no text, no `reasoning_content`, no `tool_calls` emits no AG-UI event) | Ignored by `reconstruct_agui_events_from_messages()` (no text/reasoning/tool calls) |
+| **Empty short-circuit `AIMessage(content="")`** | `DynamicSystemPromptMiddleware` short-circuit on `plan()` / `start_executing()` / `resume_discussing()` / `enter_plan_mode()` | Skipped (no text, no `reasoning_content`, no `tool_calls` emits no AG-UI event) | Ignored by `reconstruct_agui_events_from_messages()` (no text/reasoning/tool calls) |
 | **Reasoning-only `AIMessage`** | Model step emitting `reasoning_content` with empty `content` and no `tool_calls` | Matched by `m_id` / `f"reasoning-{m_id}"`, or by accumulated `REASONING_MESSAGE_CONTENT`/`REASONING_MESSAGE_CHUNK` text when `ag_ui_langgraph` generated a random reasoning UUID | Reconstructed cleanly as `REASONING_MESSAGE_*` events if missing |
 | **Summarization `HumanMessage`** | DeepAgents `SummarizationMiddleware` (`additional_kwargs["lc_source"] == "summarization"`) | Skipped during `human_seen` counting so context compaction does not trip `human_seen > allowed_user_count` | Internal context compaction artifact |
 | **Pause-cancellation `ToolMessage`** | `SessionAgentRunner._cancel_pending_tool_calls_for_interruption()` | Matched via `TOOL_CALL_RESULT` `tool_call_id` in `completed_tool_results` | Matched via `TOOL_CALL_RESULT` `tool_call_id` |
