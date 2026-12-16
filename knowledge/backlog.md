@@ -778,7 +778,9 @@ Persistent record of work intentionally left outstanding across the project, mai
 - More thorough manual testing is needed
 - "no thresholds" should be allowed
 
-- costs per thread should be summed across thread attempts; they should always sum to total cost of session (so, session cost is also taken across attempts)
+- costs per thread should be summed across thread attempts; they should always sum to toal cost of session (so, session cost is also taken across attempts)
+
+- comments should be addable in arbitrary place in bubble stream; they can be added only at specific points (around text message bubbles)
 
 - when looking up archived agents and sessions:
   - we cannot see the external repo details
