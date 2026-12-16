@@ -18,6 +18,7 @@ import {
   moveSession,
   reorderAgents,
   reorderSessions,
+  setSessionPinned,
   switchSessionMode,
   togglePauseSession,
   updateAgent,
@@ -34,7 +35,7 @@ import type {
   SessionDetail,
 } from "../api/types";
 
-export type AgentsTreeMode = "active" | "archived";
+export type AgentsTreeMode = "active" | "archived" | "pinned";
 
 export type FullAgentNode = AgentSummary & {
   sessionsMap?: Record<string, SessionDetail>;
@@ -382,6 +383,14 @@ export function useAgentsTree(mode: AgentsTreeMode = "active") {
     [refreshTree]
   );
 
+  const handleSetSessionPinned = useCallback(
+    async (agentId: string, sessionId: string, pinned: boolean) => {
+      await setSessionPinned(agentId, sessionId, pinned);
+      await refreshTree();
+    },
+    [refreshTree]
+  );
+
   const handleArchiveAgent = useCallback(
     async (agentId: string) => {
       await archiveAgent(agentId);
@@ -565,6 +574,7 @@ export function useAgentsTree(mode: AgentsTreeMode = "active") {
     createThread: handleCreateThread,
     killSession: handleKillSession,
     togglePauseSession: handleTogglePauseSession,
+    setSessionPinned: handleSetSessionPinned,
     archiveAgent: handleArchiveAgent,
     deleteAgent: handleDeleteAgent,
     archiveSession: handleArchiveSession,

@@ -18,6 +18,7 @@ import {
   MoveRight,
   Pause,
   Pencil,
+  Pin,
   Plus,
   Settings,
   Sparkles,
@@ -31,6 +32,7 @@ import type {
   AgentConfig,
   AgentStatus,
   EntityMetadata,
+  SessionDetail,
   SystemInfoResponse,
 } from "../api/types";
 import type { FullAgentNode } from "../hooks/useAgentsTree";
@@ -48,7 +50,10 @@ import {
   type ExpansionMap,
 } from "../utils/treeExpansion";
 
-export type SidebarMode = "active" | "archived";
+export type SidebarMode = "active" | "archived" | "pinned";
+
+export type StatusGroup = "IDLE" | "WORKING" | "FINISHED" | "ERROR";
+const STATUS_GROUP_ORDER: StatusGroup[] = ["IDLE", "WORKING", "FINISHED", "ERROR"];
 
 interface SidebarProps {
   style?: React.CSSProperties;
@@ -96,6 +101,7 @@ interface SidebarProps {
     sessionId?: string | null,
     threadId?: string | null
   ) => void;
+  onTogglePin?: (agentId: string, sessionId: string, pinned: boolean) => Promise<void>;
 }
 
 export function Sidebar({
@@ -130,6 +136,7 @@ export function Sidebar({
   onReorderSessions,
   onReorderAgents,
   onOpenMetadata,
+  onTogglePin,
 }: SidebarProps) {
   const expandedAgentsKey =
     mode === "archived" ? `${TREE_EXPANDED_AGENTS_KEY}.archived` : TREE_EXPANDED_AGENTS_KEY;
@@ -200,6 +207,8 @@ export function Sidebar({
   const [isMovePending, setIsMovePending] = useState(false);
   const [moveError, setMoveError] = useState<string | null>(null);
   const [groupSessionsByStatus, setGroupSessionsByStatus] = useState(false);
+  const [hiddenStatusGroups, setHiddenStatusGroups] = useState<Set<StatusGroup>>(new Set());
+  const [statusFilterOpen, setStatusFilterOpen] = useState(false);
 
   const dropEdge = (event: React.DragEvent<HTMLDivElement>): "before" | "after" => {
     const rect = event.currentTarget.getBoundingClientRect();
@@ -293,6 +302,503 @@ export function Sidebar({
     }
   };
 
+  const renderSessionRow = (
+    agent: FullAgentNode,
+    session: SessionDetail,
+    opts: { heading: React.ReactNode; showAgentChip?: boolean }
+  ) => {
+        const isSessionExpanded = expandedSessions[session.id] ?? true;
+        const isSessionSelected =
+          session.id === selectedSessionId && selectedThreadId === null;
+        const isSessionParentOfSelectedThread =
+          session.id === selectedSessionId && selectedThreadId !== null;
+        const threads = session.threads || [];
+        const openThread =
+          threads.find((t) => t.is_open) || threads[0];
+        const sessionStatus: AgentStatus =
+          session.id === selectedSessionId && activeStatus
+            ? activeStatus
+            : openThread?.status || "AWAITING_USER";
+        const isEditingSession =
+          editingKey === `session:${session.id}`;
+        // If name is set and not empty, use it; otherwise display the full UUID
+        const sessionDisplay =
+          session.name && session.name.trim() !== ""
+            ? session.name
+            : session.id;
+
+
+        return (
+          <div key={session.id} className="tree-session-group">
+            {opts.heading}
+            <div
+              className={`tree-node tree-session-node ${
+                isSessionSelected ? "selected-session" : ""
+              } ${isSessionParentOfSelectedThread ? "session-active-parent" : ""} ${
+                draggedSession?.sessionId === session.id ? "dragging-session" : ""
+              } ${
+                dropTarget?.sessionId === session.id
+                  ? dropTarget.edge === "before"
+                    ? "drop-before"
+                    : "drop-after"
+                  : ""
+              }`}
+              draggable={!readOnly && mode !== "pinned"}
+              onDragStart={(e) => {
+                if (readOnly || mode === "pinned") return;
+                setDraggedSession({ agentId: agent.id, sessionId: session.id });
+                e.dataTransfer?.setData("text/plain", session.id);
+              }}
+              onDragEnd={() => {
+                setDraggedSession(null);
+                setDropTarget(null);
+              }}
+              onDragOver={(e) => {
+                if (readOnly || mode === "pinned" || !draggedSession) return;
+                if (groupSessionsByStatus && draggedSession.agentId === agent.id) return;
+                e.preventDefault();
+                setDropTarget({
+                  agentId: agent.id,
+                  sessionId: session.id,
+                  edge: dropEdge(e),
+                });
+              }}
+              onDrop={(e) => {
+                if (readOnly || mode === "pinned") return;
+                e.preventDefault();
+                void handleSessionDrop(agent.id, session.id);
+              }}
+              onClick={() => {
+                if (!isEditingSession && onSelectSession) {
+                  onSelectSession(agent.id, session.id);
+                }
+              }}
+            >
+              <button
+                type="button"
+                className="tree-expand-btn"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  toggleSession(session.id);
+                }}
+              >
+                {isSessionExpanded ? (
+                  <ChevronDown className="size-3" />
+                ) : (
+                  <ChevronRight className="size-3" />
+                )}
+              </button>
+
+              <MessageSquare className="size-3.5 text-indigo-400 node-icon" />
+              {opts.showAgentChip && (
+                <span
+                  className="tree-session-agent-chip"
+                  title={`Agent: ${agent.name && agent.name.trim() !== "" ? agent.name : agent.id}`}
+                >
+                  {agent.name && agent.name.trim() !== "" ? agent.name : agent.id}
+                </span>
+              )}
+
+              {isEditingSession ? (
+                <input
+                  type="text"
+                  className="inline-edit-input"
+                  value={editingValue}
+                  onChange={(e) => setEditingValue(e.target.value)}
+                  onKeyDown={(e) =>
+                    handleKeyDown(e, () =>
+                      handleSaveSession(agent.id, session.id)
+                    )
+                  }
+                  onClick={(e) => e.stopPropagation()}
+                  autoFocus
+                  placeholder={session.id}
+                />
+              ) : (
+                <span className="tree-node-label-group">
+                  <span className="node-label" title={`Session: ${sessionDisplay}`}>
+                    {sessionDisplay}
+                  </span>
+                  {renderMetaStack(
+                    showTreeCosts && session.cost_usd != null ? (
+                      <span
+                        className="tree-session-cost"
+                        title="Session cost (incl. daemons)"
+                      >
+                        {formatCost(session.cost_usd)}
+                      </span>
+                    ) : null,
+                    session.metadata
+                  )}
+                </span>
+              )}
+
+              {(session.attempt_count ?? session.attempts?.length ?? 1) > 1 && (
+                <span
+                  className="session-attempts-badge"
+                  title={`${session.attempt_count ?? session.attempts?.length} execution attempts`}
+                >
+                  {session.attempt_count ?? session.attempts?.length} att
+                </span>
+              )}
+
+              <span
+                className={`session-status-badge status-${session.status === "KILLED" ? "killed" : session.status === "FAILED" ? "failed" : session.paused ? "paused" : sessionStatus.toLowerCase().replace(/_/g, "-")}`}
+                title={`Session Status: ${session.status === "KILLED" ? "Killed" : session.status === "FAILED" ? "Failed" : session.paused ? "Paused" : formatStatusLabel(sessionStatus)}`}
+              >
+                {session.status === "KILLED" ? (
+                  <Ban size={13} className="text-zinc-400" />
+                ) : session.status === "FAILED" ? (
+                  <AlertTriangle size={13} className="text-rose-400" />
+                ) : session.paused ? (
+                  <Pause size={13} className="text-blue-400" />
+                ) : (
+                  renderSessionStatusIcon(sessionStatus)
+                )}
+              </span>
+
+              <div className="node-actions">
+                <RowActionGroup
+                  actions={
+                    <>
+                      {!readOnly && onTogglePin && (
+                        <button
+                          type="button"
+                          className={`icon-action-btn session-pin-btn${session.pinned ? " pinned" : ""}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void onTogglePin(agent.id, session.id, !session.pinned);
+                          }}
+                          title={session.pinned ? "Unpin session" : "Pin session"}
+                          aria-label={session.pinned ? "Unpin session" : "Pin session"}
+                        >
+                          <Pin size={12} fill={session.pinned ? "currentColor" : "none"} />
+                        </button>
+                      )}
+                      {!readOnly && (
+                        <button
+                          type="button"
+                          className="icon-action-btn"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onOpenMetadata?.("session", agent.id, session.id);
+                          }}
+                          title="Session Metadata"
+                        >
+                          <Tag className="size-3" />
+                        </button>
+                      )}
+                      {!readOnly && !isEditingSession && (
+                        <button
+                          type="button"
+                          className="icon-action-btn"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            startEditing(
+                              `session:${session.id}`,
+                              session.name
+                            );
+                          }}
+                          title="Edit Session Name"
+                        >
+                          <Pencil className="size-3" />
+                        </button>
+                      )}
+                      {!readOnly && (
+                        <>
+                          <button
+                            type="button"
+                            className="icon-action-btn"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              promptArchiveSession(agent.id, session);
+                            }}
+                            title="Archive Session"
+                          >
+                            <Archive className="size-3" />
+                          </button>
+                          {enableDelete && (
+                            <button
+                              type="button"
+                              className="icon-action-btn text-rose-400 hover:text-rose-300"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                promptDeleteSession(agent.id, session);
+                              }}
+                              title="Delete Session"
+                            >
+                              <Trash2 className="size-3" />
+                            </button>
+                          )}
+                          {onMoveSession && agents.length > 1 && mode !== "pinned" && (
+                            <button
+                              type="button"
+                              className="icon-action-btn"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                promptMoveSession(agent.id, session);
+                              }}
+                              title="Move to agent…"
+                            >
+                              <MoveRight className="size-3" />
+                            </button>
+                          )}
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        className="icon-action-btn"
+                        onClick={async (e) => {
+                          e.stopPropagation();
+                          const cfg =
+                            session.config ??
+                            (await getSession(agent.id, session.id)).config;
+                          if (!cfg) return;
+                          onEditConfig(
+                            `Session Config (${sessionDisplay})`,
+                            cfg,
+                            async (updated) => {
+                              if (onUpdateSessionConfig) {
+                                await onUpdateSessionConfig(
+                                  agent.id,
+                                  session.id,
+                                  updated
+                                );
+                              }
+                            },
+                            agent.id
+                          );
+                        }}
+                        title="View / Edit Session Config"
+                      >
+                        <Settings className="size-3.5" />
+                      </button>
+                    </>
+                  }
+                  pinned={
+                    !readOnly && isEditingSession ? (
+                      <button
+                        type="button"
+                        className="icon-action-btn"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleSaveSession(agent.id, session.id);
+                        }}
+                        title="Accept Name"
+                      >
+                        <Check className="size-3 text-emerald-400" />
+                      </button>
+                    ) : undefined
+                  }
+                />
+              </div>
+            </div>
+
+            {isSessionExpanded && (
+              <div className="tree-threads-container">
+                {threads.length === 0 ? (
+                  <div className="tree-sub-empty">No threads.</div>
+                ) : (
+                  threads.map((thread) => {
+                    const isThreadSelected =
+                      thread.id === selectedThreadId;
+                    const isEditingThread =
+                      editingKey === `thread:${thread.id}`;
+                    // If name is set and not empty, use it; otherwise display the full UUID
+                    const threadDisplay =
+                      thread.name && thread.name.trim() !== ""
+                        ? thread.name
+                        : thread.id;
+                    const modeLabel =
+                      thread.mode_label ||
+                      (thread.phase
+                        ? `${thread.mode || "chat"}/${thread.phase}`
+                        : thread.mode || "chat");
+                    const isAwaitingUser =
+                      thread.is_open &&
+                      thread.status === "AWAITING_USER";
+
+                    return (
+                      <div
+                        key={thread.id}
+                        className={`tree-node tree-thread-node ${
+                          isThreadSelected
+                            ? "selected-thread"
+                            : ""
+                        }`}
+                        onClick={() => {
+                          if (!isEditingThread) {
+                            onSelectThread(
+                              agent.id,
+                              session.id,
+                              thread.id
+                            );
+                          }
+                        }}
+                      >
+                        <button
+                          type="button"
+                          className="thread-left-btn"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (!isEditingThread) {
+                              onSelectThread(
+                                agent.id,
+                                session.id,
+                                thread.id
+                              );
+                            }
+                          }}
+                          title={`Thread: ${threadDisplay} (${
+                            thread.is_open ? "Open" : "Closed"
+                          })`}
+                        >
+                          <span
+                            className={`thread-dot ${
+                              thread.is_open
+                                ? "dot-open"
+                                : "dot-closed"
+                            }`}
+                          />
+                          <Sparkles className="size-3 text-sky-400 shrink-0" />
+                          <span
+                            className={`badge-mode badge-mode-${thread.mode || "chat"}`}
+                            title={`Thread Mode: ${modeLabel}`}
+                          >
+                            {modeLabel}
+                          </span>
+                          {isEditingThread ? (
+                            <input
+                              type="text"
+                              className="inline-edit-input"
+                              value={editingValue}
+                              onChange={(e) =>
+                                setEditingValue(e.target.value)
+                              }
+                              onKeyDown={(e) =>
+                                handleKeyDown(e, () =>
+                                  handleSaveThread(
+                                    agent.id,
+                                    session.id,
+                                    thread.id
+                                  )
+                                )
+                              }
+                              onClick={(e) => e.stopPropagation()}
+                              autoFocus
+                              placeholder={thread.id}
+                            />
+                          ) : (
+                            <>
+                              <span className="thread-name">{threadDisplay}</span>
+                              {renderMetaStack(
+                                showTreeCosts && thread.cost_usd != null ? (
+                                  <span
+                                    className="tree-thread-cost"
+                                    title="Thread cost"
+                                  >
+                                    {formatCost(thread.cost_usd)}
+                                  </span>
+                                ) : null,
+                                thread.metadata
+                              )}
+                            </>
+                          )}
+                        </button>
+
+                        <div className="thread-right-actions">
+                          {(thread.attempt_count ?? 1) > 1 && (
+                            <span
+                              className="thread-attempts-badge"
+                              title={`${thread.attempt_count} attempts`}
+                            >
+                              {thread.attempt_count} attempts
+                            </span>
+                          )}
+                          <span
+                            className={`badge-status ${
+                              thread.is_open
+                                ? `badge-open${
+                                    isAwaitingUser
+                                      ? " badge-open-awaiting"
+                                      : ""
+                                  }`
+                                : "badge-closed"
+                            }`}
+                          >
+                            {thread.is_open ? "Open" : "Closed"}
+                          </span>
+                          {!readOnly && (
+                            <RowActionGroup
+                              compact
+                              actions={
+                                <>
+                                  <button
+                                    type="button"
+                                    className="icon-action-btn"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      onOpenMetadata?.(
+                                        "thread",
+                                        agent.id,
+                                        session.id,
+                                        thread.id
+                                      );
+                                    }}
+                                    title="Thread Metadata"
+                                  >
+                                    <Tag className="size-2.5" />
+                                  </button>
+                                  {!isEditingThread ? (
+                                    <button
+                                      type="button"
+                                      className="icon-action-btn"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        startEditing(
+                                          `thread:${thread.id}`,
+                                          thread.name
+                                        );
+                                      }}
+                                      title="Edit Thread Name"
+                                    >
+                                      <Pencil className="size-2.5" />
+                                    </button>
+                                  ) : undefined}
+                                </>
+                              }
+                              pinned={
+                                isEditingThread ? (
+                                  <button
+                                    type="button"
+                                    className="icon-action-btn"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      handleSaveThread(
+                                        agent.id,
+                                        session.id,
+                                        thread.id
+                                      );
+                                    }}
+                                    title="Accept Name"
+                                  >
+                                    <Check className="size-2.5 text-emerald-400" />
+                                  </button>
+                                ) : undefined
+                              }
+                            />
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            )}
+          </div>
+        );
+  };
+
   const promptArchiveAgent = (agent: FullAgentNode) => {
     const agentDisplay = agent.name && agent.name.trim() !== "" ? agent.name : agent.id;
     const hasRunningSession = Object.values(agent.sessionsMap || {}).some((s) =>
@@ -372,6 +878,24 @@ export function Sidebar({
       session.name && session.name.trim() !== "" ? session.name : session.id;
     setMoveDialog({ agentId, sessionId: session.id, sessionLabel: sessionDisplay });
   };
+
+  // Close the status-filter menu on outside pointer press or Escape.
+  useEffect(() => {
+    if (!statusFilterOpen) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      const root = document.querySelector(".sidebar-status-filter");
+      if (root && !root.contains(e.target as Node)) setStatusFilterOpen(false);
+    };
+    const handleKeyDown = (e: globalThis.KeyboardEvent) => {
+      if (e.key === "Escape") setStatusFilterOpen(false);
+    };
+    document.addEventListener("mousedown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [statusFilterOpen]);
 
   useEffect(() => {
     writeExpansionMap(expandedAgentsKey, expandedAgents);
@@ -519,7 +1043,7 @@ export function Sidebar({
     }
   };
 
-  const sessionStatusGroup = (session: any) => {
+  const sessionStatusGroup = (session: any): StatusGroup => {
     if (session.status === "KILLED" || session.status === "FAILED") return "FINISHED";
     const openThread =
       session.threads?.find((thread: any) => thread.is_open) || session.threads?.[0];
@@ -561,15 +1085,45 @@ export function Sidebar({
       ? `${systemInfo.gitea.url}/${agentOrgPrefix}-${activeAgentHex}/session-${selectedSessionId}/src/branch/main`
       : null;
 
+  // Pinned mode is a flat cross-agent roster: agent order, then session order,
+  // keeping only pinned sessions that pass the status filter.
+  const pinnedRowEntries =
+    mode === "pinned"
+      ? agents.flatMap((agent) =>
+          [...Object.values(agent.sessionsMap || {})]
+            .sort(
+              (a, b) =>
+                (a.position ?? 0) - (b.position ?? 0) ||
+                new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
+            )
+            .filter(
+              (session) =>
+                session.pinned && !hiddenStatusGroups.has(sessionStatusGroup(session))
+            )
+            .map((session) => ({ agent, session }))
+        )
+      : [];
+
   return (
     <aside className="sidebar-container" style={style}>
       <div className="sidebar-header">
         <div className="sidebar-title">
           <span>Agent Tree</span>
-          <span className="badge-count">{agents.length}</span>
+          <span className="badge-count">
+            {mode === "pinned" ? pinnedRowEntries.length : agents.length}
+          </span>
         </div>
         {onChangeMode && (
           <div className="sidebar-mode-toggle" role="tablist" aria-label="Agent tree mode">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === "pinned"}
+              className={mode === "pinned" ? "active" : ""}
+              onClick={() => onChangeMode("pinned")}
+            >
+              Pinned
+            </button>
             <button
               type="button"
               role="tab"
@@ -599,6 +1153,50 @@ export function Sidebar({
         >
           Group by status
         </button>
+        <div className="sidebar-status-filter">
+          <button
+            type="button"
+            className={`sidebar-group-toggle ${hiddenStatusGroups.size > 0 ? "active" : ""}`}
+            aria-haspopup="menu"
+            aria-expanded={statusFilterOpen}
+            onClick={() => setStatusFilterOpen((open) => !open)}
+            title="Filter sessions by status group"
+          >
+            Status
+          </button>
+          {statusFilterOpen && (
+            <div className="sidebar-status-filter-menu" role="menu">
+              {STATUS_GROUP_ORDER.map((group) => {
+                const checked = !hiddenStatusGroups.has(group);
+                return (
+                  <button
+                    key={group}
+                    type="button"
+                    role="menuitemcheckbox"
+                    aria-checked={checked}
+                    className="sidebar-status-filter-item"
+                    onClick={() => {
+                      setHiddenStatusGroups((prev) => {
+                        const next = new Set(prev);
+                        if (checked) {
+                          next.add(group);
+                        } else {
+                          next.delete(group);
+                        }
+                        return next;
+                      });
+                    }}
+                  >
+                    <span className="sidebar-status-filter-box" aria-hidden="true">
+                      {checked && <Check size={11} />}
+                    </span>
+                    {group}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
         {!readOnly && (
           <button
             type="button"
@@ -619,7 +1217,73 @@ export function Sidebar({
       )}
 
       <div className="sidebar-tree">
-        {agents.length === 0 ? (
+        {mode === "pinned" ? (
+          pinnedRowEntries.length === 0 ? (
+            <div className="tree-empty">
+              <p>No pinned sessions yet.</p>
+            </div>
+          ) : (
+            <div className="tree-pinned-list">
+              {groupSessionsByStatus
+                ? STATUS_GROUP_ORDER.flatMap((group) => {
+                    const rows = pinnedRowEntries.filter(
+                      (entry) => sessionStatusGroup(entry.session) === group
+                    );
+                    if (rows.length === 0) return [];
+                    const statusGroupId = statusGroupExpansionId("__pinned__", group);
+                    const collapsed = expandedStatusGroups[statusGroupId] === false;
+                    const heading = (
+                      <div
+                        className="tree-session-group-heading"
+                        role="heading"
+                        aria-level={3}
+                      >
+                        <button
+                          type="button"
+                          className="tree-group-expand-btn"
+                          aria-expanded={!collapsed}
+                          title={
+                            collapsed
+                              ? `Expand ${group} group`
+                              : `Collapse ${group} group`
+                          }
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleStatusGroup("__pinned__", group);
+                          }}
+                        >
+                          {collapsed ? (
+                            <ChevronRight className="size-3" />
+                          ) : (
+                            <ChevronDown className="size-3" />
+                          )}
+                          <span>{group}</span>
+                        </button>
+                      </div>
+                    );
+                    if (collapsed) {
+                      return [
+                        <div key={`group:${statusGroupId}`} className="tree-session-group">
+                          {heading}
+                        </div>,
+                      ];
+                    }
+                    return rows.map(({ agent, session }, rowIndex) =>
+                      renderSessionRow(agent, session, {
+                        heading: rowIndex === 0 ? heading : null,
+                        showAgentChip: true,
+                      })
+                    );
+                  })
+                : pinnedRowEntries.map(({ agent, session }) =>
+                    renderSessionRow(agent, session, {
+                      heading: null,
+                      showAgentChip: true,
+                    })
+                  )}
+            </div>
+          )
+        ) : agents.length === 0 ? (
           <div className="tree-empty">
             {readOnly ? (
               <p>No archived agents or sessions.</p>
@@ -645,12 +1309,15 @@ export function Sidebar({
                 (a.position ?? 0) - (b.position ?? 0) ||
                 new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
             );
-            const groupOrder = ["IDLE", "WORKING", "FINISHED", "ERROR"] as const;
+            const visibleSessions =
+              hiddenStatusGroups.size > 0
+                ? sessions.filter((session) => !hiddenStatusGroups.has(sessionStatusGroup(session)))
+                : sessions;
             const sessionsToRender = groupSessionsByStatus
-              ? groupOrder.flatMap((group) =>
-                  sessions.filter((session) => sessionStatusGroup(session) === group)
+              ? STATUS_GROUP_ORDER.flatMap((group) =>
+                  visibleSessions.filter((session) => sessionStatusGroup(session) === group)
                 )
-              : sessions;
+              : visibleSessions;
             const isAgentSelected = agent.id === selectedAgentId;
             const isEditingAgent = editingKey === `agent:${agent.id}`;
             // If name is set and not empty, use it; otherwise display the full UUID
@@ -922,26 +1589,6 @@ export function Sidebar({
                             </button>
                           </div>
                         ) : null;
-                        const isSessionExpanded = expandedSessions[session.id] ?? true;
-                        const isSessionSelected =
-                          session.id === selectedSessionId && selectedThreadId === null;
-                        const isSessionParentOfSelectedThread =
-                          session.id === selectedSessionId && selectedThreadId !== null;
-                        const threads = session.threads || [];
-                        const openThread =
-                          threads.find((t) => t.is_open) || threads[0];
-                        const sessionStatus: AgentStatus =
-                          session.id === selectedSessionId && activeStatus
-                            ? activeStatus
-                            : openThread?.status || "AWAITING_USER";
-                        const isEditingSession =
-                          editingKey === `session:${session.id}`;
-                        // If name is set and not empty, use it; otherwise display the full UUID
-                        const sessionDisplay =
-                          session.name && session.name.trim() !== ""
-                            ? session.name
-                            : session.id;
-
                         // A collapsed group renders as a heading-only wrapper and its later
                         // sessions disappear, so the flat partition order stays untouched.
                         if (isStatusGroupCollapsed) {
@@ -952,458 +1599,9 @@ export function Sidebar({
                           ) : null;
                         }
 
-                        return (
-                          <div key={session.id} className="tree-session-group">
-                            {statusGroupHeading}
-                            <div
-                              className={`tree-node tree-session-node ${
-                                isSessionSelected ? "selected-session" : ""
-                              } ${isSessionParentOfSelectedThread ? "session-active-parent" : ""} ${
-                                draggedSession?.sessionId === session.id ? "dragging-session" : ""
-                              } ${
-                                dropTarget?.sessionId === session.id
-                                  ? dropTarget.edge === "before"
-                                    ? "drop-before"
-                                    : "drop-after"
-                                  : ""
-                              }`}
-                              draggable={!readOnly}
-                              onDragStart={(e) => {
-                                if (readOnly) return;
-                                setDraggedSession({ agentId: agent.id, sessionId: session.id });
-                                e.dataTransfer?.setData("text/plain", session.id);
-                              }}
-                              onDragEnd={() => {
-                                setDraggedSession(null);
-                                setDropTarget(null);
-                              }}
-                              onDragOver={(e) => {
-                                if (readOnly || !draggedSession) return;
-                                if (groupSessionsByStatus && draggedSession.agentId === agent.id) return;
-                                e.preventDefault();
-                                setDropTarget({
-                                  agentId: agent.id,
-                                  sessionId: session.id,
-                                  edge: dropEdge(e),
-                                });
-                              }}
-                              onDrop={(e) => {
-                                if (readOnly) return;
-                                e.preventDefault();
-                                void handleSessionDrop(agent.id, session.id);
-                              }}
-                              onClick={() => {
-                                if (!isEditingSession && onSelectSession) {
-                                  onSelectSession(agent.id, session.id);
-                                }
-                              }}
-                            >
-                              <button
-                                type="button"
-                                className="tree-expand-btn"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  toggleSession(session.id);
-                                }}
-                              >
-                                {isSessionExpanded ? (
-                                  <ChevronDown className="size-3" />
-                                ) : (
-                                  <ChevronRight className="size-3" />
-                                )}
-                              </button>
-
-                              <MessageSquare className="size-3.5 text-indigo-400 node-icon" />
-
-                              {isEditingSession ? (
-                                <input
-                                  type="text"
-                                  className="inline-edit-input"
-                                  value={editingValue}
-                                  onChange={(e) => setEditingValue(e.target.value)}
-                                  onKeyDown={(e) =>
-                                    handleKeyDown(e, () =>
-                                      handleSaveSession(agent.id, session.id)
-                                    )
-                                  }
-                                  onClick={(e) => e.stopPropagation()}
-                                  autoFocus
-                                  placeholder={session.id}
-                                />
-                              ) : (
-                                <span className="tree-node-label-group">
-                                  <span
-                                    className="node-label"
-                                    title={`Session: ${sessionDisplay}`}
-                                  >
-                                    {sessionDisplay}
-                                  </span>
-                                  {renderMetaStack(
-                                    showTreeCosts && session.cost_usd != null ? (
-                                      <span
-                                        className="tree-session-cost"
-                                        title="Session cost (incl. daemons)"
-                                      >
-                                        {formatCost(session.cost_usd)}
-                                      </span>
-                                    ) : null,
-                                    session.metadata
-                                  )}
-                                </span>
-                              )}
-
-                              {(session.attempt_count ?? session.attempts?.length ?? 1) > 1 && (
-                                <span
-                                  className="session-attempts-badge"
-                                  title={`${session.attempt_count ?? session.attempts?.length} execution attempts`}
-                                >
-                                  {session.attempt_count ?? session.attempts?.length} att
-                                </span>
-                              )}
-
-                              <span
-                                className={`session-status-badge status-${session.status === "KILLED" ? "killed" : session.status === "FAILED" ? "failed" : session.paused ? "paused" : sessionStatus.toLowerCase().replace(/_/g, "-")}`}
-                                title={`Session Status: ${session.status === "KILLED" ? "Killed" : session.status === "FAILED" ? "Failed" : session.paused ? "Paused" : formatStatusLabel(sessionStatus)}`}
-                              >
-                                {session.status === "KILLED" ? (
-                                  <Ban size={13} className="text-zinc-400" />
-                                ) : session.status === "FAILED" ? (
-                                  <AlertTriangle size={13} className="text-rose-400" />
-                                ) : session.paused ? (
-                                  <Pause size={13} className="text-blue-400" />
-                                ) : (
-                                  renderSessionStatusIcon(sessionStatus)
-                                )}
-                              </span>
-
-                              <div className="node-actions">
-                                <RowActionGroup
-                                  actions={
-                                    <>
-                                      {!readOnly && (
-                                        <button
-                                          type="button"
-                                          className="icon-action-btn"
-                                          onClick={(e) => {
-                                            e.stopPropagation();
-                                            onOpenMetadata?.("session", agent.id, session.id);
-                                          }}
-                                          title="Session Metadata"
-                                        >
-                                          <Tag className="size-3" />
-                                        </button>
-                                      )}
-                                      {!readOnly && !isEditingSession && (
-                                        <button
-                                          type="button"
-                                          className="icon-action-btn"
-                                          onClick={(e) => {
-                                            e.stopPropagation();
-                                            startEditing(
-                                              `session:${session.id}`,
-                                              session.name
-                                            );
-                                          }}
-                                          title="Edit Session Name"
-                                        >
-                                          <Pencil className="size-3" />
-                                        </button>
-                                      )}
-                                      {!readOnly && (
-                                        <>
-                                          <button
-                                            type="button"
-                                            className="icon-action-btn"
-                                            onClick={(e) => {
-                                              e.stopPropagation();
-                                              promptArchiveSession(agent.id, session);
-                                            }}
-                                            title="Archive Session"
-                                          >
-                                            <Archive className="size-3" />
-                                          </button>
-                                          {enableDelete && (
-                                            <button
-                                              type="button"
-                                              className="icon-action-btn text-rose-400 hover:text-rose-300"
-                                              onClick={(e) => {
-                                                e.stopPropagation();
-                                                promptDeleteSession(agent.id, session);
-                                              }}
-                                              title="Delete Session"
-                                            >
-                                              <Trash2 className="size-3" />
-                                            </button>
-                                          )}
-                                          {onMoveSession && agents.length > 1 && (
-                                            <button
-                                              type="button"
-                                              className="icon-action-btn"
-                                              onClick={(e) => {
-                                                e.stopPropagation();
-                                                promptMoveSession(agent.id, session);
-                                              }}
-                                              title="Move to agent…"
-                                            >
-                                              <MoveRight className="size-3" />
-                                            </button>
-                                          )}
-                                        </>
-                                      )}
-                                      <button
-                                        type="button"
-                                        className="icon-action-btn"
-                                        onClick={async (e) => {
-                                          e.stopPropagation();
-                                          const cfg =
-                                            session.config ??
-                                            (await getSession(agent.id, session.id)).config;
-                                          if (!cfg) return;
-                                          onEditConfig(
-                                            `Session Config (${sessionDisplay})`,
-                                            cfg,
-                                            async (updated) => {
-                                              if (onUpdateSessionConfig) {
-                                                await onUpdateSessionConfig(
-                                                  agent.id,
-                                                  session.id,
-                                                  updated
-                                                );
-                                              }
-                                            },
-                                            agent.id
-                                          );
-                                        }}
-                                        title="View / Edit Session Config"
-                                      >
-                                        <Settings className="size-3.5" />
-                                      </button>
-                                    </>
-                                  }
-                                  pinned={
-                                    !readOnly && isEditingSession ? (
-                                      <button
-                                        type="button"
-                                        className="icon-action-btn"
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          handleSaveSession(agent.id, session.id);
-                                        }}
-                                        title="Accept Name"
-                                      >
-                                        <Check className="size-3 text-emerald-400" />
-                                      </button>
-                                    ) : undefined
-                                  }
-                                />
-                              </div>
-                            </div>
-
-                            {isSessionExpanded && (
-                              <div className="tree-threads-container">
-                                {threads.length === 0 ? (
-                                  <div className="tree-sub-empty">No threads.</div>
-                                ) : (
-                                  threads.map((thread) => {
-                                    const isThreadSelected =
-                                      thread.id === selectedThreadId;
-                                    const isEditingThread =
-                                      editingKey === `thread:${thread.id}`;
-                                    // If name is set and not empty, use it; otherwise display the full UUID
-                                    const threadDisplay =
-                                      thread.name && thread.name.trim() !== ""
-                                        ? thread.name
-                                        : thread.id;
-                                    const modeLabel =
-                                      thread.mode_label ||
-                                      (thread.phase
-                                        ? `${thread.mode || "chat"}/${thread.phase}`
-                                        : thread.mode || "chat");
-                                    const isAwaitingUser =
-                                      thread.is_open &&
-                                      thread.status === "AWAITING_USER";
-
-                                    return (
-                                      <div
-                                        key={thread.id}
-                                        className={`tree-node tree-thread-node ${
-                                          isThreadSelected
-                                            ? "selected-thread"
-                                            : ""
-                                        }`}
-                                        onClick={() => {
-                                          if (!isEditingThread) {
-                                            onSelectThread(
-                                              agent.id,
-                                              session.id,
-                                              thread.id
-                                            );
-                                          }
-                                        }}
-                                      >
-                                        <button
-                                          type="button"
-                                          className="thread-left-btn"
-                                          onClick={(e) => {
-                                            e.stopPropagation();
-                                            if (!isEditingThread) {
-                                              onSelectThread(
-                                                agent.id,
-                                                session.id,
-                                                thread.id
-                                              );
-                                            }
-                                          }}
-                                          title={`Thread: ${threadDisplay} (${
-                                            thread.is_open ? "Open" : "Closed"
-                                          })`}
-                                        >
-                                          <span
-                                            className={`thread-dot ${
-                                              thread.is_open
-                                                ? "dot-open"
-                                                : "dot-closed"
-                                            }`}
-                                          />
-                                          <Sparkles className="size-3 text-sky-400 shrink-0" />
-                                          <span
-                                            className={`badge-mode badge-mode-${thread.mode || "chat"}`}
-                                            title={`Thread Mode: ${modeLabel}`}
-                                          >
-                                            {modeLabel}
-                                          </span>
-                                          {isEditingThread ? (
-                                            <input
-                                              type="text"
-                                              className="inline-edit-input"
-                                              value={editingValue}
-                                              onChange={(e) =>
-                                                setEditingValue(e.target.value)
-                                              }
-                                              onKeyDown={(e) =>
-                                                handleKeyDown(e, () =>
-                                                  handleSaveThread(
-                                                    agent.id,
-                                                    session.id,
-                                                    thread.id
-                                                  )
-                                                )
-                                              }
-                                              onClick={(e) => e.stopPropagation()}
-                                              autoFocus
-                                              placeholder={thread.id}
-                                            />
-                                          ) : (
-                                            <>
-                                              <span className="thread-name">
-                                                {threadDisplay}
-                                              </span>
-                                              {renderMetaStack(
-                                                showTreeCosts && thread.cost_usd != null ? (
-                                                  <span
-                                                    className="tree-thread-cost"
-                                                    title="Thread cost"
-                                                  >
-                                                    {formatCost(thread.cost_usd)}
-                                                  </span>
-                                                ) : null,
-                                                thread.metadata
-                                              )}
-                                            </>
-                                          )}
-                                        </button>
-
-                                        <div className="thread-right-actions">
-                                          {(thread.attempt_count ?? 1) > 1 && (
-                                            <span
-                                              className="thread-attempts-badge"
-                                              title={`${thread.attempt_count} attempts`}
-                                            >
-                                              {thread.attempt_count} attempts
-                                            </span>
-                                          )}
-                                          <span
-                                            className={`badge-status ${
-                                              thread.is_open
-                                                ? `badge-open${
-                                                    isAwaitingUser
-                                                      ? " badge-open-awaiting"
-                                                      : ""
-                                                  }`
-                                                : "badge-closed"
-                                            }`}
-                                          >
-                                            {thread.is_open ? "Open" : "Closed"}
-                                          </span>
-                                          {!readOnly && (
-                                            <RowActionGroup
-                                              compact
-                                              actions={
-                                                <>
-                                                  <button
-                                                    type="button"
-                                                    className="icon-action-btn"
-                                                    onClick={(e) => {
-                                                      e.stopPropagation();
-                                                      onOpenMetadata?.(
-                                                        "thread",
-                                                        agent.id,
-                                                        session.id,
-                                                        thread.id
-                                                      );
-                                                    }}
-                                                    title="Thread Metadata"
-                                                  >
-                                                    <Tag className="size-2.5" />
-                                                  </button>
-                                                  {!isEditingThread ? (
-                                                    <button
-                                                      type="button"
-                                                      className="icon-action-btn"
-                                                      onClick={(e) => {
-                                                        e.stopPropagation();
-                                                        startEditing(
-                                                          `thread:${thread.id}`,
-                                                          thread.name
-                                                        );
-                                                      }}
-                                                      title="Edit Thread Name"
-                                                    >
-                                                      <Pencil className="size-2.5" />
-                                                    </button>
-                                                  ) : undefined}
-                                                </>
-                                              }
-                                              pinned={
-                                                isEditingThread ? (
-                                                  <button
-                                                    type="button"
-                                                    className="icon-action-btn"
-                                                    onClick={(e) => {
-                                                      e.stopPropagation();
-                                                      handleSaveThread(
-                                                        agent.id,
-                                                        session.id,
-                                                        thread.id
-                                                      );
-                                                    }}
-                                                    title="Accept Name"
-                                                  >
-                                                    <Check className="size-2.5 text-emerald-400" />
-                                                  </button>
-                                                ) : undefined
-                                              }
-                                            />
-                                          )}
-                                        </div>
-                                      </div>
-                                    );
-                                  })
-                                )}
-                              </div>
-                            )}
-                          </div>
-                        );
+                        return renderSessionRow(agent, session, {
+                          heading: statusGroupHeading,
+                        });
                       })
                     )}
                   </div>

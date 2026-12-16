@@ -64,6 +64,7 @@ sessions_table = Table(
     Column("config_json", JSONVariant, nullable=False),
     Column("status", Text, nullable=False),
     Column("paused", Boolean, nullable=False, server_default=sql.false()),
+    Column("pinned", Boolean, nullable=False, server_default=sql.false()),
     Column("position", Integer, nullable=False, server_default="0"),
     Column("active_plan_id", Text, nullable=True),
     Column("provenance_json", JSONVariant, nullable=True),

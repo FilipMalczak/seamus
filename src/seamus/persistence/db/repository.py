@@ -142,6 +142,7 @@ class SqlPersistenceRepository:
         touched_at: datetime,
         head_attempt_id: UUID | None = None,
         paused: bool = False,
+        pinned: bool = False,
         position: int | None = None,
         metadata_json: dict[str, Any] | None = None,
     ) -> None:
@@ -153,6 +154,7 @@ class SqlPersistenceRepository:
             config_json=config_json,
             status=status,
             paused=paused,
+            pinned=pinned,
             position=0 if position is None else position,
             active_plan_id=active_plan_id,
             provenance_json=provenance_json,
@@ -174,6 +176,7 @@ class SqlPersistenceRepository:
             "config_json": stmt.excluded.config_json,
             "status": stmt.excluded.status,
             "paused": stmt.excluded.paused,
+            "pinned": stmt.excluded.pinned,
             "active_plan_id": stmt.excluded.active_plan_id,
             "provenance_json": stmt.excluded.provenance_json,
             "lineage_json": stmt.excluded.lineage_json,
@@ -207,6 +210,20 @@ class SqlPersistenceRepository:
             update(sessions_table)
             .where(sessions_table.c.id == session_id)
             .values(paused=paused, touched_at=touched_at)
+        )
+
+    async def update_session_pinned(
+        self,
+        conn: AsyncConnection,
+        *,
+        session_id: UUID,
+        pinned: bool,
+        touched_at: datetime,
+    ) -> None:
+        await conn.execute(
+            update(sessions_table)
+            .where(sessions_table.c.id == session_id)
+            .values(pinned=pinned, touched_at=touched_at)
         )
 
     async def update_agent_positions(

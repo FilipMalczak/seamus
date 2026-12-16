@@ -533,6 +533,7 @@ class Session(BaseModel):
     last_touched_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     status: SessionStatus = Field(default=SessionStatus.ACTIVE)
     paused: bool = False
+    pinned: bool = False
     position: int = 0
     provenance: SessionBranchProvenance | None = None
     lineage: list[SessionBranchProvenance] = Field(default_factory=list)

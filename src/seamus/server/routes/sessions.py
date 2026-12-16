@@ -73,6 +73,7 @@ from seamus.server.schemas import (
     SessionModeSwitchRequest,
     SessionMoveRequest,
     SessionPauseRequest,
+    SessionPinRequest,
     SessionReseedRequest,
     SessionUpdateRequest,
     SteerableResponseRequest,
@@ -182,6 +183,7 @@ def _to_session_detail(session: Any, *, evaluate_runnability: bool = True) -> Se
         threads=threads,
         runnability=runnability,
         metadata=EntityMetadataSchema.model_validate(session.metadata),
+        pinned=session.pinned,
     )
 
 
@@ -895,6 +897,28 @@ async def pause_session(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except SessionBusyError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    return _to_session_detail(session)
+
+
+@router.post("/{session_identifier}/pin", response_model=SessionDetailResponse)
+async def pin_session(
+    agent_identifier: str,
+    session_identifier: str,
+    payload: Annotated[SessionPinRequest, Body()],
+) -> SessionDetailResponse:
+    """Set the pinned flag for a session; archived sessions are not resolvable (404)."""
+    store = get_harness_store()
+    try:
+        session = await store.set_session_pinned_async(
+            agent_identifier=agent_identifier,
+            session_identifier=session_identifier,
+            pinned=payload.pinned,
+        )
+    except EntityNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 

@@ -151,6 +151,12 @@ class SessionPauseRequest(BaseModel):
     paused: bool | None = None
 
 
+class SessionPinRequest(BaseModel):
+    """Request payload for setting a session's pinned flag."""
+
+    pinned: bool
+
+
 class SessionMoveRequest(BaseModel):
     """Request payload for moving a session to another agent."""
 
@@ -401,6 +407,7 @@ class SessionSummaryResponse(BaseModel):
     config: AgentConfig
     status: SessionStatus = SessionStatus.ACTIVE
     paused: bool = False
+    pinned: bool = False
     position: int = 0
     active_plan_id: str | None = None
     provenance: SessionBranchProvenance | None = None
@@ -432,6 +439,7 @@ class SessionDetailResponse(BaseModel):
     threads: list[ThreadResponse]
     runnability: RunnabilityStatus = Field(default_factory=RunnabilityStatus)
     metadata: EntityMetadataSchema = Field(default_factory=EntityMetadataSchema)
+    pinned: bool = False
 
 
 class ArchiveWorkspaceState(BaseModel):
@@ -484,6 +492,7 @@ class TreeSessionResponse(BaseModel):
     config: AgentConfig | None = None
     status: SessionStatus = SessionStatus.ACTIVE
     paused: bool = False
+    pinned: bool = False
     position: int = 0
     active_plan_id: str | None = None
     provenance: SessionBranchProvenance | None = None

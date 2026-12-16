@@ -218,6 +218,7 @@ def build_archive_graph(
                 daemon_name=session_row["daemon_name"],
                 status=SessionStatus(session_row["status"]),
                 paused=bool(session_row.get("paused", False)),
+                pinned=bool(session_row.get("pinned", False)),
                 provenance=provenance,
                 lineage=lineage,
                 attempts=attempts,

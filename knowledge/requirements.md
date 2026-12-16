@@ -507,6 +507,13 @@ Requirements, rationale, provenance, and stable IDs.
 - **Linked Invariants**: [INV-093](./invariants.md#inv-093-budget-accounting-and-edge-triggered-exhaustion).
 
 
+### REQ-080: Pinned Sessions and Status Filter
+- **Description**: The navigation tree offers a third `Pinned | Active | Archived` mode whose Pinned view is a flat cross-agent roster of sessions carrying a server-persisted `pinned` flag (SQL column, additive migration, echoed by session detail/summary/tree responses). A per-session pin toggle lives in the session row actions of Active and Pinned modes (absent in read-only Archived); `POST …/session/{id}/pin` with `{pinned}` resolves through the store, so archived sessions 404. Archiving never clears `pinned`, and the roster sources only from the active tree, so archived sessions never appear pinned. Pinned mode disables drag reordering and "Move to agent…", reuses the Active expansion keys, and collapses status groups under a `__pinned__` scope. Independently, a Status filter dropdown in the sidebar header toggles visibility of the `IDLE`/`WORKING`/`FINISHED`/`ERROR` groups (local, unpersisted) and composes over every view — all three modes, grouped and ungrouped, on top of the pin filter — by filtering session lists before grouping.
+- **Rationale**: Operators repeatedly return to a handful of sessions across many agents and need them one glance away without disturbing anyone's persisted ordering; long trees also need a way to suppress whole status groups instead of collapsing them per agent.
+- **Provenance**: [0124-pinned-sessions-and-status-filter.md](../decisions/0124-pinned-sessions-and-status-filter.md), `src/seamus/domain/entities.py`, `src/seamus/persistence/db/tables.py`, `src/seamus/persistence/db/engine.py`, `src/seamus/persistence/db/repository.py`, `src/seamus/harness/store.py`, `src/seamus/server/schemas.py`, `src/seamus/server/routes/sessions.py`, `ui/src/components/Sidebar.tsx`, `ui/src/App.tsx`, `ui/src/hooks/useAgentsTree.ts`, `ui/src/api/client.ts`, `tests/test_server.py`, `tests/test_sql_persistence.py`, `tests/test_archive.py`, `ui/tests/sidebar.test.mjs`, `ui/tests/archiveBrowser.test.mjs`.
+- **Linked Invariants**: [INV-094](./invariants.md#inv-094-pinned-visibility-resolution-and-filter-only-semantics).
+
+
 ## Cross-References
 - [backlog.md](./backlog.md)
 - [invariants.md](./invariants.md)

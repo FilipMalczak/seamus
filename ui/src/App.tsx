@@ -31,7 +31,7 @@ import { GitDetailsView } from "./components/GitDetailsView";
 import { Header } from "./components/Header";
 import { MetadataModal, type MetadataScope } from "./components/MetadataModal";
 import { SettingsModal } from "./components/SettingsModal";
-import { Sidebar } from "./components/Sidebar";
+import { Sidebar, type SidebarMode } from "./components/Sidebar";
 import { TerminalView } from "./components/TerminalView";
 import { useAgentsTree } from "./hooks/useAgentsTree";
 import "./App.css";
@@ -96,11 +96,14 @@ export function App() {
   const [activeMainTab, setActiveMainTab] = useState<string>(() =>
     typeof window !== "undefined" ? parseTabFromSearch(window.location.search) : "chat"
   );
-  const [archiveMode, setArchiveMode] = useState<boolean>(
-    () =>
-      typeof window !== "undefined" &&
-      new URLSearchParams(window.location.search).get("archive") === "1"
-  );
+  const [sidebarMode, setSidebarMode] = useState<SidebarMode>(() => {
+    if (typeof window === "undefined") return "active";
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("archive") === "1") return "archived";
+    if (params.get("pinned") === "1") return "pinned";
+    return "active";
+  });
+  const archiveMode = sidebarMode === "archived";
   const [showReasoning, setShowReasoning] = useState<boolean>(() =>
     readBooleanStorage(SHOW_REASONING_STORAGE_KEY, true)
   );
@@ -362,8 +365,9 @@ export function App() {
     updateAgentMetadata,
     updateSessionMetadata,
     updateThreadMetadata,
+    setSessionPinned,
     refreshTree,
-  } = useAgentsTree(archiveMode ? "archived" : "active");
+  } = useAgentsTree(sidebarMode);
 
   const [liveCostDeltas, setLiveCostDeltas] = useState<{
     agents: Record<string, number>;
@@ -511,11 +515,18 @@ export function App() {
     loadSettings();
   }, []);
 
-  // Synchronize activeMainTab and the archived flag when the user navigates Back/Forward
+  // Synchronize activeMainTab and the sidebar mode when the user navigates Back/Forward
   useEffect(() => {
     const handlePopState = () => {
+      const params = new URLSearchParams(window.location.search);
       setActiveMainTab(parseTabFromSearch(window.location.search));
-      setArchiveMode(new URLSearchParams(window.location.search).get("archive") === "1");
+      setSidebarMode(
+        params.get("archive") === "1"
+          ? "archived"
+          : params.get("pinned") === "1"
+            ? "pinned"
+            : "active"
+      );
     };
     window.addEventListener("popstate", handlePopState);
     return () => window.removeEventListener("popstate", handlePopState);
@@ -528,8 +539,8 @@ export function App() {
     }
   }, [archiveMode, activeMainTab]);
 
-  const handleChangeArchiveMode = useCallback((next: boolean) => {
-    setArchiveMode(next);
+  const handleChangeSidebarMode = useCallback((next: SidebarMode) => {
+    setSidebarMode(next);
     setActiveMainTab("chat");
     setSelectedAttemptId(null);
   }, []);
@@ -552,8 +563,10 @@ export function App() {
       params.set("thread", activeThread?.name || selectedThreadId);
     }
     params.set("tab", activeMainTab);
-    if (archiveMode) {
+    if (sidebarMode === "archived") {
       params.set("archive", "1");
+    } else if (sidebarMode === "pinned") {
+      params.set("pinned", "1");
     }
 
     const nextSearch = `?${params.toString()}`;
@@ -574,7 +587,7 @@ export function App() {
     activeSession?.name,
     activeThread?.name,
     activeMainTab,
-    archiveMode,
+    sidebarMode,
   ]);
 
   // Refresh sidebar tree when an active turn completes or errors, and poll while busy
@@ -743,9 +756,10 @@ export function App() {
           onDeleteAgent={deleteAgent}
           onArchiveSession={archiveSession}
           onDeleteSession={deleteSession}
-          mode={archiveMode ? "archived" : "active"}
-          onChangeMode={(next) => handleChangeArchiveMode(next === "archived")}
+          mode={sidebarMode}
+          onChangeMode={handleChangeSidebarMode}
           readOnly={archiveMode}
+          onTogglePin={setSessionPinned}
           onMoveSession={moveSession}
           onReorderSessions={reorderSessions}
           onReorderAgents={reorderAgents}

@@ -110,6 +110,7 @@ async def backfill_store_to_sql(
                     config_json=session.config.model_dump(mode="json"),
                     status=session.status.value,
                     paused=session.paused,
+                    pinned=session.pinned,
                     position=session.position,
                     active_plan_id=session.active_plan_id,
                     provenance_json=(
@@ -457,6 +458,7 @@ async def persist_entities_to_sql(
                 config_json=session.config.model_dump(mode="json"),
                 status=session.status.value,
                 paused=session.paused,
+                pinned=session.pinned,
                 position=session.position,
                 active_plan_id=session.active_plan_id,
                 provenance_json=(

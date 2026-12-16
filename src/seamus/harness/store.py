@@ -443,6 +443,7 @@ class HarnessStore:
                     daemon_name=sr["daemon_name"],
                     status=session_status,
                     paused=bool(sr.get("paused", False)),
+                    pinned=bool(sr.get("pinned", False)),
                     position=int(sr.get("position") or 0),
                     provenance=prov,
                     lineage=lineage,
@@ -1414,6 +1415,7 @@ class HarnessStore:
                 config_json=session.config.model_dump(mode="json"),
                 status=session.status.value,
                 paused=session.paused,
+                pinned=session.pinned,
                 position=session.position,
                 active_plan_id=session.active_plan_id,
                 provenance_json=(
@@ -1501,6 +1503,7 @@ class HarnessStore:
                 config_json=session.config.model_dump(mode="json"),
                 status=session.status.value,
                 paused=session.paused,
+                pinned=session.pinned,
                 position=session.position,
                 active_plan_id=session.active_plan_id,
                 provenance_json=(
@@ -1572,6 +1575,36 @@ class HarnessStore:
                     )
             if runner is not None:
                 await runner.unpause()
+
+        return session
+
+    async def set_session_pinned_async(
+        self,
+        agent_identifier: str,
+        session_identifier: str,
+        pinned: bool,
+    ) -> Session:
+        """Set the session's pinned flag and persist it to SQL.
+
+        Archived sessions are not held by the store, so resolving an archived session
+        raises ``EntityNotFoundError`` (surfaced as 404 by the route).
+        """
+        from seamus.persistence.db.repository import SqlPersistenceRepository
+
+        agent = self.resolve_agent(agent_identifier)
+        session = resolve_session(agent, session_identifier)
+
+        session.pinned = pinned
+        session.touch()
+
+        sql_repo = SqlPersistenceRepository()
+        async with sql_repo.db.transaction() as conn:
+            await sql_repo.update_session_pinned(
+                conn,
+                session_id=session.id,
+                pinned=pinned,
+                touched_at=session.last_touched_at,
+            )
 
         return session
 
@@ -3653,6 +3686,7 @@ class HarnessStore:
                 config_json=session.config.model_dump(mode="json"),
                 status=session.status.value,
                 paused=session.paused,
+                pinned=session.pinned,
                 position=session.position,
                 active_plan_id=session.active_plan_id,
                 provenance_json=(
@@ -4176,6 +4210,7 @@ class HarnessStore:
                 config_json=session.config.model_dump(mode="json"),
                 status=session.status.value,
                 paused=session.paused,
+                pinned=session.pinned,
                 position=session.position,
                 active_plan_id=session.active_plan_id,
                 provenance_json=(

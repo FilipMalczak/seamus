@@ -327,6 +327,22 @@ export async function togglePauseSession(
   return handleResponse<SessionDetail>(res);
 }
 
+export async function setSessionPinned(
+  agentId: string,
+  sessionId: string,
+  pinned: boolean
+): Promise<SessionDetail> {
+  const res = await fetch(
+    `${BASE_URL}/agent/${encodeURIComponent(agentId)}/session/${encodeURIComponent(sessionId)}/pin`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pinned }),
+    }
+  );
+  return handleResponse<SessionDetail>(res);
+}
+
 export async function archiveSession(agentId: string, sessionId: string): Promise<void> {
   const res = await fetch(
     `${BASE_URL}/agent/${encodeURIComponent(agentId)}/session/${encodeURIComponent(sessionId)}/archive`,

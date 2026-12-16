@@ -75,6 +75,10 @@ def _apply_additive_migrations(sync_conn: Any) -> None:
             sync_conn.exec_driver_sql(
                 "ALTER TABLE sessions ADD COLUMN paused BOOLEAN NOT NULL DEFAULT FALSE"
             )
+        if "pinned" not in session_cols:
+            sync_conn.exec_driver_sql(
+                "ALTER TABLE sessions ADD COLUMN pinned BOOLEAN NOT NULL DEFAULT FALSE"
+            )
         if "position" not in session_cols:
             sync_conn.exec_driver_sql(
                 "ALTER TABLE sessions ADD COLUMN position INTEGER NOT NULL DEFAULT 0"

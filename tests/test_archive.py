@@ -17,6 +17,7 @@ from seamus.domain.entities import Agent, Session, deterministic_legacy_attempt_
 from seamus.harness.archive import (
     ArchiveWorkspaceCache,
     build_archive_graph,
+    load_archive_index,
     load_thread_events,
     resolve_display_thread,
 )
@@ -64,6 +65,7 @@ def _row_session(
     status: str,
     head_attempt_id: UUID | None,
     now: datetime,
+    pinned: bool = False,
 ) -> dict[str, Any]:
     return {
         "id": session_id,
@@ -73,6 +75,7 @@ def _row_session(
         "config_json": _config_json(),
         "status": status,
         "paused": False,
+        "pinned": pinned,
         "active_plan_id": None,
         "provenance_json": None,
         "lineage_json": [],
@@ -173,6 +176,7 @@ class ArchivedFixture:
                 self.archived_agent_id,
                 name="old-session",
                 archived=True,
+                pinned=True,
                 status="KILLED",
                 head_attempt_id=self.archived_attempt_id,
                 now=now,
@@ -724,3 +728,49 @@ async def test_load_thread_events_is_idempotent(
     await asyncio.sleep(0)
     await load_thread_events(session, fixture.archived_thread_id)
     assert len(thread.events) == first
+
+
+async def test_archiving_preserves_pinned_and_archive_tree_echoes_it(
+    archive_env: tuple[ArchivedFixture, AsyncClient],
+) -> None:
+    """Archiving never clears ``pinned`` (D1); /archive/tree echoes the flag."""
+    fixture, client = archive_env
+
+    # The seeded archived session was pinned before archiving; the flag survived.
+    res = await client.get("/api/v-alpha/archive/tree")
+    assert res.status_code == 200
+    by_id = {node["id"]: node for node in res.json()}
+    archived_sessions = {s["id"]: s for s in by_id[str(fixture.archived_agent_id)]["sessions"]}
+    assert archived_sessions[str(fixture.archived_session_id)]["pinned"] is True
+    assert archived_sessions[str(fixture.archived_session_id)]["archived"] is True
+    # Sessions without the flag echo False.
+    live_sessions = {s["id"]: s for s in by_id[str(fixture.live_agent_id)]["sessions"]}
+    assert live_sessions[str(fixture.live_session_id)]["pinned"] is False
+
+    # End-to-end: pin a live session in SQL, archive it, flag must survive in SQL.
+    repo = SqlPersistenceRepository()
+    active_id = fixture.active_session_id
+    async with repo.db.transaction() as conn:
+        await repo.update_session_pinned(
+            conn, session_id=active_id, pinned=True, touched_at=datetime.now(UTC)
+        )
+    res = await client.post(
+        f"/api/v-alpha/agent/{fixture.live_agent_id}/session/{active_id}/archive"
+    )
+    assert res.status_code == 204
+    async with repo.db.connection() as conn:
+        from seamus.persistence.db.tables import sessions_table
+
+        row = (
+            await conn.execute(sessions_table.select().where(sessions_table.c.id == active_id))
+        ).first()
+    assert row is not None
+    assert dict(row._mapping)["archived"] is True
+    assert dict(row._mapping)["pinned"] is True
+
+    # Hydration of the archived graph keeps the pinned flag too.
+    index = await load_archive_index(repo)
+    hydrated_session = next(
+        s for a in index.agents for s in a.sessions.values() if s.id == active_id
+    )
+    assert hydrated_session.pinned is True

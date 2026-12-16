@@ -357,6 +357,7 @@ export type SessionSummary = {
   config: AgentConfig;
   status: SessionStatus;
   paused?: boolean;
+  pinned?: boolean;
   position?: number;
   active_plan_id?: string | null;
   provenance?: SessionBranchProvenance | null;
@@ -377,6 +378,7 @@ export type SessionDetail = {
   config?: AgentConfig | null;
   status: SessionStatus;
   paused?: boolean;
+  pinned?: boolean;
   position?: number;
   active_plan_id?: string | null;
   provenance?: SessionBranchProvenance | null;
