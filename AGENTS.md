@@ -46,6 +46,8 @@ Before implementation:
 
 Format: `NNNN-short-task-description` (e.g. `0001-repository-structure`, `0002-v0-harness`, `0003-persistent-runs`). Never reuse a number already assigned to an existing decision entry or branch, or reuse a branch for an unrelated task.
 
+> You may see format `NNNN-MM-short-task-description` being used. It is reserved for special cases, outside of scope for common agent. Don't be surprised to see these, don't create them yourself.
+
 ### Review and Merge
 
 Workflow: `master → NNNN-feature → implementation → tests → verification → user review → approved merge`.

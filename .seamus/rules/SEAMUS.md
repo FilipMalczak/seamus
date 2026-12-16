@@ -4,16 +4,6 @@ If you are Seamus-driven agent, this file takes precedence over AGENTS.md.
 
 # New details
 
-## Task numbering
-
-When working with branches and decision entries, you pick a task number. 
-Seamus is unlike other and work very well driving multiple agents over the same repo without conflicts. 
-It won't prevent agents making the same number choice, though. That means that you often need to rebase before your work can be merged.
-
-**New rule**: Pick actual number late into development, use a placeholder during most of your work. 
-
-**New rule**: Before you report work done, pull the initial branch from which you branched off and rebase your feature branch if needed. 
-
 ## Preparing examples
 
 I often do manual testing of your work, per feature branch. I find using steerable model very useful for that - I can prepare a script of agent actions to bring harness to specific state in which I can confirm some behaviours and capabilities.
@@ -29,6 +19,16 @@ I often do manual testing of your work, per feature branch. I find using steerab
 > Before implementation:
 
 That is actually "after implementation". See rule (above) about picking number late and using placeholders.
+
+> ## Planning Agents
+> ### Feature Branches
+> You may see format `NNNN-MM-short-task-description` being used. It is reserved for special cases, outside of scope for common agent. Don't be surprised to see these, don't create them yourself.
+
+Seamus-driven agents like you are allowed to use this format.
+
+Seamus is inherently suited for parallel agent work. At this point there are no means of inter-agent communication. If you pick the task number early, then when you're done implementing you might find that another task has been merged in the meantime, "occupying that task number" forcing you to rebase and rename, which can often be costly.
+
+If you notice that at any point (usually after some merge) we end up with multiple decision log files starting with the same number, rename them to have the same `N` prefix but consecutive `01`, `02`, ... numbers within `N-keyed group (ordered by "first created", read from GIT timestamps). You can offer to do this housekeeping, you may remark that operator/user might need this housekeeping, you can perform that housekeeping (renaming, including references) on operators demand, but never fully automatically. If you're asked to clean up, do it quickly and silently; if you're not - only comment on the need, don't start doing the cleanup on your own volition.
 
 > ## Git
 > ### Review and Merge
