@@ -457,24 +457,26 @@ export function Sidebar({
                 )}
               </span>
 
+
+              {!readOnly && onTogglePin && (
+                <button
+                  type="button"
+                  className={`icon-action-btn session-pin-btn${session.pinned ? " pinned" : ""}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void onTogglePin(agent.id, session.id, !session.pinned);
+                  }}
+                  title={session.pinned ? "Unpin session" : "Pin session"}
+                  aria-label={session.pinned ? "Unpin session" : "Pin session"}
+                >
+                  <Pin className={session.pinned ? "size-3 bolder" : "size-3"} />
+                </button>
+              )}
+
               <div className="node-actions">
                 <RowActionGroup
                   actions={
                     <>
-                      {!readOnly && onTogglePin && (
-                        <button
-                          type="button"
-                          className={`icon-action-btn session-pin-btn${session.pinned ? " pinned" : ""}`}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void onTogglePin(agent.id, session.id, !session.pinned);
-                          }}
-                          title={session.pinned ? "Unpin session" : "Pin session"}
-                          aria-label={session.pinned ? "Unpin session" : "Pin session"}
-                        >
-                          <Pin size={12} fill={session.pinned ? "currentColor" : "none"} />
-                        </button>
-                      )}
                       {!readOnly && (
                         <button
                           type="button"
