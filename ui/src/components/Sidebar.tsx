@@ -463,12 +463,12 @@ export function Sidebar({
               <span className="node-metadata-icons">
                 {hasNotes && (
                   <span className="node-metadata-icon" title="Has notes">
-                    <StickyNote className="size-2.5 text-amber-300" />
+                    <StickyNote size={11} className="text-amber-300" />
                   </span>
                 )}
                 {hasProperties && (
                   <span className="node-metadata-icon" title="Has properties">
-                    <Braces className="size-2.5 text-emerald-300" />
+                    <Braces size={11} className="text-emerald-300" />
                   </span>
                 )}
               </span>

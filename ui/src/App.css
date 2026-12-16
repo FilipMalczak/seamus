@@ -10321,6 +10321,13 @@ a.changes-pr-badge:hover {
 }
 
 
+.node-metadata-icon svg {
+  width: 11px;
+  height: 11px;
+  display: block;
+}
+
+
 .metadata-tree-labels {
   display: block;
   flex: 1;
