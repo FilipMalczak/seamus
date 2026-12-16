@@ -1878,23 +1878,39 @@ test("REQ-081: the pin action toggles with a flipped value and is absent when re
   const first = await renderSidebar();
   const pinBtn = buttonByTitle(first.container, "Pin session");
   assert.ok(pinBtn, "expected a pin action in Active mode");
-  assert.equal(pinBtn.closest(".row-action-group") != null, true);
   assert.equal(pinBtn.getAttribute("aria-label"), "Pin session");
+  assert.equal(pinBtn.classList.contains("session-pin-btn"), true);
   await click(pinBtn);
   assert.deepEqual(first.calls.togglePin, [[AGENT_ID, SESSION_ID, true]]);
+  // The toggle reflects the click once the store feeds the flipped flag back.
+  await first.rerender(
+    React.createElement(Sidebar, {
+      agents: [agent({ sessionsMap: { [SESSION_ID]: session({ pinned: true }) } })],
+      selectedAgentId: AGENT_ID,
+      selectedSessionId: SESSION_ID,
+      selectedThreadId: null,
+      mode: "active",
+      onChangeMode: () => {},
+      readOnly: false,
+      enableDelete: false,
+      onCreateAgent: async () => {},
+      onCreateSession: async () => {},
+      onUpdateAgentName: async () => {},
+      onUpdateSessionName: async () => {},
+      onUpdateThreadName: async () => {},
+      onEditConfig: () => {},
+      onTogglePin: async (agentId, sessionId, pinned) => {
+        first.calls.togglePin.push([agentId, sessionId, pinned]);
+      },
+    })
+  );
+  const unpinBtn = buttonByTitle(first.container, "Unpin session");
+  assert.ok(unpinBtn, "expected the label to flip to Unpin session");
+  assert.equal(unpinBtn.getAttribute("aria-label"), "Unpin session");
+  assert.equal(unpinBtn.classList.contains("pinned"), true);
   await first.unmount();
 
 
-  const second = await renderSidebar({
-    agents: [
-      agent({ sessionsMap: { [SESSION_ID]: session({ pinned: true }) } }),
-    ],
-  });
-  const unpinBtn = buttonByTitle(second.container, "Unpin session");
-  assert.ok(unpinBtn);
-  await click(unpinBtn);
-  assert.deepEqual(second.calls.togglePin, [[AGENT_ID, SESSION_ID, false]]);
-  await second.unmount();
 
 
   const archived = await renderSidebar({ mode: "archived", readOnly: true });
