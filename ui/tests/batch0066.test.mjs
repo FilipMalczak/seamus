@@ -154,3 +154,139 @@ test("MessageItem keeps conversational anchor visible for closed tabbed artifact
   await click(chip);
   assert.deepEqual(opened, { kind: "plans", name: "plan-2" });
 });
+
+test("MessageItem omits inline ArtifactRenderer for stubbed tabbed artifact parts", async () => {
+  const msg = {
+    id: "assistant-3",
+    role: "assistant",
+    text: "",
+    timestamp: "2026-01-15T10:20:30.000Z",
+    parts: [
+      {
+        type: "tool_call",
+        id: "tc-3",
+        toolCall: {
+          id: "call-3",
+          name: "make_plan",
+          args: {},
+          result: '{"plan_id": "plan-3"}',
+          status: "completed",
+        },
+      },
+      {
+        type: "artifact",
+        id: "artifact-plan-3",
+        artifact: {
+          uuid: "plan-3",
+          name: "plan-3",
+          kind: "plans",
+        },
+      },
+    ],
+  };
+
+  const sessionArtifacts = [
+    {
+      kind: "plans",
+      family: "plans",
+      uuid: "plan-3",
+      name: "plan-3",
+      title: "Tabbed Plan",
+      is_closed: false,
+      manifest: { exposition: "tabbed", blocking: false, title: "Tabbed Plan" },
+      body: [{ id: "root", component: "Text", text: "Hello" }],
+    },
+  ];
+
+  const view = await renderComponent(
+    React.createElement(MessageItem, {
+      message: msg,
+      sessionArtifacts,
+      onOpenArtifactTab: () => {},
+    })
+  );
+
+  assert.equal(view.container.querySelector(".artifact-card"), null);
+  assert.equal(view.container.querySelector(".artifact-error-banner"), null);
+  const chip = view.container.querySelector(".artifact-anchor-chip");
+  assert.ok(chip, "expected anchor chip for tabbed artifact");
+});
+
+test("MessageItem hydrates stubbed embedded artifact part from sessionArtifacts", async () => {
+  const msg = {
+    id: "assistant-4",
+    role: "assistant",
+    text: "",
+    timestamp: "2026-01-15T10:20:30.000Z",
+    parts: [
+      {
+        type: "artifact",
+        id: "artifact-q-1",
+        artifact: {
+          uuid: "q-1",
+          name: "q-1",
+          kind: "questionnaires",
+        },
+      },
+    ],
+  };
+
+  const sessionArtifacts = [
+    {
+      kind: "questionnaires",
+      family: "questionnaires",
+      uuid: "q-1",
+      name: "q-1",
+      title: "Hydrated Questionnaire",
+      is_closed: false,
+      manifest: { name: "Hydrated Questionnaire", exposition: "embedded", blocking: true, buttons: [] },
+      body: [{ id: "root", component: "Text", text: "Question 1" }],
+      state: { dataModel: {}, clicksLeft: {}, last_event: null },
+    },
+  ];
+
+  const view = await renderComponent(
+    React.createElement(MessageItem, {
+      message: msg,
+      sessionArtifacts,
+    })
+  );
+
+  const card = view.container.querySelector(".artifact-card");
+  assert.ok(card, "expected hydrated embedded artifact card");
+  assert.equal(view.container.querySelector(".artifact-error-banner"), null);
+  assert.match(
+    view.container.querySelector(".artifact-header-title")?.textContent || "",
+    /Hydrated Questionnaire/
+  );
+});
+
+test("MessageItem skips unhydrated artifact stub when no components are available", async () => {
+  const msg = {
+    id: "assistant-5",
+    role: "assistant",
+    text: "",
+    timestamp: "2026-01-15T10:20:30.000Z",
+    parts: [
+      {
+        type: "artifact",
+        id: "artifact-missing",
+        artifact: {
+          uuid: "missing-1",
+          name: "missing-1",
+          kind: "plans",
+        },
+      },
+    ],
+  };
+
+  const view = await renderComponent(
+    React.createElement(MessageItem, {
+      message: msg,
+      sessionArtifacts: [],
+    })
+  );
+
+  assert.equal(view.container.querySelector(".artifact-card"), null);
+  assert.equal(view.container.querySelector(".artifact-error-banner"), null);
+});
