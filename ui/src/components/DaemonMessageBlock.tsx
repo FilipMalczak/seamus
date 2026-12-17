@@ -59,26 +59,6 @@ export function DaemonMessageBlock({
       </button>
       {isOpen && (
         <div className="daemon-card-body">
-          {hasReasoning && (
-            <div className="daemon-reasoning-card">
-              <button
-                type="button"
-                className="daemon-reasoning-header"
-                onClick={() => setIsReasoningOpen((prev) => !prev)}
-                title="Toggle daemon reasoning"
-              >
-                <span>Reasoning</span>
-                {isReasoningOpen ? (
-                  <ChevronDown className="size-3.5 text-zinc-400 shrink-0" />
-                ) : (
-                  <ChevronRight className="size-3.5 text-zinc-400 shrink-0" />
-                )}
-              </button>
-              {isReasoningOpen && (
-                <div className="daemon-reasoning-text">{info.reasoning}</div>
-              )}
-            </div>
-          )}
           {cleanPrompt && (
             <div className="daemon-prompt-card">
               <button
@@ -96,6 +76,26 @@ export function DaemonMessageBlock({
               </button>
               {isPromptOpen && (
                 <pre className="daemon-prompt-text">{cleanPrompt}</pre>
+              )}
+            </div>
+          )}
+      {hasReasoning && (
+            <div className="daemon-reasoning-card">
+              <button
+                type="button"
+                className="daemon-reasoning-header"
+                onClick={() => setIsReasoningOpen((prev) => !prev)}
+                title="Toggle daemon reasoning"
+              >
+                <span>Reasoning</span>
+                {isReasoningOpen ? (
+                  <ChevronDown className="size-3.5 text-zinc-400 shrink-0" />
+                ) : (
+                  <ChevronRight className="size-3.5 text-zinc-400 shrink-0" />
+                )}
+              </button>
+              {isReasoningOpen && (
+                <div className="daemon-reasoning-text">{info.reasoning}</div>
               )}
             </div>
           )}
