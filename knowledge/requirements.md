@@ -51,9 +51,10 @@ Requirements, rationale, provenance, and stable IDs.
   1. A hierarchical tree sidebar organizing Agents, Sessions, and Threads with operational status badges.
   2. A conversational workspace connecting to the SSE stream to display past messages, live streaming tokens, and tool calls.
   3. An in-browser modal for editing raw JSON configuration templates with format validation.
-- **Rationale**: Provides developers and users with immediate visual control, conversational interaction, and simple configuration editing without requiring backend API tools.
-- **Provenance**: [0003-SUPERSEDED-react-web-ui.md](../decisions/0003-SUPERSEDED-react-web-ui.md).
-- **Linked Invariants**: [INV-008](./invariants.md#inv-008-ui-client-side-busy-guard).
+  4. A transient Chat focus presentation that preserves selected-tab/URL state and mounted Chat/Terminal components while filtering the focus transcript to ordinary user and assistant response text.
+- **Rationale**: Provides developers and users with immediate visual control, conversational interaction, and simple configuration editing without requiring backend API tools, while also offering a distraction-reduced Chat presentation.
+- **Provenance**: [0003-SUPERSEDED-react-web-ui.md](../decisions/0003-SUPERSEDED-react-web-ui.md), [0127-chat-focus-mode.md](../decisions/0127-chat-focus-mode.md).
+- **Linked Invariants**: [INV-008](./invariants.md#inv-008-ui-client-side-busy-guard), [INV-096](./invariants.md#inv-096-focus-mode-preserves-selection-mounts-and-transcript-projection).
 
 ### REQ-009: Default Session and Open Thread Automatic Creation, Zero-Prompt UX & Auto-Focus
 - **Description**: Creating an entity (Agent, Session, Thread) must never prompt for a name during creation. Creating an agent immediately instantiates a default session (`name = None`), which instantiates an initial open thread (`name = None`). Creating an entity auto-selects down to the active open thread and automatically focuses the message composer input field. Entity names can be renamed later via explicit edit actions; non-empty names are displayed in the tree and breadcrumbs, falling back to full UUIDs when unset or empty.

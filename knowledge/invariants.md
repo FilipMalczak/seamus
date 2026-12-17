@@ -626,6 +626,11 @@ Properties and rules that must always hold across the repository.
 - **Enforcement**: `src/seamus/harness/budget.py` (`BudgetEvaluator`, `BudgetMiddleware`, `_compose_advisory`), `src/seamus/harness/runner.py` (`_budget_on_usage`, `_persist_budget_pause`, `_handle_budget_unpause`, `_seed_budget_meter`), `src/seamus/config/models.py` (`BudgetRule._validate_rule`, `execution_fingerprint`), `src/seamus/persistence/events.py`, `src/seamus/harness/messages.py`, `src/seamus/persistence/checkpointer.py`, `tests/test_budget.py`, `tests/test_config.py`, `tests/test_session_pause.py`, `tests/test_steerable.py`.
 
 
+### INV-096: Focus Mode Preserves Selection, Mounts, and Transcript Projection
+- **Statement**: Chat focus mode is transient presentation state only: it does not modify the selected main tab or URL, does not unmount ChatArea or TerminalView, and derives its transcript from ordinary user messages and assistant response text without mutating shared stream messages or normal transcript settings. Ready activity is inert only for an active, unpaused `AWAITING_USER` session; pause is available only while actively working.
+- **Justification**: [REQ-008](./requirements.md#req-008-web-ui-with-navigation-tree-real-time-streaming--json-config-editor), [0127-chat-focus-mode.md](../decisions/0127-chat-focus-mode.md).
+- **Enforcement**: Focus state and retained panel rendering in `App.tsx`, focus projection and activity control in `ChatArea.tsx`, and UI component tests.
+
 ### INV-095: Pinned Visibility, Resolution, and Filter-Only Semantics
 - **Statement**:
   1. **Archived is never pinned-visible**: The Pinned roster sources only from the active tree (`GET /tree`), so an archived session can never be surfaced as pinned even though archiving leaves the `pinned` column untouched.

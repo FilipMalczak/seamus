@@ -138,6 +138,7 @@ interface ChatAreaProps {
   onChangeHealthMode?: (mode: HealthMode) => Promise<void>;
   onReseedSession?: () => Promise<void>;
   onOpenHealthInspector?: () => void;
+  focusMode?: boolean;
   threadCostUsd?: number | null;
   sessionCostUsd?: number | null;
   onUsageUpdate?: (event: UsageUpdatedEvent) => void;
@@ -190,6 +191,7 @@ export function ChatArea({
   onChangeHealthMode,
   onReseedSession,
   onOpenHealthInspector,
+  focusMode = false,
   threadCostUsd = null,
   sessionCostUsd = null,
   onUsageUpdate,
@@ -623,6 +625,50 @@ export function ChatArea({
   }, [messages, allBubbles, anchorBubbleId, uiBatchSize, showHealth, showDaemons]);
 
   // Compute 1-based index for each bubble if part of a streak exceeding the threshold
+  const focusMessages = useMemo(() => {
+    const hiddenPrefixes = [SUPERVISORY_MESSAGE_INDICATOR, SYNTHETIC_MESSAGE_INDICATOR];
+    return messages.flatMap((message) => {
+      if (
+        message.role === "system" ||
+        message.daemon ||
+        message.comment ||
+        message.threadTransition ||
+        message.attemptTransition ||
+        message.runError ||
+        message.inferenceStopped ||
+        message.healthEvent ||
+        hiddenPrefixes.some((prefix) => message.text?.startsWith(prefix))
+      ) {
+        return [];
+      }
+      if (message.role !== "user" && message.role !== "assistant") return [];
+      if (message.role === "assistant" && message.parts?.some((part) => part.type === "text" && hiddenPrefixes.some((prefix) => part.content.startsWith(prefix)))) return [];
+      const textParts = message.parts?.filter((part) => part.type === "text") ?? [];
+      const text = message.role === "user"
+        ? message.text
+        : message.text?.trim()
+          ? message.text
+          : textParts.map((part) => part.content).join("");
+      if (!text.trim()) return [];
+      return [{
+        ...message,
+        role: message.role,
+        text,
+        parts: undefined,
+        toolCalls: undefined,
+        reasoning: undefined,
+        daemon: undefined,
+        comment: undefined,
+        hiddenBefore: undefined,
+        threadTransition: undefined,
+        attemptTransition: undefined,
+        runError: undefined,
+        inferenceStopped: undefined,
+        healthEvent: undefined,
+      }];
+    });
+  }, [messages]);
+
   const sequenceIndices = useMemo(() => {
     return computeBubbleSequenceIndices(messages, sequenceThreshold, {
       showReasoning,
@@ -1024,7 +1070,7 @@ export function ChatArea({
   };
 
   return (
-    <main className="chat-main">
+    <main className={`chat-main${focusMode ? " chat-focus-mode" : ""}`}>
       <div className="chat-top-bar">
         <div className="chat-breadcrumbs">
           <span className="crumb-item">
@@ -1038,30 +1084,38 @@ export function ChatArea({
           {isSessionView ? (
             <span className="crumb-item crumb-item-thread crumb-item-session-view">
               <span className="crumb-thread">Session View</span>
-              <span className={`thread-mode-badge mode-${currentThreadMode}`}>
-                {currentModeLabel}
-              </span>
-              <span className={`thread-state-badge ${isOpen ? "state-open" : "state-closed"}`}>
-                {isOpen ? "Active Open Thread" : "Closed Thread"}
-              </span>
+              {!focusMode && (
+                <>
+                  <span className={`thread-mode-badge mode-${currentThreadMode}`}>
+                    {currentModeLabel}
+                  </span>
+                  <span className={`thread-state-badge ${isOpen ? "state-open" : "state-closed"}`}>
+                    {isOpen ? "Active Open Thread" : "Closed Thread"}
+                  </span>
+                </>
+              )}
             </span>
           ) : (
             <span className="crumb-item crumb-item-thread">
               <span className="crumb-thread">
                 {thread.name || thread.id}
               </span>
-              <span className={`thread-mode-badge mode-${currentThreadMode}`}>
-                {currentModeLabel}
-              </span>
-              <span className={`thread-state-badge ${isOpen ? "state-open" : "state-closed"}`}>
-                {isOpen ? "Active Open Thread" : "Closed Thread"}
-              </span>
+              {!focusMode && (
+                <>
+                  <span className={`thread-mode-badge mode-${currentThreadMode}`}>
+                    {currentModeLabel}
+                  </span>
+                  <span className={`thread-state-badge ${isOpen ? "state-open" : "state-closed"}`}>
+                    {isOpen ? "Active Open Thread" : "Closed Thread"}
+                  </span>
+                </>
+              )}
             </span>
           )}
         </div>
 
         <div className="chat-top-actions">
-          {sessionStatus === "ACTIVE" && onChangeHealthMode && (
+          {!focusMode && sessionStatus === "ACTIVE" && onChangeHealthMode && (
             <div className="health-pill-wrapper">
               <button
                 type="button"
@@ -1152,7 +1206,7 @@ export function ChatArea({
                 : `${formatCost(threadCostUsd)} / ${formatCost(sessionCostUsd)}`}
             </span>
           )}
-          <button
+          {!focusMode && <button
             type="button"
             className="btn-secondary transcript-export-btn"
             data-testid="chat-transcript-export"
@@ -1162,8 +1216,9 @@ export function ChatArea({
           >
             <FileText className="size-3" />
             <span>Export</span>
-          </button>
-          {sessionStatus === "ACTIVE" && onSwitchMode && (            <div className="mode-selector-group" role="group" aria-label="Operational Mode">
+          </button>}
+          {sessionStatus === "ACTIVE" && onSwitchMode && (
+            <div className="mode-selector-group" role="group" aria-label="Operational Mode">
               <button
                 type="button"
                 className={`mode-selector-btn ${activeSessionMode === "chat" ? "active" : ""}`}
@@ -1186,7 +1241,21 @@ export function ChatArea({
               </button>
             </div>
           )}
-          {sessionStatus === "ACTIVE" && status !== "ERROR" && onTogglePauseSession && (
+          {focusMode ? (
+            status === "AWAITING_USER" && !sessionPaused && sessionStatus === "ACTIVE" ? (
+              <button type="button" className="focus-activity focus-activity-ready" disabled title="Ready for your input" aria-label="Ready for your input">
+                <CheckCircle2 className="size-4" />
+              </button>
+            ) : isBusy && !sessionPaused && sessionStatus === "ACTIVE" && onTogglePauseSession ? (
+              <button type="button" className="focus-activity focus-activity-working" onClick={onTogglePauseSession} title="Pause session" aria-label="Pause session">
+                <Pause className="size-4" />
+              </button>
+            ) : (
+              <span className={`focus-activity focus-activity-${status === "ERROR" || sessionStatus === "FAILED" ? "error" : "inactive"}`} role="img" aria-label={sessionPaused ? "Session paused" : status === "ERROR" ? "Execution error" : sessionStatus === "KILLED" || sessionStatus === "FAILED" ? "Session ended" : "Inactive"}>
+                {status === "ERROR" || sessionStatus === "FAILED" ? <AlertCircle className="size-4" /> : sessionPaused ? <Pause className="size-4" /> : <Square className="size-3" />}
+              </span>
+            )
+          ) : sessionStatus === "ACTIVE" && status !== "ERROR" && onTogglePauseSession && (
             <button
               type="button"
               className={`btn-pause-session${sessionPaused ? " active" : ""}`}
@@ -1204,7 +1273,7 @@ export function ChatArea({
               <span>{sessionPaused ? (isBusy ? "Pausing..." : "Paused") : "Pause"}</span>
             </button>
           )}
-          {sessionStatus === "ACTIVE" && status !== "ERROR" && onKillSession && (
+          {!focusMode && sessionStatus === "ACTIVE" && status !== "ERROR" && onKillSession && (
             <button
               type="button"
               className="btn-kill-session"
@@ -1215,11 +1284,11 @@ export function ChatArea({
               <span>Kill Session</span>
             </button>
           )}
-          {renderStatusBadge()}
+          {!focusMode && renderStatusBadge()}
         </div>
       </div>
 
-      {isSessionView && sessionAttempts && sessionAttempts.length > 1 && onSelectAttempt && (
+      {!focusMode && isSessionView && sessionAttempts && sessionAttempts.length > 1 && onSelectAttempt && (
         <div className="attempt-strip" role="navigation" aria-label="Execution Attempts">
           <span className="attempt-strip-label">Attempts:</span>
           <div className="attempt-strip-pills">
@@ -1247,7 +1316,7 @@ export function ChatArea({
         </div>
       )}
 
-      {isViewingHistoricalAttempt && selectedAttempt && onSelectAttempt && (
+      {!focusMode && isViewingHistoricalAttempt && selectedAttempt && onSelectAttempt && (
         <div className="historical-attempt-notice">
           <Clock className="size-4 text-amber-400" />
           <span>
@@ -1263,7 +1332,7 @@ export function ChatArea({
         </div>
       )}
 
-      {sessionStatus === "KILLED" && (
+      {!focusMode && sessionStatus === "KILLED" && (
         <div className="terminal-session-notice notice-killed">
           <Ban className="size-4 text-zinc-400" />
           <span>
@@ -1272,7 +1341,7 @@ export function ChatArea({
         </div>
       )}
 
-      {sessionStatus === "FAILED" && (
+      {!focusMode && sessionStatus === "FAILED" && (
         <div className="terminal-session-notice notice-failed">
           <AlertTriangle className="size-4 text-rose-400 shrink-0" />
           <div className="terminal-session-notice-body">
@@ -1293,7 +1362,7 @@ export function ChatArea({
         ref={viewportRef}
         onScroll={handleScroll}
       >
-        {messages.length === 0 ? (
+        {(focusMode ? focusMessages.length === 0 : messages.length === 0) ? (
           <div className="empty-state">
             {unmatchedProvenance.map((prov, pIdx) => (
               <div key={`unmatched-${prov.parent_session_id}-${pIdx}`} className="chat-initial-provenance">
@@ -1337,7 +1406,7 @@ export function ChatArea({
           </div>
         ) : (
           <>
-            {loadingOlder && (
+            {!focusMode && loadingOlder && (
               <div
                 style={{
                   display: "flex",
@@ -1353,7 +1422,7 @@ export function ChatArea({
                 <span>Loading older messages...</span>
               </div>
             )}
-            {!loadingOlder && hasMoreBefore && (
+            {!focusMode && !loadingOlder && hasMoreBefore && (
               <div
                 style={{
                   display: "flex",
@@ -1380,7 +1449,8 @@ export function ChatArea({
                 </button>
               </div>
             )}
-            {renderedMessages.map((msg, mIdx) => {
+            {(focusMode ? focusMessages : renderedMessages).map((msg, mIdx) => {
+              if (focusMode && (msg.role === "system" || msg.daemon || msg.comment || msg.runError || msg.healthEvent || msg.inferenceStopped || msg.threadTransition || msg.attemptTransition)) return null;
               if (msg.attemptTransition) {
                 return (
                   <div key={msg.id} data-bubble-id={msg.id}>
@@ -1865,7 +1935,7 @@ export function ChatArea({
         </div>
       </div>
 
-      {transcriptOpen && agentId && sessionId && (
+      {!focusMode && transcriptOpen && agentId && sessionId && (
         <TranscriptExportModal
           agentId={agentId}
           sessionId={sessionId}

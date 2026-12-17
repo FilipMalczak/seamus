@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Eye, FileText, GitBranch, GitPullRequest, MessageSquare, Terminal as TerminalIcon, X } from "lucide-react";
+import { Eye, FileText, Focus, GitBranch, GitPullRequest, MessageSquare, ScanBox, Terminal as TerminalIcon, X } from "lucide-react";
 import {
   getConfigTemplate,
   getSystemInfo,
@@ -96,6 +96,7 @@ export function App() {
   const [activeMainTab, setActiveMainTab] = useState<string>(() =>
     typeof window !== "undefined" ? parseTabFromSearch(window.location.search) : "chat"
   );
+  const [focusMode, setFocusMode] = useState(false);
   const [sidebarMode, setSidebarMode] = useState<SidebarMode>(() => {
     if (typeof window === "undefined") return "active";
     const params = new URLSearchParams(window.location.search);
@@ -779,8 +780,18 @@ export function App() {
           title="Drag to resize (Double-click to reset 1:2)"
         />
 
-        <div className="main-panel">
+        <div className={`main-panel${focusMode ? " focus-mode" : ""}`}>
           <div className="main-panel-tabs">
+            <button
+              type="button"
+              className="focus-mode-toggle"
+              title={focusMode ? "Focus mode off" : "Focus mode on"}
+              aria-label={focusMode ? "Focus mode off" : "Focus mode on"}
+              aria-pressed={focusMode}
+              onClick={() => setFocusMode((enabled) => !enabled)}
+            >
+              {focusMode ? <Focus className="size-4" /> : <ScanBox className="size-4" />}
+            </button>
             <button
               type="button"
               className={`main-tab ${activeMainTab === "chat" ? "active" : ""}`}
@@ -902,7 +913,7 @@ export function App() {
           <div className="main-panel-content">
             <div
               style={{
-                display: activeMainTab === "chat" ? "flex" : "none",
+                display: focusMode || activeMainTab === "chat" ? "flex" : "none",
                 height: "100%",
                 width: "100%",
                 flexDirection: "column",
@@ -928,6 +939,7 @@ export function App() {
                 </div>
               )}
               <ChatArea
+                focusMode={focusMode}
                 agentId={selectedAgentId}
                 agentName={activeAgent?.name || null}
                 sessionId={selectedSessionId}

@@ -190,6 +190,7 @@ async function renderChatArea(options = {}) {
       agentName: "agent",
       sessionId: SESSION_ID,
       sessionName: "session",
+      focusMode: options.focusMode ?? false,
       sessionStatus: options.sessionStatus ?? "ACTIVE",
       sessionPaused: options.sessionPaused ?? false,
       onKillSession: options.onKillSession,
@@ -293,6 +294,64 @@ test("compact stream shows a fetched trailing summary immediately", async () => 
   assert.equal(handle.container.querySelectorAll(".compact-stream-separator").length, 1);
   assert.match(handle.container.textContent, /2 reasoning sections, 1 tool call/);
 
+  await handle.unmount();
+});
+
+test("focus mode presents a minimal header and distinguishes ready, working, and error states", async () => {
+  let pauseCount = 0;
+  const ready = await renderChatArea({ focusMode: true, onTogglePauseSession: () => { pauseCount += 1; } });
+  assert.equal(ready.container.querySelector(".thread-mode-badge"), null);
+  assert.equal(ready.container.querySelector(".thread-state-badge"), null);
+  assert.equal(ready.container.querySelector(".status-pill"), null);
+  assert.equal(ready.container.querySelector(".transcript-export-btn"), null);
+  const readyButton = ready.container.querySelector(".focus-activity-ready");
+  assert.ok(readyButton?.disabled);
+  await click(readyButton);
+  assert.equal(pauseCount, 0);
+  await ready.unmount();
+
+  const working = await renderChatArea({
+    focusMode: true,
+    status: "EXECUTING_TOOL",
+    onTogglePauseSession: () => { pauseCount += 1; },
+  });
+  const workingButton = working.container.querySelector(".focus-activity-working");
+  assert.ok(workingButton);
+  await click(workingButton);
+  assert.equal(pauseCount, 1);
+  await working.unmount();
+
+  const error = await renderChatArea({ focusMode: true, status: "ERROR", onTogglePauseSession: () => { pauseCount += 1; } });
+  assert.equal(error.container.querySelector(".focus-activity-working"), null);
+  assert.equal(error.container.querySelector(".focus-activity-ready"), null);
+  assert.ok(error.container.querySelector('[aria-label="Execution error"]'));
+  await error.unmount();
+});
+
+test("focus transcript includes user and assistant response text but excludes diagnostics", async () => {
+  const handle = await renderChatArea({
+    focusMode: true,
+    onMessages: async () => new Response(JSON.stringify({
+      messages: [
+        { id: "user-ordinary", role: "user", text: "User prompt", timestamp: "2026-01-01T00:00:00Z" },
+        { id: "assistant-ordinary", role: "assistant", text: "Assistant answer", timestamp: "2026-01-01T00:00:01Z" },
+        { id: "assistant-parts", role: "assistant", text: "", parts: [{ id: "p-text", type: "text", content: "Parts answer" }, { id: "p-reasoning", type: "reasoning", content: "Private reasoning" }, { id: "p-tool", type: "tool_call", toolCall: { id: "tc", name: "private tool", args: {}, status: "done" } }], timestamp: "2026-01-01T00:00:02Z" },
+        { id: "supervisor", role: "assistant", text: "<SUPERVISORY MESSAGE INDICATOR>Directive only", timestamp: "2026-01-01T00:00:03Z" },
+        { id: "synthetic", role: "assistant", text: "<SYNTHETIC MESSAGE INDICATOR>Platform note", timestamp: "2026-01-01T00:00:04Z" },
+        { id: "daemon", role: "assistant", text: "Daemon answer", daemon: { kind: "naming" }, timestamp: "2026-01-01T00:00:05Z" },
+        { id: "system", role: "system", text: "System diagnostic", timestamp: "2026-01-01T00:00:06Z" },
+      ],
+      total_bubbles: 7,
+      has_more_before: false,
+      has_more_after: false,
+    }), { status: 200, headers: { "Content-Type": "application/json" } }),
+  });
+  await settleInAct(60);
+  const text = handle.container.querySelector(".chat-viewport").textContent;
+  assert.match(text, /User prompt/);
+  assert.match(text, /Assistant answer/);
+  assert.match(text, /Parts answer/);
+  assert.doesNotMatch(text, /Private reasoning|private tool|Directive only|Platform note|Daemon answer|System diagnostic/);
   await handle.unmount();
 });
 
