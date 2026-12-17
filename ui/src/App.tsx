@@ -34,6 +34,7 @@ import { SettingsModal } from "./components/SettingsModal";
 import { Sidebar, type SidebarMode } from "./components/Sidebar";
 import { TerminalView } from "./components/TerminalView";
 import { useAgentsTree } from "./hooks/useAgentsTree";
+import { readBooleanStorage, writeBooleanStorage } from "./utils/booleanStorage";
 import "./App.css";
 
 const DEFAULT_SIDEBAR_RATIO = 1 / 3;
@@ -43,27 +44,7 @@ const SHOW_HEALTH_STORAGE_KEY = "seamus.chat.showHealth";
 const SHOW_SUBAGENTS_STORAGE_KEY = "seamus.chat.showSubagents";
 const SHOW_DAEMONS_STORAGE_KEY = "seamus.chat.showDaemons";
 const COMPACT_MODE_STORAGE_KEY = "seamus.chat.compactMode";
-
-function readBooleanStorage(key: string, fallback: boolean): boolean {
-  try {
-    if (typeof window === "undefined" || !window.localStorage) return fallback;
-    const raw = window.localStorage.getItem(key);
-    if (raw === null) return fallback;
-    return raw !== "false";
-  } catch {
-    return fallback;
-  }
-}
-
-function writeBooleanStorage(key: string, value: boolean): void {
-  try {
-    if (typeof window !== "undefined" && window.localStorage) {
-      window.localStorage.setItem(key, String(value));
-    }
-  } catch {
-    // Ignore storage errors in restricted environments
-  }
-}
+const FOCUS_MODE_STORAGE_KEY = "seamus.chat.focusMode";
 
 /**
  * Tabs that remain meaningful for archived entities. Terminal and GIT details are live-only
@@ -96,7 +77,9 @@ export function App() {
   const [activeMainTab, setActiveMainTab] = useState<string>(() =>
     typeof window !== "undefined" ? parseTabFromSearch(window.location.search) : "chat"
   );
-  const [focusMode, setFocusMode] = useState(false);
+  const [focusMode, setFocusMode] = useState<boolean>(() =>
+    readBooleanStorage(FOCUS_MODE_STORAGE_KEY, false)
+  );
   const [sidebarMode, setSidebarMode] = useState<SidebarMode>(() => {
     if (typeof window === "undefined") return "active";
     const params = new URLSearchParams(window.location.search);
@@ -788,7 +771,13 @@ export function App() {
               title={focusMode ? "Focus mode off" : "Focus mode on"}
               aria-label={focusMode ? "Focus mode off" : "Focus mode on"}
               aria-pressed={focusMode}
-              onClick={() => setFocusMode((enabled) => !enabled)}
+              onClick={() =>
+                setFocusMode((enabled) => {
+                  const next = !enabled;
+                  writeBooleanStorage(FOCUS_MODE_STORAGE_KEY, next);
+                  return next;
+                })
+              }
             >
               {focusMode ? <Focus className="size-4" /> : <ScanBox className="size-4" />}
             </button>

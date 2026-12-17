@@ -57,6 +57,7 @@ async function pushEvent(stream, event) {
 let cleanupDom;
 let React;
 let ChatArea;
+let booleanStorage;
 
 const AGENT_ID = "11111111-1111-4111-8111-111111111111";
 const SESSION_ID = "22222222-2222-4222-8222-222222222222";
@@ -230,6 +231,7 @@ before(async () => {
   cleanupDom = setupClientDom();
   React = (await import("react")).default;
   ({ ChatArea } = await loadModule("components/ChatArea.tsx"));
+  booleanStorage = await loadModule("utils/booleanStorage.ts");
 });
 
 after(async () => {
@@ -648,6 +650,59 @@ test("visibility toggles keep hidden bubbles in memory (zero refetch) and upfetc
   assert.match(handle2.container.textContent, /execute/);
   assert.equal(stub2.stream.closed, false);
   await handle2.unmount();
+});
+
+test("REQ-008: focus preference persists locally and focused header keeps coordinates beside actions", async () => {
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const appSource = fs.readFileSync(
+    path.resolve(import.meta.dirname, "../src/App.tsx"),
+    "utf8"
+  );
+  const storageSource = fs.readFileSync(
+    path.resolve(import.meta.dirname, "../src/utils/booleanStorage.ts"),
+    "utf8"
+  );
+  const chatAreaSource = fs.readFileSync(
+    path.resolve(import.meta.dirname, "../src/components/ChatArea.tsx"),
+    "utf8"
+  );
+  const appCss = fs.readFileSync(
+    path.resolve(import.meta.dirname, "../src/App.css"),
+    "utf8"
+  );
+
+  assert.ok(appSource.includes('const FOCUS_MODE_STORAGE_KEY = "seamus.chat.focusMode";'));
+  assert.ok(appSource.includes("readBooleanStorage(FOCUS_MODE_STORAGE_KEY, false)"));
+  assert.ok(appSource.includes("writeBooleanStorage(FOCUS_MODE_STORAGE_KEY, next)"));
+  assert.ok(storageSource.includes("return fallback;"));
+  assert.ok(storageSource.includes("catch {\n    // Ignore storage errors in restricted environments"));
+  assert.equal(booleanStorage.readBooleanStorage("seamus.chat.focusMode", false), false);
+  localStorage.setItem("seamus.chat.focusMode", "true");
+  assert.equal(booleanStorage.readBooleanStorage("seamus.chat.focusMode", false), true);
+  booleanStorage.writeBooleanStorage("seamus.chat.focusMode", false);
+  assert.equal(localStorage.getItem("seamus.chat.focusMode"), "false");
+
+  const storageDescriptor = Object.getOwnPropertyDescriptor(window, "localStorage");
+  Object.defineProperty(window, "localStorage", {
+    configurable: true,
+    get() {
+      throw new Error("storage unavailable");
+    },
+  });
+  try {
+    assert.equal(booleanStorage.readBooleanStorage("seamus.chat.focusMode", false), false);
+    assert.doesNotThrow(() => booleanStorage.writeBooleanStorage("seamus.chat.focusMode", true));
+  } finally {
+    Object.defineProperty(window, "localStorage", storageDescriptor);
+  }
+
+  const breadcrumbsIndex = chatAreaSource.indexOf('className="chat-breadcrumbs"');
+  const actionsIndex = chatAreaSource.indexOf('className="chat-top-actions"');
+  assert.ok(breadcrumbsIndex >= 0 && actionsIndex > breadcrumbsIndex);
+  assert.ok(appCss.includes(".chat-focus-mode .chat-breadcrumbs {\n  flex: 1 1 0%;\n  min-width: 0;"));
+  assert.ok(appCss.includes(".chat-focus-mode .chat-top-bar {\n  align-items: center;\n  flex-wrap: nowrap;"));
+  assert.ok(appCss.includes("  overflow-x: auto;\n  flex-wrap: nowrap;"));
 });
 
 test("App renders reasoning and tool toggles once inside the top main-panel-tabs bar", async () => {

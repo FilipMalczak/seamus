@@ -627,9 +627,9 @@ Properties and rules that must always hold across the repository.
 
 
 ### INV-096: Focus Mode Preserves Selection, Mounts, and Transcript Projection
-- **Statement**: Chat focus mode is transient presentation state only: it does not modify the selected main tab or URL, does not unmount ChatArea or TerminalView, and derives its transcript from ordinary user messages and assistant response text without mutating shared stream messages or normal transcript settings. Ready activity is inert only for an active, unpaused `AWAITING_USER` session; pause is available only while actively working.
-- **Justification**: [REQ-008](./requirements.md#req-008-web-ui-with-navigation-tree-real-time-streaming--json-config-editor), [0127-chat-focus-mode.md](../decisions/0127-chat-focus-mode.md).
-- **Enforcement**: Focus state and retained panel rendering in `App.tsx`, focus projection and activity control in `ChatArea.tsx`, and UI component tests.
+- **Statement**: Chat focus mode is browser-local presentation preference state, defaulting off when unset and safely falling back when storage is unavailable. It does not modify the selected main tab or URL, does not unmount ChatArea or TerminalView, and derives its transcript from ordinary user messages and assistant response text without mutating shared stream messages or normal transcript settings. In focus mode, coordinates remain left of the mode, budget, cost, and activity controls on one header row; constrained action controls may scroll horizontally rather than overlap coordinates. Ready activity is inert only for an active, unpaused `AWAITING_USER` session; pause is available only while actively working.
+- **Justification**: [REQ-008](./requirements.md#req-008-web-ui-with-navigation-tree-real-time-streaming--json-config-editor), [0127-chat-focus-mode.md](../decisions/0127-chat-focus-mode.md), [0129-chat-focus-mode-preference-and-header.md](../decisions/0129-chat-focus-mode-preference-and-header.md).
+- **Enforcement**: Browser preference state and retained panel rendering in `App.tsx`, focus header/projection and activity control in `ChatArea.tsx` and `App.css`, and UI component tests.
 
 ### INV-095: Pinned Visibility, Resolution, and Filter-Only Semantics
 - **Statement**:

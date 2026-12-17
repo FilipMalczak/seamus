@@ -3162,15 +3162,22 @@ body {
 }
 
 .chat-focus-mode .chat-breadcrumbs {
-  flex: 1 1 100%;
+  flex: 1 1 0%;
+  min-width: 0;
 }
 
 .chat-focus-mode .chat-top-bar {
-  align-items: flex-start;
+  align-items: center;
+  flex-wrap: nowrap;
 }
 
 .chat-focus-mode .chat-top-actions {
-  width: 100%;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 70%;
+  overflow-x: auto;
+  flex-wrap: nowrap;
+  white-space: nowrap;
   justify-content: flex-end;
   gap: 0.7rem;
 }
