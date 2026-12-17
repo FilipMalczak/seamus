@@ -336,6 +336,20 @@ test("focus mode presents a minimal header and distinguishes ready, working, and
   assert.equal(pauseCount, 2);
   await paused.unmount();
 
+  const pausingWhileBusy = await renderChatArea({
+    focusMode: true,
+    status: "EXECUTING_TOOL",
+    sessionPaused: true,
+    onTogglePauseSession: () => { pauseCount += 1; },
+  });
+  const drainingResumeButton = pausingWhileBusy.container.querySelector('[aria-label="Resume session"]');
+  assert.ok(drainingResumeButton);
+  assert.equal(drainingResumeButton.tagName, "BUTTON");
+  assert.ok(drainingResumeButton.classList.contains("focus-activity-resume"));
+  await click(drainingResumeButton);
+  assert.equal(pauseCount, 3);
+  await pausingWhileBusy.unmount();
+
   const pausedWithoutCallback = await renderChatArea({ focusMode: true, sessionPaused: true });
   assert.equal(pausedWithoutCallback.container.querySelector('[aria-label="Resume session"]'), null);
   assert.ok(pausedWithoutCallback.container.querySelector('[aria-label="Session paused"]'));
@@ -366,7 +380,7 @@ test("focus mode presents a minimal header and distinguishes ready, working, and
   assert.equal(error.container.querySelector(".focus-activity-ready"), null);
   assert.equal(error.container.querySelector('[aria-label="Resume session"]'), null);
   assert.ok(error.container.querySelector('[aria-label="Execution error"]'));
-  assert.equal(pauseCount, 2);
+  assert.equal(pauseCount, 3);
   await error.unmount();
 });
 

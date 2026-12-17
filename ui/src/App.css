@@ -3235,12 +3235,19 @@ body {
   opacity: 1;
 }
 
-.focus-activity-working,
-.focus-activity-resume {
+.focus-activity-working {
   order: 4;
   color: var(--accent-primary);
   border-color: rgba(56, 189, 248, 0.4);
   background: rgba(56, 189, 248, 0.12);
+  cursor: pointer;
+}
+
+.focus-activity-resume {
+  order: 4;
+  color: #4ade80;
+  border-color: rgba(74, 222, 128, 0.45);
+  background: rgba(74, 222, 128, 0.16);
   cursor: pointer;
 }
 

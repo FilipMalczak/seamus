@@ -1270,8 +1270,14 @@ export function ChatArea({
               <button type="button" className="focus-activity focus-activity-ready" disabled title="Ready for your input" aria-label="Ready for your input">
                 <CheckCircle2 className="size-4" />
               </button>
-            ) : sessionPaused && !isBusy && sessionStatus === "ACTIVE" && onTogglePauseSession ? (
-              <button type="button" className="focus-activity focus-activity-resume" onClick={onTogglePauseSession} title="Resume paused session" aria-label="Resume session">
+            ) : sessionPaused && sessionStatus === "ACTIVE" && onTogglePauseSession ? (
+              <button
+                type="button"
+                className="focus-activity focus-activity-resume"
+                onClick={onTogglePauseSession}
+                title={isBusy ? "Draining active tools before pausing; click to resume" : "Resume paused session"}
+                aria-label="Resume session"
+              >
                 <Play className="size-4" />
               </button>
             ) : isBusy && !sessionPaused && sessionStatus === "ACTIVE" && onTogglePauseSession ? (
