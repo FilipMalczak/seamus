@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Eye, FileText, Focus, GitBranch, GitPullRequest, MessageSquare, ScanBox, Terminal as TerminalIcon, X } from "lucide-react";
+import { Eye, FileText, GitBranch, GitPullRequest, MessageSquare, ScanBox, Terminal as TerminalIcon, X } from "lucide-react";
 import {
   getConfigTemplate,
   getSystemInfo,
@@ -80,6 +80,12 @@ export function App() {
   const [focusMode, setFocusMode] = useState<boolean>(() =>
     readBooleanStorage(FOCUS_MODE_STORAGE_KEY, false)
   );
+  const toggleFocusMode = useCallback(() =>
+    setFocusMode((enabled) => {
+      const next = !enabled;
+      writeBooleanStorage(FOCUS_MODE_STORAGE_KEY, next);
+      return next;
+    }), []);
   const [sidebarMode, setSidebarMode] = useState<SidebarMode>(() => {
     if (typeof window === "undefined") return "active";
     const params = new URLSearchParams(window.location.search);
@@ -765,22 +771,18 @@ export function App() {
 
         <div className={`main-panel${focusMode ? " focus-mode" : ""}`}>
           <div className="main-panel-tabs">
-            <button
-              type="button"
-              className="focus-mode-toggle"
-              title={focusMode ? "Focus mode off" : "Focus mode on"}
-              aria-label={focusMode ? "Focus mode off" : "Focus mode on"}
-              aria-pressed={focusMode}
-              onClick={() =>
-                setFocusMode((enabled) => {
-                  const next = !enabled;
-                  writeBooleanStorage(FOCUS_MODE_STORAGE_KEY, next);
-                  return next;
-                })
-              }
-            >
-              {focusMode ? <Focus className="size-4" /> : <ScanBox className="size-4" />}
-            </button>
+            {!focusMode && (
+              <button
+                type="button"
+                className="focus-mode-toggle"
+                title="Focus mode on"
+                aria-label="Focus mode on"
+                aria-pressed={false}
+                onClick={toggleFocusMode}
+              >
+                <ScanBox className="size-4" />
+              </button>
+            )}
             <button
               type="button"
               className={`main-tab ${activeMainTab === "chat" ? "active" : ""}`}
@@ -929,6 +931,7 @@ export function App() {
               )}
               <ChatArea
                 focusMode={focusMode}
+                onToggleFocusMode={toggleFocusMode}
                 agentId={selectedAgentId}
                 agentName={activeAgent?.name || null}
                 sessionId={selectedSessionId}

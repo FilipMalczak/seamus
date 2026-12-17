@@ -192,6 +192,7 @@ async function renderChatArea(options = {}) {
       sessionId: SESSION_ID,
       sessionName: "session",
       focusMode: options.focusMode ?? false,
+      onToggleFocusMode: options.onToggleFocusMode,
       sessionStatus: options.sessionStatus ?? "ACTIVE",
       sessionPaused: options.sessionPaused ?? false,
       onKillSession: options.onKillSession,
@@ -323,10 +324,49 @@ test("focus mode presents a minimal header and distinguishes ready, working, and
   assert.equal(pauseCount, 1);
   await working.unmount();
 
-  const error = await renderChatArea({ focusMode: true, status: "ERROR", onTogglePauseSession: () => { pauseCount += 1; } });
+  const paused = await renderChatArea({
+    focusMode: true,
+    sessionPaused: true,
+    onTogglePauseSession: () => { pauseCount += 1; },
+  });
+  const resumeButton = paused.container.querySelector('[aria-label="Resume session"]');
+  assert.ok(resumeButton);
+  assert.equal(resumeButton.tagName, "BUTTON");
+  await click(resumeButton);
+  assert.equal(pauseCount, 2);
+  await paused.unmount();
+
+  const pausedWithoutCallback = await renderChatArea({ focusMode: true, sessionPaused: true });
+  assert.equal(pausedWithoutCallback.container.querySelector('[aria-label="Resume session"]'), null);
+  assert.ok(pausedWithoutCallback.container.querySelector('[aria-label="Session paused"]'));
+  await pausedWithoutCallback.unmount();
+
+  const ended = await renderChatArea({
+    focusMode: true,
+    sessionStatus: "KILLED",
+    sessionPaused: true,
+    onTogglePauseSession: () => { pauseCount += 1; },
+  });
+  assert.equal(ended.container.querySelector('[aria-label="Resume session"]'), null);
+  assert.ok(ended.container.querySelector('[aria-label="Session ended"]'));
+  await ended.unmount();
+
+  const failed = await renderChatArea({
+    focusMode: true,
+    sessionStatus: "FAILED",
+    sessionPaused: true,
+    onTogglePauseSession: () => { pauseCount += 1; },
+  });
+  assert.equal(failed.container.querySelector('[aria-label="Resume session"]'), null);
+  assert.ok(failed.container.querySelector('[aria-label="Session ended"]'));
+  await failed.unmount();
+
+  const error = await renderChatArea({ focusMode: true, status: "ERROR", sessionPaused: true, onTogglePauseSession: () => { pauseCount += 1; } });
   assert.equal(error.container.querySelector(".focus-activity-working"), null);
   assert.equal(error.container.querySelector(".focus-activity-ready"), null);
+  assert.equal(error.container.querySelector('[aria-label="Resume session"]'), null);
   assert.ok(error.container.querySelector('[aria-label="Execution error"]'));
+  assert.equal(pauseCount, 2);
   await error.unmount();
 });
 
@@ -652,7 +692,7 @@ test("visibility toggles keep hidden bubbles in memory (zero refetch) and upfetc
   await handle2.unmount();
 });
 
-test("REQ-008: focus preference persists locally and focused header keeps coordinates beside actions", async () => {
+test("REQ-008: focus preference persists locally and focused header keeps toggle before coordinates", async () => {
   const fs = await import("node:fs");
   const path = await import("node:path");
   const appSource = fs.readFileSync(
@@ -700,9 +740,30 @@ test("REQ-008: focus preference persists locally and focused header keeps coordi
   const breadcrumbsIndex = chatAreaSource.indexOf('className="chat-breadcrumbs"');
   const actionsIndex = chatAreaSource.indexOf('className="chat-top-actions"');
   assert.ok(breadcrumbsIndex >= 0 && actionsIndex > breadcrumbsIndex);
-  assert.ok(appCss.includes(".chat-focus-mode .chat-breadcrumbs {\n  flex: 1 1 0%;\n  min-width: 0;"));
+  assert.ok(appCss.includes(".chat-focus-mode .chat-breadcrumbs {\n  flex: 1 1 0%;\n  min-width: 0;\n  flex-wrap: nowrap;\n  overflow-x: auto;\n  white-space: nowrap;"));
   assert.ok(appCss.includes(".chat-focus-mode .chat-top-bar {\n  align-items: center;\n  flex-wrap: nowrap;"));
   assert.ok(appCss.includes("  overflow-x: auto;\n  flex-wrap: nowrap;"));
+  assert.match(appSource, /<div className="main-panel-tabs">\s*\{!focusMode && \(/);
+  assert.ok(appCss.includes(".focus-mode .main-panel-tabs {\n  display: none;"));
+  assert.ok(appSource.includes("onToggleFocusMode={toggleFocusMode}"));
+
+  let toggles = 0;
+  const focused = await renderChatArea({
+    focusMode: true,
+    onToggleFocusMode: () => { toggles += 1; },
+  });
+  const breadcrumbs = focused.container.querySelector(".chat-breadcrumbs");
+  const focusToggle = breadcrumbs.querySelector(".focus-mode-toggle");
+  assert.equal(breadcrumbs.firstElementChild, focusToggle);
+  assert.equal(focusToggle.getAttribute("aria-label"), "Focus mode off");
+  assert.equal(focusToggle.getAttribute("aria-pressed"), "true");
+  await click(focusToggle);
+  assert.equal(toggles, 1);
+  await focused.unmount();
+
+  const standard = await renderChatArea({ focusMode: false, onToggleFocusMode: () => { toggles += 1; } });
+  assert.equal(standard.container.querySelector(".focus-mode-toggle"), null);
+  await standard.unmount();
 });
 
 test("App renders reasoning and tool toggles once inside the top main-panel-tabs bar", async () => {

@@ -13,11 +13,13 @@ import {
   Clock,
   Copy,
   FileText,
+  Focus,
   HeartPulse,
   Loader2,
   Maximize2,
   Minimize2,
   Pause,
+  Play,
   Sparkles,
   Square,
   Wrench,
@@ -139,6 +141,7 @@ interface ChatAreaProps {
   onReseedSession?: () => Promise<void>;
   onOpenHealthInspector?: () => void;
   focusMode?: boolean;
+  onToggleFocusMode?: () => void;
   threadCostUsd?: number | null;
   sessionCostUsd?: number | null;
   onUsageUpdate?: (event: UsageUpdatedEvent) => void;
@@ -192,6 +195,7 @@ export function ChatArea({
   onReseedSession,
   onOpenHealthInspector,
   focusMode = false,
+  onToggleFocusMode,
   threadCostUsd = null,
   sessionCostUsd = null,
   onUsageUpdate,
@@ -1073,6 +1077,18 @@ export function ChatArea({
     <main className={`chat-main${focusMode ? " chat-focus-mode" : ""}`}>
       <div className="chat-top-bar">
         <div className="chat-breadcrumbs">
+          {focusMode && onToggleFocusMode && (
+            <button
+              type="button"
+              className="focus-mode-toggle"
+              title="Focus mode off"
+              aria-label="Focus mode off"
+              aria-pressed={true}
+              onClick={onToggleFocusMode}
+            >
+              <Focus className="size-4" />
+            </button>
+          )}
           <span className="crumb-item">
             <span className="crumb-agent">{agentName || agentId || "Agent"}</span>
             <span className="crumb-sep">/</span>
@@ -1242,17 +1258,29 @@ export function ChatArea({
             </div>
           )}
           {focusMode ? (
-            status === "AWAITING_USER" && !sessionPaused && sessionStatus === "ACTIVE" ? (
+            status === "ERROR" || sessionStatus === "FAILED" ? (
+              <span className="focus-activity focus-activity-error" role="img" aria-label={status === "ERROR" ? "Execution error" : "Session ended"}>
+                <AlertCircle className="size-4" />
+              </span>
+            ) : sessionStatus === "KILLED" ? (
+              <span className="focus-activity focus-activity-inactive" role="img" aria-label="Session ended">
+                <Square className="size-3" />
+              </span>
+            ) : status === "AWAITING_USER" && !sessionPaused && sessionStatus === "ACTIVE" ? (
               <button type="button" className="focus-activity focus-activity-ready" disabled title="Ready for your input" aria-label="Ready for your input">
                 <CheckCircle2 className="size-4" />
+              </button>
+            ) : sessionPaused && !isBusy && sessionStatus === "ACTIVE" && onTogglePauseSession ? (
+              <button type="button" className="focus-activity focus-activity-resume" onClick={onTogglePauseSession} title="Resume paused session" aria-label="Resume session">
+                <Play className="size-4" />
               </button>
             ) : isBusy && !sessionPaused && sessionStatus === "ACTIVE" && onTogglePauseSession ? (
               <button type="button" className="focus-activity focus-activity-working" onClick={onTogglePauseSession} title="Pause session" aria-label="Pause session">
                 <Pause className="size-4" />
               </button>
             ) : (
-              <span className={`focus-activity focus-activity-${status === "ERROR" || sessionStatus === "FAILED" ? "error" : "inactive"}`} role="img" aria-label={sessionPaused ? "Session paused" : status === "ERROR" ? "Execution error" : sessionStatus === "KILLED" || sessionStatus === "FAILED" ? "Session ended" : "Inactive"}>
-                {status === "ERROR" || sessionStatus === "FAILED" ? <AlertCircle className="size-4" /> : sessionPaused ? <Pause className="size-4" /> : <Square className="size-3" />}
+              <span className="focus-activity focus-activity-inactive" role="img" aria-label={sessionPaused ? "Session paused" : "Inactive"}>
+                {sessionPaused ? <Pause className="size-4" /> : <Square className="size-3" />}
               </span>
             )
           ) : sessionStatus === "ACTIVE" && status !== "ERROR" && onTogglePauseSession && (

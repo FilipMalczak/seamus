@@ -3130,7 +3130,10 @@ body {
   flex-shrink: 0;
 }
 
-.focus-mode .main-panel-tabs > .main-tab,
+.focus-mode .main-panel-tabs {
+  display: none;
+}
+
 .focus-mode .main-panel-tab-toggles {
   display: none;
 }
@@ -3164,6 +3167,9 @@ body {
 .chat-focus-mode .chat-breadcrumbs {
   flex: 1 1 0%;
   min-width: 0;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  white-space: nowrap;
 }
 
 .chat-focus-mode .chat-top-bar {
@@ -3214,7 +3220,8 @@ body {
   opacity: 1;
 }
 
-.focus-activity-working {
+.focus-activity-working,
+.focus-activity-resume {
   order: 4;
   color: var(--accent-primary);
   border-color: rgba(56, 189, 248, 0.4);
