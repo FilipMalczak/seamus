@@ -50,16 +50,31 @@ function makeConfig(overrides = {}) {
  * @param {object|null} configTemplate The template config.
  * @returns {Promise<object>} The render handle plus recorded handler calls.
  */
-async function renderHeader(configTemplate) {
+async function renderHeader(configTemplate, options = {}) {
   const calls = [];
-  const handle = await renderComponent(
-    React.createElement(Header, {
-      configTemplate,
-      onOpenConfigTemplate: () => calls.push("config-template"),
-      onOpenSystemSettings: () => calls.push("system-settings"),
-    })
-  );
-  return { ...handle, calls };
+  const previousNotification = Object.getOwnPropertyDescriptor(globalThis, "Notification");
+  Object.defineProperty(globalThis, "Notification", {
+    configurable: true,
+    value: { permission: options.notificationPermission ?? "denied" },
+  });
+  try {
+    const handle = await renderComponent(
+      React.createElement(Header, {
+        configTemplate,
+        focusMode: options.focusMode ?? false,
+        onToggleFocusMode: () => calls.push("focus-mode"),
+        onOpenConfigTemplate: () => calls.push("config-template"),
+        onOpenSystemSettings: () => calls.push("system-settings"),
+      })
+    );
+    return { ...handle, calls };
+  } finally {
+    if (previousNotification) {
+      Object.defineProperty(globalThis, "Notification", previousNotification);
+    } else {
+      delete globalThis.Notification;
+    }
+  }
 }
 
 /** The header element. */
@@ -123,6 +138,44 @@ test("REQ-008: the header renders both configuration entry points", async () => 
 
   assert.ok(buttonByTitle(container, "Edit System Settings"));
   assert.ok(buttonByTitle(container, "Edit singleton Config Template"));
+
+  await unmount();
+});
+
+test("the focus-mode action sits between Notify (when present) and Settings", async () => {
+  const withNotify = await renderHeader(makeConfig(), { notificationPermission: "default" });
+  const notifyButton = buttonByTitle(
+    withNotify.container,
+    "Enable desktop notifications when an agent needs input"
+  );
+  const focusButton = buttonByTitle(withNotify.container, "Focus mode on");
+  const settingsButton = buttonByTitle(withNotify.container, "Edit System Settings");
+  assert.ok(notifyButton);
+  assert.ok(focusButton);
+  assert.ok(settingsButton);
+  assert.equal(focusButton.nextElementSibling, settingsButton);
+  assert.equal(notifyButton.nextElementSibling, focusButton);
+  assert.equal(focusButton.querySelector("svg").getAttribute("class").includes("size-4"), true);
+  await click(focusButton);
+  assert.deepEqual(withNotify.calls, ["focus-mode"]);
+  await withNotify.unmount();
+
+  const withoutNotify = await renderHeader(makeConfig(), { notificationPermission: "denied" });
+  const focusButtonWithoutNotify = buttonByTitle(withoutNotify.container, "Focus mode on");
+  assert.equal(focusButtonWithoutNotify.nextElementSibling, buttonByTitle(withoutNotify.container, "Edit System Settings"));
+  await withoutNotify.unmount();
+});
+
+test("the focused-mode action is named Developer mode", async () => {
+  const { container, unmount, calls } = await renderHeader(makeConfig(), { focusMode: true });
+  const focusButton = buttonByTitle(container, "Developer mode");
+
+  assert.ok(focusButton);
+  assert.equal(focusButton.getAttribute("aria-label"), "Developer mode");
+  assert.equal(focusButton.getAttribute("aria-pressed"), "true");
+  assert.equal(focusButton.querySelector("svg").getAttribute("class").includes("size-4"), true);
+  await click(focusButton);
+  assert.deepEqual(calls, ["focus-mode"]);
 
   await unmount();
 });

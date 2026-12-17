@@ -13,7 +13,6 @@ import {
   Clock,
   Copy,
   FileText,
-  Focus,
   HeartPulse,
   Loader2,
   Maximize2,
@@ -141,7 +140,6 @@ interface ChatAreaProps {
   onReseedSession?: () => Promise<void>;
   onOpenHealthInspector?: () => void;
   focusMode?: boolean;
-  onToggleFocusMode?: () => void;
   threadCostUsd?: number | null;
   sessionCostUsd?: number | null;
   onUsageUpdate?: (event: UsageUpdatedEvent) => void;
@@ -195,7 +193,6 @@ export function ChatArea({
   onReseedSession,
   onOpenHealthInspector,
   focusMode = false,
-  onToggleFocusMode,
   threadCostUsd = null,
   sessionCostUsd = null,
   onUsageUpdate,
@@ -1077,18 +1074,6 @@ export function ChatArea({
     <main className={`chat-main${focusMode ? " chat-focus-mode" : ""}`}>
       <div className="chat-top-bar">
         <div className="chat-breadcrumbs">
-          {focusMode && onToggleFocusMode && (
-            <button
-              type="button"
-              className="focus-mode-toggle"
-              title="Focus mode off"
-              aria-label="Focus mode off"
-              aria-pressed={true}
-              onClick={onToggleFocusMode}
-            >
-              <Focus className="size-4" />
-            </button>
-          )}
           <span className="crumb-item">
             <span className="crumb-agent">{agentName || agentId || "Agent"}</span>
             <span className="crumb-sep">/</span>
