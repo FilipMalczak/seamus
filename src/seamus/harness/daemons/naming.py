@@ -19,8 +19,11 @@ logger = logging.getLogger(__name__)
 THREAD_NAMING_INSTRUCTIONS = (
     "You are an expert conversation naming daemon.\n"
     "Analyze the provided user and assistant messages (including created artifacts and actions) "
-    "for this conversation thread and generate a concise, human-readable, URL-safe slug that "
-    "captures the thread's core topic or goal.\n\n"
+    "for this conversation thread and name its stable, overarching core topic or goal.\n"
+    "Prioritize that underlying intent over the most recent incidental activity, implementation, "
+    "or testing details. Compare it with the current name and its provenance. If the current "
+    "effective name still accurately captures the core topic, output exactly <no-change> rather "
+    "than renaming it. Do not make generic or recency-driven changes.\n\n"
     "Requirements:\n"
     "- Slug format: lowercase alphanumeric characters and single hyphens only "
     "(^[a-z0-9]+(-[a-z0-9]+)*$).\n"
@@ -29,15 +32,18 @@ THREAD_NAMING_INSTRUCTIONS = (
     "'token-redirect-bug', 'database-backend-selection').\n"
     "- Avoid generic names like 'chat', 'session', 'test', 'untitled', 'conversation'.\n"
     "- Slugs to avoid: Do NOT reuse any slug listed in Occupied Slugs.\n"
-    "- Output: Print ONLY the raw slug string. "
+    "- Output: Print ONLY the raw slug string or the exact marker <no-change>. "
     "Do NOT add markdown, quotes, explanations, or punctuation."
 )
 
 SESSION_NAMING_INSTRUCTIONS = (
     "You are an expert project workspace naming daemon.\n"
-    "Analyze the slugs and summaries of all conversation threads within this session and generate "
-    "a concise, human-readable, URL-safe slug that captures the overarching project, feature, "
-    "or objective of the entire session.\n\n"
+    "Analyze the names and summaries of all visible conversation threads within this session "
+    "and name the stable, overarching project, feature, or objective of the entire session.\n"
+    "Prioritize that underlying intent over recent incidental activity, implementation, or testing "
+    "details. Compare it with the current session name and provenance. If the effective name still "
+    "accurately captures the core topic, output exactly <no-change> rather than "
+    "renaming it. Do not make generic or recency-driven changes.\n\n"
     "Requirements:\n"
     "- Slug format: lowercase alphanumeric characters and single hyphens only "
     "(^[a-z0-9]+(-[a-z0-9]+)*$).\n"
@@ -46,7 +52,7 @@ SESSION_NAMING_INSTRUCTIONS = (
     "(e.g., 'sandbox-docker-isolation', 'vault-secrets-integration').\n"
     "- Avoid generic names like 'work', 'project', 'agent', 'development'.\n"
     "- Slugs to avoid: Do NOT reuse any slug listed in Occupied Session Slugs.\n"
-    "- Output: Print ONLY the raw slug string. "
+    "- Output: Print ONLY the raw slug string or the exact marker <no-change>. "
     "Do NOT add markdown, quotes, explanations, or punctuation."
 )
 
@@ -71,7 +77,12 @@ async def execute_thread_naming(runner: SessionAgentRunner, thread: Thread) -> s
     history_text = format_thread_history(runner.session.resolve_thread_events(thread.id))
 
     occupied_str = "\n".join(f"- {s}" for s in sorted(occupied)) if occupied else "(none)"
-    input_payload = f"Occupied Slugs:\n{occupied_str}\n\nMessages:\n{history_text}"
+    input_payload = (
+        f"Current Thread Name (custom/user-set): {thread.custom_name or '(none)'}\n"
+        f"Current Thread Name (daemon-generated): {thread.daemon_name or '(none)'}\n"
+        f"Current Thread Name (effective): {thread.name or '(none)'}\n\n"
+        f"Occupied Slugs:\n{occupied_str}\n\nMessages:\n{history_text}"
+    )
 
     try:
         raw = await invoke_daemon(
@@ -96,6 +107,20 @@ async def execute_thread_naming(runner: SessionAgentRunner, thread: Thread) -> s
         )
     finally:
         await flush_runner_usage(runner)
+    if raw == "<no-change>":
+        try:
+            await runner._emit_daemon_answer(
+                daemon_kind="naming",
+                text=raw,
+                thread=thread,
+                scope="thread",
+                model=model,
+                prompt=format_daemon_prompt(THREAD_NAMING_INSTRUCTIONS, input_payload),
+            )
+        except Exception:
+            logger.debug("Failed emitting thread naming daemon answer", exc_info=True)
+        return None
+
     slug = parse_loose_slug(raw, occupied_slugs=occupied)
     if not slug:
         return None
@@ -203,10 +228,26 @@ async def execute_session_naming(runner: SessionAgentRunner) -> str | None:
         else set()
     )
 
-    thread_slugs = [t.name or str(t.id) for t in runner.session.resolve_attempt_threads()]
+    visible_threads = runner.session.resolve_attempt_threads()
     occupied_str = "\n".join(f"- {s}" for s in sorted(occupied)) if occupied else "(none)"
-    threads_str = "\n".join(f"- {s}" for s in thread_slugs) if thread_slugs else "(none)"
-    input_payload = f"Occupied Session Slugs:\n{occupied_str}\n\nThreads in Session:\n{threads_str}"
+    threads_str = (
+        "\n".join(
+            "- Thread ID: "
+            f"{thread.id}; custom/user-set name: {thread.custom_name or '(none)'}; "
+            f"daemon-generated name: {thread.daemon_name or '(none)'}; "
+            f"effective name: {thread.name or '(none)'}"
+            for thread in visible_threads
+        )
+        if visible_threads
+        else "(none)"
+    )
+    input_payload = (
+        f"Current Session Name (custom/user-set): {runner.session.custom_name or '(none)'}\n"
+        f"Current Session Name (daemon-generated): {runner.session.daemon_name or '(none)'}\n"
+        f"Current Session Name (effective): {runner.session.name or '(none)'}\n\n"
+        f"Occupied Session Slugs:\n{occupied_str}\n\n"
+        f"Visible Threads in Session:\n{threads_str}"
+    )
 
     try:
         raw = await invoke_daemon(
@@ -231,6 +272,22 @@ async def execute_session_naming(runner: SessionAgentRunner) -> str | None:
         )
     finally:
         await flush_runner_usage(runner)
+    if raw == "<no-change>":
+        target_thread = runner.session.get_open_thread()
+        if target_thread is not None:
+            try:
+                await runner._emit_daemon_answer(
+                    daemon_kind="naming",
+                    text=raw,
+                    thread=target_thread,
+                    scope="session",
+                    model=model,
+                    prompt=format_daemon_prompt(SESSION_NAMING_INSTRUCTIONS, input_payload),
+                )
+            except Exception:
+                logger.debug("Failed emitting session naming daemon answer", exc_info=True)
+        return None
+
     slug = parse_loose_slug(raw, occupied_slugs=occupied)
     if not slug:
         return None
