@@ -1,4 +1,4 @@
-# Transient Chat Focus Mode
+# 0127-03: Transient Chat Focus Mode
 
 ## Decision
 

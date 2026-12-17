@@ -18,6 +18,6 @@ Keeping the focus toggle next to coordinates makes focus entry and exit availabl
 
 ## Related
 
-- [0127-chat-focus-mode.md](./0127-chat-focus-mode.md)
-- [0129-chat-focus-mode-preference-and-header.md](./0129-chat-focus-mode-preference-and-header.md)
+- [0127-03-chat-focus-mode.md](./0127-03-chat-focus-mode.md)
+- [0129-02-chat-focus-mode-preference-and-header.md](./0129-02-chat-focus-mode-preference-and-header.md)
 - [INV-096](../knowledge/invariants.md#inv-096-focus-mode-preserves-selection-mounts-and-transcript-projection)
