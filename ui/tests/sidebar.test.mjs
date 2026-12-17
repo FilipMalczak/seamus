@@ -218,6 +218,9 @@ test("Sidebar renders the agent, session and thread nodes", async () => {
   assert.match(container.textContent, /my-agent/);
   assert.match(container.textContent, /Agent Tree/);
   assert.ok(container.querySelector(".tree-agent-node"));
+  const avatar = container.querySelector(".tree-agent-node .agent-node-avatar");
+  assert.ok(avatar, "agent node should include an avatar image");
+  assert.equal(avatar.getAttribute("src"), `/api/v-alpha/agent/${AGENT_ID}/avatar.svg`);
   assert.ok(container.querySelector(".tree-session-node"));
   assert.ok(container.querySelector(".tree-thread-node"));
 

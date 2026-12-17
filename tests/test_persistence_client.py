@@ -341,6 +341,31 @@ def test_client_get_authenticated_clone_url_with_owner(test_settings: Persistenc
     assert url == "http://testuser:testpassword@test-gitea:3000/agent-xyz/project-1.git"
 
 
+def test_client_update_org_avatar_success(test_settings: PersistenceSettings) -> None:
+    client = GiteaClient(test_settings)
+    mock_post = MagicMock()
+    mock_post.status_code = 204
+
+    with patch("httpx.Client.post", return_value=mock_post) as mock_call:
+        client.update_org_avatar("agent-1234", b"<svg/>")
+
+    assert mock_call.call_args.args[0] == "http://test-gitea:3000/api/v1/orgs/agent-1234/avatar"
+    assert mock_call.call_args.kwargs["files"] == {
+        "file": ("avatar.svg", b"<svg/>", "image/svg+xml")
+    }
+
+
+def test_client_update_org_avatar_failure(test_settings: PersistenceSettings) -> None:
+    client = GiteaClient(test_settings)
+    mock_post = MagicMock()
+    mock_post.status_code = 500
+    mock_post.text = "Upload failed"
+
+    with patch("httpx.Client.post", return_value=mock_post):
+        with pytest.raises(GiteaAPIError, match="Failed to update avatar"):
+            client.update_org_avatar("agent-1234", b"<svg/>")
+
+
 def test_client_rename_org_success(test_settings: PersistenceSettings) -> None:
     client = GiteaClient(test_settings)
     mock_post = MagicMock()

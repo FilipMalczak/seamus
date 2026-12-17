@@ -77,6 +77,19 @@ class GiteaClient:
         assert last_exc is not None
         raise last_exc
 
+    def update_org_avatar(self, org_name: str, svg: bytes) -> None:
+        """Upload an organization's SVG avatar, replacing its current logo."""
+        res = self._request(
+            "POST",
+            f"{self.base_url}/api/v1/orgs/{org_name}/avatar",
+            files={"file": ("avatar.svg", svg, "image/svg+xml")},
+        )
+        if res.status_code not in (200, 204):
+            raise GiteaAPIError(
+                f"Failed to update avatar for organization '{org_name}': "
+                f"status={res.status_code} body={res.text}"
+            )
+
     def touch_repo_home(self, repo_name: str, owner: str | None = None) -> bool:
         """Hit Gitea's web repository home route to trigger server-side is_empty reconciliation.
 

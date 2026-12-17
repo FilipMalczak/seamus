@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.12"
 resolution-markers = [
     "python_full_version >= '3.15'",
@@ -2144,6 +2144,15 @@ wheels = [
 ]
 
 [[package]]
+name = "python-avatars"
+version = "1.4.1"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/c2/b6/cca0fe90db8dd804a81dc1e428f40e168ac194d9a14d2b5268cdc45ef5d4/python_avatars-1.4.1.tar.gz", hash = "sha256:133dc0e1dfd778f0287aa6b6697da2677aeb3ce985ebf908205068e963165b0e", size = 215434, upload-time = "2024-07-14T09:54:36.542Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/b0/50/a6c79dd2e1b9de1aa64f3b38e10be972308dd004f94ac76f6ea6060c9fd5/python_avatars-1.4.1-py3-none-any.whl", hash = "sha256:ef97b1f8ac23583367705f876fbbac1cc118435982532d882ccc788e95663722", size = 301092, upload-time = "2024-07-14T09:54:34.629Z" },
+]
+
+[[package]]
 name = "python-dateutil"
 version = "2.9.0.post0"
 source = { registry = "https://pypi.org/simple" }
@@ -2395,6 +2404,7 @@ dependencies = [
     { name = "lmxml" },
     { name = "logfire", extra = ["fastapi"] },
     { name = "psycopg", extra = ["binary", "pool"] },
+    { name = "python-avatars" },
     { name = "python-dotenv" },
     { name = "sqlalchemy", extra = ["asyncio"] },
     { name = "uvicorn" },
@@ -2424,6 +2434,7 @@ requires-dist = [
     { name = "lmxml", specifier = ">=0.1.0" },
     { name = "logfire", extras = ["fastapi"], specifier = ">=5.4.0" },
     { name = "psycopg", extras = ["binary", "pool"], specifier = ">=3.2" },
+    { name = "python-avatars", specifier = "==1.4.1" },
     { name = "python-dotenv", specifier = ">=1.0.0" },
     { name = "sqlalchemy", extras = ["asyncio"], specifier = ">=2.0" },
     { name = "uvicorn", specifier = ">=0.34.0" },

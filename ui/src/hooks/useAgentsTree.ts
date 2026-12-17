@@ -38,6 +38,7 @@ import type {
 export type AgentsTreeMode = "active" | "archived" | "pinned";
 
 export type FullAgentNode = AgentSummary & {
+  avatarUrl: string;
   sessionsMap?: Record<string, SessionDetail>;
   isExpanded?: boolean;
 };
@@ -116,6 +117,7 @@ export function useAgentsTree(mode: AgentsTreeMode = "active") {
         }
         return {
           id: a.id,
+          avatarUrl: `/api/v-alpha/agent/${a.id}/avatar.svg`,
           name: a.name,
           created_at: a.created_at,
           last_touched_at: a.last_touched_at,

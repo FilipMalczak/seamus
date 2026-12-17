@@ -16,6 +16,7 @@ dependencies = [
     "lmxml>=0.1.0",
     "logfire[fastapi]>=5.4.0",
     "psycopg[binary,pool]>=3.2",
+    "python-avatars==1.4.1",
     "python-dotenv>=1.0.0",
     "sqlalchemy[asyncio]>=2.0",
     "uvicorn>=0.34.0",
