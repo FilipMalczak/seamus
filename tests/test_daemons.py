@@ -931,12 +931,18 @@ async def test_record_naming_message_triggers_on_message_stepback(
     t1 = session.create_thread()
 
     triggered_at: list[int] = []
+    session_triggered_at: list[int] = []
 
     async def fake_thread_naming(runner: Any, thread: Thread) -> str:
         triggered_at.append(thread.exchange_count)
         return "mock-slug"
 
+    async def fake_session_naming(runner: Any) -> str:
+        session_triggered_at.append(session.get_open_thread().exchange_count)
+        return "mock-session-slug"
+
     monkeypatch.setattr("seamus.harness.daemons.naming.execute_thread_naming", fake_thread_naming)
+    monkeypatch.setattr("seamus.harness.daemons.naming.execute_session_naming", fake_session_naming)
 
     fake_runner = MagicMock(spec=SessionAgentRunner)
     fake_runner.session = session
@@ -950,6 +956,20 @@ async def test_record_naming_message_triggers_on_message_stepback(
 
     assert t1.exchange_count == 7
     assert triggered_at == [1, 3, 7]
+
+    # A new execution thread starts both naming schedules from its own count,
+    # even though the aggregate session count is no longer a stepback value.
+    t1.append_event({"type": "TEXT_MESSAGE_CHUNK", "delta": "first thread"})
+    t2 = session.create_thread(reuse_empty=False)
+    assert session.total_exchange_count == 7
+    for _ in range(7):
+        SessionAgentRunner._record_naming_message(fake_runner, t2)
+        await asyncio.sleep(0)
+
+    assert t2.exchange_count == 7
+    assert session.total_exchange_count == 14
+    assert triggered_at == [1, 3, 7, 1, 3, 7]
+    assert session_triggered_at == [1, 3, 7]
 
 
 @pytest.mark.asyncio
