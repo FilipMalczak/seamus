@@ -914,6 +914,10 @@ def test_plan_phase_handoff_contracts_and_exploration_caps() -> None:
     )
     assert "/workspace/plan.md" in exec_none
     assert "Exploration cap" in exec_none
+    assert "Explicit newer user messages" in exec_none
+    assert "update the active task" in exec_none
+    assert "follow-ups are not scope creep" in exec_none
+    assert "clear user follow-up remains unresolved" in exec_none
     assert "resume_discussing" in discuss_prompt
     assert "discard()" not in discuss_prompt
     assert "resume_discussing" in make_seamus

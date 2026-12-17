@@ -15,6 +15,7 @@ from uuid import UUID
 from ag_ui.core.events import Event
 from pydantic import TypeAdapter
 
+from seamus.domain.avatars import render_agent_avatar
 from seamus.domain.entities import Agent, Session
 from seamus.persistence.atomic import atomic_write_json, atomic_write_text
 from seamus.persistence.client import GiteaClient
@@ -532,6 +533,7 @@ class GitWorkspaceManager:
             full_name=agent.name or f"Agent {agent.id}",
             description=f"Seamus organization for agent {agent.name or agent.id}",
         )
+        self.client.update_org_avatar(org_name, render_agent_avatar(agent.id))
 
         repo_name = self.get_agent_repo_name(agent.id)
         self.client.get_or_create_repo(
@@ -952,6 +954,7 @@ class GitWorkspaceManager:
                 full_name=f"Agent {target_agent.id}",
                 description=f"Seamus organization for agent {target_agent.id}",
             )
+            self.client.update_org_avatar(target_org, render_agent_avatar(target_agent.id))
             repo_names = self.get_movable_session_repos(source_org, session.id)
             project_copies = self._project_copies_by_repo_name(dst_dir)
             for repo_name in repo_names:

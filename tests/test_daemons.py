@@ -285,6 +285,108 @@ async def test_execute_thread_naming_single_thread_session() -> None:
 
 
 @pytest.mark.asyncio
+async def test_execute_thread_naming_no_change_preserves_names_and_emits_audit_answer() -> None:
+    cfg = AgentConfig(
+        inference=InferenceConfig(credential="test-key"),
+        model_name="openai/gpt-oss-120b",
+        daemons=DaemonsConfig(naming=DaemonNamingConfig(enabled=True, model="openai/gpt-4o-mini")),
+    )
+    session = Session(
+        agent_id=uuid4(), config=cfg, custom_name="custom-session", daemon_name="old-session"
+    )
+    thread = session.create_thread(name="custom-thread")
+    thread.daemon_name = "old-thread"
+
+    mock_runner = AsyncMock()
+    mock_runner.session = session
+    mock_runner._loaded_secret_versions = {}
+    mock_runner._resolve_agent_entity = MagicMock(return_value=None)
+    mock_runner.broadcaster = AsyncMock()
+
+    with (
+        patch(
+            "seamus.harness.daemons.naming.invoke_daemon",
+            new=AsyncMock(return_value="<no-change>"),
+        ) as invoke,
+        patch("seamus.harness.daemons.naming.parse_loose_slug") as parse_slug,
+    ):
+        result = await execute_thread_naming(mock_runner, thread)
+
+    assert result is None
+    assert thread.custom_name == "custom-thread"
+    assert thread.daemon_name == "old-thread"
+    assert session.custom_name == "custom-session"
+    assert session.daemon_name == "old-session"
+    assert invoke.await_args is not None
+    payload = invoke.await_args.kwargs["input_payload"]
+    assert "Current Thread Name (custom/user-set): custom-thread" in payload
+    assert "Current Thread Name (daemon-generated): old-thread" in payload
+    assert "Current Thread Name (effective): custom-thread" in payload
+    assert invoke.await_args is not None
+    instructions = invoke.await_args.kwargs["instructions"]
+    assert "overarching core topic" in instructions
+    assert "<no-change>" in instructions
+    mock_runner._emit_daemon_answer.assert_awaited_once()
+    emit_kwargs = mock_runner._emit_daemon_answer.await_args.kwargs
+    assert emit_kwargs["text"] == "<no-change>"
+    assert emit_kwargs.get("name") is None
+    parse_slug.assert_not_called()
+    mock_runner.broadcaster.broadcast.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_execute_session_naming_no_change_includes_provenance_and_visible_threads() -> None:
+    cfg = AgentConfig(
+        inference=InferenceConfig(credential="test-key"),
+        model_name="openai/gpt-oss-120b",
+        daemons=DaemonsConfig(naming=DaemonNamingConfig(enabled=True, model="openai/gpt-4o-mini")),
+    )
+    session = Session(agent_id=uuid4(), config=cfg, custom_name="custom-session")
+    session.daemon_name = "old-session"
+    first = session.create_thread(name="custom-first")
+    first.daemon_name = "daemon-first"
+    second = session.create_thread(reuse_empty=False)
+    second.daemon_name = "daemon-second"
+
+    mock_runner = AsyncMock()
+    mock_runner.session = session
+    mock_runner._loaded_secret_versions = {}
+    mock_runner._resolve_agent_entity = MagicMock(return_value=None)
+    mock_runner.broadcaster = AsyncMock()
+
+    with (
+        patch(
+            "seamus.harness.daemons.naming.invoke_daemon",
+            new=AsyncMock(return_value="<no-change>"),
+        ) as invoke,
+        patch("seamus.harness.daemons.naming.parse_loose_slug") as parse_slug,
+    ):
+        result = await execute_session_naming(mock_runner)
+
+    assert result is None
+    assert session.custom_name == "custom-session"
+    assert session.daemon_name == "old-session"
+    assert invoke.await_args is not None
+    payload = invoke.await_args.kwargs["input_payload"]
+    assert "Current Session Name (custom/user-set): custom-session" in payload
+    assert "Current Session Name (daemon-generated): old-session" in payload
+    assert "Current Session Name (effective): custom-session" in payload
+    for thread in (first, second):
+        entry = next(line for line in payload.splitlines() if str(thread.id) in line)
+        assert f"custom/user-set name: {thread.custom_name or '(none)'}" in entry
+        assert f"daemon-generated name: {thread.daemon_name}" in entry
+        assert f"effective name: {thread.name or '(none)'}" in entry
+    assert invoke.await_args is not None
+    instructions = invoke.await_args.kwargs["instructions"]
+    assert "overarching" in instructions
+    assert "<no-change>" in instructions
+    mock_runner._emit_daemon_answer.assert_awaited_once()
+    assert mock_runner._emit_daemon_answer.await_args.kwargs["text"] == "<no-change>"
+    parse_slug.assert_not_called()
+    mock_runner.broadcaster.broadcast.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_execute_session_naming_multi_thread() -> None:
     agent_id = uuid4()
     cfg = AgentConfig(

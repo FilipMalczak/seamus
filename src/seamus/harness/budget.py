@@ -52,8 +52,9 @@ _PHASE_DIRECTIVES: dict[str, str] = {
     "discuss": "Consolidate what is established and call `plan()` before doing more work.",
     "make": "Finalize the implementation for approval; defer anything not already in progress.",
     "execute": (
-        "Converge on the approved plan, prioritize verification of what is already done, "
-        "and report partial results instead of starting new scope."
+        "Converge on the approved plan and explicit user-requested follow-ups, prioritize "
+        "verification of what is already done, and report partial results instead of starting "
+        "agent-initiated new scope. Explicit later user requests remain actionable."
     ),
     "chat": "Wrap up the current answer concisely.",
 }

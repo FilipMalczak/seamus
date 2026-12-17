@@ -110,6 +110,9 @@ def test_move_transfers_repos_after_closing_sync_pr(
     ]
     client.get_or_create_org.assert_called_once()
     assert client.get_or_create_org.call_args.kwargs["org_name"] == target_org
+    client.update_org_avatar.assert_called_once()
+    assert client.update_org_avatar.call_args.args[0] == target_org
+    assert client.update_org_avatar.call_args.args[1].startswith(b"<svg")
 
 
 def test_move_rolls_back_directory_when_transfer_fails(

@@ -84,6 +84,12 @@ def test_initialize_agent_repo(
 
     agent_dir = manager.initialize_agent_repo(agent)
     assert (agent_dir / ".git").exists()
+    update_org_avatar = manager.client.update_org_avatar
+    assert isinstance(update_org_avatar, MagicMock)
+    assert update_org_avatar.call_count == 1
+    assert update_org_avatar.call_args.args[0] == f"agent-{agent.id.hex}"
+    assert update_org_avatar.call_args.args[1].startswith(b"<svg")
+    assert (agent_dir / ".git").exists()
     assert (agent_dir / ".gitignore").exists()
     assert (agent_dir / "data" / ".gitkeep").exists()
     assert not (agent_dir / "agent").exists()

@@ -1645,6 +1645,7 @@ export function ChatArea({
                   {isDraftBefore && renderComposer()}
                   <MessageItem
                     message={msg}
+                    agentAvatarUrl={agentId ? `/api/v-alpha/agent/${agentId}/avatar.svg` : undefined}
                     sequenceIndex={sequenceIndices.get(msg.id)}
                     sequenceIndices={sequenceIndices}
                     onBranch={onBranchMessage ? handleBranchItem : undefined}

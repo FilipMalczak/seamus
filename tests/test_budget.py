@@ -12,6 +12,7 @@ import pytest
 
 from seamus.config.models import BudgetConfig, BudgetRule
 from seamus.harness.budget import (
+    _PHASE_DIRECTIVES,
     BudgetEvaluator,
     BudgetMiddleware,
     offset_key,
@@ -138,6 +139,19 @@ def test_threshold_fires_once_and_coalesces_into_one_advisory() -> None:
     second = evaluator.on_usage(_record(attempt_id=attempt_id, input_tokens=300, output_tokens=200))
     assert second.advisories == []
     assert second.newly_crossed == []
+
+
+def test_execute_budget_advisory_preserves_explicit_follow_ups_boundary() -> None:
+    directive = _PHASE_DIRECTIVES["execute"]
+    assert "approved plan and explicit user-requested follow-ups" in directive
+    assert "Explicit later user requests remain actionable" in directive
+    assert "agent-initiated new scope" in directive
+
+    rule = BudgetRule(scope="session", token_limit=10, token_kind="total", thresholds=[0.5])
+    evaluator = _evaluator(BudgetConfig(rules=[rule]))
+    evaluator.set_active_context(thread_id=None, attempt_id=None, phase="execute")
+    check = evaluator.on_usage(_record(input_tokens=5))
+    assert directive in check.advisories[0]
 
 
 def test_advisories_are_queued_not_recomputed() -> None:

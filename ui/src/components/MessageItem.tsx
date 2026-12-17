@@ -3,7 +3,6 @@ import {
   AlertCircle,
   AlertTriangle,
   ArrowRight,
-  Bot,
   Brain,
   Check,
   ChevronDown,
@@ -17,7 +16,6 @@ import {
   Play,
   RotateCcw,
   ShieldAlert,
-  User,
   Zap,
 } from "lucide-react";
 import {
@@ -1001,6 +999,7 @@ function groupMessageParts(
 
 export function MessageItem({
   message,
+  agentAvatarUrl,
   sequenceIndex,
   sequenceIndices,
   onBranch,
@@ -1023,6 +1022,7 @@ export function MessageItem({
   onAddComment,
 }: {
   message: ChatMessage;
+  agentAvatarUrl?: string;
   sequenceIndex?: number;
   sequenceIndices?: Map<string, number>;
   onBranch?: BranchHandler;
@@ -1230,9 +1230,24 @@ export function MessageItem({
         ) : isSynthetic ? (
           <Zap className="size-4 text-amber-400" />
         ) : isUser ? (
-          <User className="size-4" />
+          <img
+            src="/avatars/user.svg"
+            alt=""
+            className="message-avatar-image"
+            onError={(event) => {
+              event.currentTarget.hidden = true;
+            }}
+          />
         ) : (
-          <Bot className="size-4 text-sky-400" />
+          <img
+            src={agentAvatarUrl || "/avatars/seamus.svg"}
+            data-agent-avatar-url={agentAvatarUrl}
+            alt=""
+            className="message-avatar-image"
+            onError={(event) => {
+              event.currentTarget.hidden = true;
+            }}
+          />
         )}
       </div>
 
