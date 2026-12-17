@@ -1,4 +1,4 @@
-# 0127: UUID-Derived Agent Avatars
+# 0127-02: UUID-Derived Agent Avatars
 
 ## Decision
 
