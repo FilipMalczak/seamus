@@ -354,3 +354,22 @@ test("REQ-033: normalizeComponents synthesizes default event when action only ha
   assert.ok(normBtn);
   assert.deepEqual(normBtn.action, { event: { name: "review_btn", context: {} } });
 });
+
+test("REQ-033: empty body does not trigger A2UI validation error and initializes once body arrives", async () => {
+  const emptyArtifact = makeArtifact({ body: [] });
+  const { container, rerender, unmount } = await renderArtifact({ artifact: emptyArtifact });
+  await settle();
+
+  assert.equal(container.querySelector(".artifact-error-banner"), null);
+
+  const populatedArtifact = makeArtifact({
+    body: [{ id: "root", component: "Text", text: "Loaded!" }],
+  });
+  await rerender(React.createElement(A2UIArtifactRenderer, { artifact: populatedArtifact }));
+  await settle();
+
+  assert.equal(container.querySelector(".artifact-error-banner"), null);
+  assert.ok(container.querySelector(".a2ui-surface-host"));
+
+  await unmount();
+});

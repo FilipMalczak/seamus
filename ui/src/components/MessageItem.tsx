@@ -1522,17 +1522,41 @@ export function MessageItem({
               }
 
               if (part.type === "artifact") {
+                const matchedArtifact = sessionArtifacts?.find(
+                  (a) =>
+                    (part.artifact?.uuid &&
+                      (a.uuid === part.artifact.uuid || a.name === part.artifact.uuid)) ||
+                    (part.artifact?.name &&
+                      (a.name === part.artifact.name || a.uuid === part.artifact.name))
+                );
+                const hasInlineComponents =
+                  Boolean(part.artifact?.body?.length) ||
+                  Boolean((part.artifact?.card as any)?.components?.length);
+                const resolvedArtifact =
+                  !hasInlineComponents && matchedArtifact ? matchedArtifact : part.artifact;
+                if (
+                  matchedArtifact?.manifest?.exposition === "tabbed" ||
+                  resolvedArtifact?.manifest?.exposition === "tabbed"
+                ) {
+                  return null;
+                }
+                const resolvedHasComponents =
+                  Boolean(resolvedArtifact?.body?.length) ||
+                  Boolean((resolvedArtifact?.card as any)?.components?.length);
+                if (!resolvedHasComponents) {
+                  return null;
+                }
                 return (
                   <div key={part.id} data-bubble-id={part.id}>
                     <ArtifactRenderer
-                      artifact={part.artifact}
+                      artifact={resolvedArtifact}
                       readOnly={readOnly}
                       onSubmit={
                         readOnly
                           ? undefined
-                          : (data) => onSubmitArtifact?.(part.artifact, data)
+                          : (data) => onSubmitArtifact?.(resolvedArtifact, data)
                       }
-                      isSubmitting={submittingArtifactId === part.artifact.name}
+                      isSubmitting={submittingArtifactId === resolvedArtifact.name}
                     />
                   </div>
                 );

@@ -878,33 +878,39 @@ function collectInputSnapshot(container: HTMLElement | null): Record<string, unk
       >;
       const normalized = normalizeComponents(rawComponents);
 
-      proc.processMessages([
-        {
-          version: "1.0",
-          createSurface: {
-            surfaceId,
-            catalogId: basicCatalog.id,
+      if (normalized.length === 0) {
+        setSurface(undefined);
+        setSubmitError(null);
+      } else {
+        proc.processMessages([
+          {
+            version: "1.0",
+            createSurface: {
+              surfaceId,
+              catalogId: basicCatalog.id,
+            },
           },
-        },
-        {
-          version: "1.0",
-          updateDataModel: {
-            surfaceId,
-            path: "/",
-            value: artifact.state?.dataModel || artifact.data || {},
+          {
+            version: "1.0",
+            updateDataModel: {
+              surfaceId,
+              path: "/",
+              value: artifact.state?.dataModel || artifact.data || {},
+            },
           },
-        },
-        {
-          version: "1.0",
-          updateComponents: {
-            surfaceId,
-            components: normalized,
+          {
+            version: "1.0",
+            updateComponents: {
+              surfaceId,
+              components: normalized,
+            },
           },
-        },
-      ]);
+        ]);
 
-      const surf = proc.model.getSurface(surfaceId);
-      setSurface(surf);
+        const surf = proc.model.getSurface(surfaceId);
+        setSurface(surf);
+        setSubmitError(null);
+      }
     } catch (err: any) {
       console.error("[A2UI] MessageProcessor error:", err);
       setSubmitError(err?.message || "Failed to initialize A2UI surface.");
@@ -916,7 +922,7 @@ function collectInputSnapshot(container: HTMLElement | null): Record<string, unk
         procRef.current = null;
       }
     };
-  }, [surfaceId, artifact.uuid, artifact.name]);
+  }, [surfaceId, artifact.uuid, artifact.name, artifact.body, (artifact.card as any)?.components]);
 
   // Synchronize server-side dataModel updates if state changes externally
   const lastStateModelRef = useRef<string>("");
