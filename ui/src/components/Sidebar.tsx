@@ -40,6 +40,11 @@ import type { MetadataScope } from "./MetadataModal";
 import { RowActionGroup } from "./RowActionGroup";
 import { formatCost } from "../utils/formatCost";
 import {
+  readSidebarPreferences,
+  writeGroupSessionsByStatus,
+  writeHiddenStatusGroups,
+} from "../utils/sidebarPreferences";
+import {
   TREE_EXPANDED_AGENTS_KEY,
   TREE_EXPANDED_SESSIONS_KEY,
   TREE_EXPANDED_STATUS_GROUPS_KEY,
@@ -206,9 +211,22 @@ export function Sidebar({
   } | null>(null);
   const [isMovePending, setIsMovePending] = useState(false);
   const [moveError, setMoveError] = useState<string | null>(null);
-  const [groupSessionsByStatus, setGroupSessionsByStatus] = useState(false);
-  const [hiddenStatusGroups, setHiddenStatusGroups] = useState<Set<StatusGroup>>(new Set());
+  const [initialSidebarPreferences] = useState(readSidebarPreferences);
+  const [groupSessionsByStatus, setGroupSessionsByStatus] = useState(
+    initialSidebarPreferences.groupSessionsByStatus
+  );
+  const [hiddenStatusGroups, setHiddenStatusGroups] = useState<Set<StatusGroup>>(
+    () => new Set(initialSidebarPreferences.hiddenStatusGroups)
+  );
   const [statusFilterOpen, setStatusFilterOpen] = useState(false);
+
+  useEffect(() => {
+    writeGroupSessionsByStatus(groupSessionsByStatus);
+  }, [groupSessionsByStatus]);
+
+  useEffect(() => {
+    writeHiddenStatusGroups(hiddenStatusGroups);
+  }, [hiddenStatusGroups]);
 
   const dropEdge = (event: React.DragEvent<HTMLDivElement>): "before" | "after" => {
     const rect = event.currentTarget.getBoundingClientRect();
