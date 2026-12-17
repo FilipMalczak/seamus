@@ -920,6 +920,7 @@ class DaemonMessageInfoSchema(BaseModel):
     name: str | None = None
     model: str | None = None
     prompt: str | None = None
+    reasoning: str | None = None
 
 
 class SessionHealthUpdateRequest(BaseModel):

@@ -707,6 +707,63 @@ test("MessageItem uses agent, user, and static avatars while preserving system i
 });
 
 
+test("DaemonMessageBlock omits absent reasoning and renders present-empty reasoning", async () => {
+  const { click, renderComponent, setupClientDom } = await import("./helpers/clientDom.mjs");
+  const dom = setupClientDom();
+  try {
+    const absent = render(h(daemonBlock, {
+      info: { kind: "naming", label: "Thread Naming" },
+      text: "answer",
+    }));
+    assert.doesNotMatch(absent, /daemon-reasoning-card/);
+
+    const view = await renderComponent(h(daemonBlock, {
+      info: { kind: "naming", label: "Thread Naming", reasoning: "" },
+      text: "answer",
+    }));
+    await click(view.container.querySelector(".daemon-card-header"));
+    const reasoningCard = view.container.querySelector(".daemon-reasoning-card");
+    assert.ok(reasoningCard, "empty reasoning should still render its section");
+    assert.equal(view.container.querySelector(".daemon-reasoning-text"), null);
+    await click(view.container.querySelector(".daemon-reasoning-header"));
+    assert.ok(view.container.querySelector(".daemon-reasoning-text"));
+    assert.equal(view.container.querySelector(".daemon-reasoning-text").textContent, "");
+    view.unmount();
+  } finally {
+    dom.cleanup();
+  }
+});
+
+
+test("DaemonMessageBlock keeps reasoning and prefill controls independent", async () => {
+  const { click, renderComponent, setupClientDom } = await import("./helpers/clientDom.mjs");
+  const dom = setupClientDom();
+  try {
+    const view = await renderComponent(h(daemonBlock, {
+      info: {
+        kind: "naming",
+        label: "Thread Naming",
+        reasoning: "I should choose a clear slug.",
+        prompt: "Instructions:\nName it.",
+      },
+      text: "answer",
+    }));
+    await click(view.container.querySelector(".daemon-card-header"));
+    assert.equal(view.container.querySelector(".daemon-prompt-text"), null);
+    assert.equal(view.container.querySelector(".daemon-reasoning-text"), null);
+    await click(view.container.querySelector(".daemon-reasoning-header"));
+    assert.match(view.container.querySelector(".daemon-reasoning-text").textContent, /clear slug/);
+    assert.equal(view.container.querySelector(".daemon-prompt-text"), null);
+    await click(view.container.querySelector(".daemon-prompt-header"));
+    assert.match(view.container.querySelector(".daemon-prompt-text").textContent, /Instructions/);
+    assert.match(view.container.querySelector(".daemon-reasoning-text").textContent, /clear slug/);
+    view.unmount();
+  } finally {
+    dom.cleanup();
+  }
+});
+
+
 test("MessageItem renders a daemon row without branch or retry actions", () => {
   const markup = render(
     h(MessageItem, {

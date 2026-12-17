@@ -633,7 +633,7 @@ async def test_invoke_daemon_does_not_leak_parent_langgraph_callbacks() -> None:
     finally:
         var_child_runnable_config.reset(token)
 
-    assert output == '{"status": "needs_more_context"}'
+    assert output == ('{"status": "needs_more_context"}', None)
     assert leaked_events == []
 
 
@@ -754,12 +754,13 @@ async def test_chat_daemons_emit_answers_and_never_leak_assistant_text(
 
     seen: list[tuple[str, Any]] = []
 
-    async def fake_invoke_daemon(**kwargs: Any) -> str:
+    async def fake_invoke_daemon(**kwargs: Any) -> tuple[str, None]:
         return (
             '{"action": "retry_clean_point", "reason": "ok", '
             '"guidance_note": null, "delay_seconds": 0, '
             '"status": "ready", "supervisor_prompt": "keep going", '
-            '"assessment": "on_track"}'
+            '"assessment": "on_track"}',
+            None,
         )
 
     monkeypatch.setattr(health_judge_mod, "invoke_daemon", fake_invoke_daemon)
