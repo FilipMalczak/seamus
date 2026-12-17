@@ -197,16 +197,47 @@ beforeEach(() => {
   };
 });
 
-test("REQ-077: grouping toggle is off by default and exposes its pressed state", async () => {
-  const { container, unmount } = await renderSidebar();
-  const toggle = buttonByTitle(container, "Group sessions by status");
+test("REQ-077: grouping toggle defaults off and persists across remounts", async () => {
+  const options = { agents: [agent({ sessionsMap: groupedSessions() })] };
+  const first = await renderSidebar(options);
+  const toggle = buttonByTitle(first.container, "Group sessions by status");
 
   assert.equal(toggle.getAttribute("aria-pressed"), "false");
-  assert.equal(container.querySelector(".tree-session-group-heading"), null);
+  assert.equal(first.container.querySelector(".tree-session-group-heading"), null);
   await click(toggle);
   assert.equal(toggle.getAttribute("aria-pressed"), "true");
-  assert.equal(container.querySelector(".tree-session-group-heading")?.textContent, "IDLE");
+  assert.equal(first.container.querySelector(".tree-session-group-heading")?.textContent, "IDLE");
+  await first.unmount();
 
+  const second = await renderSidebar(options);
+  assert.equal(
+    buttonByTitle(second.container, "Group sessions by status").getAttribute("aria-pressed"),
+    "true"
+  );
+  assert.equal(second.container.querySelector(".tree-session-group-heading")?.textContent, "IDLE");
+  await second.unmount();
+});
+
+test("Sidebar preferences fall back to defaults for malformed stored values", async () => {
+  localStorage.setItem("seamus.sidebar.groupSessionsByStatus", "not-json");
+  localStorage.setItem("seamus.sidebar.hiddenStatusGroups", JSON.stringify(["UNKNOWN"]));
+
+  const { container, unmount } = await renderSidebar({
+    agents: [agent({ sessionsMap: groupedSessions() })],
+  });
+  assert.equal(buttonByTitle(container, "Group sessions by status").getAttribute("aria-pressed"), "false");
+  assert.deepEqual(sessionLabels(container), [
+    "idle-first",
+    "working-first",
+    "working-second",
+    "error-first",
+  ]);
+  await click(statusFilterTrigger(container));
+  assert.ok(
+    Array.from(container.querySelectorAll('[role="menuitemcheckbox"]')).every(
+      (item) => item.getAttribute("aria-checked") === "true"
+    )
+  );
   await unmount();
 });
 
@@ -919,7 +950,8 @@ function groupedSessions() {
 /** Render the tree with grouping enabled and the given agents. */
 async function renderGrouped(options = {}) {
   const handle = await renderSidebar(options);
-  await click(buttonByTitle(handle.container, "Group sessions by status"));
+  const toggle = buttonByTitle(handle.container, "Group sessions by status");
+  if (toggle.getAttribute("aria-pressed") !== "true") await click(toggle);
   return handle;
 }
 
@@ -2099,7 +2131,7 @@ test("REQ-081: the status filter composes on top of the pinned filter", async ()
 });
 
 
-test("REQ-081: status filter state is local and resets on remount", async () => {
+test("REQ-081: status filter preference persists across remounts", async () => {
   const options = { agents: [agent({ sessionsMap: groupedSessions() })] };
 
 
@@ -2119,10 +2151,14 @@ test("REQ-081: status filter state is local and resets on remount", async () => 
     "idle-first",
     "working-first",
     "working-second",
-    "error-first",
   ]);
   await click(statusFilterTrigger(second.container));
   const items = Array.from(second.container.querySelectorAll('[role="menuitemcheckbox"]'));
-  assert.ok(items.every((item) => item.getAttribute("aria-checked") === "true"));
+  assert.equal(statusFilterItem(second.container, "ERROR").getAttribute("aria-checked"), "false");
+  assert.ok(
+    items.filter((item) => item.textContent.trim() !== "ERROR").every(
+      (item) => item.getAttribute("aria-checked") === "true"
+    )
+  );
   await second.unmount();
 });
