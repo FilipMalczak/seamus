@@ -1,7 +1,7 @@
 FROM python:3.12-slim
 
 # Install git for repository tracking and persistence
-RUN apt-get update && apt-get install -y --no-install-recommends git \
+RUN apt-get update && apt-get install -y --no-install-recommends git libcairo2 \
     && rm -rf /var/lib/apt/lists/*
 
 # Install uv for fast dependency management

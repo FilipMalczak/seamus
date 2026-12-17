@@ -1,7 +1,10 @@
 """Unit tests for GiteaClient API operations and error handling."""
 
+import base64
+import struct
 from unittest.mock import MagicMock, patch
 
+import httpx
 import pytest
 
 from seamus.persistence.client import GiteaAPIError, GiteaClient
@@ -343,16 +346,26 @@ def test_client_get_authenticated_clone_url_with_owner(test_settings: Persistenc
 
 def test_client_update_org_avatar_success(test_settings: PersistenceSettings) -> None:
     client = GiteaClient(test_settings)
-    mock_post = MagicMock()
-    mock_post.status_code = 204
+    mock_response = httpx.Response(204)
+    svg = b'<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512"></svg>'
+    expected_png = b"\x89PNG\r\n\x1a\n" + (13).to_bytes(4, "big") + b"IHDR"
+    expected_png += struct.pack(">II", 256, 256)
+    converter = MagicMock(svg2png=MagicMock(return_value=expected_png))
 
-    with patch("httpx.Client.post", return_value=mock_post) as mock_call:
-        client.update_org_avatar("agent-1234", b"<svg/>")
+    with (
+        patch.dict("sys.modules", {"cairosvg": converter}),
+        patch("httpx.Client.post", return_value=mock_response) as mock_call,
+    ):
+        client.update_org_avatar("agent-1234", svg)
+
+    converter.svg2png.assert_called_once_with(bytestring=svg, output_width=256, output_height=256)
 
     assert mock_call.call_args.args[0] == "http://test-gitea:3000/api/v1/orgs/agent-1234/avatar"
-    assert mock_call.call_args.kwargs["files"] == {
-        "file": ("avatar.svg", b"<svg/>", "image/svg+xml")
-    }
+    request_kwargs = mock_call.call_args.kwargs
+    assert request_kwargs["json"] == {"image": base64.b64encode(expected_png).decode("ascii")}
+    assert "files" not in request_kwargs
+    assert expected_png.startswith(b"\x89PNG\r\n\x1a\n")
+    assert struct.unpack(">II", expected_png[16:24]) == (256, 256)
 
 
 def test_client_update_org_avatar_failure(test_settings: PersistenceSettings) -> None:
@@ -361,7 +374,11 @@ def test_client_update_org_avatar_failure(test_settings: PersistenceSettings) ->
     mock_post.status_code = 500
     mock_post.text = "Upload failed"
 
-    with patch("httpx.Client.post", return_value=mock_post):
+    converter = MagicMock(svg2png=MagicMock(return_value=b"png"))
+    with (
+        patch.dict("sys.modules", {"cairosvg": converter}),
+        patch("httpx.Client.post", return_value=mock_post),
+    ):
         with pytest.raises(GiteaAPIError, match="Failed to update avatar"):
             client.update_org_avatar("agent-1234", b"<svg/>")
 

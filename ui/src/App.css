@@ -1,4 +1,5 @@
 :root {
+  --agent-avatar-size: 36px;
   color-scheme: dark;
   --bg-primary: #0f172a;
   --bg-secondary: #1e293b;
@@ -539,8 +540,8 @@ body {
 }
 
 .agent-node-avatar {
-  width: 16px;
-  height: 16px;
+  width: var(--agent-avatar-size);
+  height: var(--agent-avatar-size);
   border-radius: 50%;
   object-fit: cover;
 }
@@ -1653,8 +1654,8 @@ body {
 }
 
 .message-avatar {
-  width: 32px;
-  height: 32px;
+  width: var(--agent-avatar-size);
+  height: var(--agent-avatar-size);
   border-radius: 8px;
   display: flex;
   align-items: center;

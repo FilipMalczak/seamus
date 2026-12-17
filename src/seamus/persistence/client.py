@@ -1,5 +1,6 @@
 """Gitea REST API client for repository and branch management."""
 
+import base64
 import logging
 import time
 from typing import Any
@@ -78,11 +79,18 @@ class GiteaClient:
         raise last_exc
 
     def update_org_avatar(self, org_name: str, svg: bytes) -> None:
-        """Upload an organization's SVG avatar, replacing its current logo."""
+        """Upload an organization's avatar as a 256px PNG accepted by Gitea."""
+        try:
+            import cairosvg  # type: ignore[import-untyped]
+
+            png = cairosvg.svg2png(bytestring=svg, output_width=256, output_height=256)
+        except (ImportError, OSError) as exc:
+            raise GiteaAPIError(f"Failed to rasterize organization avatar: {exc}") from exc
+        image = base64.b64encode(png).decode("ascii")
         res = self._request(
             "POST",
             f"{self.base_url}/api/v1/orgs/{org_name}/avatar",
-            files={"file": ("avatar.svg", svg, "image/svg+xml")},
+            json={"image": image},
         )
         if res.status_code not in (200, 204):
             raise GiteaAPIError(
