@@ -531,7 +531,7 @@ async def invoke_health_judge(
     steerable_id = daemon_instance_id(runner.session.id, daemon="health_judge")
 
     try:
-        raw_response = await invoke_daemon(
+        raw_response, reasoning = await invoke_daemon(
             provider=provider,
             model=judge_cfg.model,
             instructions=HEALTH_JUDGE_INSTRUCTIONS,
@@ -559,6 +559,7 @@ async def invoke_health_judge(
         await runner._emit_daemon_answer(
             daemon_kind="health_judge",
             text=raw_response or "",
+            reasoning=reasoning,
             thread=thread,
             model=judge_cfg.model,
             prompt=format_daemon_prompt(HEALTH_JUDGE_INSTRUCTIONS, input_payload),
