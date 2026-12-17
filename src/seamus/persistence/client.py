@@ -1,5 +1,6 @@
 """Gitea REST API client for repository and branch management."""
 
+import base64
 import logging
 import time
 from typing import Any
@@ -76,6 +77,26 @@ class GiteaClient:
                 raise
         assert last_exc is not None
         raise last_exc
+
+    def update_org_avatar(self, org_name: str, svg: bytes) -> None:
+        """Upload an organization's avatar as a 256px PNG accepted by Gitea."""
+        try:
+            import cairosvg  # type: ignore[import-untyped]
+
+            png = cairosvg.svg2png(bytestring=svg, output_width=256, output_height=256)
+        except (ImportError, OSError) as exc:
+            raise GiteaAPIError(f"Failed to rasterize organization avatar: {exc}") from exc
+        image = base64.b64encode(png).decode("ascii")
+        res = self._request(
+            "POST",
+            f"{self.base_url}/api/v1/orgs/{org_name}/avatar",
+            json={"image": image},
+        )
+        if res.status_code not in (200, 204):
+            raise GiteaAPIError(
+                f"Failed to update avatar for organization '{org_name}': "
+                f"status={res.status_code} body={res.text}"
+            )
 
     def touch_repo_home(self, repo_name: str, owner: str | None = None) -> bool:
         """Hit Gitea's web repository home route to trigger server-side is_empty reconciliation.

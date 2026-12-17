@@ -1393,7 +1393,14 @@ export function Sidebar({
                     )}
                   </button>
 
-                  <Bot className="size-4 text-sky-400 node-icon" />
+                  <img
+                    src={agent.avatarUrl || `/api/v-alpha/agent/${agent.id}/avatar.svg`}
+                    alt=""
+                    className="agent-node-avatar node-icon"
+                    onError={(event) => {
+                      event.currentTarget.hidden = true;
+                    }}
+                  />
 
                   {isEditingAgent ? (
                     <input

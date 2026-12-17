@@ -626,6 +626,17 @@ Properties and rules that must always hold across the repository.
 - **Enforcement**: `src/seamus/harness/budget.py` (`BudgetEvaluator`, `BudgetMiddleware`, `_compose_advisory`), `src/seamus/harness/runner.py` (`_budget_on_usage`, `_persist_budget_pause`, `_handle_budget_unpause`, `_seed_budget_meter`), `src/seamus/config/models.py` (`BudgetRule._validate_rule`, `execution_fingerprint`), `src/seamus/persistence/events.py`, `src/seamus/harness/messages.py`, `src/seamus/persistence/checkpointer.py`, `tests/test_budget.py`, `tests/test_config.py`, `tests/test_session_pause.py`, `tests/test_steerable.py`.
 
 
+### INV-096: Agent Avatar Identity and Provisioning
+- **Statement**:
+  1. **UUID-only identity**: An agent avatar is a deterministic function of the immutable agent UUID; names and mutable configuration do not affect its generated SVG. Generation uses an isolated UUID-seeded RNG and never changes Python's global random state.
+  2. **One generated representation**: The local avatar route and Gitea organization upload use the same generated SVG bytes; generated avatar files and avatar identity fields are not separately persisted.
+  3. **Provisioning synchronization**: Both initial agent organization provisioning and target-organization provisioning during session moves upload the UUID's current avatar, making repeated provisioning idempotently keep the logo synchronized.
+  4. **UI identity continuity**: Active and archived trees derive the same local avatar URL from the existing agent UUID, and assistant messages use that same URL. Other message roles retain their existing role-specific presentation.
+- **Rationale**: Deriving all surfaces from the immutable ID prevents identity drift and avoids maintaining duplicated avatar state.
+- **Justification**: [REQ-082](./requirements.md#req-082-stable-uuid-derived-agent-avatars), [0127-agent-avatars.md](../decisions/0127-agent-avatars.md).
+- **Enforcement**: `src/seamus/domain/avatars.py`, `src/seamus/server/routes/avatars.py`, `src/seamus/persistence/workspace.py`, `ui/src/hooks/useAgentsTree.ts`, `ui/src/components/Sidebar.tsx`, `ui/src/components/MessageItem.tsx`, `tests/test_avatars.py`, `tests/test_workspace.py`, `tests/test_workspace_session_move.py`, `ui/tests/sidebar.test.mjs`, `ui/tests/messageItem.test.mjs`.
+
+
 ### INV-095: Pinned Visibility, Resolution, and Filter-Only Semantics
 - **Statement**:
   1. **Archived is never pinned-visible**: The Pinned roster sources only from the active tree (`GET /tree`), so an archived session can never be surfaced as pinned even though archiving leaves the `pinned` column untouched.

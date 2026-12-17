@@ -7,6 +7,7 @@ requires-python = ">=3.12"
 dependencies = [
     "ag-ui-langgraph>=0.0.47",
     "aiosqlite>=0.20",
+    "cairosvg>=2.7,<3",
     "coolname>=5.0.0",
     "ddgs>=9.16.1",
     "deepagents>=0.7.32",
@@ -16,6 +17,7 @@ dependencies = [
     "lmxml>=0.1.0",
     "logfire[fastapi]>=5.4.0",
     "psycopg[binary,pool]>=3.2",
+    "python-avatars==1.4.1",
     "python-dotenv>=1.0.0",
     "sqlalchemy[asyncio]>=2.0",
     "uvicorn>=0.34.0",

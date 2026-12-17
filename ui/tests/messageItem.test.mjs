@@ -225,6 +225,32 @@ test("ToolGroupProvenanceIndicator renders the branch position and target", () =
   assert.match(markup, /Parent Session/);
 });
 
+test("MessageItem uses static user and Seamus avatars and the supplied agent avatar for assistant messages", () => {
+  const user = render(
+    h(MessageItem, {
+      message: baseMessage({ id: "u-avatar", role: "user", text: "hello" }),
+    })
+  );
+  assert.match(user, /src="\/avatars\/user\.svg"/);
+  assert.match(user, /message-avatar-image/);
+
+  const assistant = render(
+    h(MessageItem, {
+      message: baseMessage({ id: "a-avatar", role: "assistant", text: "hello" }),
+      agentAvatarUrl: "/api/v-alpha/agent/agent-uuid/avatar.svg",
+    })
+  );
+  assert.match(assistant, /src="\/api\/v-alpha\/agent\/agent-uuid\/avatar\.svg"/);
+  assert.match(assistant, /data-agent-avatar-url="\/api\/v-alpha\/agent\/agent-uuid\/avatar\.svg"/);
+
+  const assistantFallback = render(
+    h(MessageItem, {
+      message: baseMessage({ id: "a-fallback", role: "assistant", text: "hello" }),
+    })
+  );
+  assert.match(assistantFallback, /src="\/avatars\/seamus\.svg"/);
+});
+
 test("MessageItem renders a user bubble with its text", () => {
   const markup = render(
     h(MessageItem, {
@@ -651,6 +677,33 @@ test("DaemonMessageBlock renders a collapsed emerald card with label and meta", 
   // Collapsed by default: the body is not in the first render at all.
   assert.doesNotMatch(markup, /daemon-card-body/);
   assert.doesNotMatch(markup, /the raw daemon answer/);
+});
+
+
+test("MessageItem uses agent, user, and static avatars while preserving system icons", () => {
+  const assistant = render(
+    h(MessageItem, {
+      message: baseMessage({ text: "assistant reply" }),
+      agentAvatarUrl: "/api/v-alpha/agent/agent-id/avatar.svg",
+    })
+  );
+  assert.ok(assistant.includes('src="/api/v-alpha/agent/agent-id/avatar.svg"'));
+
+  const user = render(h(MessageItem, { message: baseMessage({ role: "user", text: "hello" }) }));
+  assert.ok(user.includes('src="/avatars/user.svg"'));
+
+  const assistantFallback = render(
+    h(MessageItem, { message: baseMessage({ role: "assistant", text: "hello" }) })
+  );
+  assert.ok(assistantFallback.includes('src="/avatars/seamus.svg"'));
+
+  const daemon = render(
+    h(MessageItem, {
+      message: baseMessage({ role: "system", daemon: { kind: "health_judge", label: "Health" } }),
+    })
+  );
+  assert.match(daemon, /daemon-avatar/);
+  assert.ok(!daemon.includes('src="/api/v-alpha/agent'));
 });
 
 
