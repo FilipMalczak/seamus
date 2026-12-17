@@ -1137,6 +1137,10 @@ body {
   color: var(--text-muted);
 }
 
+.focus-thread-transition-separator .separator-content {
+  flex-shrink: 0;
+}
+
 .thread-transition-separator .separator-link-btn {
   display: inline-flex;
   align-items: center;

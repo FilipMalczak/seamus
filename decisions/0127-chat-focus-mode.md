@@ -1,5 +1,7 @@
 # Transient Chat Focus Mode
 
+> Superseded in part by [0132-focused-thread-transition-separator.md](./0132-focused-thread-transition-separator.md), which changes focus-mode transcript projection to retain and render thread-mode transitions.
+
 ## Decision
 
 Add a local, transient focus presentation to the Chat surface. The focus toggle is positioned immediately left of the Chat tab and uses `ScanBox` when inactive and `Focus` when active. Its accessible name and tooltip describe the action that activation will take.

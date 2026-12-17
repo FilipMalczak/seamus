@@ -632,11 +632,11 @@ export function ChatArea({
   const focusMessages = useMemo(() => {
     const hiddenPrefixes = [SUPERVISORY_MESSAGE_INDICATOR, SYNTHETIC_MESSAGE_INDICATOR];
     return messages.flatMap((message) => {
+      if (message.threadTransition) return [message];
       if (
         message.role === "system" ||
         message.daemon ||
         message.comment ||
-        message.threadTransition ||
         message.attemptTransition ||
         message.runError ||
         message.inferenceStopped ||
@@ -1484,7 +1484,7 @@ export function ChatArea({
               </div>
             )}
             {(focusMode ? focusMessages : renderedMessages).map((msg, mIdx) => {
-              if (focusMode && (msg.role === "system" || msg.daemon || msg.comment || msg.runError || msg.healthEvent || msg.inferenceStopped || msg.threadTransition || msg.attemptTransition)) return null;
+              if (focusMode && (msg.role === "system" || msg.daemon || msg.comment || msg.runError || msg.healthEvent || msg.inferenceStopped || msg.attemptTransition)) return null;
               if (msg.attemptTransition) {
                 return (
                   <div key={msg.id} data-bubble-id={msg.id}>
@@ -1498,6 +1498,28 @@ export function ChatArea({
                 );
               }
               if (msg.threadTransition) {
+                const transitionLabel = msg.threadTransition.modeLabel ||
+                  [msg.threadTransition.mode, msg.threadTransition.phase].filter(Boolean).join("/") ||
+                  msg.threadTransition.mode ||
+                  "chat";
+                if (focusMode) {
+                  return (
+                    <div key={msg.id} data-bubble-id={msg.id} className="thread-transition-separator focus-thread-transition-separator">
+                      <div className="separator-line" />
+                      <div className="separator-content">
+                        <Sparkles className="size-3 text-sky-400" />
+                        <span className="separator-text">Thread switched mode to </span>
+                        <span
+                          className={`badge-mode badge-mode-${msg.threadTransition.mode || "chat"}`}
+                          title={`Thread Mode: ${transitionLabel}`}
+                        >
+                          {transitionLabel}
+                        </span>
+                      </div>
+                      <div className="separator-line" />
+                    </div>
+                  );
+                }
                 return (
                   <div key={msg.id} data-bubble-id={msg.id} className="thread-transition-separator">
                     <div className="separator-line" />

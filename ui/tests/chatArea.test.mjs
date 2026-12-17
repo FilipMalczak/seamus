@@ -384,6 +384,72 @@ test("focus mode presents a minimal header and distinguishes ready, working, and
   await error.unmount();
 });
 
+test("focus mode renders thread transitions as mode-and-phase separators without thread details", async () => {
+  const transitionMessage = {
+    id: "transition",
+    role: "assistant",
+    text: "",
+    threadTransition: {
+      threadId: "44444444-4444-4444-8444-444444444444",
+      threadName: "Private thread name",
+      mode: "plan",
+      phase: "make",
+      modeLabel: "plan/make",
+      commitSha: "deadbeef",
+    },
+    timestamp: "2026-01-01T00:00:00Z",
+  };
+  const handle = await renderChatArea({
+    focusMode: true,
+    onMessages: async () => new Response(JSON.stringify({
+      messages: [transitionMessage],
+      total_bubbles: 0,
+      has_more_before: false,
+      has_more_after: false,
+    }), { status: 200, headers: { "Content-Type": "application/json" } }),
+  });
+
+  await settleInAct(60);
+  const separator = handle.container.querySelector(".focus-thread-transition-separator");
+  assert.ok(separator);
+  assert.ok(separator.querySelector("svg"), "separator includes the Sparkles icon");
+  assert.match(separator.textContent, /Thread switched mode to\s*plan\/make/);
+  assert.ok(separator.querySelector(".badge-mode-plan"));
+  assert.doesNotMatch(separator.textContent, /Private thread name|deadbeef/);
+  assert.equal(separator.querySelector("a, button"), null);
+  await handle.unmount();
+});
+
+test("standard mode keeps the thread target and mode badge for transition separators", async () => {
+  const handle = await renderChatArea({
+    onMessages: async () => new Response(JSON.stringify({
+      messages: [{
+        id: "transition",
+        role: "assistant",
+        text: "",
+        threadTransition: {
+          threadId: "44444444-4444-4444-8444-444444444444",
+          threadName: "Next thread",
+          mode: "plan",
+          phase: "make",
+          modeLabel: "plan/make",
+        },
+        timestamp: "2026-01-01T00:00:00Z",
+      }],
+      total_bubbles: 0,
+      has_more_before: false,
+      has_more_after: false,
+    }), { status: 200, headers: { "Content-Type": "application/json" } }),
+  });
+
+  await settleInAct(60);
+  const separator = handle.container.querySelector(".thread-transition-separator:not(.focus-thread-transition-separator)");
+  assert.ok(separator);
+  assert.match(separator.textContent, /Next thread/);
+  assert.ok(separator.querySelector(".badge-mode-plan"));
+  await handle.unmount();
+});
+
 test("focus transcript includes user and assistant response text but excludes diagnostics", async () => {
   const handle = await renderChatArea({
     focusMode: true,
