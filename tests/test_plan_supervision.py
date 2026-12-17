@@ -482,6 +482,7 @@ async def test_plan_execute_supervisor_silent_on_track_and_intervenes_on_thrashi
     emitted: list[str] = []
     recorded: list[dict[str, Any]] = []
     seen_payloads: list[str] = []
+    seen_instructions: list[str] = []
     responses: list[str | Exception] = [
         json.dumps(
             {
@@ -512,7 +513,8 @@ async def test_plan_execute_supervisor_silent_on_track_and_intervenes_on_thrashi
         RuntimeError("transient daemon failure"),
     ]
 
-    async def fake_invoke(_instructions: str, payload: str) -> str:
+    async def fake_invoke(instructions: str, payload: str) -> str:
+        seen_instructions.append(instructions)
         seen_payloads.append(payload)
         nxt = responses.pop(0)
         if isinstance(nxt, Exception):
@@ -538,7 +540,10 @@ async def test_plan_execute_supervisor_silent_on_track_and_intervenes_on_thrashi
 
     # 1. on_track -> silent (directive=None), plan_progress persisted in record.
     ctx1 = SupervisionContext(
-        messages=(HumanMessage(content="Proceed"),),
+        messages=(
+            HumanMessage(content="Proceed"),
+            HumanMessage(content="After the planned tests, also document the new option."),
+        ),
         previous_results=(),
         inference_count=10,
     )
@@ -549,6 +554,14 @@ async def test_plan_execute_supervisor_silent_on_track_and_intervenes_on_thrashi
     assert emitted == []
     assert "Update GitDetailsView" in seen_payloads[0]
     assert "0105-test" in seen_payloads[0]
+    assert "After the planned tests, also document the new option." in seen_payloads[0]
+    assert "user-authored messages" in seen_instructions[0]
+    assert (
+        "not scope creep merely because it was absent from the approved plan"
+        in seen_instructions[0]
+    )
+    assert "not explicitly requested by the user" in seen_instructions[0]
+    assert "no clear user-authored follow-up" in seen_instructions[0]
 
     # 2. thrashing -> emits formatted directive and passes prior checkpoint in payload.
     ctx2 = SupervisionContext(

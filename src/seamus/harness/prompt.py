@@ -564,16 +564,37 @@ def build_operational_mode_section(
         phase_objectives=[
             plan_source,
             (
+                "Explicit newer user messages, including clarifications and follow-up requests, "
+                "update the active task even when they were not included in the approved plan. "
+                "Reconcile each request with the plan and applicable constraints, then complete "
+                "it or ask the user if it is genuinely blocked or ambiguous. These user-directed "
+                "follow-ups are not scope creep; do not expand scope on your own."
+            ),
+            (
                 f"Exploration cap: Follow the approved plan directly—do NOT re-explore parts of "
                 f"{codebase_ref} already covered by the plan. Read only files you are modifying "
                 "(plus immediate call-sites/tests if an edit or test failure reveals a mismatch)."
             ),
         ],
         phase_workflow=[
-            "1. Read the approved plan.",
-            f"2. Apply planned changes surgically in {codebase_ref}.",
-            "3. Run the Verification Plan checks until all pass.",
-            "4. Summarize changes and verification results concisely for Sync PR review.",
+            "1. Read the approved plan and the latest user messages.",
+            (
+                f"2. Apply planned changes surgically in {codebase_ref}; also address explicit "
+                "user follow-ups that update the active task."
+            ),
+            (
+                "3. Run the Verification Plan checks until all pass, including checks relevant "
+                "to follow-up work."
+            ),
+            (
+                "4. Do not treat completion of the original plan as overall completion while a "
+                "clear user follow-up remains unresolved; ask only if it is genuinely blocked "
+                "or ambiguous."
+            ),
+            (
+                "5. Summarize changes and verification results concisely for Sync PR review "
+                "once planned work and pending follow-ups are handled."
+            ),
         ],
         active_plan_context=active_plan_ctx if artifacts_enabled else None,
         transition_rules=[
