@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Eye, FileText, GitBranch, GitPullRequest, MessageSquare, Terminal as TerminalIcon, X } from "lucide-react";
+import { Eye, FileText, GitBranch, GitPullRequest, MessageSquare, ScanBox, Terminal as TerminalIcon, X } from "lucide-react";
 import {
   getConfigTemplate,
   getSystemInfo,
@@ -34,6 +34,7 @@ import { SettingsModal } from "./components/SettingsModal";
 import { Sidebar, type SidebarMode } from "./components/Sidebar";
 import { TerminalView } from "./components/TerminalView";
 import { useAgentsTree } from "./hooks/useAgentsTree";
+import { readBooleanStorage, writeBooleanStorage } from "./utils/booleanStorage";
 import "./App.css";
 
 const DEFAULT_SIDEBAR_RATIO = 1 / 3;
@@ -43,27 +44,7 @@ const SHOW_HEALTH_STORAGE_KEY = "seamus.chat.showHealth";
 const SHOW_SUBAGENTS_STORAGE_KEY = "seamus.chat.showSubagents";
 const SHOW_DAEMONS_STORAGE_KEY = "seamus.chat.showDaemons";
 const COMPACT_MODE_STORAGE_KEY = "seamus.chat.compactMode";
-
-function readBooleanStorage(key: string, fallback: boolean): boolean {
-  try {
-    if (typeof window === "undefined" || !window.localStorage) return fallback;
-    const raw = window.localStorage.getItem(key);
-    if (raw === null) return fallback;
-    return raw !== "false";
-  } catch {
-    return fallback;
-  }
-}
-
-function writeBooleanStorage(key: string, value: boolean): void {
-  try {
-    if (typeof window !== "undefined" && window.localStorage) {
-      window.localStorage.setItem(key, String(value));
-    }
-  } catch {
-    // Ignore storage errors in restricted environments
-  }
-}
+const FOCUS_MODE_STORAGE_KEY = "seamus.chat.focusMode";
 
 /**
  * Tabs that remain meaningful for archived entities. Terminal and GIT details are live-only
@@ -96,6 +77,15 @@ export function App() {
   const [activeMainTab, setActiveMainTab] = useState<string>(() =>
     typeof window !== "undefined" ? parseTabFromSearch(window.location.search) : "chat"
   );
+  const [focusMode, setFocusMode] = useState<boolean>(() =>
+    readBooleanStorage(FOCUS_MODE_STORAGE_KEY, false)
+  );
+  const toggleFocusMode = useCallback(() =>
+    setFocusMode((enabled) => {
+      const next = !enabled;
+      writeBooleanStorage(FOCUS_MODE_STORAGE_KEY, next);
+      return next;
+    }), []);
   const [sidebarMode, setSidebarMode] = useState<SidebarMode>(() => {
     if (typeof window === "undefined") return "active";
     const params = new URLSearchParams(window.location.search);
@@ -779,8 +769,20 @@ export function App() {
           title="Drag to resize (Double-click to reset 1:2)"
         />
 
-        <div className="main-panel">
+        <div className={`main-panel${focusMode ? " focus-mode" : ""}`}>
           <div className="main-panel-tabs">
+            {!focusMode && (
+              <button
+                type="button"
+                className="focus-mode-toggle"
+                title="Focus mode on"
+                aria-label="Focus mode on"
+                aria-pressed={false}
+                onClick={toggleFocusMode}
+              >
+                <ScanBox className="size-4" />
+              </button>
+            )}
             <button
               type="button"
               className={`main-tab ${activeMainTab === "chat" ? "active" : ""}`}
@@ -902,7 +904,7 @@ export function App() {
           <div className="main-panel-content">
             <div
               style={{
-                display: activeMainTab === "chat" ? "flex" : "none",
+                display: focusMode || activeMainTab === "chat" ? "flex" : "none",
                 height: "100%",
                 width: "100%",
                 flexDirection: "column",
@@ -928,6 +930,8 @@ export function App() {
                 </div>
               )}
               <ChatArea
+                focusMode={focusMode}
+                onToggleFocusMode={toggleFocusMode}
                 agentId={selectedAgentId}
                 agentName={activeAgent?.name || null}
                 sessionId={selectedSessionId}

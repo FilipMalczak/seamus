@@ -627,6 +627,12 @@ Properties and rules that must always hold across the repository.
 - **Enforcement**: `src/seamus/harness/budget.py` (`BudgetEvaluator`, `BudgetMiddleware`, `_compose_advisory`), `src/seamus/harness/runner.py` (`_budget_on_usage`, `_persist_budget_pause`, `_handle_budget_unpause`, `_seed_budget_meter`), `src/seamus/config/models.py` (`BudgetRule._validate_rule`, `execution_fingerprint`), `src/seamus/persistence/events.py`, `src/seamus/harness/messages.py`, `src/seamus/persistence/checkpointer.py`, `tests/test_budget.py`, `tests/test_config.py`, `tests/test_session_pause.py`, `tests/test_steerable.py`.
 
 
+### INV-096: Focus Mode Preserves Selection, Mounts, and Transcript Projection
+- **Statement**: Chat focus mode is browser-local presentation preference state, defaulting off when unset and safely falling back when storage is unavailable. It does not modify the selected main tab or URL, does not unmount ChatArea or TerminalView, and derives its transcript from ordinary user messages and assistant response text without mutating shared stream messages or normal transcript settings. In focus mode, the toggle is immediately before coordinates in the header breadcrumbs; coordinates remain left of the mode, budget, cost, and activity controls on one header row, and constrained controls may scroll horizontally rather than overlap. Ready activity is inert only for an active, unpaused `AWAITING_USER` session; working sessions may be paused and an active paused session may be resumed through the existing callback when available. Error, killed, and failed sessions remain non-interactive.
+- **Justification**: [REQ-008](./requirements.md#req-008-web-ui-with-navigation-tree-real-time-streaming--json-config-editor), [0127-chat-focus-mode.md](../decisions/0127-chat-focus-mode.md), [0129-chat-focus-mode-preference-and-header.md](../decisions/0129-chat-focus-mode-preference-and-header.md), [0130-focus-header-and-paused-resume.md](../decisions/0130-focus-header-and-paused-resume.md).
+- **Enforcement**: Browser preference state and retained panel rendering in `App.tsx`, focus header/projection and activity control in `ChatArea.tsx` and `App.css`, and UI component tests.
+
+
 ### INV-096: Agent Avatar Identity and Provisioning
 - **Statement**:
   1. **UUID-only identity**: An agent avatar is a deterministic function of the immutable agent UUID; names and mutable configuration do not affect its generated SVG. Generation uses an isolated UUID-seeded RNG and never changes Python's global random state.

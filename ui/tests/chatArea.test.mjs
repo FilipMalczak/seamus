@@ -57,6 +57,7 @@ async function pushEvent(stream, event) {
 let cleanupDom;
 let React;
 let ChatArea;
+let booleanStorage;
 
 const AGENT_ID = "11111111-1111-4111-8111-111111111111";
 const SESSION_ID = "22222222-2222-4222-8222-222222222222";
@@ -190,6 +191,8 @@ async function renderChatArea(options = {}) {
       agentName: "agent",
       sessionId: SESSION_ID,
       sessionName: "session",
+      focusMode: options.focusMode ?? false,
+      onToggleFocusMode: options.onToggleFocusMode,
       sessionStatus: options.sessionStatus ?? "ACTIVE",
       sessionPaused: options.sessionPaused ?? false,
       onKillSession: options.onKillSession,
@@ -229,6 +232,7 @@ before(async () => {
   cleanupDom = setupClientDom();
   React = (await import("react")).default;
   ({ ChatArea } = await loadModule("components/ChatArea.tsx"));
+  booleanStorage = await loadModule("utils/booleanStorage.ts");
 });
 
 after(async () => {
@@ -293,6 +297,117 @@ test("compact stream shows a fetched trailing summary immediately", async () => 
   assert.equal(handle.container.querySelectorAll(".compact-stream-separator").length, 1);
   assert.match(handle.container.textContent, /2 reasoning sections, 1 tool call/);
 
+  await handle.unmount();
+});
+
+test("focus mode presents a minimal header and distinguishes ready, working, and error states", async () => {
+  let pauseCount = 0;
+  const ready = await renderChatArea({ focusMode: true, onTogglePauseSession: () => { pauseCount += 1; } });
+  assert.equal(ready.container.querySelector(".thread-mode-badge"), null);
+  assert.equal(ready.container.querySelector(".thread-state-badge"), null);
+  assert.equal(ready.container.querySelector(".status-pill"), null);
+  assert.equal(ready.container.querySelector(".transcript-export-btn"), null);
+  const readyButton = ready.container.querySelector(".focus-activity-ready");
+  assert.ok(readyButton?.disabled);
+  await click(readyButton);
+  assert.equal(pauseCount, 0);
+  await ready.unmount();
+
+  const working = await renderChatArea({
+    focusMode: true,
+    status: "EXECUTING_TOOL",
+    onTogglePauseSession: () => { pauseCount += 1; },
+  });
+  const workingButton = working.container.querySelector(".focus-activity-working");
+  assert.ok(workingButton);
+  await click(workingButton);
+  assert.equal(pauseCount, 1);
+  await working.unmount();
+
+  const paused = await renderChatArea({
+    focusMode: true,
+    sessionPaused: true,
+    onTogglePauseSession: () => { pauseCount += 1; },
+  });
+  const resumeButton = paused.container.querySelector('[aria-label="Resume session"]');
+  assert.ok(resumeButton);
+  assert.equal(resumeButton.tagName, "BUTTON");
+  await click(resumeButton);
+  assert.equal(pauseCount, 2);
+  await paused.unmount();
+
+  const pausingWhileBusy = await renderChatArea({
+    focusMode: true,
+    status: "EXECUTING_TOOL",
+    sessionPaused: true,
+    onTogglePauseSession: () => { pauseCount += 1; },
+  });
+  const drainingResumeButton = pausingWhileBusy.container.querySelector('[aria-label="Resume session"]');
+  assert.ok(drainingResumeButton);
+  assert.equal(drainingResumeButton.tagName, "BUTTON");
+  assert.ok(drainingResumeButton.classList.contains("focus-activity-resume"));
+  await click(drainingResumeButton);
+  assert.equal(pauseCount, 3);
+  await pausingWhileBusy.unmount();
+
+  const pausedWithoutCallback = await renderChatArea({ focusMode: true, sessionPaused: true });
+  assert.equal(pausedWithoutCallback.container.querySelector('[aria-label="Resume session"]'), null);
+  assert.ok(pausedWithoutCallback.container.querySelector('[aria-label="Session paused"]'));
+  await pausedWithoutCallback.unmount();
+
+  const ended = await renderChatArea({
+    focusMode: true,
+    sessionStatus: "KILLED",
+    sessionPaused: true,
+    onTogglePauseSession: () => { pauseCount += 1; },
+  });
+  assert.equal(ended.container.querySelector('[aria-label="Resume session"]'), null);
+  assert.ok(ended.container.querySelector('[aria-label="Session ended"]'));
+  await ended.unmount();
+
+  const failed = await renderChatArea({
+    focusMode: true,
+    sessionStatus: "FAILED",
+    sessionPaused: true,
+    onTogglePauseSession: () => { pauseCount += 1; },
+  });
+  assert.equal(failed.container.querySelector('[aria-label="Resume session"]'), null);
+  assert.ok(failed.container.querySelector('[aria-label="Session ended"]'));
+  await failed.unmount();
+
+  const error = await renderChatArea({ focusMode: true, status: "ERROR", sessionPaused: true, onTogglePauseSession: () => { pauseCount += 1; } });
+  assert.equal(error.container.querySelector(".focus-activity-working"), null);
+  assert.equal(error.container.querySelector(".focus-activity-ready"), null);
+  assert.equal(error.container.querySelector('[aria-label="Resume session"]'), null);
+  assert.ok(error.container.querySelector('[aria-label="Execution error"]'));
+  assert.equal(pauseCount, 3);
+  await error.unmount();
+});
+
+test("focus transcript includes user and assistant response text but excludes diagnostics", async () => {
+  const handle = await renderChatArea({
+    focusMode: true,
+    onMessages: async () => new Response(JSON.stringify({
+      messages: [
+        { id: "user-ordinary", role: "user", text: "User prompt", timestamp: "2026-01-01T00:00:00Z" },
+        { id: "assistant-ordinary", role: "assistant", text: "Assistant answer", timestamp: "2026-01-01T00:00:01Z" },
+        { id: "assistant-parts", role: "assistant", text: "", parts: [{ id: "p-text", type: "text", content: "Parts answer" }, { id: "p-reasoning", type: "reasoning", content: "Private reasoning" }, { id: "p-tool", type: "tool_call", toolCall: { id: "tc", name: "private tool", args: {}, status: "done" } }], timestamp: "2026-01-01T00:00:02Z" },
+        { id: "supervisor", role: "assistant", text: "<SUPERVISORY MESSAGE INDICATOR>Directive only", timestamp: "2026-01-01T00:00:03Z" },
+        { id: "synthetic", role: "assistant", text: "<SYNTHETIC MESSAGE INDICATOR>Platform note", timestamp: "2026-01-01T00:00:04Z" },
+        { id: "daemon", role: "assistant", text: "Daemon answer", daemon: { kind: "naming" }, timestamp: "2026-01-01T00:00:05Z" },
+        { id: "system", role: "system", text: "System diagnostic", timestamp: "2026-01-01T00:00:06Z" },
+      ],
+      total_bubbles: 7,
+      has_more_before: false,
+      has_more_after: false,
+    }), { status: 200, headers: { "Content-Type": "application/json" } }),
+  });
+  await settleInAct(60);
+  const text = handle.container.querySelector(".chat-viewport").textContent;
+  assert.match(text, /User prompt/);
+  assert.match(text, /Assistant answer/);
+  assert.match(text, /Parts answer/);
+  assert.doesNotMatch(text, /Private reasoning|private tool|Directive only|Platform note|Daemon answer|System diagnostic/);
   await handle.unmount();
 });
 
@@ -589,6 +704,80 @@ test("visibility toggles keep hidden bubbles in memory (zero refetch) and upfetc
   assert.match(handle2.container.textContent, /execute/);
   assert.equal(stub2.stream.closed, false);
   await handle2.unmount();
+});
+
+test("REQ-008: focus preference persists locally and focused header keeps toggle before coordinates", async () => {
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const appSource = fs.readFileSync(
+    path.resolve(import.meta.dirname, "../src/App.tsx"),
+    "utf8"
+  );
+  const storageSource = fs.readFileSync(
+    path.resolve(import.meta.dirname, "../src/utils/booleanStorage.ts"),
+    "utf8"
+  );
+  const chatAreaSource = fs.readFileSync(
+    path.resolve(import.meta.dirname, "../src/components/ChatArea.tsx"),
+    "utf8"
+  );
+  const appCss = fs.readFileSync(
+    path.resolve(import.meta.dirname, "../src/App.css"),
+    "utf8"
+  );
+
+  assert.ok(appSource.includes('const FOCUS_MODE_STORAGE_KEY = "seamus.chat.focusMode";'));
+  assert.ok(appSource.includes("readBooleanStorage(FOCUS_MODE_STORAGE_KEY, false)"));
+  assert.ok(appSource.includes("writeBooleanStorage(FOCUS_MODE_STORAGE_KEY, next)"));
+  assert.ok(storageSource.includes("return fallback;"));
+  assert.ok(storageSource.includes("catch {\n    // Ignore storage errors in restricted environments"));
+  assert.equal(booleanStorage.readBooleanStorage("seamus.chat.focusMode", false), false);
+  localStorage.setItem("seamus.chat.focusMode", "true");
+  assert.equal(booleanStorage.readBooleanStorage("seamus.chat.focusMode", false), true);
+  booleanStorage.writeBooleanStorage("seamus.chat.focusMode", false);
+  assert.equal(localStorage.getItem("seamus.chat.focusMode"), "false");
+
+  const storageDescriptor = Object.getOwnPropertyDescriptor(window, "localStorage");
+  Object.defineProperty(window, "localStorage", {
+    configurable: true,
+    get() {
+      throw new Error("storage unavailable");
+    },
+  });
+  try {
+    assert.equal(booleanStorage.readBooleanStorage("seamus.chat.focusMode", false), false);
+    assert.doesNotThrow(() => booleanStorage.writeBooleanStorage("seamus.chat.focusMode", true));
+  } finally {
+    Object.defineProperty(window, "localStorage", storageDescriptor);
+  }
+
+  const breadcrumbsIndex = chatAreaSource.indexOf('className="chat-breadcrumbs"');
+  const actionsIndex = chatAreaSource.indexOf('className="chat-top-actions"');
+  assert.ok(breadcrumbsIndex >= 0 && actionsIndex > breadcrumbsIndex);
+  assert.ok(appCss.includes(".chat-focus-mode .chat-breadcrumbs {\n  flex: 1 1 0%;\n  min-width: 0;\n  flex-wrap: nowrap;\n  overflow-x: auto;\n  white-space: nowrap;"));
+  assert.ok(appCss.includes(".chat-focus-mode .chat-top-bar {\n  align-items: center;\n  flex-wrap: nowrap;"));
+  assert.ok(appCss.includes("  overflow-x: auto;\n  flex-wrap: nowrap;"));
+  assert.match(appSource, /<div className="main-panel-tabs">\s*\{!focusMode && \(/);
+  assert.ok(appCss.includes(".focus-mode .main-panel-tabs {\n  display: none;"));
+  assert.ok(appSource.includes("onToggleFocusMode={toggleFocusMode}"));
+
+  let toggles = 0;
+  const focused = await renderChatArea({
+    focusMode: true,
+    onToggleFocusMode: () => { toggles += 1; },
+  });
+  const breadcrumbs = focused.container.querySelector(".chat-breadcrumbs");
+  const focusToggle = breadcrumbs.querySelector(".focus-mode-toggle");
+  assert.equal(breadcrumbs.firstElementChild, focusToggle);
+  assert.equal(focusToggle.getAttribute("aria-label"), "Focus mode off");
+  assert.equal(focusToggle.getAttribute("aria-pressed"), "true");
+  await click(focusToggle);
+  assert.equal(toggles, 1);
+  await focused.unmount();
+
+  const standard = await renderChatArea({ focusMode: false, onToggleFocusMode: () => { toggles += 1; } });
+  assert.equal(standard.container.querySelector(".focus-mode-toggle"), null);
+  await standard.unmount();
 });
 
 test("App renders reasoning and tool toggles once inside the top main-panel-tabs bar", async () => {
