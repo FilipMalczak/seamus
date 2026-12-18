@@ -258,7 +258,7 @@ async def test_execute_thread_naming_single_thread_session() -> None:
 
     with patch(
         "seamus.harness.daemons.naming.invoke_daemon",
-        new=AsyncMock(return_value="fix-docker-timeout"),
+        new=AsyncMock(return_value=("fix-docker-timeout", None)),
     ) as invoke:
         slug = await execute_thread_naming(mock_runner, thread)
 
@@ -306,7 +306,7 @@ async def test_execute_thread_naming_no_change_preserves_names_and_emits_audit_a
     with (
         patch(
             "seamus.harness.daemons.naming.invoke_daemon",
-            new=AsyncMock(return_value="<no-change>"),
+            new=AsyncMock(return_value=("<no-change>", None)),
         ) as invoke,
         patch("seamus.harness.daemons.naming.parse_loose_slug") as parse_slug,
     ):
@@ -357,7 +357,7 @@ async def test_execute_session_naming_no_change_includes_provenance_and_visible_
     with (
         patch(
             "seamus.harness.daemons.naming.invoke_daemon",
-            new=AsyncMock(return_value="<no-change>"),
+            new=AsyncMock(return_value=("<no-change>", None)),
         ) as invoke,
         patch("seamus.harness.daemons.naming.parse_loose_slug") as parse_slug,
     ):
@@ -413,7 +413,7 @@ async def test_execute_session_naming_multi_thread() -> None:
 
     with patch(
         "seamus.harness.daemons.naming.invoke_daemon",
-        new=AsyncMock(return_value="infrastructure-setup"),
+        new=AsyncMock(return_value=("infrastructure-setup", None)),
     ) as invoke:
         slug = await execute_session_naming(mock_runner)
 
@@ -448,7 +448,9 @@ async def test_invoke_daemon_api_key_override_and_fallback(monkeypatch: pytest.M
             captured_kwargs.update(kwargs)
 
         async def ainvoke(self, messages: Any) -> Any:
-            return AIMessage(content="test-slug-output")
+            return AIMessage(
+                content="test-slug-output", additional_kwargs={"reasoning_content": ""}
+            )
 
     monkeypatch.setattr("seamus.harness.runner.ReasoningChatOpenAI", DummyChat)
 
@@ -461,10 +463,25 @@ async def test_invoke_daemon_api_key_override_and_fallback(monkeypatch: pytest.M
         input_payload="Input",
         fallback_credential_id="test-key",
     )
-    assert slug == "test-slug-output"
+    assert slug == ("test-slug-output", "")
     assert captured_kwargs["api_key"] == SecretStr("test-key")
 
+    class DummyChatWithoutReasoning(DummyChat):
+        async def ainvoke(self, messages: Any) -> Any:
+            return AIMessage(content="test-slug-output")
+
+    monkeypatch.setattr("seamus.harness.runner.ReasoningChatOpenAI", DummyChatWithoutReasoning)
+    slug = await invoke_daemon(
+        provider=cfg,
+        model="openai/gpt-4o-mini",
+        instructions="Instructions",
+        input_payload="Input",
+        fallback_credential_id="test-key",
+    )
+    assert slug == ("test-slug-output", None)
+
     # 2. Without credential, falls back to env var
+    monkeypatch.setattr("seamus.harness.runner.ReasoningChatOpenAI", DummyChat)
     monkeypatch.setenv("OPENROUTER_API_KEY", "env-openrouter-key")
     slug = await invoke_daemon(
         provider=cfg,
@@ -472,8 +489,37 @@ async def test_invoke_daemon_api_key_override_and_fallback(monkeypatch: pytest.M
         instructions="Instructions",
         input_payload="Input",
     )
-    assert slug == "test-slug-output"
+    assert slug == ("test-slug-output", "")
     assert captured_kwargs["api_key"] == SecretStr("env-openrouter-key")
+
+
+@pytest.mark.asyncio
+async def test_invoke_daemon_preserves_nonempty_reasoning(monkeypatch: pytest.MonkeyPatch) -> None:
+    from langchain_core.messages import AIMessage
+
+    from seamus.harness.daemons.engine import invoke_daemon
+
+    class DummyChat:
+        def __init__(self, **kwargs: Any) -> None:
+            pass
+
+        async def ainvoke(self, messages: Any) -> Any:
+            return AIMessage(
+                content="answer",
+                additional_kwargs={"reasoning_content": "considered the request"},
+            )
+
+    monkeypatch.setattr("seamus.harness.runner.ReasoningChatOpenAI", DummyChat)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    answer, reasoning = await invoke_daemon(
+        provider=InferenceConfig(),
+        model="openai/gpt-4o-mini",
+        instructions="Instructions",
+        input_payload="Input",
+        raw=True,
+    )
+    assert answer == "answer"
+    assert reasoning == "considered the request"
 
 
 def test_agent_coolname_slug_generation_and_fallback() -> None:
@@ -787,9 +833,9 @@ async def test_invoke_health_judge_retry_confirms_input_and_output(
 
     captured_kwargs: dict[str, Any] = {}
 
-    async def mock_invoke(*args: Any, **kwargs: Any) -> str:
+    async def mock_invoke(*args: Any, **kwargs: Any) -> tuple[str, None]:
         captured_kwargs.update(kwargs)
-        return "yes"
+        return "yes", None
 
     monkeypatch.setattr("seamus.harness.health_judge.invoke_daemon", mock_invoke)
 
@@ -886,9 +932,9 @@ async def test_invoke_health_judge_no_confirms_input_and_halts(
 
     captured_kwargs: dict[str, Any] = {}
 
-    async def mock_invoke(*args: Any, **kwargs: Any) -> str:
+    async def mock_invoke(*args: Any, **kwargs: Any) -> tuple[str, None]:
         captured_kwargs.update(kwargs)
-        return "no"
+        return "no", None
 
     monkeypatch.setattr("seamus.harness.health_judge.invoke_daemon", mock_invoke)
 
@@ -997,7 +1043,7 @@ async def test_execute_thread_naming_user_only_history() -> None:
 
     with patch(
         "seamus.harness.daemons.naming.invoke_daemon",
-        new=AsyncMock(return_value="fix-docker-timeout"),
+        new=AsyncMock(return_value=("fix-docker-timeout", None)),
     ) as mock_invoke:
         slug = await execute_thread_naming(mock_runner, thread)
 
@@ -1137,7 +1183,7 @@ async def test_invoke_health_judge_emits_answer_bubble(
     )
     monkeypatch.setattr(
         "seamus.harness.health_judge.invoke_daemon",
-        AsyncMock(return_value=answer),
+        AsyncMock(return_value=(answer, None)),
     )
 
     await invoke_health_judge(

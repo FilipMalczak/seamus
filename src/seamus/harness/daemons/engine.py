@@ -65,7 +65,7 @@ async def _invoke_steerable_daemon(
     occupied_slugs: set[str] | None,
     instance_id: str | None,
     raw: bool = False,
-) -> str | None:
+) -> tuple[str | None, str | None]:
     """Execute a daemon prompt against a steerable (scripted) model."""
     from seamus.harness.steerable import (
         DEFAULT_STEERABLE_MODEL_NAME,
@@ -89,13 +89,16 @@ async def _invoke_steerable_daemon(
         if isinstance(raw_output, list):
             raw_output = " ".join(str(item) for item in raw_output)
 
+        reasoning = response.additional_kwargs.get("reasoning_content")
+        if reasoning is not None:
+            reasoning = str(reasoning)
         if raw:
             logger.info(
                 "Steerable daemon invoked on instance %s; raw output: %r",
                 resolved_instance_id,
                 raw_output,
             )
-            return str(raw_output).strip()
+            return str(raw_output).strip(), reasoning
 
         slug = parse_loose_slug(str(raw_output), occupied_slugs=occupied_slugs)
         logger.info(
@@ -104,10 +107,10 @@ async def _invoke_steerable_daemon(
             raw_output,
             slug,
         )
-        return slug
+        return slug, reasoning
     except Exception:
         logger.exception("Steerable daemon invocation failed on instance %s", resolved_instance_id)
-        return None
+        return None, None
 
 
 async def invoke_daemon(
@@ -121,7 +124,7 @@ async def invoke_daemon(
     raw: bool = False,
     usage_sink: Callable[[RawUsage], None] | None = None,
     openrouter_context: OpenRouterRequestContext | None = None,
-) -> str | None:
+) -> tuple[str | None, str | None]:
     """Execute a one-shot plain-prefill daemon prompt against the specified provider and model.
 
     Format:
@@ -157,7 +160,7 @@ async def invoke_daemon(
             base_url = _ensure_ollama_model(base_url, model)
         except Exception:
             logger.exception("Failed to probe/ensure Ollama model for daemon: %s", model)
-            return None
+            return None, None
         api_key = "ollama"
         if not base_url.rstrip("/").endswith("/v1"):
             base_url = f"{base_url.rstrip('/')}/v1"
@@ -174,7 +177,7 @@ async def invoke_daemon(
                     cred_id,
                     exc,
                 )
-                return None
+                return None, None
         else:
             env_key = (
                 os.getenv("OPENROUTER_API_KEY", "").strip()
@@ -188,7 +191,7 @@ async def invoke_daemon(
                     model,
                     base_url,
                 )
-                return None
+                return None, None
 
     if provider.format == InferenceFormat.OPENROUTER:
         await get_pricing_catalog().ensure_loaded(base_url=base_url)
@@ -213,13 +216,16 @@ async def invoke_daemon(
         if isinstance(raw_output, list):
             raw_output = " ".join(str(item) for item in raw_output)
 
+        reasoning = response.additional_kwargs.get("reasoning_content")
+        if reasoning is not None:
+            reasoning = str(reasoning)
         if raw:
             logger.info(
                 "Daemon invoked with model %s; raw output: %r",
                 model,
                 raw_output,
             )
-            return str(raw_output).strip()
+            return str(raw_output).strip(), reasoning
 
         slug = parse_loose_slug(str(raw_output), occupied_slugs=occupied_slugs)
         logger.info(
@@ -228,7 +234,7 @@ async def invoke_daemon(
             raw_output,
             slug,
         )
-        return slug
+        return slug, reasoning
     except Exception:
         logger.exception("Daemon invocation failed with model %s", model)
-        return None
+        return None, None

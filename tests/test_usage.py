@@ -446,7 +446,7 @@ async def test_daemons_flush_usage_even_on_null_or_no_retry(
     runner = SessionAgentRunner(session=session, agent_entity=agent)
     runner.flush_usage = AsyncMock()  # type: ignore[method-assign]
 
-    async def fake_invoke_null(*_args: Any, **kwargs: Any) -> str | None:
+    async def fake_invoke_null(*_args: Any, **kwargs: Any) -> tuple[str | None, None]:
         sink = kwargs.get("usage_sink")
         assert sink is not None
         assert kwargs.get("openrouter_context") is not None
@@ -460,7 +460,7 @@ async def test_daemons_flush_usage_even_on_null_or_no_retry(
                 usage_source="response",
             )
         )
-        return None  # Failed-parse / no-retry output
+        return None, None  # Failed-parse / no-retry output
 
     with (
         patch("seamus.harness.daemons.naming.invoke_daemon", side_effect=fake_invoke_null),

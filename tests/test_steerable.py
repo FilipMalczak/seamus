@@ -363,7 +363,7 @@ async def test_steerable_daemon_invocation() -> None:
         steerable=SteerableConfig(empty_queue_strategy=SteerableEmptyQueueStrategy.ERROR),
     )
     instance = get_steerable_registry().get_or_create(daemon_instance_id("s1"), "daemon")
-    instance.push(SteerableResponse(text="scripted-thread-slug"))
+    instance.push(SteerableResponse(text="scripted-thread-slug", reasoning=""))
 
     slug = await invoke_daemon(
         provider=provider,
@@ -373,7 +373,19 @@ async def test_steerable_daemon_invocation() -> None:
         steerable_instance_id=daemon_instance_id("s1"),
     )
 
-    assert slug == "scripted-thread-slug"
+    assert slug == ("scripted-thread-slug", "")
+
+    instance.push(SteerableResponse(text="scripted-with-reasoning", reasoning="thinking"))
+    answer, reasoning = await invoke_daemon(
+        provider=provider,
+        model="steerable-model",
+        instructions="Name the thread.",
+        input_payload="some conversation",
+        steerable_instance_id=daemon_instance_id("s1"),
+        raw=True,
+    )
+    assert answer == "scripted-with-reasoning"
+    assert reasoning == "thinking"
 
 
 def _create_session(client: TestClient) -> tuple[str, str]:

@@ -1840,15 +1840,17 @@ class SessionAgentRunner:
                     provider=provider,
                 ),
             )
-            if res:
+            answer, reasoning = res
+            if answer:
                 await self._emit_daemon_answer(
                     daemon_kind=daemon_kind,
-                    text=res,
+                    text=answer,
+                    reasoning=reasoning,
                     thread=thread,
                     model=cfg.model,
                     prompt=format_daemon_prompt(instructions, payload),
                 )
-            return res or ""
+            return answer or ""
         finally:
             await flush_runner_usage(self)
 
@@ -1905,15 +1907,17 @@ class SessionAgentRunner:
                     provider=provider,
                 ),
             )
-            if res:
+            answer, reasoning = res
+            if answer:
                 await self._emit_daemon_answer(
                     daemon_kind="plan_execute_supervisor",
-                    text=res,
+                    text=answer,
+                    reasoning=reasoning,
                     thread=thread,
                     model=cfg.model,
                     prompt=format_daemon_prompt(instructions, payload),
                 )
-            return res or ""
+            return answer or ""
         finally:
             await flush_runner_usage(self)
 
@@ -2351,6 +2355,7 @@ class SessionAgentRunner:
         name: str | None = None,
         model: str | None = None,
         prompt: str | None = None,
+        reasoning: str | None = None,
     ) -> None:
         """Transport a daemon model answer to the UI as a dedicated daemon chat bubble.
 
@@ -2382,6 +2387,7 @@ class SessionAgentRunner:
             name=name,
             model=model,
             prompt=prompt,
+            reasoning=reasoning,
         )
         if not events:
             return

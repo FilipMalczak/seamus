@@ -1,4 +1,4 @@
-# 0126: Pinned Sessions Sidebar View and Status Filter
+# 0126-01: Pinned Sessions Sidebar View and Status Filter
 
 
 ## Context

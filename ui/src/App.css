@@ -2431,6 +2431,48 @@ body {
   color: var(--text-secondary);
 }
 
+.daemon-reasoning-card {
+  margin-bottom: 8px;
+  border: 1px solid rgba(16, 185, 129, 0.25);
+  border-radius: 6px;
+  overflow: hidden;
+  background: rgba(0, 0, 0, 0.22);
+}
+
+.daemon-reasoning-header {
+  width: 100%;
+  background: rgba(16, 185, 129, 0.08);
+  border: none;
+  padding: 6px 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  cursor: pointer;
+  text-align: left;
+  transition: all 0.15s ease;
+}
+
+.daemon-reasoning-header:hover {
+  background: rgba(16, 185, 129, 0.15);
+  color: var(--text-primary);
+}
+
+.daemon-reasoning-text {
+  border-top: 1px solid rgba(16, 185, 129, 0.18);
+  padding: 8px 10px;
+  color: var(--text-secondary);
+  font-size: 0.76rem;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 360px;
+  overflow-y: auto;
+}
+
 .daemon-prompt-card {
   margin-bottom: 8px;
   border: 1px solid rgba(16, 185, 129, 0.25);
@@ -3156,27 +3198,6 @@ body {
 .focus-mode .main-panel-content > :nth-child(n + 2) {
   display: none !important;
   pointer-events: none;
-}
-
-.focus-mode-toggle {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 30px;
-  height: 30px;
-  flex: 0 0 auto;
-  color: var(--text-secondary);
-  background: transparent;
-  border: 1px solid var(--border-color);
-  border-radius: 6px;
-  cursor: pointer;
-}
-
-.focus-mode-toggle:hover,
-.focus-mode .focus-mode-toggle {
-  color: var(--accent-primary);
-  border-color: var(--accent-primary);
-  background: rgba(56, 189, 248, 0.1);
 }
 
 .chat-focus-mode .chat-breadcrumbs {

@@ -85,7 +85,7 @@ async def execute_thread_naming(runner: SessionAgentRunner, thread: Thread) -> s
     )
 
     try:
-        raw = await invoke_daemon(
+        raw, reasoning = await invoke_daemon(
             provider=provider,
             model=model,
             instructions=THREAD_NAMING_INSTRUCTIONS,
@@ -112,6 +112,7 @@ async def execute_thread_naming(runner: SessionAgentRunner, thread: Thread) -> s
             await runner._emit_daemon_answer(
                 daemon_kind="naming",
                 text=raw,
+                reasoning=reasoning,
                 thread=thread,
                 scope="thread",
                 model=model,
@@ -190,6 +191,7 @@ async def execute_thread_naming(runner: SessionAgentRunner, thread: Thread) -> s
         await runner._emit_daemon_answer(
             daemon_kind="naming",
             text=raw or "",
+            reasoning=reasoning,
             thread=thread,
             scope="thread",
             name=slug,
@@ -250,7 +252,7 @@ async def execute_session_naming(runner: SessionAgentRunner) -> str | None:
     )
 
     try:
-        raw = await invoke_daemon(
+        raw, reasoning = await invoke_daemon(
             provider=provider,
             model=model,
             instructions=SESSION_NAMING_INSTRUCTIONS,
@@ -279,6 +281,7 @@ async def execute_session_naming(runner: SessionAgentRunner) -> str | None:
                 await runner._emit_daemon_answer(
                     daemon_kind="naming",
                     text=raw,
+                    reasoning=reasoning,
                     thread=target_thread,
                     scope="session",
                     model=model,
@@ -333,6 +336,7 @@ async def execute_session_naming(runner: SessionAgentRunner) -> str | None:
             await runner._emit_daemon_answer(
                 daemon_kind="naming",
                 text=raw or "",
+                reasoning=reasoning,
                 thread=target_thread,
                 scope="session",
                 name=slug,

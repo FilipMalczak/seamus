@@ -1,17 +1,21 @@
 import { useState } from "react";
-import { Bell, Bot, Settings, Sliders, Zap } from "lucide-react";
+import { Bell, Bot, Focus, ScanBox, Settings, Sliders, Zap } from "lucide-react";
 import type { AgentConfig } from "../api/types";
 
 interface HeaderProps {
   configTemplate: AgentConfig | null;
   onOpenConfigTemplate: () => void;
   onOpenSystemSettings: () => void;
+  focusMode: boolean;
+  onToggleFocusMode: () => void;
 }
 
 export function Header({
   configTemplate,
   onOpenConfigTemplate,
   onOpenSystemSettings,
+  focusMode,
+  onToggleFocusMode,
 }: HeaderProps) {
   const modelName = configTemplate?.model_name || "openai/gpt-oss-120b";
   const baseUrl = configTemplate?.inference.base_url || "OpenRouter";
@@ -59,6 +63,16 @@ export function Header({
             <span>Notify</span>
           </button>
         )}
+        <button
+          type="button"
+          className="btn-header-action"
+          onClick={onToggleFocusMode}
+          title={focusMode ? "Developer mode" : "Focus mode on"}
+          aria-label={focusMode ? "Developer mode" : "Focus mode on"}
+          aria-pressed={focusMode}
+        >
+          {focusMode ? <Focus className="size-4" /> : <ScanBox className="size-4" />}
+        </button>
         <button
           type="button"
           className="btn-header-action"

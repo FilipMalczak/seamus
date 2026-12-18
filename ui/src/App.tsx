@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Eye, FileText, GitBranch, GitPullRequest, MessageSquare, ScanBox, Terminal as TerminalIcon, X } from "lucide-react";
+import { Eye, FileText, GitBranch, GitPullRequest, MessageSquare, Terminal as TerminalIcon, X } from "lucide-react";
 import {
   getConfigTemplate,
   getSystemInfo,
@@ -718,6 +718,8 @@ export function App() {
         configTemplate={configTemplate}
         onOpenConfigTemplate={handleOpenGlobalConfig}
         onOpenSystemSettings={handleOpenSystemSettings}
+        focusMode={focusMode}
+        onToggleFocusMode={toggleFocusMode}
       />
 
       <div className="app-body" ref={appBodyRef}>
@@ -771,18 +773,6 @@ export function App() {
 
         <div className={`main-panel${focusMode ? " focus-mode" : ""}`}>
           <div className="main-panel-tabs">
-            {!focusMode && (
-              <button
-                type="button"
-                className="focus-mode-toggle"
-                title="Focus mode on"
-                aria-label="Focus mode on"
-                aria-pressed={false}
-                onClick={toggleFocusMode}
-              >
-                <ScanBox className="size-4" />
-              </button>
-            )}
             <button
               type="button"
               className={`main-tab ${activeMainTab === "chat" ? "active" : ""}`}
@@ -931,7 +921,6 @@ export function App() {
               )}
               <ChatArea
                 focusMode={focusMode}
-                onToggleFocusMode={toggleFocusMode}
                 agentId={selectedAgentId}
                 agentName={activeAgent?.name || null}
                 sessionId={selectedSessionId}
