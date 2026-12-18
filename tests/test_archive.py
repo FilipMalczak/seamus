@@ -457,6 +457,30 @@ async def test_archived_messages_and_thread_messages(
     thread_messages = await client.get(f"{base}/thread/{fixture.archived_thread_id}/messages")
     assert thread_messages.status_code == 200
     assert thread_messages.json()["total_bubbles"] == 2
+    focused_session = await client.get(
+        f"{base}/messages", params={"focus_only": "true", "limit": 1, "tail": "true"}
+    )
+    assert focused_session.status_code == 200
+    assert focused_session.json()["total_bubbles"] == 2
+    assert focused_session.json()["oldest_bubble_id"] == "a-2"
+    focused_thread = await client.get(
+        f"{base}/thread/{fixture.archived_thread_id}/messages",
+        params={"focus_only": "true", "limit": 1, "tail": "true"},
+    )
+    assert focused_thread.status_code == 200
+    assert focused_thread.json()["oldest_bubble_id"] == "a-2"
+    focused_attempt = await client.get(
+        f"{base}/messages",
+        params={
+            "focus_only": "true",
+            "limit": 1,
+            "tail": "true",
+            "attempt_id": str(fixture.archived_attempt_id),
+        },
+    )
+    assert focused_attempt.status_code == 200
+    assert focused_attempt.json()["attempt_id"] == str(fixture.archived_attempt_id)
+    assert focused_attempt.json()["oldest_bubble_id"] == "a-2"
 
     tail = await client.get(f"{base}/messages", params={"tail": "true", "limit": 1})
     assert tail.status_code == 200

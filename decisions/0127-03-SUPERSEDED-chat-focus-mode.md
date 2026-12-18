@@ -1,4 +1,6 @@
-# Transient Chat Focus Mode
+> Superseded by [0132-chat-focus-aware-pagination.md](./0132-chat-focus-aware-pagination.md).
+
+# 0127-03: Transient Chat Focus Mode
 
 > Superseded in part by [0132-focused-thread-transition-separator.md](./0132-focused-thread-transition-separator.md), which changes focus-mode transcript projection to retain and render thread-mode transitions.
 

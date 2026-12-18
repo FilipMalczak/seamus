@@ -20,7 +20,9 @@ export function DaemonMessageBlock({
 }) {
   const [isOpen, setIsOpen] = useState(false);
   const [isPromptOpen, setIsPromptOpen] = useState(false);
+  const [isReasoningOpen, setIsReasoningOpen] = useState(false);
   const cleanText = (text || "").trim();
+  const hasReasoning = info.reasoning !== null && info.reasoning !== undefined;
   const cleanPrompt = (info.prompt || "").trim();
 
   // Daemon payloads are usually prose, but health-judge answers are JSON: a raw
@@ -74,6 +76,26 @@ export function DaemonMessageBlock({
               </button>
               {isPromptOpen && (
                 <pre className="daemon-prompt-text">{cleanPrompt}</pre>
+              )}
+            </div>
+          )}
+      {hasReasoning && (
+            <div className="daemon-reasoning-card">
+              <button
+                type="button"
+                className="daemon-reasoning-header"
+                onClick={() => setIsReasoningOpen((prev) => !prev)}
+                title="Toggle daemon reasoning"
+              >
+                <span>Reasoning</span>
+                {isReasoningOpen ? (
+                  <ChevronDown className="size-3.5 text-zinc-400 shrink-0" />
+                ) : (
+                  <ChevronRight className="size-3.5 text-zinc-400 shrink-0" />
+                )}
+              </button>
+              {isReasoningOpen && (
+                <div className="daemon-reasoning-text">{info.reasoning}</div>
               )}
             </div>
           )}

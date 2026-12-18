@@ -635,8 +635,8 @@ async def test_plan_execute_supervisor_emits_daemon_bubble(
     async def fake_broadcast(event: object) -> None:
         seen.append(event)
 
-    async def fake_invoke_daemon(**kwargs: object) -> str:
-        return "PLAN ANSWER"
+    async def fake_invoke_daemon(**kwargs: object) -> tuple[str, None]:
+        return "PLAN ANSWER", None
 
     runner.broadcaster.broadcast = fake_broadcast  # type: ignore[method-assign]
     monkeypatch.setattr("seamus.harness.daemons.engine.invoke_daemon", fake_invoke_daemon)

@@ -102,6 +102,115 @@ def test_pagination_empty() -> None:
     assert res.has_more_after is False
 
 
+def test_focus_pagination_ignores_dense_non_text_bubbles_and_pages_by_eligible_text() -> None:
+    messages = aggregate_events_to_chat_messages(
+        [
+            {"type": "USER_MESSAGE", "id": "older-user", "content": "Earlier prompt"},
+            {"type": "TOOL_CALL_START", "tool_call_id": "tool-1", "tool_call_name": "tool"},
+            {"type": "TOOL_CALL_END", "tool_call_id": "tool-1"},
+            {"type": "REASONING_START", "message_id": "reason-1"},
+            {"type": "REASONING_MESSAGE_CONTENT", "message_id": "reason-1", "delta": "Thought"},
+            {"type": "REASONING_END", "message_id": "reason-1"},
+            {"type": "TEXT_MESSAGE_START", "message_id": "answer", "role": "assistant"},
+            {"type": "TEXT_MESSAGE_CONTENT", "message_id": "answer", "delta": "Answer"},
+            {"type": "TEXT_MESSAGE_END", "message_id": "answer"},
+        ]
+    )
+
+    # Standard pagination continues to count tools and reasoning.
+    standard = paginate_chat_messages(messages, limit=2, tail=True)
+    assert standard.total_bubbles > 2
+    assert standard.messages[0].role == "assistant"
+
+    focused = paginate_chat_messages(messages, limit=1, tail=True, focus_only=True)
+    assert focused.total_bubbles == 2
+    assert focused.messages[0].text == "Answer"
+    assert focused.oldest_bubble_id == "answer"
+    assert focused.has_more_before is True
+    assert focused.has_more_after is False
+
+    older = paginate_chat_messages(
+        messages, limit=1, before_id=focused.oldest_bubble_id, focus_only=True
+    )
+    assert [message.id for message in older.messages] == ["older-user"]
+    assert older.has_more_before is False
+    assert older.has_more_after is True
+
+
+def test_focus_pagination_filters_blank_and_synthetic_or_supervisory_text() -> None:
+    messages = [
+        ChatMessageResponse(id="blank-user", role="user", text="   ", timestamp="12:00:00"),
+        ChatMessageResponse(
+            id="synthetic-user",
+            role="user",
+            text="<SYNTHETIC MESSAGE INDICATOR> hidden",
+            timestamp="12:00:00",
+        ),
+        ChatMessageResponse(
+            id="supervisory-user",
+            role="user",
+            text=f"{SUPERVISORY_MESSAGE_INDICATOR} hidden",
+            timestamp="12:00:00",
+        ),
+        ChatMessageResponse(
+            id="hidden-part",
+            role="assistant",
+            text="visible assembled text",
+            parts=[
+                MessagePartSchema(
+                    type="text",
+                    id="hidden-part-text",
+                    content="<SYNTHETIC MESSAGE INDICATOR> hidden",
+                ),
+                MessagePartSchema(type="text", id="visible-part", content="visible assembled text"),
+            ],
+            timestamp="12:00:00",
+        ),
+        ChatMessageResponse(
+            id="ordinary-assistant",
+            role="assistant",
+            text="   ",
+            parts=[MessagePartSchema(type="text", id="ordinary-part", content=" reply ")],
+            timestamp="12:00:00",
+        ),
+    ]
+    focused = paginate_chat_messages(messages, limit=10, focus_only=True)
+    assert focused.total_bubbles == 1
+    assert focused.messages[0].id == "ordinary-assistant"
+    assert [part.id for part in focused.messages[0].parts or []] == ["ordinary-part"]
+    assert focused.oldest_bubble_id == "ordinary-part"
+    assert focused.newest_bubble_id == "ordinary-part"
+
+
+def test_focus_pagination_all_ineligible_has_no_cursors() -> None:
+    messages = [
+        ChatMessageResponse(id="blank", role="user", text="  ", timestamp="12:00:00"),
+        ChatMessageResponse(
+            id="assistant-tool",
+            role="assistant",
+            text="",
+            parts=[
+                MessagePartSchema(
+                    type="tool_call",
+                    id="tool-only",
+                    toolCall=ToolCallRecordSchema(id="tool-only", name="cmd"),
+                )
+            ],
+            timestamp="12:00:00",
+        ),
+    ]
+    standard = paginate_chat_messages(messages, limit=10, focus_only=False)
+    assert standard.total_bubbles == 2
+
+    focused = paginate_chat_messages(messages, limit=1, focus_only=True)
+    assert focused.messages == []
+    assert focused.total_bubbles == 0
+    assert focused.has_more_before is False
+    assert focused.has_more_after is False
+    assert focused.oldest_bubble_id is None
+    assert focused.newest_bubble_id is None
+
+
 def test_pagination_slices_parts_within_single_assistant_message() -> None:
     """A long turn with 100 tool calls in a single assistant message is paginated across parts."""
     parts = [
@@ -984,8 +1093,13 @@ def test_subagent_lane_step_started_does_not_split_parent_tool_group() -> None:
     assert a.groupId == b.groupId
 
 
-def _daemon_events(message_id: str = "d1", text: str = "my-slug") -> list[dict[str, Any]]:
-    metadata = {"daemon": {"kind": "naming", "label": "Thread Naming", "scope": "thread"}}
+def _daemon_events(
+    message_id: str = "d1", text: str = "my-slug", reasoning: str | None = None
+) -> list[dict[str, Any]]:
+    daemon = {"kind": "naming", "label": "Thread Naming", "scope": "thread"}
+    if reasoning is not None:
+        daemon["reasoning"] = reasoning
+    metadata = {"daemon": daemon}
     return [
         {
             "type": "TEXT_MESSAGE_START",
@@ -1001,6 +1115,27 @@ def _daemon_events(message_id: str = "d1", text: str = "my-slug") -> list[dict[s
         },
         {"type": "TEXT_MESSAGE_END", "message_id": message_id, "metadata": metadata},
     ]
+
+
+def test_daemon_reasoning_metadata_preserves_absent_empty_and_text() -> None:
+    from seamus.harness.daemon_messages import build_daemon_answer_events
+
+    absent_events = build_daemon_answer_events(text="answer", kind="naming")
+    assert all("reasoning" not in ev["metadata"]["daemon"] for ev in absent_events)
+    absent = aggregate_events_to_chat_messages(absent_events)[0]
+    assert absent.daemon is not None
+    assert absent.daemon.reasoning is None
+
+    empty_events = build_daemon_answer_events(text="answer", kind="naming", reasoning="")
+    assert all(ev["metadata"]["daemon"]["reasoning"] == "" for ev in empty_events)
+    empty = aggregate_events_to_chat_messages(empty_events)[0]
+    assert empty.daemon is not None
+    assert empty.daemon.reasoning == ""
+
+    text_events = _daemon_events(reasoning="private reasoning")
+    text = aggregate_events_to_chat_messages(text_events)[0]
+    assert text.daemon is not None
+    assert text.daemon.reasoning == "private reasoning"
 
 
 def test_daemon_events_build_single_system_message_without_touching_assistant() -> None:

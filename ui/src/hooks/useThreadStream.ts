@@ -364,6 +364,7 @@ export function useThreadStream(
     attemptId?: string | null;
     isHistoricalAttempt?: boolean;
     archived?: boolean;
+    focusOnly?: boolean;
     onAttemptTransition?: (event: any) => void;
     onSessionPausedChange?: (event: any) => void;
     onUsageUpdate?: (event: UsageUpdatedEvent) => void;
@@ -374,6 +375,8 @@ export function useThreadStream(
   const isHistoricalAttempt = Boolean(visibility?.isHistoricalAttempt);
   // Archived sessions read from the read-only /archive surface and never write.
   const archived = Boolean(visibility?.archived);
+  const focusOnlyRef = useRef<boolean>(Boolean(visibility?.focusOnly));
+  focusOnlyRef.current = Boolean(visibility?.focusOnly);
 
   // Archived sessions read artifacts from the restored read-only clone instead of the live store.
   const readArtifact = (kind: string, name: string) =>
@@ -612,6 +615,59 @@ export function useThreadStream(
     refreshArtifacts();
   }, [agentId, sessionId, threadId, refreshArtifacts]);
 
+  // Reconcile persisted message artifact stubs once session artifacts are loaded:
+  // drop tabbed artifacts (rendered via tabs/anchor chips) and hydrate embedded stubs.
+  useEffect(() => {
+    if (artifacts.length === 0) return;
+    const byKey = new Map<string, ArtifactInfo>();
+    for (const art of artifacts) {
+      if (art.uuid) byKey.set(art.uuid, art);
+      if (art.name) byKey.set(art.name, art);
+    }
+
+    setMessages((prev) => {
+      let changed = false;
+      const next = prev.map((m) => {
+        if (!m.parts || m.parts.length === 0) return m;
+        let partsChanged = false;
+        const nextParts: MessagePart[] = [];
+        for (const p of m.parts) {
+          if (p.type !== "artifact") {
+            nextParts.push(p);
+            continue;
+          }
+          const matched =
+            (p.artifact?.uuid ? byKey.get(p.artifact.uuid) : undefined) ??
+            (p.artifact?.name ? byKey.get(p.artifact.name) : undefined);
+          if (!matched) {
+            nextParts.push(p);
+            continue;
+          }
+          if (matched.manifest?.exposition === "tabbed") {
+            partsChanged = true;
+            continue;
+          }
+          const hasBody =
+            Boolean(p.artifact?.body?.length) ||
+            Boolean((p.artifact?.card as any)?.components?.length);
+          const matchedHasBody =
+            Boolean(matched.body?.length) ||
+            Boolean((matched.card as any)?.components?.length);
+          if (!hasBody && matchedHasBody) {
+            partsChanged = true;
+            nextParts.push({ ...p, artifact: matched });
+          } else {
+            nextParts.push(p);
+          }
+        }
+        if (!partsChanged) return m;
+        changed = true;
+        return { ...m, parts: nextParts };
+      });
+      return changed ? next : prev;
+    });
+  }, [artifacts, messages]);
+
   // Poll status occasionally or fetch initial status
   useEffect(() => {
     // Archived sessions are frozen; their stored status is authoritative, so no polling.
@@ -648,7 +704,8 @@ export function useThreadStream(
     }
   }, [sessionStatus]);
 
-  // Connect to SSE stream
+  // History fetches are independent of the shared SSE connection so presentation mode changes
+  // can reload cursors without interrupting live updates.
   useEffect(() => {
     if (!agentId || !sessionId) {
       setMessages([]);
@@ -669,17 +726,6 @@ export function useThreadStream(
     hasOmittedReasoningRef.current = false;
     hasOmittedToolCallsRef.current = false;
     hasOmittedHealthRef.current = false;
-    setLiveHealth(null);
-    runActiveRef.current = false;
-    sawTextInRunRef.current = false;
-    lastNonTextKindRef.current = "none";
-    lastToolNameRef.current = null;
-    sawArtifactInRunRef.current = false;
-    hadErrorInRunRef.current = false;
-    currentRunIdRef.current = null;
-    currentTextMsgRoleRef.current = "assistant";
-    setStreamError(null);
-    setStreamErrorDetails(null);
 
     let active = true;
     const fetchInitial = async () => {
@@ -690,6 +736,7 @@ export function useThreadStream(
           includeReasoning: showReasoningRef.current,
           includeToolCalls: showToolCallsRef.current,
           includeHealth: showHealthRef.current,
+          focusOnly: focusOnlyRef.current,
           ...(attemptId && !threadId ? { attemptId } : {}),
         };
         const res = threadId
@@ -728,6 +775,28 @@ export function useThreadStream(
       }
     };
     void fetchInitial();
+    return () => {
+      active = false;
+    };
+  }, [agentId, sessionId, threadId, apiBatchSize, attemptId, archived, visibility?.focusOnly]);
+
+  // Connect to SSE stream
+  useEffect(() => {
+    if (!agentId || !sessionId) {
+      return;
+    }
+
+    setLiveHealth(null);
+    runActiveRef.current = false;
+    sawTextInRunRef.current = false;
+    lastNonTextKindRef.current = "none";
+    lastToolNameRef.current = null;
+    sawArtifactInRunRef.current = false;
+    hadErrorInRunRef.current = false;
+    currentRunIdRef.current = null;
+    currentTextMsgRoleRef.current = "assistant";
+    setStreamError(null);
+    setStreamErrorDetails(null);
 
     let activeToolGroupId: string | null = null;
     const onEventHandler = (event: any) => {
@@ -2367,9 +2436,7 @@ export function useThreadStream(
     };
 
     if (isHistoricalAttempt || archived) {
-      return () => {
-        active = false;
-      };
+      return;
     }
 
     const unsubscribe = threadId
@@ -2384,7 +2451,6 @@ export function useThreadStream(
         );
 
     return () => {
-      active = false;
       unsubscribe();
     };
   }, [agentId, sessionId, threadId, apiBatchSize, attemptId, isHistoricalAttempt]);
@@ -2408,6 +2474,7 @@ export function useThreadStream(
         includeReasoning: showReasoningRef.current,
         includeToolCalls: showToolCallsRef.current,
         includeHealth: showHealthRef.current,
+        focusOnly: focusOnlyRef.current,
         ...(attemptId && !threadId ? { attemptId } : {}),
       };
       const res = threadId
@@ -2463,6 +2530,7 @@ export function useThreadStream(
         includeReasoning: showReasoningRef.current,
         includeToolCalls: showToolCallsRef.current,
         includeHealth: showHealthRef.current,
+        focusOnly: focusOnlyRef.current,
         ...(attemptId && !threadId ? { attemptId } : {}),
       };
       const res = threadId
@@ -2515,6 +2583,7 @@ export function useThreadStream(
         includeReasoning: showReasoningRef.current,
         includeToolCalls: showToolCallsRef.current,
         includeHealth: showHealthRef.current,
+        focusOnly: focusOnlyRef.current,
         ...(attemptId && !threadId ? { attemptId } : {}),
       };
       const res = threadId
@@ -2562,6 +2631,7 @@ export function useThreadStream(
           includeReasoning: showReasoningRef.current,
           includeToolCalls: showToolCallsRef.current,
           includeHealth: showHealthRef.current,
+          focusOnly: focusOnlyRef.current,
           ...(attemptId && !threadId ? { attemptId } : {}),
         };
         const res = threadId
@@ -2621,7 +2691,7 @@ export function useThreadStream(
       const needsToolCallsUpfetch = showToolCalls && hasOmittedToolCallsRef.current;
       const needsHealthUpfetch = showHealth && hasOmittedHealthRef.current;
       if (!needsReasoningUpfetch && !needsToolCallsUpfetch && !needsHealthUpfetch) {
-        return;
+        if (!focusOnlyRef.current) return;
       }
 
       const reqId = ++visibilityReqIdRef.current;
@@ -2634,6 +2704,7 @@ export function useThreadStream(
             includeReasoning: showReasoning,
             includeToolCalls: showToolCalls,
             includeHealth: showHealth,
+            focusOnly: focusOnlyRef.current,
             ...(attemptId && !threadId ? { attemptId } : {}),
           }
         : {
@@ -2642,18 +2713,24 @@ export function useThreadStream(
             includeReasoning: showReasoning,
             includeToolCalls: showToolCalls,
             includeHealth: showHealth,
+            focusOnly: focusOnlyRef.current,
             ...(attemptId && !threadId ? { attemptId } : {}),
           };
 
       try {
         const res = threadId
-          ? await getThreadMessages(agentId, sessionId, threadId, queryOpts)
-          : await getSessionMessages(agentId, sessionId, queryOpts);
+          ? archived
+            ? await getArchivedThreadMessages(agentId, sessionId, threadId, queryOpts)
+            : await getThreadMessages(agentId, sessionId, threadId, queryOpts)
+          : archived
+            ? await getArchivedSessionMessages(agentId, sessionId, queryOpts)
+            : await getSessionMessages(agentId, sessionId, queryOpts);
         if (reqId !== visibilityReqIdRef.current) return;
 
         hasOmittedReasoningRef.current = !showReasoning;
         hasOmittedToolCallsRef.current = !showToolCalls;
         hasOmittedHealthRef.current = !showHealth;
+        if (typeof res.total_bubbles === "number") setTotalBubbles(res.total_bubbles);
         if (useTail && !res.has_more_after) {
           setMessages((prev) => {
             const resIds = new Set((res.messages || []).map((m) => m.id));
@@ -2684,7 +2761,7 @@ export function useThreadStream(
         }
       }
     },
-    [agentId, sessionId, threadId, apiBatchSize]
+    [agentId, sessionId, threadId, apiBatchSize, archived]
   );
 
   const pruneMemory = useCallback(

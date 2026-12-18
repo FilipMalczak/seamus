@@ -16,6 +16,6 @@ Thread and mode changes provide useful context even in a distraction-reduced tra
 
 ## Related
 
-- [0127-chat-focus-mode.md](./0127-chat-focus-mode.md)
+- [0127-03-SUPERSEDED-chat-focus-mode.md](./0127-03-SUPERSEDED-chat-focus-mode.md)
 - [REQ-008](../knowledge/requirements.md#req-008-web-ui-with-navigation-tree-real-time-streaming--json-config-editor)
 - [INV-096](../knowledge/invariants.md#inv-096-focus-mode-preserves-selection-mounts-and-transcript-projection)

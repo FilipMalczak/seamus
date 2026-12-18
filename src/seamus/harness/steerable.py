@@ -466,7 +466,7 @@ class SteerableChatModel(BaseChatModel):
         message_id = f"msg_{uuid4().hex[:12]}"
         chunks: list[AIMessageChunk] = []
 
-        if response.reasoning:
+        if response.reasoning is not None:
             chunks.append(
                 AIMessageChunk(
                     content="",

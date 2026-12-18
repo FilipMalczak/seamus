@@ -192,7 +192,6 @@ async function renderChatArea(options = {}) {
       sessionId: SESSION_ID,
       sessionName: "session",
       focusMode: options.focusMode ?? false,
-      onToggleFocusMode: options.onToggleFocusMode,
       sessionStatus: options.sessionStatus ?? "ACTIVE",
       sessionPaused: options.sessionPaused ?? false,
       onKillSession: options.onKillSession,
@@ -447,6 +446,72 @@ test("standard mode keeps the thread target and mode badge for transition separa
   assert.ok(separator);
   assert.match(separator.textContent, /Next thread/);
   assert.ok(separator.querySelector(".badge-mode-plan"));
+  await handle.unmount();
+});
+
+test("focus toggles reload history without reconnecting the shared SSE stream", async () => {
+  const handle = await renderChatArea({ focusMode: false, onMessages: async () => new Response(JSON.stringify({
+    messages: [],
+    total_bubbles: 0,
+    has_more_before: false,
+    has_more_after: false,
+  }), { status: 200, headers: { "Content-Type": "application/json" } }) });
+  await settleInAct(50);
+
+  const initialMessageCalls = handle.calls.filter((call) => call.url.includes("/messages"));
+  const isThreadStream = (call) => new RegExp(`/thread/${THREAD_ID}(?:\\?|$)`).test(call.url);
+  const initialStreamCalls = handle.calls.filter((call) => call.url.includes("/stream") || isThreadStream(call));
+  assert.equal(initialMessageCalls.length, 1);
+  assert.equal(initialStreamCalls.length, 1);
+  assert.doesNotMatch(initialMessageCalls[0].url, /focus_only=true/);
+
+  await handle.rerender(React.createElement(ChatArea, {
+    agentId: AGENT_ID,
+    agentName: "agent",
+    sessionId: SESSION_ID,
+    sessionName: "session",
+    focusMode: true,
+    thread: {
+      id: THREAD_ID,
+      name: "thread",
+      created_at: "2026-01-01T00:00:00Z",
+      last_touched_at: "2026-01-01T00:00:00Z",
+      is_open: true,
+      status: "AWAITING_USER",
+      mode: "chat",
+      phase: null,
+    },
+  }));
+  await settleInAct(50);
+
+  const focusedMessageCalls = handle.calls.filter((call) => call.url.includes("/messages"));
+  const streamCalls = handle.calls.filter((call) => call.url.includes("/stream") || isThreadStream(call));
+  assert.equal(focusedMessageCalls.length, 2);
+  assert.match(focusedMessageCalls[1].url, /focus_only=true/);
+  assert.equal(streamCalls.length, 1, "focus toggle preserves the active SSE connection");
+
+  await handle.rerender(React.createElement(ChatArea, {
+    agentId: AGENT_ID,
+    agentName: "agent",
+    sessionId: SESSION_ID,
+    sessionName: "session",
+    focusMode: false,
+    thread: {
+      id: THREAD_ID,
+      name: "thread",
+      created_at: "2026-01-01T00:00:00Z",
+      last_touched_at: "2026-01-01T00:00:00Z",
+      is_open: true,
+      status: "AWAITING_USER",
+      mode: "chat",
+      phase: null,
+    },
+  }));
+  await settleInAct(50);
+  const allMessageCalls = handle.calls.filter((call) => call.url.includes("/messages"));
+  assert.equal(allMessageCalls.length, 3);
+  assert.doesNotMatch(allMessageCalls[2].url, /focus_only=true/);
+  assert.equal(handle.calls.filter((call) => call.url.includes("/stream") || isThreadStream(call)).length, 1);
   await handle.unmount();
 });
 
@@ -823,25 +888,15 @@ test("REQ-008: focus preference persists locally and focused header keeps toggle
   assert.ok(appCss.includes(".chat-focus-mode .chat-breadcrumbs {\n  flex: 1 1 0%;\n  min-width: 0;\n  flex-wrap: nowrap;\n  overflow-x: auto;\n  white-space: nowrap;"));
   assert.ok(appCss.includes(".chat-focus-mode .chat-top-bar {\n  align-items: center;\n  flex-wrap: nowrap;"));
   assert.ok(appCss.includes("  overflow-x: auto;\n  flex-wrap: nowrap;"));
-  assert.match(appSource, /<div className="main-panel-tabs">\s*\{!focusMode && \(/);
   assert.ok(appCss.includes(".focus-mode .main-panel-tabs {\n  display: none;"));
-  assert.ok(appSource.includes("onToggleFocusMode={toggleFocusMode}"));
+  assert.match(appSource, /<Header[\s\S]*?focusMode=\{focusMode\}[\s\S]*?onToggleFocusMode=\{toggleFocusMode\}/);
+  assert.ok(!chatAreaSource.includes("onToggleFocusMode"));
 
-  let toggles = 0;
-  const focused = await renderChatArea({
-    focusMode: true,
-    onToggleFocusMode: () => { toggles += 1; },
-  });
-  const breadcrumbs = focused.container.querySelector(".chat-breadcrumbs");
-  const focusToggle = breadcrumbs.querySelector(".focus-mode-toggle");
-  assert.equal(breadcrumbs.firstElementChild, focusToggle);
-  assert.equal(focusToggle.getAttribute("aria-label"), "Focus mode off");
-  assert.equal(focusToggle.getAttribute("aria-pressed"), "true");
-  await click(focusToggle);
-  assert.equal(toggles, 1);
+  const focused = await renderChatArea({ focusMode: true });
+  assert.equal(focused.container.querySelector(".chat-breadcrumbs .focus-mode-toggle"), null);
   await focused.unmount();
 
-  const standard = await renderChatArea({ focusMode: false, onToggleFocusMode: () => { toggles += 1; } });
+  const standard = await renderChatArea({ focusMode: false });
   assert.equal(standard.container.querySelector(".focus-mode-toggle"), null);
   await standard.unmount();
 });
