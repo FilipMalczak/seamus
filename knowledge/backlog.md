@@ -778,6 +778,8 @@ Persistent record of work intentionally left outstanding across the project, mai
 - More thorough manual testing is needed
 - "no thresholds" should be allowed
 
+- "Show/Hide external" (about branches in GIT details tab) sould be right-aligned, next to "Show/hide internal"
+
 - costs per thread should be summed across thread attempts; they should always sum to toal cost of session (so, session cost is also taken across attempts)
 
 - comments should be addable in arbitrary place in bubble stream; they can be added only at specific points (around text message bubbles)
