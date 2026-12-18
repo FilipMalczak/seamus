@@ -1093,8 +1093,13 @@ def test_subagent_lane_step_started_does_not_split_parent_tool_group() -> None:
     assert a.groupId == b.groupId
 
 
-def _daemon_events(message_id: str = "d1", text: str = "my-slug") -> list[dict[str, Any]]:
-    metadata = {"daemon": {"kind": "naming", "label": "Thread Naming", "scope": "thread"}}
+def _daemon_events(
+    message_id: str = "d1", text: str = "my-slug", reasoning: str | None = None
+) -> list[dict[str, Any]]:
+    daemon = {"kind": "naming", "label": "Thread Naming", "scope": "thread"}
+    if reasoning is not None:
+        daemon["reasoning"] = reasoning
+    metadata = {"daemon": daemon}
     return [
         {
             "type": "TEXT_MESSAGE_START",
@@ -1110,6 +1115,27 @@ def _daemon_events(message_id: str = "d1", text: str = "my-slug") -> list[dict[s
         },
         {"type": "TEXT_MESSAGE_END", "message_id": message_id, "metadata": metadata},
     ]
+
+
+def test_daemon_reasoning_metadata_preserves_absent_empty_and_text() -> None:
+    from seamus.harness.daemon_messages import build_daemon_answer_events
+
+    absent_events = build_daemon_answer_events(text="answer", kind="naming")
+    assert all("reasoning" not in ev["metadata"]["daemon"] for ev in absent_events)
+    absent = aggregate_events_to_chat_messages(absent_events)[0]
+    assert absent.daemon is not None
+    assert absent.daemon.reasoning is None
+
+    empty_events = build_daemon_answer_events(text="answer", kind="naming", reasoning="")
+    assert all(ev["metadata"]["daemon"]["reasoning"] == "" for ev in empty_events)
+    empty = aggregate_events_to_chat_messages(empty_events)[0]
+    assert empty.daemon is not None
+    assert empty.daemon.reasoning == ""
+
+    text_events = _daemon_events(reasoning="private reasoning")
+    text = aggregate_events_to_chat_messages(text_events)[0]
+    assert text.daemon is not None
+    assert text.daemon.reasoning == "private reasoning"
 
 
 def test_daemon_events_build_single_system_message_without_touching_assistant() -> None:

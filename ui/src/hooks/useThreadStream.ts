@@ -615,6 +615,59 @@ export function useThreadStream(
     refreshArtifacts();
   }, [agentId, sessionId, threadId, refreshArtifacts]);
 
+  // Reconcile persisted message artifact stubs once session artifacts are loaded:
+  // drop tabbed artifacts (rendered via tabs/anchor chips) and hydrate embedded stubs.
+  useEffect(() => {
+    if (artifacts.length === 0) return;
+    const byKey = new Map<string, ArtifactInfo>();
+    for (const art of artifacts) {
+      if (art.uuid) byKey.set(art.uuid, art);
+      if (art.name) byKey.set(art.name, art);
+    }
+
+    setMessages((prev) => {
+      let changed = false;
+      const next = prev.map((m) => {
+        if (!m.parts || m.parts.length === 0) return m;
+        let partsChanged = false;
+        const nextParts: MessagePart[] = [];
+        for (const p of m.parts) {
+          if (p.type !== "artifact") {
+            nextParts.push(p);
+            continue;
+          }
+          const matched =
+            (p.artifact?.uuid ? byKey.get(p.artifact.uuid) : undefined) ??
+            (p.artifact?.name ? byKey.get(p.artifact.name) : undefined);
+          if (!matched) {
+            nextParts.push(p);
+            continue;
+          }
+          if (matched.manifest?.exposition === "tabbed") {
+            partsChanged = true;
+            continue;
+          }
+          const hasBody =
+            Boolean(p.artifact?.body?.length) ||
+            Boolean((p.artifact?.card as any)?.components?.length);
+          const matchedHasBody =
+            Boolean(matched.body?.length) ||
+            Boolean((matched.card as any)?.components?.length);
+          if (!hasBody && matchedHasBody) {
+            partsChanged = true;
+            nextParts.push({ ...p, artifact: matched });
+          } else {
+            nextParts.push(p);
+          }
+        }
+        if (!partsChanged) return m;
+        changed = true;
+        return { ...m, parts: nextParts };
+      });
+      return changed ? next : prev;
+    });
+  }, [artifacts, messages]);
+
   // Poll status occasionally or fetch initial status
   useEffect(() => {
     // Archived sessions are frozen; their stored status is authoritative, so no polling.

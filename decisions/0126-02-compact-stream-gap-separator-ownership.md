@@ -1,4 +1,4 @@
-# 0120. Compact Stream Gap Separator Ownership
+# 0126-02. Compact Stream Gap Separator Ownership
 
 Date: 2026-12-15
 

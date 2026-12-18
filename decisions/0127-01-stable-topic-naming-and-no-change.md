@@ -1,4 +1,4 @@
-# 0127. Stable-Topic Naming and Explicit No-Change Responses
+# 0127-01. Stable-Topic Naming and Explicit No-Change Responses
 
 Date: 2026-12-17
 

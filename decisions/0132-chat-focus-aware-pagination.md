@@ -19,11 +19,11 @@ Bubble-count pagination across all visual content can let dense diagnostic/tool 
 
 ## Supersedes
 
-- [0127-SUPERSEDED-chat-focus-mode.md](./0127-SUPERSEDED-chat-focus-mode.md), specifically its projection-only pagination choice.
+- [0127-03-SUPERSEDED-chat-focus-mode.md](./0127-03-SUPERSEDED-chat-focus-mode.md), specifically its projection-only pagination choice.
 
 ## Related
 
-- [0129-chat-focus-mode-preference-and-header.md](./0129-chat-focus-mode-preference-and-header.md)
+- [0129-02-chat-focus-mode-preference-and-header.md](./0129-02-chat-focus-mode-preference-and-header.md)
 - [0130-focus-header-and-paused-resume.md](./0130-focus-header-and-paused-resume.md)
 - [REQ-008](../knowledge/requirements.md#req-008-web-ui-with-navigation-tree-real-time-streaming--json-config-editor)
 - [INV-096](../knowledge/invariants.md#inv-096-focus-mode-preserves-selection-mounts-and-transcript-projection)

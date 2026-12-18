@@ -192,7 +192,6 @@ async function renderChatArea(options = {}) {
       sessionId: SESSION_ID,
       sessionName: "session",
       focusMode: options.focusMode ?? false,
-      onToggleFocusMode: options.onToggleFocusMode,
       sessionStatus: options.sessionStatus ?? "ACTIVE",
       sessionPaused: options.sessionPaused ?? false,
       onKillSession: options.onKillSession,
@@ -823,25 +822,15 @@ test("REQ-008: focus preference persists locally and focused header keeps toggle
   assert.ok(appCss.includes(".chat-focus-mode .chat-breadcrumbs {\n  flex: 1 1 0%;\n  min-width: 0;\n  flex-wrap: nowrap;\n  overflow-x: auto;\n  white-space: nowrap;"));
   assert.ok(appCss.includes(".chat-focus-mode .chat-top-bar {\n  align-items: center;\n  flex-wrap: nowrap;"));
   assert.ok(appCss.includes("  overflow-x: auto;\n  flex-wrap: nowrap;"));
-  assert.match(appSource, /<div className="main-panel-tabs">\s*\{!focusMode && \(/);
   assert.ok(appCss.includes(".focus-mode .main-panel-tabs {\n  display: none;"));
-  assert.ok(appSource.includes("onToggleFocusMode={toggleFocusMode}"));
+  assert.match(appSource, /<Header[\s\S]*?focusMode=\{focusMode\}[\s\S]*?onToggleFocusMode=\{toggleFocusMode\}/);
+  assert.ok(!chatAreaSource.includes("onToggleFocusMode"));
 
-  let toggles = 0;
-  const focused = await renderChatArea({
-    focusMode: true,
-    onToggleFocusMode: () => { toggles += 1; },
-  });
-  const breadcrumbs = focused.container.querySelector(".chat-breadcrumbs");
-  const focusToggle = breadcrumbs.querySelector(".focus-mode-toggle");
-  assert.equal(breadcrumbs.firstElementChild, focusToggle);
-  assert.equal(focusToggle.getAttribute("aria-label"), "Focus mode off");
-  assert.equal(focusToggle.getAttribute("aria-pressed"), "true");
-  await click(focusToggle);
-  assert.equal(toggles, 1);
+  const focused = await renderChatArea({ focusMode: true });
+  assert.equal(focused.container.querySelector(".chat-breadcrumbs .focus-mode-toggle"), null);
   await focused.unmount();
 
-  const standard = await renderChatArea({ focusMode: false, onToggleFocusMode: () => { toggles += 1; } });
+  const standard = await renderChatArea({ focusMode: false });
   assert.equal(standard.container.querySelector(".focus-mode-toggle"), null);
   await standard.unmount();
 });

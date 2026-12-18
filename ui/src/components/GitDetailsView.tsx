@@ -116,7 +116,9 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
   const [actionMsg, setActionMsg] = useState<Record<string, { ok: boolean; text: string }>>({});
   const [commitMessages, setCommitMessages] = useState<Record<string, string>>({});
   const [showInternal, setShowInternal] = useState<Record<string, boolean>>({});
+  const [showExternal, setShowExternal] = useState<Record<string, boolean>>({});
   const [showMatrixInternal, setShowMatrixInternal] = useState<Record<string, boolean>>({});
+  const [showMatrixExternal, setShowMatrixExternal] = useState<Record<string, boolean>>({});
   const [collapsedRepos, setCollapsedRepos] = useState<Record<string, boolean>>({});
   const [collapsedMatrix, setCollapsedMatrix] = useState<Record<string, boolean>>({});
 
@@ -389,16 +391,28 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
         repos.map((repo) => {
           const msg = actionMsg[repo.attachment_id];
           const isInternalShown = Boolean(showInternal[repo.attachment_id]);
+          const isExternalShown = Boolean(showExternal[repo.attachment_id]);
           const isMatrixInternalShown = Boolean(showMatrixInternal[repo.attachment_id]);
+          const isMatrixExternalShown = Boolean(showMatrixExternal[repo.attachment_id]);
           const isRepoCollapsed = Boolean(collapsedRepos[repo.attachment_id]);
           const isMatrixCollapsed = Boolean(collapsedMatrix[repo.attachment_id]);
           const matrixRows = repo.branch_matrix || [];
+          const externalMatrixCount = matrixRows.filter(
+            (r) => !r.is_initial && !r.is_current
+          ).length;
           const internalMatrixCount = matrixRows.filter((r) => r.is_internal).length;
           const userGiteaBranches = repo.gitea_branches.filter((b) => !b.is_internal);
+          const externalGiteaBranches = repo.gitea_branches.filter(
+            (b) => b.name !== repo.configured_branch && b.name !== repo.current_branch
+          );
           const internalGiteaBranches = repo.gitea_branches.filter((b) => b.is_internal);
-          const displayedGiteaBranches = isInternalShown
-            ? repo.gitea_branches
-            : userGiteaBranches;
+          const displayedGiteaBranches = repo.gitea_branches.filter(
+            (b) =>
+              b.name === repo.configured_branch ||
+              b.name === repo.current_branch ||
+              (isExternalShown && b.name !== repo.configured_branch && b.name !== repo.current_branch) ||
+              (isInternalShown && b.is_internal)
+          );
           const commitEnabled =
             Boolean((commitMessages[repo.attachment_id] ?? "").trim()) &&
             repo.has_uncommitted_changes &&
@@ -763,6 +777,20 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
                           : ""}
                         )
                       </div>
+                      {externalGiteaBranches.length > 0 && (
+                        <button
+                          type="button"
+                          className="git-internal-toggle-btn"
+                          onClick={() =>
+                            setShowExternal((prev) => ({
+                              ...prev,
+                              [repo.attachment_id]: !isExternalShown,
+                            }))
+                          }
+                        >
+                          {isExternalShown ? "Hide external" : "Show external"}
+                        </button>
+                      )}
                       {internalGiteaBranches.length > 0 && (
                         <button
                           type="button"
@@ -894,6 +922,20 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
                       </button>
                       <div className="git-branches-card-title">Repo / Branch Matrix</div>
                     </div>
+                    {externalMatrixCount > 0 && (
+                      <button
+                        type="button"
+                        className="git-internal-toggle-btn"
+                        onClick={() =>
+                          setShowMatrixExternal((prev) => ({
+                            ...prev,
+                            [repo.attachment_id]: !isMatrixExternalShown,
+                          }))
+                        }
+                      >
+                        {isMatrixExternalShown ? "Hide external" : "Show external"}
+                      </button>
+                    )}
                     {internalMatrixCount > 0 && (
                       <button
                         type="button"
@@ -978,6 +1020,7 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
                       <BranchSyncMatrix
                         rows={matrixRows}
                         showInternal={isMatrixInternalShown}
+                        showExternal={isMatrixExternalShown}
                         busyKey={busyKey}
                         attachmentId={repo.attachment_id}
                         onSync={(edge, direction, branch, force) =>

@@ -592,6 +592,7 @@ export type DaemonMessageInfo = {
   name?: string | null;
   model?: string | null;
   prompt?: string | null;
+  reasoning?: string | null;
 };
 
 export type EntityMetadataUpdateRequest = {

@@ -11,7 +11,7 @@ The Sidebar's status grouping toggle and status filter are global presentation c
 3. Validate stored values and handle malformed or inaccessible storage best-effort. Invalid or unavailable values fall back to the first-use defaults; storage write failures do not prevent UI interaction.
 4. Do not add cross-tab synchronization, URL state, or server persistence.
 
-This updates the local-state consequences recorded in [0117](./0117-session-status-grouping.md) and [0126](./0126-pinned-sessions-and-status-filter.md); those historical decisions remain unchanged.
+This updates the local-state consequences recorded in [0117](./0117-session-status-grouping.md) and [0126-01](./0126-01-pinned-sessions-and-status-filter.md); those historical decisions remain unchanged.
 
 ## Consequences
 
