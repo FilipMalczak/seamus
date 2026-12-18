@@ -383,6 +383,72 @@ test("focus mode presents a minimal header and distinguishes ready, working, and
   await error.unmount();
 });
 
+test("focus toggles reload history without reconnecting the shared SSE stream", async () => {
+  const handle = await renderChatArea({ focusMode: false, onMessages: async () => new Response(JSON.stringify({
+    messages: [],
+    total_bubbles: 0,
+    has_more_before: false,
+    has_more_after: false,
+  }), { status: 200, headers: { "Content-Type": "application/json" } }) });
+  await settleInAct(50);
+
+  const initialMessageCalls = handle.calls.filter((call) => call.url.includes("/messages"));
+  const isThreadStream = (call) => new RegExp(`/thread/${THREAD_ID}(?:\\?|$)`).test(call.url);
+  const initialStreamCalls = handle.calls.filter((call) => call.url.includes("/stream") || isThreadStream(call));
+  assert.equal(initialMessageCalls.length, 1);
+  assert.equal(initialStreamCalls.length, 1);
+  assert.doesNotMatch(initialMessageCalls[0].url, /focus_only=true/);
+
+  await handle.rerender(React.createElement(ChatArea, {
+    agentId: AGENT_ID,
+    agentName: "agent",
+    sessionId: SESSION_ID,
+    sessionName: "session",
+    focusMode: true,
+    thread: {
+      id: THREAD_ID,
+      name: "thread",
+      created_at: "2026-01-01T00:00:00Z",
+      last_touched_at: "2026-01-01T00:00:00Z",
+      is_open: true,
+      status: "AWAITING_USER",
+      mode: "chat",
+      phase: null,
+    },
+  }));
+  await settleInAct(50);
+
+  const focusedMessageCalls = handle.calls.filter((call) => call.url.includes("/messages"));
+  const streamCalls = handle.calls.filter((call) => call.url.includes("/stream") || isThreadStream(call));
+  assert.equal(focusedMessageCalls.length, 2);
+  assert.match(focusedMessageCalls[1].url, /focus_only=true/);
+  assert.equal(streamCalls.length, 1, "focus toggle preserves the active SSE connection");
+
+  await handle.rerender(React.createElement(ChatArea, {
+    agentId: AGENT_ID,
+    agentName: "agent",
+    sessionId: SESSION_ID,
+    sessionName: "session",
+    focusMode: false,
+    thread: {
+      id: THREAD_ID,
+      name: "thread",
+      created_at: "2026-01-01T00:00:00Z",
+      last_touched_at: "2026-01-01T00:00:00Z",
+      is_open: true,
+      status: "AWAITING_USER",
+      mode: "chat",
+      phase: null,
+    },
+  }));
+  await settleInAct(50);
+  const allMessageCalls = handle.calls.filter((call) => call.url.includes("/messages"));
+  assert.equal(allMessageCalls.length, 3);
+  assert.doesNotMatch(allMessageCalls[2].url, /focus_only=true/);
+  assert.equal(handle.calls.filter((call) => call.url.includes("/stream") || isThreadStream(call)).length, 1);
+  await handle.unmount();
+});
+
 test("focus transcript includes user and assistant response text but excludes diagnostics", async () => {
   const handle = await renderChatArea({
     focusMode: true,

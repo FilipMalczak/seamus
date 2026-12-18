@@ -146,6 +146,7 @@ async def get_thread_messages(
     include_reasoning: bool = True,
     include_tool_calls: bool = True,
     include_health: bool = True,
+    focus_only: bool = False,
 ) -> PaginatedMessagesResponse:
     """Retrieve paginated messages strictly scoped to a single thread."""
     store = get_harness_store()
@@ -178,6 +179,7 @@ async def get_thread_messages(
         include_reasoning=include_reasoning,
         include_tool_calls=include_tool_calls,
         include_health=include_health,
+        focus_only=focus_only,
     )
 
 

@@ -1449,9 +1449,45 @@ def paginate_chat_messages(
     include_tool_calls: bool = True,
     include_health: bool = True,
     include_daemons: bool = True,
+    focus_only: bool = False,
 ) -> PaginatedMessagesResponse:
     """Slice chat messages based on bubble count, visibility filters, and cursor boundaries."""
     typed_bubbles = _extract_typed_bubbles(messages)
+    if focus_only:
+        hidden_prefixes = (SYNTHETIC_MESSAGE_INDICATOR, SUPERVISORY_MESSAGE_INDICATOR)
+        focus_bubbles: list[tuple[str, int, str]] = []
+        for bubble_id, message_index, kind in typed_bubbles:
+            message = messages[message_index]
+            message_text = message.text or ""
+            if (
+                kind not in {"user", "text"}
+                or message.role not in {"user", "assistant"}
+                or message_text.startswith(hidden_prefixes)
+                or (
+                    message.role == "assistant"
+                    and message.parts
+                    and any(
+                        part.type == "text" and (part.content or "").startswith(hidden_prefixes)
+                        for part in message.parts
+                    )
+                )
+            ):
+                continue
+            if kind == "user" and not message_text.strip():
+                continue
+            if kind == "text":
+                content = next(
+                    (
+                        part.content or ""
+                        for part in (message.parts or [])
+                        if part.id == bubble_id and part.type == "text"
+                    ),
+                    message.text or "",
+                )
+                if not content.strip():
+                    continue
+            focus_bubbles.append((bubble_id, message_index, kind))
+        typed_bubbles = focus_bubbles
     filtered_bubbles: list[tuple[str, int]] = []
     prefix_included_count: list[int] = []
     included_so_far = 0
