@@ -1,6 +1,7 @@
 """Comprehensive tests for operational modes, plan mode phases, and artifacts tools."""
 
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 import pytest
@@ -8,6 +9,8 @@ import pytest
 from seamus.config.models import (
     AgentConfig,
     ArtifactsImplementation,
+    DaemonNamingConfig,
+    DaemonsConfig,
     InferenceConfig,
     InferenceFormat,
 )
@@ -34,6 +37,95 @@ def make_config() -> AgentConfig:
         ),
         model_name="gpt-4o",
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("auto_wake", [False, True])
+async def test_transition_to_phase_schedules_thread_naming_without_message(
+    monkeypatch: pytest.MonkeyPatch, auto_wake: bool
+) -> None:
+    """New execution threads receive an initial naming attempt independent of auto-wake."""
+    import asyncio
+
+    from seamus.domain.entities import Agent
+
+    config = make_config()
+    config.daemons = DaemonsConfig(
+        naming=DaemonNamingConfig(enabled=True, model="openai/gpt-4o-mini")
+    )
+    agent = Agent(config=config, name="transition-naming-agent")
+    session = agent.create_session(name="transition-naming-session")
+    runner = SessionAgentRunner(session=session)
+    scheduled: list[str] = []
+
+    async def fake_thread_naming(runner: SessionAgentRunner, thread: Any) -> str:
+        scheduled.append(str(thread.id))
+        return "mock-slug"
+
+    async def fake_run_loop(*args: Any, **kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr("seamus.harness.daemons.naming.execute_thread_naming", fake_thread_naming)
+    monkeypatch.setattr(runner, "_run_loop", fake_run_loop)
+
+    new_thread = await runner.transition_to_phase("plan", "execute", auto_wake=auto_wake)
+    await asyncio.sleep(0)
+
+    assert new_thread.exchange_count == 0
+    assert scheduled == [str(new_thread.id)]
+
+
+@pytest.mark.asyncio
+async def test_transition_to_phase_defers_naming_while_paused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Paused transitions queue thread naming without starting daemon work."""
+    from seamus.domain.entities import Agent
+
+    config = make_config()
+    config.daemons = DaemonsConfig(
+        naming=DaemonNamingConfig(enabled=True, model="openai/gpt-4o-mini")
+    )
+    agent = Agent(config=config, name="paused-transition-naming-agent")
+    session = agent.create_session(name="paused-transition-naming-session")
+    session.paused = True
+    runner = SessionAgentRunner(session=session)
+    scheduled: list[str] = []
+
+    async def fake_thread_naming(runner: SessionAgentRunner, thread: Any) -> str:
+        scheduled.append(str(thread.id))
+        return "mock-slug"
+
+    monkeypatch.setattr("seamus.harness.daemons.naming.execute_thread_naming", fake_thread_naming)
+
+    new_thread = await runner.transition_to_phase("plan", "execute", auto_wake=True)
+
+    assert scheduled == []
+    assert runner._pending_pause_naming_threads == [new_thread.id]
+
+
+@pytest.mark.asyncio
+async def test_transition_to_phase_skips_naming_when_disabled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Transition naming respects daemon enablement and model configuration."""
+    from seamus.domain.entities import Agent
+
+    agent = Agent(config=make_config(), name="disabled-transition-naming-agent")
+    session = agent.create_session(name="disabled-transition-naming-session")
+    runner = SessionAgentRunner(session=session)
+    scheduled: list[str] = []
+
+    async def fake_thread_naming(runner: SessionAgentRunner, thread: Any) -> str:
+        scheduled.append(str(thread.id))
+        return "mock-slug"
+
+    monkeypatch.setattr("seamus.harness.daemons.naming.execute_thread_naming", fake_thread_naming)
+
+    await runner.transition_to_phase("plan", "execute")
+
+    assert scheduled == []
+    assert runner._pending_pause_naming_threads == []
 
 
 def test_modes_domain_registration_and_normalization() -> None:
