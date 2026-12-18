@@ -700,6 +700,7 @@ export interface GetMessagesOptions {
   includeToolCalls?: boolean;
   includeHealth?: boolean;
   attemptId?: string;
+  focusOnly?: boolean;
 }
 
 function buildMessagesQuery(options?: GetMessagesOptions): string {
@@ -713,6 +714,7 @@ function buildMessagesQuery(options?: GetMessagesOptions): string {
   if (options?.includeToolCalls === false) params.set("include_tool_calls", "false");
   if (options?.includeHealth === false) params.set("include_health", "false");
   if (options?.attemptId) params.set("attempt_id", options.attemptId);
+  if (options?.focusOnly) params.set("focus_only", "true");
   return params.toString() ? `?${params.toString()}` : "";
 }
 

@@ -252,10 +252,12 @@ export function ChatArea({
     showReasoning: boolean;
     showToolCalls: boolean;
     showHealth: boolean;
+    focusMode: boolean;
   }>({
     showReasoning,
     showToolCalls,
     showHealth,
+    focusMode,
   });
 
   const isViewingHistoricalAttempt = Boolean(
@@ -302,6 +304,7 @@ export function ChatArea({
       showReasoning,
       showToolCalls,
       showHealth,
+      focusOnly: focusMode,
       attemptId: isSessionView ? selectedAttemptId : null,
       isHistoricalAttempt: isViewingHistoricalAttempt || archived,
       archived,
@@ -808,11 +811,14 @@ export function ChatArea({
     if (
       prev.showReasoning === showReasoning &&
       prev.showToolCalls === showToolCalls &&
-      prev.showHealth === showHealth
+      prev.showHealth === showHealth &&
+      prev.focusMode === focusMode
     ) {
       return;
     }
-    prevVisibilityRef.current = { showReasoning, showToolCalls, showHealth };
+    const focusChanged = prev.focusMode !== focusMode;
+    prevVisibilityRef.current = { showReasoning, showToolCalls, showHealth, focusMode };
+    if (focusChanged) return;
 
     const el = viewportRef.current;
     if (!isAtBottomRef.current && el) {
@@ -847,7 +853,7 @@ export function ChatArea({
       showToolCalls,
       showHealth,
     });
-  }, [showReasoning, showToolCalls, showHealth, syncVisibilityWindow]);
+  }, [showReasoning, showToolCalls, showHealth, focusMode, syncVisibilityWindow]);
 
   // Auto-scroll to bottom ONLY when new messages or new tokens arrive, AND user was already at bottom
   useEffect(() => {
@@ -1440,7 +1446,7 @@ export function ChatArea({
           </div>
         ) : (
           <>
-            {!focusMode && loadingOlder && (
+            {loadingOlder && (
               <div
                 style={{
                   display: "flex",
@@ -1456,7 +1462,7 @@ export function ChatArea({
                 <span>Loading older messages...</span>
               </div>
             )}
-            {!focusMode && !loadingOlder && hasMoreBefore && (
+            {!loadingOlder && hasMoreBefore && (
               <div
                 style={{
                   display: "flex",

@@ -378,6 +378,7 @@ async def get_session_messages(
     include_tool_calls: bool = True,
     include_health: bool = True,
     attempt_id: str | None = None,
+    focus_only: bool = False,
 ) -> PaginatedMessagesResponse:
     """Retrieve paginated session messages (for head attempt by default, or specific attempt_id)."""
     store = get_harness_store()
@@ -411,6 +412,7 @@ async def get_session_messages(
         include_reasoning=include_reasoning,
         include_tool_calls=include_tool_calls,
         include_health=include_health,
+        focus_only=focus_only,
     )
     page.attempt_id = target_attempt.id
     page.attempt_index = target_attempt.index

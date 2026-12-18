@@ -419,6 +419,54 @@ test("REQ-071: Downward scrolling near bottom triggers after_id fetch when hasMo
   await unmount();
 });
 
+test("focus mode exposes older-page loading and sends the focus cursor flag", async () => {
+  const messages = Array.from({ length: 4 }, (_, i) => ({
+    id: `focus-${i}`,
+    role: "user",
+    text: `Prompt ${i}`,
+    timestamp: new Date().toISOString(),
+  }));
+  const { recorded } = installFetchStub({
+    pagedHandler: (href) => {
+      const url = new URL(href, "http://localhost");
+      const beforeId = url.searchParams.get("before_id");
+      const slice = beforeId ? messages.slice(0, 2) : messages.slice(2);
+      return {
+        messages: slice,
+        total_bubbles: messages.length,
+        has_more_before: !beforeId,
+        has_more_after: Boolean(beforeId),
+        oldest_bubble_id: slice[0]?.id || null,
+        newest_bubble_id: slice[slice.length - 1]?.id || null,
+      };
+    },
+  });
+  const { container, unmount } = await renderComponent(React.createElement(ChatArea, {
+    agentId: "agent-1",
+    sessionId: "session-1",
+    thread: mockThread,
+    isSessionView: true,
+    focusMode: true,
+    apiBatchSize: 2,
+    uiBatchSize: 20,
+    memoryBatchSize: 20,
+  }));
+  await settleInAct(50);
+  assert.ok(container.querySelector("[data-bubble-id='focus-2']"));
+  const viewport = container.querySelector(".chat-viewport");
+  Object.defineProperty(viewport, "scrollTop", { value: 50, writable: true });
+  Object.defineProperty(viewport, "scrollHeight", { value: 2000, writable: true });
+  Object.defineProperty(viewport, "clientHeight", { value: 600, writable: true });
+  const { act } = await import("react");
+  await act(async () => viewport.dispatchEvent(new Event("scroll")));
+  await settleInAct(50);
+  const beforeRequest = recorded.find((call) => call.url.includes("before_id=focus-2"));
+  assert.ok(beforeRequest, "focused history pages older eligible bubbles");
+  assert.match(beforeRequest.url, /focus_only=true/);
+  assert.ok(container.querySelector("[data-bubble-id='focus-0']"));
+  await unmount();
+});
+
 test("REQ-071: Clicking 'Scroll to bottom' jumps directly to tail batch and resets hasMoreAfter", async () => {
   const allBubbles = Array.from({ length: 100 }, (_, i) => ({
     id: `msg-${i}`,

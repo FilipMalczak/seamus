@@ -269,6 +269,7 @@ async def get_archived_session_messages(
     include_tool_calls: bool = True,
     include_health: bool = True,
     attempt_id: str | None = None,
+    focus_only: bool = False,
 ) -> PaginatedMessagesResponse:
     """Retrieve paginated messages for an archived session (head attempt by default)."""
     index = await _archive_index()
@@ -304,6 +305,7 @@ async def get_archived_session_messages(
         include_reasoning=include_reasoning,
         include_tool_calls=include_tool_calls,
         include_health=include_health,
+        focus_only=focus_only,
     )
     page.attempt_id = target_attempt.id
     page.attempt_index = target_attempt.index
@@ -325,6 +327,7 @@ async def get_archived_thread_messages(
     include_reasoning: bool = True,
     include_tool_calls: bool = True,
     include_health: bool = True,
+    focus_only: bool = False,
 ) -> PaginatedMessagesResponse:
     """Retrieve paginated messages strictly scoped to one archived thread."""
     index = await _archive_index()
@@ -357,6 +360,7 @@ async def get_archived_thread_messages(
         include_reasoning=include_reasoning,
         include_tool_calls=include_tool_calls,
         include_health=include_health,
+        focus_only=focus_only,
     )
 
 
