@@ -14,6 +14,7 @@ import { BranchName } from "./BranchName";
 interface BranchSyncMatrixProps {
   rows: GitDetailsMatrixRow[];
   showInternal: boolean;
+  showExternal: boolean;
   busyKey: string | null;
   attachmentId: string;
   onSync: (
@@ -64,13 +65,18 @@ function formatCommitCount(count: number | null, suffix: "ahead" | "behind"): st
 export function BranchSyncMatrix({
   rows,
   showInternal,
+  showExternal,
   busyKey,
   attachmentId,
   onSync,
 }: BranchSyncMatrixProps) {
-  const normalRows = rows.filter((r) => !r.is_internal);
-  const internalRows = rows.filter((r) => r.is_internal);
-  const displayedRows = showInternal ? [...normalRows, ...internalRows] : normalRows;
+  const displayedRows = rows.filter(
+    (row) =>
+      row.is_initial ||
+      row.is_current ||
+      (showExternal && !row.is_initial && !row.is_current) ||
+      (showInternal && row.is_internal)
+  );
 
   if (displayedRows.length === 0) {
     return (
