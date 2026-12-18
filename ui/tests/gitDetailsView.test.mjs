@@ -111,6 +111,22 @@ test("GitDetailsView renders remotes, sandbox & Gitea branches, ahead/behind, an
                   behind_sandbox: null,
                 },
                 {
+                  name: "0077-ui-green-accent-color-scheme",
+                  short_sha: "2222222",
+                  is_internal: false,
+                  exists_in_sandbox: true,
+                  ahead_of_sandbox: 2,
+                  behind_sandbox: 0,
+                },
+                {
+                  name: "feature/external",
+                  short_sha: "4444444",
+                  is_internal: false,
+                  exists_in_sandbox: true,
+                  ahead_of_sandbox: 1,
+                  behind_sandbox: 0,
+                },
+                {
                   name: "seamus/checkpoints/s/seamus",
                   short_sha: "3333333",
                   is_internal: true,
@@ -145,6 +161,19 @@ test("GitDetailsView renders remotes, sandbox & Gitea branches, ahead/behind, an
                   upstream_mirror: { ahead: null, behind: null, can_push: false, can_pull: false },
                   mirror_fork: { ahead: null, behind: null, can_push: true, can_pull: false },
                   fork_sandbox: { ahead: 2, behind: 0, can_push: true, can_pull: true },
+                },
+                {
+                  branch: "feature/external",
+                  is_initial: false,
+                  is_current: false,
+                  is_internal: false,
+                  in_upstream: false,
+                  in_mirror: false,
+                  in_fork: true,
+                  in_sandbox: true,
+                  upstream_mirror: { ahead: null, behind: null, can_push: false, can_pull: false },
+                  mirror_fork: { ahead: null, behind: null, can_push: true, can_pull: false },
+                  fork_sandbox: { ahead: 1, behind: 0, can_push: true, can_pull: true },
                 },
                 {
                   branch: "seamus/checkpoints/s/seamus",
@@ -240,6 +269,39 @@ test("GitDetailsView renders remotes, sandbox & Gitea branches, ahead/behind, an
   );
   assert.deepEqual(remoteLabels, ["Original Upstream", "Gitea Mirror", "Gitea Session Fork"]);
 
+  // Initial/current branches remain visible, while external and internal visibility are independent.
+  const forkBranchCard = container.querySelectorAll(".git-branches-card")[1];
+  const branchRows = () => Array.from(forkBranchCard.querySelectorAll(".git-branch-row"));
+  assert.ok(branchRows().some((row) => row.textContent?.includes("master")));
+  assert.ok(branchRows().some((row) => row.textContent?.includes("0077-ui-green-accent-color-scheme")));
+  assert.equal(branchRows().some((row) => row.textContent?.includes("feature/external")), false);
+  const branchCardButtons = Array.from(
+    container.querySelectorAll(".git-branches-card-header .git-internal-toggle-btn")
+  );
+  const branchShowExternalBtn = branchCardButtons.find(
+    (button) => button.textContent?.trim() === "Show external"
+  );
+  const branchShowInternalBtn = branchCardButtons.find(
+    (button) => button.textContent?.trim() === "Show internal"
+  );
+  assert.ok(branchShowExternalBtn);
+  assert.ok(branchShowInternalBtn);
+  await click(branchShowExternalBtn);
+  await settle();
+  assert.ok(branchRows().some((row) => row.textContent?.includes("feature/external")));
+  assert.ok(branchRows().some((row) => row.textContent?.includes("seamus/checkpoints/s/seamus")));
+  await click(branchShowInternalBtn);
+  await settle();
+  assert.ok(branchRows().some((row) => row.textContent?.includes("seamus/checkpoints/s/seamus")));
+  const branchHideExternalBtn = Array.from(
+    container.querySelectorAll(".git-branches-card-header .git-internal-toggle-btn")
+  ).find((button) => button.textContent?.trim() === "Hide external");
+  assert.ok(branchHideExternalBtn);
+  await click(branchHideExternalBtn);
+  await settle();
+  assert.equal(branchRows().some((row) => row.textContent?.includes("feature/external")), false);
+  assert.ok(branchRows().some((row) => row.textContent?.includes("seamus/checkpoints/s/seamus")));
+
   // No per-branch Pull buttons in Session Fork Branches card
   const branchCardPullButtons = Array.from(
     container.querySelectorAll(".git-branches-card button")
@@ -262,8 +324,40 @@ test("GitDetailsView renders remotes, sandbox & Gitea branches, ahead/behind, an
   assert.match(container.textContent, /1 commit behind/);
   assert.match(container.textContent, /Push moves changes to the left/);
   assert.equal(container.querySelector(".git-matrix-row-internal"), null);
+  assert.equal(
+    Array.from(container.querySelectorAll(".git-matrix-table tbody tr")).some((row) =>
+      row.textContent?.includes("feature/external")
+    ),
+    false
+  );
+  assert.equal(
+    Array.from(container.querySelectorAll(".git-matrix-table tbody tr")).some((row) =>
+      row.textContent?.includes("0077-ui-green-accent-color-scheme")
+    ),
+    true
+  );
+  assert.equal(
+    Array.from(container.querySelectorAll(".git-branch-row")).some((row) =>
+      row.textContent?.includes("feature/external")
+    ),
+    false
+  );
 
-  const matrixShowInternalBtn = container.querySelector(".git-matrix-card .git-internal-toggle-btn");
+  const matrixShowExternalBtn = Array.from(
+    container.querySelectorAll(".git-matrix-card .git-internal-toggle-btn")
+  ).find((button) => button.textContent?.trim() === "Show external");
+  assert.ok(matrixShowExternalBtn);
+  await click(matrixShowExternalBtn);
+  await settle();
+  assert.ok(
+    Array.from(container.querySelectorAll(".git-matrix-table tbody tr")).some((row) =>
+      row.textContent?.includes("feature/external")
+    )
+  );
+
+  const matrixShowInternalBtn = Array.from(
+    container.querySelectorAll(".git-matrix-card .git-internal-toggle-btn")
+  ).find((button) => button.textContent?.trim() === "Show internal");
   assert.ok(matrixShowInternalBtn);
   await click(matrixShowInternalBtn);
   await settle();
@@ -275,6 +369,26 @@ test("GitDetailsView renders remotes, sandbox & Gitea branches, ahead/behind, an
   );
   assert.ok(internalMirrorForkPush);
   assert.equal(internalMirrorForkPush.disabled, false);
+  assert.equal(matrixShowExternalBtn.textContent?.trim(), "Hide external");
+  const matrixHideExternalBtn = Array.from(
+    container.querySelectorAll(".git-matrix-card .git-internal-toggle-btn")
+  ).find((button) => button.textContent?.trim() === "Hide external");
+  assert.ok(matrixHideExternalBtn);
+  await click(matrixHideExternalBtn);
+  await settle();
+  assert.ok(container.querySelector(".git-matrix-row-internal"));
+  assert.equal(
+    Array.from(container.querySelectorAll(".git-matrix-table tbody tr")).some((row) =>
+      row.textContent?.includes("feature/external")
+    ),
+    false
+  );
+  await click(
+    Array.from(container.querySelectorAll(".git-matrix-card .git-internal-toggle-btn")).find(
+      (button) => button.textContent?.trim() === "Show external"
+    )
+  );
+  await settle();
 
   // Trigger matrix sync button click
   const matrixPushBtn = container.querySelector(
@@ -861,6 +975,12 @@ test("every branch-name surface in the GIT details tab exposes a copy action", a
   const branchCards = Array.from(container.querySelectorAll(".git-branches-card"));
   assert.equal(branchCards.length, 2);
   assert.equal(await copyFor(branchCards[0].querySelector(".git-branch-row")), "master");
+  const showExternalButton = Array.from(
+    branchCards[1].querySelectorAll(".git-internal-toggle-btn")
+  ).find((button) => button.textContent?.trim() === "Show external");
+  assert.ok(showExternalButton);
+  await click(showExternalButton);
+  await flush(() => {});
   assert.equal(
     await copyFor(branchCards[1].querySelector(".git-branch-row")),
     "seamus/semantic"
