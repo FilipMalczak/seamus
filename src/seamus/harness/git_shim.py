@@ -91,7 +91,7 @@ def _strip_leading_c_options(args: list[str]) -> list[str]:
 
 
 def _is_managed_cwd(cwd: str) -> bool:
-    """Return whether cwd belongs to a Seamus-managed mount."""
+    \"\"\"Return whether cwd belongs to a Seamus-managed mount.\"\"\"
     path = os.path.normpath(cwd)
     if any(path == root or path.startswith(root + "/") for root in _MANAGED_ROOTS):
         return True
@@ -99,7 +99,7 @@ def _is_managed_cwd(cwd: str) -> bool:
 
 
 def _exec_native_git() -> int:
-    """Replace this shim with native Git, excluding the shim directory from lookup."""
+    \"\"\"Replace this shim with native Git, excluding the shim directory from lookup.\"\"\"
     search_path = os.pathsep.join(
         entry
         for entry in os.environ.get("PATH", "").split(os.pathsep)
@@ -145,7 +145,6 @@ def main() -> int:
     effective_cwd = _effective_cwd(original_cwd, sys.argv[1:])
     initial_managed_cwd = _is_managed_cwd(original_cwd)
     managed_cwd = _is_managed_cwd(effective_cwd)
-    managed_path_option = _has_managed_repository_option(effective_cwd, sys.argv[1:])
     if initial_managed_cwd and not managed_cwd:
         sys.stderr.write(
             "seamus-git-shim: Git path options cannot escape a managed working directory.\\n"
