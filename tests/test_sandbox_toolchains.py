@@ -163,7 +163,9 @@ def test_git_shim_entry_lists_every_allowed_verb() -> None:
     assert entry.name == "git"
     assert entry.manager == "seamus-shim"
     assert entry.description
-    assert "no native Git client" in entry.description
+    assert "harness RPC" in entry.description
+    assert "native Git when available" in entry.description
+    assert "auth-related config" in entry.description
     assert entry.usage is not None
     permitted = re.search(r"permitted verbs: ([^)]*)", entry.usage)
     assert permitted is not None

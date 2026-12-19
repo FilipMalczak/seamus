@@ -37,8 +37,8 @@ DEFAULT_OPERATIONAL_DIR = "/workspace"
 DEFAULT_RULES_PATTERNS: list[str] = ["AGENTS.md", ".seamus/rules/**"]
 PLAN_CONTEXT_FILENAMES: tuple[str, ...] = ("plan.md", "plan.txt")
 GIT_SHIM_DISCLOSURE = (
-    "`git` in the sandbox is a harness-mediated RPC shim, not a native client; "
-    "a real Git client will never be present there, so never install one."
+    "Git in Seamus-managed directories uses a harness-mediated RPC shim; Git elsewhere uses "
+    "native Git when available. Do not install a client to bypass managed-directory governance."
 )
 
 
@@ -244,7 +244,8 @@ def build_operating_environment(
                 f"codebase files in `{workdir}`."
             ),
             (
-                f"Inside `/projects/<name>`, {GIT_SHIM_DISCLOSURE} `git push` updates the "
+                f"In `/workspace`, `/artifacts`, and `/projects/<name>`, {GIT_SHIM_DISCLOSURE} "
+                "`git push` updates the "
                 "harness session repo (external upstream push is user-triggered in the UI). "
                 "Never configure Git remotes, tokens, or credentials."
             ),
@@ -685,9 +686,10 @@ def build_tool_usage(
             "tests, linters, type checks, and `git`."
         ),
         (
-            "Git is shim-only: Never install a Git client (`apt`/`apt-get`, tarball, source "
-            "build, or copied binary); the sandbox `git` is a harness-mediated shim limited to "
-            "the verbs listed in `toolchain_catalog`."
+            "Managed Git governance: `/workspace`, `/artifacts`, and `/projects/<mount>` use "
+            "harness-mediated Git with the restrictions listed in `toolchain_catalog`; other "
+            "directories use native Git when available. Do not use native Git path options to "
+            "bypass managed-directory governance."
         ),
         (
             "Batch & avoid redundant calls: Issue independent calls in parallel rather than "

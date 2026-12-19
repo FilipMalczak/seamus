@@ -172,9 +172,18 @@ def test_git_shim_governance_and_rpc_endpoint(tmp_path: Path) -> None:
     )
     assert res_cfg["returncode"] == 1
 
-    # 3. Path traversal is blocked
+    # 3. Path traversal is blocked for every managed mount.
     res_escape = execute_git_rpc(agent.id, session.id, "/etc", ["status"])
     assert res_escape["returncode"] == 1
+    artifacts_dir = ws_mgr.get_session_artifacts_dir(agent.id, session.id)
+    artifacts_dir.mkdir(parents=True)
+    subprocess.run(["git", "init"], cwd=artifacts_dir, check=True, capture_output=True)
+    res_artifacts = execute_git_rpc(agent.id, session.id, "/artifacts", ["status"])
+    assert res_artifacts["returncode"] == 0
+    res_artifacts_escape = execute_git_rpc(
+        agent.id, session.id, "/artifacts/../../etc", ["status"]
+    )
+    assert res_artifacts_escape["returncode"] == 1
 
     # 4. Internal HTTP RPC endpoint requires valid token
     token = issue_git_rpc_token(agent.id, session.id)
@@ -194,6 +203,35 @@ def test_git_shim_governance_and_rpc_endpoint(tmp_path: Path) -> None:
     revoke_git_rpc_token(session.id)
     shim_dir = ensure_git_shim_dir(tmp_path / "shim")
     assert (shim_dir / "git").exists()
+
+
+def test_git_rpc_rejects_global_options_that_escape_managed_roots(tmp_path: Path) -> None:
+    settings = PersistenceSettings(workspace_dir=tmp_path / "ws", enabled=False)
+    ws_mgr = GitWorkspaceManager(settings=settings)
+    ext_mgr = ExternalRepositoryManager(workspace_root=tmp_path / "ws", settings=settings)
+    reset_workspace_manager(ws_mgr)
+    reset_external_repo_manager(ext_mgr)
+
+    from seamus.domain.entities import Agent
+
+    agent = Agent(
+        name="path-options",
+        config=AgentConfig(inference=InferenceConfig(credential="test-key")),
+    )
+    session = agent.create_session(name="path-options")
+    workspace = ws_mgr.get_session_workspace_path(agent.id, session.id)
+    workspace.mkdir(parents=True)
+    artifacts = ws_mgr.get_session_artifacts_dir(agent.id, session.id)
+    artifacts.mkdir(parents=True)
+
+    escape_worktree = execute_git_rpc(
+        agent.id, session.id, "/workspace", ["--work-tree=/etc", "status"]
+    )
+    assert escape_worktree["returncode"] == 1
+    escape_gitdir = execute_git_rpc(
+        agent.id, session.id, "/artifacts", ["--git-dir", "../../../../etc", "status"]
+    )
+    assert escape_gitdir["returncode"] == 1
 
 
 def test_push_to_upstream_scrubs_secrets_and_bundled_image_has_no_git(tmp_path: Path) -> None:

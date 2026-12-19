@@ -26,12 +26,93 @@ GIT_SHIM_SCRIPT = """#!/usr/bin/env python3
 \"\"\"Seamus in-sandbox Git shim: proxies Git invocations to the harness RPC.\"\"\"
 import json
 import os
+import shutil
 import socket
 import struct
 import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+
+
+_SHIM_DIR = os.path.realpath(os.path.dirname(__file__))
+_MANAGED_ROOTS = ("/workspace", "/artifacts")
+
+
+def _effective_cwd(cwd: str, args: list[str]) -> str:
+    # Apply leading Git -C options when choosing the routing directory.
+    idx = 0
+    while idx < len(args):
+        arg = args[idx]
+        if arg == "-C" and idx + 1 < len(args):
+            cwd = os.path.abspath(os.path.join(cwd, args[idx + 1]))
+            idx += 2
+        elif arg.startswith("-C") and len(arg) > 2:
+            cwd = os.path.abspath(os.path.join(cwd, arg[2:]))
+            idx += 1
+        elif arg in ("-c", "--git-dir", "--work-tree") and idx + 1 < len(args):
+            idx += 2
+        elif arg.startswith(("--git-dir=", "--work-tree=")) or arg.startswith("-"):
+            idx += 1
+        else:
+            break
+    return os.path.normpath(cwd)
+
+
+def _has_repository_path_option(args: list[str]) -> bool:
+    # Identify repository path options that could redirect Git outside the routed cwd.
+    return any(
+        arg in ("--git-dir", "--work-tree")
+        or arg.startswith(("--git-dir=", "--work-tree="))
+        for arg in args
+    )
+
+
+def _strip_leading_c_options(args: list[str]) -> list[str]:
+    # Remove Git -C options already represented by the RPC cwd.
+    result: list[str] = []
+    idx = 0
+    while idx < len(args):
+        arg = args[idx]
+        if arg == "-C" and idx + 1 < len(args):
+            idx += 2
+        elif arg.startswith("-C") and len(arg) > 2:
+            idx += 1
+        elif arg == "-c" and idx + 1 < len(args):
+            result.extend(args[idx : idx + 2])
+            idx += 2
+        elif arg.startswith("-") and arg != "--":
+            result.append(arg)
+            idx += 1
+        else:
+            result.extend(args[idx:])
+            break
+    return result
+
+
+def _is_managed_cwd(cwd: str) -> bool:
+    """Return whether cwd belongs to a Seamus-managed mount."""
+    path = os.path.normpath(cwd)
+    if any(path == root or path.startswith(root + "/") for root in _MANAGED_ROOTS):
+        return True
+    return path.startswith("/projects/") and path != "/projects/"
+
+
+def _exec_native_git() -> int:
+    """Replace this shim with native Git, excluding the shim directory from lookup."""
+    search_path = os.pathsep.join(
+        entry
+        for entry in os.environ.get("PATH", "").split(os.pathsep)
+        if os.path.realpath(entry or ".") != _SHIM_DIR
+    )
+    git_path = shutil.which("git", path=search_path)
+    if git_path is None or os.path.realpath(git_path) == os.path.realpath(__file__):
+        sys.stderr.write(
+            "seamus-git-shim: native Git is not available outside managed directories.\\n"
+        )
+        return 1
+    os.execvpe(git_path, [git_path, *sys.argv[1:]], os.environ.copy())
+    return 1
 
 
 def _default_gateway_ip() -> str | None:
@@ -60,6 +141,29 @@ def _candidate_rpc_urls(rpc_url: str) -> list[str]:
 
 
 def main() -> int:
+    original_cwd = os.getcwd()
+    effective_cwd = _effective_cwd(original_cwd, sys.argv[1:])
+    initial_managed_cwd = _is_managed_cwd(original_cwd)
+    managed_cwd = _is_managed_cwd(effective_cwd)
+    managed_path_option = _has_managed_repository_option(effective_cwd, sys.argv[1:])
+    if initial_managed_cwd and not managed_cwd:
+        sys.stderr.write(
+            "seamus-git-shim: Git path options cannot escape a managed working directory.\\n"
+        )
+        return 1
+    if not managed_cwd:
+        if _has_repository_path_option(sys.argv[1:]):
+            sys.stderr.write(
+                "seamus-git-shim: managed repository path options require a managed working directory.\\n"
+            )
+            return 1
+        return _exec_native_git()
+    if _has_repository_path_option(sys.argv[1:]):
+        sys.stderr.write(
+            "seamus-git-shim: --git-dir and --work-tree are disabled in managed directories.\\n"
+        )
+        return 1
+
     rpc_url = os.environ.get("SEAMUS_GIT_RPC_URL", "").strip()
     rpc_token = os.environ.get("SEAMUS_GIT_RPC_TOKEN", "").strip()
     if not rpc_url or not rpc_token:
@@ -68,7 +172,8 @@ def main() -> int:
         )
         return 1
 
-    payload = json.dumps({"cwd": os.getcwd(), "args": sys.argv[1:]}).encode("utf-8")
+    forwarded_args = _strip_leading_c_options(sys.argv[1:])
+    payload = json.dumps({"cwd": effective_cwd, "args": forwarded_args}).encode("utf-8")
     headers = {
         "Content-Type": "application/json",
         "X-Seamus-Git-Token": rpc_token,
@@ -167,12 +272,13 @@ def describe_git_shim() -> SandboxToolInfo:
     return SandboxToolInfo(
         name="git",
         manager="seamus-shim",
-        version="seamus-git (harness-mediated)",
-        usage=f"git <verb>  (permitted verbs: {verbs})",
+        version="seamus-git (managed RPC; native elsewhere)",
+        usage=f"git <verb>  (managed RPC permitted verbs: {verbs})",
         description=(
-            "Harness-mediated Git RPC shim (not native git); no native Git client exists in the "
-            "sandbox and none will be installed; "
-            "`git remote add|set-url|remove|rm|rename|get-url` is rejected."
+            "The shim routes Git in `/workspace`, `/artifacts`, and `/projects/<mount>` through "
+            "harness RPC; elsewhere it executes native Git when available. In managed directories, "
+            "`git remote add|set-url|remove|rm|rename|get-url` and auth-related config inspection "
+            "are rejected."
         ),
     )
 
@@ -222,7 +328,7 @@ def ensure_git_shim_dir(base_dir: Path | None = None) -> Path:
 def _map_sandbox_cwd_to_host(
     agent_id: UUID, session_id: UUID, sandbox_cwd: str
 ) -> tuple[Path, Path]:
-    """Map `/projects/<mount>/...` or `/workspace/...` to `(host_cwd, repo_root)`."""
+    """Map a managed sandbox directory to `(host_cwd, repo_root)` with containment."""
     norm = Path(sandbox_cwd).as_posix()
     ws_mgr = get_workspace_manager()
     ext_mgr = get_external_repo_manager()
@@ -230,30 +336,33 @@ def _map_sandbox_cwd_to_host(
     if norm == "/workspace" or norm.startswith("/workspace/"):
         rel = norm[len("/workspace") :].lstrip("/")
         host_base = ws_mgr.get_session_workspace_path(agent_id, session_id).resolve()
-        candidate = (host_base / rel).resolve()
-        if candidate != host_base and host_base not in candidate.parents:
-            raise ValueError("Path escapes /workspace boundary.")
-        return candidate, host_base
-
-    if norm.startswith("/projects/"):
+        boundary = "/workspace"
+    elif norm == "/artifacts" or norm.startswith("/artifacts/"):
+        rel = norm[len("/artifacts") :].lstrip("/")
+        host_base = ws_mgr.get_session_artifacts_dir(agent_id, session_id).resolve()
+        boundary = "/artifacts"
+    elif norm.startswith("/projects/"):
         rest = norm[len("/projects/") :]
         parts = rest.split("/", 1)
-        mount_name = parts[0]
+        if not parts[0]:
+            raise ValueError("A project mount name is required.")
         rel = parts[1] if len(parts) > 1 else ""
-        host_base = ext_mgr.get_working_copy_path(agent_id, session_id, mount_name).resolve()
-        candidate = (host_base / rel).resolve()
-        if candidate != host_base and host_base not in candidate.parents:
-            raise ValueError("Path escapes /projects mount boundary.")
-        return candidate, host_base
+        host_base = ext_mgr.get_working_copy_path(agent_id, session_id, parts[0]).resolve()
+        boundary = "/projects mount"
+    else:
+        raise ValueError(
+            f"Git operations are only permitted inside /workspace, /artifacts, or "
+            f"/projects/<name> (got '{sandbox_cwd}')."
+        )
 
-    raise ValueError(
-        f"Git operations are only permitted inside /workspace or /projects/<name> "
-        f"(got '{sandbox_cwd}')."
-    )
+    candidate = (host_base / rel).resolve()
+    if candidate != host_base and host_base not in candidate.parents:
+        raise ValueError(f"Path escapes {boundary} boundary.")
+    return candidate, host_base
 
 
 def _extract_verb_and_args(args: list[str]) -> tuple[str | None, list[str]]:
-    """Find the primary Git subcommand, skipping leading `-C` / `-c` / `--git-dir` flags."""
+    """Find the primary Git subcommand, skipping leading global options."""
     idx = 0
     while idx < len(args):
         arg = args[idx]
@@ -302,6 +411,17 @@ def execute_git_rpc(
             "returncode": 1,
             "stdout": "",
             "stderr": f"seamus-git: directory does not exist: {cwd}\n",
+        }
+
+    if any(
+        arg in ("--git-dir", "--work-tree")
+        or arg.startswith(("--git-dir=", "--work-tree="))
+        for arg in args
+    ):
+        return {
+            "returncode": 1,
+            "stdout": "",
+            "stderr": "seamus-git: --git-dir and --work-tree are disabled in managed directories.\n",
         }
 
     verb, rest = _extract_verb_and_args(args)
