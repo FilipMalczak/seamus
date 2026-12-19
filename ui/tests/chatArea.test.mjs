@@ -1570,3 +1570,113 @@ test("REQ-080: archived chat offers no comment affordances or controls", async (
 
   await unmount();
 });
+
+
+test("embedded questionnaire renders inline in focus mode and when artifacts resolve before messages", async () => {
+  const questionnaire = {
+    family: "questionnaires",
+    kind: "questionnaires",
+    uuid: "q-embedded-1",
+    name: "q-embedded-1",
+    title: "Decisions",
+    is_closed: false,
+    manifest: {
+      name: "Decisions",
+      exposition: "embedded",
+      blocking: true,
+      commentable: false,
+      buttons: [{ id: "submit_btn", clicks: "*", unblocking: true, closing: true }],
+    },
+    body: [
+      { id: "root", component: "Column", children: ["q_text", "submit_btn"] },
+      { id: "q_text", component: "Text", text: "Pick one option", variant: "body" },
+      { id: "submit_btn", component: "Button", child: "submit_lbl", variant: "primary" },
+      { id: "submit_lbl", component: "Text", text: "Submit" },
+    ],
+  };
+
+  // Standard mode: artifacts resolve before messages, and message has no artifact part yet
+  const standard = await renderChatArea({
+    artifacts: [questionnaire],
+    onMessages: async () => {
+      await new Promise((r) => setTimeout(r, 20));
+      return new Response(
+        JSON.stringify({
+          messages: [
+            {
+              id: "asst-q-1",
+              role: "assistant",
+              text: "Please choose:",
+              toolCalls: [
+                {
+                  id: "tc-q-1",
+                  name: "make_questionnaire",
+                  status: "done",
+                  result: "q-embedded-1",
+                },
+              ],
+              parts: [
+                { type: "text", id: "asst-q-1-text", content: "Please choose:" },
+                {
+                  type: "tool_call",
+                  id: "tc-q-1",
+                  toolCall: {
+                    id: "tc-q-1",
+                    name: "make_questionnaire",
+                    status: "done",
+                    result: "q-embedded-1",
+                  },
+                },
+              ],
+              timestamp: "2026-12-19T12:00:00Z",
+            },
+          ],
+          total_bubbles: 2,
+          has_more_before: false,
+          has_more_after: false,
+          oldest_bubble_id: "asst-q-1-text",
+          newest_bubble_id: "tc-q-1",
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    },
+  });
+  await new Promise((r) => setTimeout(r, 50));
+  assert.match(standard.container.textContent, /Pick one option/);
+  await standard.unmount();
+
+  // Focus mode: embedded questionnaire renders inline
+  const focused = await renderChatArea({
+    focusMode: true,
+    artifacts: [questionnaire],
+    onMessages: () =>
+      new Response(
+        JSON.stringify({
+          messages: [
+            {
+              id: "asst-q-2",
+              role: "assistant",
+              text: "",
+              parts: [
+                {
+                  type: "artifact",
+                  id: "artifact-q-embedded-1",
+                  artifact: { uuid: "q-embedded-1", name: "q-embedded-1", kind: "questionnaires" },
+                },
+              ],
+              timestamp: "2026-12-19T12:00:00Z",
+            },
+          ],
+          total_bubbles: 1,
+          has_more_before: false,
+          has_more_after: false,
+          oldest_bubble_id: "artifact-q-embedded-1",
+          newest_bubble_id: "artifact-q-embedded-1",
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      ),
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.match(focused.container.textContent, /Pick one option/);
+  await focused.unmount();
+});

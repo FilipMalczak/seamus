@@ -1047,7 +1047,14 @@ def aggregate_events_to_chat_messages(
         elif ev_type in ("ARTIFACT_CREATED", "ARTIFACT_UPDATED"):
             saw_artifact_since_last_non_text = True
             art_id = str(ev.get("artifact_id") or ev.get("artifactId") or ev.get("name") or "")
-            if art_id and messages and messages[-1].role == "assistant":
+            target_asst: ChatMessageResponse | None = None
+            for m in reversed(messages):
+                if m.role == "assistant":
+                    target_asst = m
+                    break
+                if m.role == "user" or m.threadTransition or m.attemptTransition:
+                    break
+            if art_id and target_asst is not None:
                 art_dict = {"uuid": art_id, "name": art_id, "kind": ev.get("kind") or "artifacts"}
                 art_part = MessagePartSchema(
                     type="artifact",
@@ -1055,11 +1062,10 @@ def aggregate_events_to_chat_messages(
                     artifact=art_dict,
                     timestamp=ev_time,
                 )
-                last = messages[-1]
-                parts = list(last.parts or [])
+                parts = list(target_asst.parts or [])
                 if not any(p.id == f"artifact-{art_id}" for p in parts):
                     parts.append(art_part)
-                    last.parts = parts
+                    target_asst.parts = parts
 
         elif ev_type == "RUN_ERROR":
             active_tool_batch_id = None
@@ -1460,7 +1466,7 @@ def paginate_chat_messages(
             message = messages[message_index]
             message_text = message.text or ""
             if (
-                kind not in {"user", "text"}
+                kind not in {"user", "text", "artifact"}
                 or message.role not in {"user", "assistant"}
                 or message_text.startswith(hidden_prefixes)
                 or (
