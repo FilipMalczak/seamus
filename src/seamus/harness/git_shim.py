@@ -253,10 +253,10 @@ _SESSION_GIT_TOKENS: dict[str, tuple[UUID, UUID]] = {}
 
 
 def describe_git_shim() -> SandboxToolInfo:
-    """Describe the in-sandbox Git shim for the system-prompt capability catalog.
+    """Describe managed Git RPC governance for the system-prompt capability catalog.
 
     Generated from `_LOCAL_ALLOWED_VERBS`, so the prompt can neither advertise a verb the
-    shim rejects nor omit one it accepts.
+    managed RPC rejects nor omit one it accepts.
     """
     verbs = " ".join(sorted(_LOCAL_ALLOWED_VERBS))
     return SandboxToolInfo(
@@ -265,9 +265,9 @@ def describe_git_shim() -> SandboxToolInfo:
         version="seamus-git (harness-mediated)",
         usage=f"git <verb>  (permitted verbs: {verbs})",
         description=(
-            "Harness-mediated Git RPC shim (not native git); no native Git client exists in the "
-            "sandbox and none will be installed; "
-            "`git remote add|set-url|remove|rm|rename|get-url` is rejected."
+            "Git calls in `/workspace`, `/artifacts`, and `/projects/<mount>` are routed through "
+            "the harness RPC and governed; Git elsewhere uses the sandbox native client. In "
+            "managed directories, `git remote add|set-url|remove|rm|rename|get-url` is rejected."
         ),
     )
 
@@ -330,6 +330,14 @@ def _map_sandbox_cwd_to_host(
             raise ValueError("Path escapes /workspace boundary.")
         return candidate, host_base
 
+    if norm == "/artifacts" or norm.startswith("/artifacts/"):
+        rel = norm[len("/artifacts") :].lstrip("/")
+        host_base = ws_mgr.get_session_artifacts_dir(agent_id, session_id).resolve()
+        candidate = (host_base / rel).resolve()
+        if candidate != host_base and host_base not in candidate.parents:
+            raise ValueError("Path escapes /artifacts boundary.")
+        return candidate, host_base
+
     if norm.startswith("/projects/"):
         rest = norm[len("/projects/") :]
         parts = rest.split("/", 1)
@@ -342,7 +350,7 @@ def _map_sandbox_cwd_to_host(
         return candidate, host_base
 
     raise ValueError(
-        f"Git operations are only permitted inside /workspace or /projects/<name> "
+        f"Git operations are only permitted inside /workspace, /artifacts, or /projects/<name> "
         f"(got '{sandbox_cwd}')."
     )
 
