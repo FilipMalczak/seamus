@@ -666,7 +666,28 @@ export function useThreadStream(
       });
       return changed ? next : prev;
     });
-  }, [artifacts, messages]);
+
+    // Also attach embedded artifacts that have no stub yet (e.g. if refreshArtifacts
+    // finished before fetchInitial populated messages, or if ARTIFACT_CREATED was absent).
+    if (messages.length > 0) {
+      for (const art of artifacts) {
+        if (art.manifest?.exposition === "tabbed") continue;
+        const artId = art.uuid || art.name;
+        const alreadyAttached = messages.some((m) =>
+          m.parts?.some(
+            (p) =>
+              p.type === "artifact" &&
+              (p.artifact?.uuid === artId ||
+                p.artifact?.name === artId ||
+                p.id === `artifact-${artId}`)
+          )
+        );
+        if (!alreadyAttached) {
+          attachArtifactToMessages(art);
+        }
+      }
+    }
+  }, [artifacts, messages, attachArtifactToMessages]);
 
   // Poll status occasionally or fetch initial status
   useEffect(() => {

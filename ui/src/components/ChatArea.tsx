@@ -654,12 +654,35 @@ export function ChatArea({
         : message.text?.trim()
           ? message.text
           : textParts.map((part) => part.content).join("");
-      if (!text.trim()) return [];
+      const visibleParts =
+        message.role === "assistant" && message.parts
+          ? message.parts.filter(
+              (part) =>
+                (part.type === "text" && Boolean(part.content.trim())) ||
+                (part.type === "artifact" &&
+                  part.artifact?.manifest?.exposition !== "tabbed")
+            )
+          : [];
+      const artifactParts = visibleParts.filter((part) => part.type === "artifact");
+      if (!text.trim() && artifactParts.length === 0) return [];
+      const projectedParts =
+        artifactParts.length > 0
+          ? visibleParts.some((part) => part.type === "text") || !text.trim()
+            ? visibleParts
+            : [
+                {
+                  type: "text" as const,
+                  id: `${message.id}-text`,
+                  content: text,
+                },
+                ...artifactParts,
+              ]
+          : undefined;
       return [{
         ...message,
         role: message.role,
         text,
-        parts: undefined,
+        parts: projectedParts,
         toolCalls: undefined,
         reasoning: undefined,
         daemon: undefined,
