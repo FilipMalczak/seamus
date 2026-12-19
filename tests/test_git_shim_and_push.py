@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -24,6 +25,7 @@ from seamus.credentials import (
     reset_credential_store,
 )
 from seamus.harness.git_shim import (
+    _map_sandbox_cwd_to_host,
     ensure_git_shim_dir,
     execute_git_rpc,
     issue_git_rpc_token,
@@ -172,11 +174,23 @@ def test_git_shim_governance_and_rpc_endpoint(tmp_path: Path) -> None:
     )
     assert res_cfg["returncode"] == 1
 
-    # 3. Path traversal is blocked
+    # 3. Managed artifact paths map to the session artifact directory and are contained.
+    artifact_dir = ws_mgr.get_session_artifacts_dir(agent.id, session.id)
+    artifact_dir.mkdir(parents=True, exist_ok=True)
+    artifact_cwd, artifact_root = _map_sandbox_cwd_to_host(
+        agent.id, session.id, "/artifacts/plans"
+    )
+    assert artifact_cwd == artifact_dir / "plans"
+    assert artifact_root == artifact_dir.resolve()
+    (artifact_dir / "outside").symlink_to(tmp_path, target_is_directory=True)
+    with pytest.raises(ValueError, match="Path escapes /artifacts boundary"):
+        _map_sandbox_cwd_to_host(agent.id, session.id, "/artifacts/outside")
+
+    # 4. Path traversal is blocked
     res_escape = execute_git_rpc(agent.id, session.id, "/etc", ["status"])
     assert res_escape["returncode"] == 1
 
-    # 4. Internal HTTP RPC endpoint requires valid token
+    # 5. Internal HTTP RPC endpoint requires valid token
     token = issue_git_rpc_token(agent.id, session.id)
     client = TestClient(create_app())
     assert (
@@ -251,6 +265,78 @@ def test_push_to_upstream_scrubs_secrets_and_bundled_image_has_no_git(tmp_path: 
         mock_push.assert_called_once()
 
 
+def test_git_shim_routes_unmanaged_cwd_to_native_git_without_recursion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import importlib.machinery
+    import importlib.util
+
+    shim_dir = ensure_git_shim_dir(tmp_path / "shim")
+    loader = importlib.machinery.SourceFileLoader(
+        "seamus_git_native_shim_mod", str(shim_dir / "git")
+    )
+    spec = importlib.util.spec_from_loader("seamus_git_native_shim_mod", loader)
+    assert spec is not None
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+
+    native_bin = tmp_path / "native"
+    native_bin.mkdir()
+    native_git = native_bin / "git"
+    native_git.write_text("", encoding="utf-8")
+    native_git.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{shim_dir}{os.pathsep}{native_bin}")
+    monkeypatch.setattr(mod.os, "getcwd", lambda: "/tmp")
+    monkeypatch.setattr(mod, "__file__", str(shim_dir / "git"))
+    monkeypatch.setattr(mod.sys, "argv", ["git", "status"])
+    monkeypatch.setattr(mod, "_default_gateway_ip", lambda: None)
+
+    executed: list[tuple[str, list[str], dict[str, str]]] = []
+
+    class _ExecComplete(Exception):
+        pass
+
+    def fake_execvpe(path: str, argv: list[str], env: dict[str, str]) -> None:
+        executed.append((path, argv, env))
+        raise _ExecComplete
+
+    monkeypatch.setattr(mod.os, "execvpe", fake_execvpe)
+    with pytest.raises(_ExecComplete):
+        mod.main()
+    assert executed[0][0] == str(native_git)
+    assert executed[0][1] == [str(native_git), "status"]
+
+
+def test_git_shim_rejects_managed_path_options_and_missing_native_git(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import importlib.machinery
+    import importlib.util
+
+    shim_dir = ensure_git_shim_dir(tmp_path / "shim")
+    loader = importlib.machinery.SourceFileLoader(
+        "seamus_git_path_safety_shim_mod", str(shim_dir / "git")
+    )
+    spec = importlib.util.spec_from_loader("seamus_git_path_safety_shim_mod", loader)
+    assert spec is not None
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    monkeypatch.setattr(mod.os, "getcwd", lambda: "/workspace")
+    monkeypatch.setattr(mod.sys, "argv", ["git", "--git-dir", "/tmp/repo", "status"])
+    assert mod.main() == 1
+    assert "not permitted in managed directories" in capsys.readouterr().err
+
+    monkeypatch.setattr(mod.os, "getcwd", lambda: "/tmp")
+    monkeypatch.setattr(mod, "sys", type("ShimSys", (), {"argv": ["git", "--git-dir", "/workspace/.git", "status"]})())
+    assert mod.main() == 1
+    assert "managed Git paths must be accessed" in capsys.readouterr().err
+
+    monkeypatch.setenv("PATH", str(shim_dir))
+    monkeypatch.setattr(mod, "sys", type("ShimSys", (), {"argv": ["git", "status"]})())
+    assert mod.main() == 1
+    assert "native Git is unavailable" in capsys.readouterr().err
+
+
 def test_git_shim_script_falls_back_to_gateway_ip(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -261,12 +347,13 @@ def test_git_shim_script_falls_back_to_gateway_ip(
     from http.server import BaseHTTPRequestHandler, HTTPServer
 
     captured_tokens: list[str | None] = []
+    captured_payloads: list[dict[str, object]] = []
 
     class _Handler(BaseHTTPRequestHandler):
         def do_POST(self) -> None:  # noqa: N802
             captured_tokens.append(self.headers.get("X-Seamus-Git-Token"))
             length = int(self.headers.get("Content-Length", "0"))
-            _ = self.rfile.read(length)
+            captured_payloads.append(json.loads(self.rfile.read(length).decode("utf-8")))
             body = json.dumps({"returncode": 0, "stdout": "On branch main\n", "stderr": ""}).encode(
                 "utf-8"
             )
@@ -299,10 +386,12 @@ def test_git_shim_script_falls_back_to_gateway_ip(
         )
         monkeypatch.setenv("SEAMUS_GIT_RPC_TOKEN", "tok-123")
         monkeypatch.setattr("sys.argv", ["git", "status"])
+        monkeypatch.setattr(mod.os, "getcwd", lambda: "/workspace")
 
         rc = mod.main()
         assert rc == 0
         assert captured_tokens == ["tok-123"]
+        assert captured_payloads == [{"cwd": "/workspace", "args": ["status"]}]
         assert "On branch main" in capsys.readouterr().out
     finally:
         server.shutdown()
