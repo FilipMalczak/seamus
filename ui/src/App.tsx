@@ -45,6 +45,7 @@ const SHOW_SUBAGENTS_STORAGE_KEY = "seamus.chat.showSubagents";
 const SHOW_DAEMONS_STORAGE_KEY = "seamus.chat.showDaemons";
 const COMPACT_MODE_STORAGE_KEY = "seamus.chat.compactMode";
 const FOCUS_MODE_STORAGE_KEY = "seamus.chat.focusMode";
+const FOCUS_PANEL_OPEN_STORAGE_KEY = "seamus.chat.focusPanelOpen";
 
 /**
  * Tabs that remain meaningful for archived entities. Terminal and GIT details are live-only
@@ -80,6 +81,15 @@ export function App() {
   const [focusMode, setFocusMode] = useState<boolean>(() =>
     readBooleanStorage(FOCUS_MODE_STORAGE_KEY, false)
   );
+  const [focusPanelOpen, setFocusPanelOpen] = useState<boolean>(() =>
+    readBooleanStorage(FOCUS_PANEL_OPEN_STORAGE_KEY, true)
+  );
+  const toggleFocusPanel = useCallback(() =>
+    setFocusPanelOpen((open) => {
+      const next = !open;
+      writeBooleanStorage(FOCUS_PANEL_OPEN_STORAGE_KEY, next);
+      return next;
+    }), []);
   const toggleFocusMode = useCallback(() =>
     setFocusMode((enabled) => {
       const next = !enabled;
@@ -894,33 +904,35 @@ export function App() {
 
           <div className="main-panel-content">
             <div
+              className={focusMode ? "focused-chat-layout" : "chat-main-content"}
               style={{
                 display: focusMode || activeMainTab === "chat" ? "flex" : "none",
                 height: "100%",
                 width: "100%",
-                flexDirection: "column",
+                flexDirection: focusMode ? "row" : "column",
               }}
             >
-              {!archiveMode && activeSession?.runnability && !activeSession.runnability.ok && (
-                <div
-                  role="alert"
-                  className="mx-3 mt-2 px-3 py-2 rounded border border-amber-700/60 bg-amber-950/40 text-amber-200 text-xs flex items-center justify-between gap-3"
-                >
-                  <span>
-                    <strong>Session blocked:</strong>{" "}
-                    {activeSession.runnability.reason ||
-                      `Credential "${activeSession.runnability.credential_id ?? "unknown"}" is invalid (${activeSession.runnability.credential_status ?? "error"}).`}
-                  </span>
-                  <button
-                    type="button"
-                    className="btn-secondary text-xs px-2 py-1 shrink-0"
-                    onClick={() => setIsSettingsModalOpen(true)}
+              <div className="focused-chat-main">
+                {!archiveMode && activeSession?.runnability && !activeSession.runnability.ok && (
+                  <div
+                    role="alert"
+                    className="mx-3 mt-2 px-3 py-2 rounded border border-amber-700/60 bg-amber-950/40 text-amber-200 text-xs flex items-center justify-between gap-3"
                   >
-                    Open Settings
-                  </button>
-                </div>
-              )}
-              <ChatArea
+                    <span>
+                      <strong>Session blocked:</strong>{" "}
+                      {activeSession.runnability.reason ||
+                        `Credential "${activeSession.runnability.credential_id ?? "unknown"}" is invalid (${activeSession.runnability.credential_status ?? "error"}).`}
+                    </span>
+                    <button
+                      type="button"
+                      className="btn-secondary text-xs px-2 py-1 shrink-0"
+                      onClick={() => setIsSettingsModalOpen(true)}
+                    >
+                      Open Settings
+                    </button>
+                  </div>
+                )}
+                <ChatArea
                 focusMode={focusMode}
                 agentId={selectedAgentId}
                 agentName={activeAgent?.name || null}
@@ -1087,8 +1099,26 @@ export function App() {
                     selectThread(selectedAgentId, newSession.id, openThread.id);
                   }
                 }}
-                onNavigateToSession={handleNavigateToSession}
-              />
+                  onNavigateToSession={handleNavigateToSession}
+                />
+              </div>
+              {focusMode && (
+                <aside className={`focus-side-panel${focusPanelOpen ? " is-open" : " is-closed"}`}>
+                  <button
+                    type="button"
+                    className="btn-secondary focus-side-panel-toggle"
+                    title={focusPanelOpen ? "Hide side panel" : "Show side panel"}
+                    aria-label={focusPanelOpen ? "Hide side panel" : "Show side panel"}
+                    aria-expanded={focusPanelOpen}
+                    onClick={toggleFocusPanel}
+                  >
+                    {focusPanelOpen ? "Hide panel" : "Show panel"}
+                  </button>
+                  {focusPanelOpen && (
+                    <div className="focus-side-panel-content">Under construction</div>
+                  )}
+                </aside>
+              )}
             </div>
 
             {activeMainTab === "inspector" && (
