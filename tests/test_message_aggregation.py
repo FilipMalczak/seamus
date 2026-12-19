@@ -1248,3 +1248,54 @@ def test_daemon_events_do_not_become_branchable_bubbles() -> None:
     assert all("my-slug" not in b.user_text for b in bubbles)
     assert bubbles[1].end_idx < events.index(events[3])
     assert bubbles[2].start_idx > events.index(events[4])
+
+
+def test_artifact_created_after_daemon_attaches_to_last_assistant() -> None:
+    events = [
+        {"type": "USER_MESSAGE", "id": "u1", "content": "ask me"},
+        {"type": "TEXT_MESSAGE_START", "message_id": "a1", "role": "assistant"},
+        {"type": "TEXT_MESSAGE_CONTENT", "message_id": "a1", "delta": "Please answer:"},
+        {"type": "TEXT_MESSAGE_END", "message_id": "a1"},
+        {"type": "TOOL_CALL_START", "tool_call_id": "tc1", "tool_call_name": "make_questionnaire"},
+        *_daemon_events(),
+        {
+            "type": "ARTIFACT_CREATED",
+            "artifact_id": "q-uuid-1",
+            "kind": "questionnaires",
+            "uuid": "q-uuid-1",
+        },
+        {"type": "TOOL_CALL_RESULT", "tool_call_id": "tc1", "content": "q-uuid-1"},
+    ]
+    messages = aggregate_events_to_chat_messages(events)
+    asst = next(m for m in messages if m.id == "a1")
+    assert any(
+        part.type == "artifact" and part.id == "artifact-q-uuid-1" for part in (asst.parts or [])
+    )
+
+
+def test_focus_pagination_preserves_artifact_parts() -> None:
+    messages = [
+        ChatMessageResponse(
+            id="asst-q",
+            role="assistant",
+            text="",
+            parts=[
+                MessagePartSchema(
+                    type="tool_call",
+                    id="tc1",
+                    toolCall=ToolCallRecordSchema(id="tc1", name="make_questionnaire"),
+                ),
+                MessagePartSchema(
+                    type="artifact",
+                    id="artifact-q-1",
+                    artifact={"uuid": "q-1", "name": "q-1", "kind": "questionnaires"},
+                ),
+            ],
+            timestamp="12:00:00",
+        )
+    ]
+    focused = paginate_chat_messages(messages, limit=10, focus_only=True)
+    assert focused.total_bubbles == 1
+    assert [part.id for part in (focused.messages[0].parts or [])] == ["artifact-q-1"]
+    assert focused.oldest_bubble_id == "artifact-q-1"
+    assert focused.newest_bubble_id == "artifact-q-1"
