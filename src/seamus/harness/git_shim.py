@@ -34,6 +34,76 @@ import urllib.parse
 import urllib.request
 
 
+def _managed_root(path: str) -> str | None:
+    resolved = os.path.realpath(path)
+    for root in ("/workspace", "/artifacts"):
+        if resolved == root or resolved.startswith(root + os.sep):
+            return root
+    if resolved.startswith("/projects/"):
+        return "/projects"
+    return None
+
+
+def _effective_cwd(args: list[str]) -> tuple[str, list[str], bool, bool]:
+    cwd = os.getcwd()
+    remaining = []
+    has_repo_path_option = False
+    option_targets_managed_path = False
+    idx = 0
+    while idx < len(args):
+        arg = args[idx]
+        if arg == "-C" and idx + 1 < len(args):
+            target = args[idx + 1]
+            cwd = os.path.realpath(target if os.path.isabs(target) else os.path.join(cwd, target))
+            idx += 2
+            continue
+        if arg.startswith("-C") and len(arg) > 2:
+            target = arg[2:]
+            cwd = os.path.realpath(target if os.path.isabs(target) else os.path.join(cwd, target))
+            idx += 1
+            continue
+        if arg == "--":
+            remaining.extend(args[idx:])
+            break
+        if not arg.startswith("-"):
+            remaining.extend(args[idx:])
+            break
+        remaining.append(arg)
+        if arg in ("--git-dir", "--work-tree") and idx + 1 < len(args):
+            has_repo_path_option = True
+            target = args[idx + 1]
+            target_path = target if os.path.isabs(target) else os.path.join(cwd, target)
+            option_targets_managed_path = option_targets_managed_path or bool(
+                _managed_root(target_path)
+            )
+            remaining.append(target)
+            idx += 2
+            continue
+        if arg.startswith("--git-dir=") or arg.startswith("--work-tree="):
+            has_repo_path_option = True
+            target = arg.split("=", 1)[1]
+            target_path = target if os.path.isabs(target) else os.path.join(cwd, target)
+            option_targets_managed_path = option_targets_managed_path or bool(
+                _managed_root(target_path)
+            )
+        if arg == "-c" and idx + 1 < len(args):
+            remaining.append(args[idx + 1])
+            idx += 2
+            continue
+        idx += 1
+    return cwd, remaining, has_repo_path_option, option_targets_managed_path
+
+
+def _native_git_path() -> str | None:
+    shim_path = os.path.realpath(__file__)
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        candidate = os.path.join(entry or os.curdir, "git")
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            if os.path.realpath(candidate) != shim_path:
+                return candidate
+    return None
+
+
 def _default_gateway_ip() -> str | None:
     \"\"\"Return the container's default IPv4 gateway from /proc/net/route, if available.\"\"\"
     try:
@@ -60,6 +130,31 @@ def _candidate_rpc_urls(rpc_url: str) -> list[str]:
 
 
 def main() -> int:
+    effective_cwd, git_args, has_repo_path_option, option_targets_managed_path = _effective_cwd(
+        sys.argv[1:]
+    )
+    managed_root = _managed_root(effective_cwd)
+    if managed_root is None and option_targets_managed_path:
+        sys.stderr.write(
+            "seamus-git-shim: managed Git paths must be accessed from their managed working directory.\\n"
+        )
+        return 1
+    if managed_root is None:
+        native_git = _native_git_path()
+        if native_git is None:
+            sys.stderr.write(
+                "seamus-git-shim: native Git is unavailable for unmanaged directories.\\n"
+            )
+            return 1
+        os.execvpe(native_git, [native_git, *sys.argv[1:]], os.environ.copy())
+        return 1
+
+    if has_repo_path_option:
+        sys.stderr.write(
+            "seamus-git-shim: --git-dir and --work-tree are not permitted in managed directories.\\n"
+        )
+        return 1
+
     rpc_url = os.environ.get("SEAMUS_GIT_RPC_URL", "").strip()
     rpc_token = os.environ.get("SEAMUS_GIT_RPC_TOKEN", "").strip()
     if not rpc_url or not rpc_token:
@@ -68,7 +163,7 @@ def main() -> int:
         )
         return 1
 
-    payload = json.dumps({"cwd": os.getcwd(), "args": sys.argv[1:]}).encode("utf-8")
+    payload = json.dumps({"cwd": effective_cwd, "args": git_args}).encode("utf-8")
     headers = {
         "Content-Type": "application/json",
         "X-Seamus-Git-Token": rpc_token,
