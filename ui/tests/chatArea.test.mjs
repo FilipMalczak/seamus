@@ -308,6 +308,7 @@ test("focus mode presents a minimal header and distinguishes ready, working, and
   assert.equal(ready.container.querySelector(".transcript-export-btn"), null);
   const readyButton = ready.container.querySelector(".focus-activity-ready");
   assert.ok(readyButton?.disabled);
+  assert.equal(ready.container.querySelector("[data-testid='focus-wip-indicator']"), null);
   await click(readyButton);
   assert.equal(pauseCount, 0);
   await ready.unmount();
@@ -319,6 +320,11 @@ test("focus mode presents a minimal header and distinguishes ready, working, and
   });
   const workingButton = working.container.querySelector(".focus-activity-working");
   assert.ok(workingButton);
+  const workingIndicator = working.container.querySelector("[data-testid='focus-wip-indicator']");
+  assert.equal(workingIndicator?.textContent.trim(), "Session working");
+  assert.equal(workingIndicator?.querySelectorAll(".focus-wip-dots span").length, 3);
+  assert.equal(workingIndicator?.querySelector(".focus-wip-arrow"), null);
+  assert.equal(workingIndicator?.querySelector(".focus-wip-pause"), null);
   await click(workingButton);
   assert.equal(pauseCount, 1);
   await working.unmount();
@@ -341,6 +347,11 @@ test("focus mode presents a minimal header and distinguishes ready, working, and
     sessionPaused: true,
     onTogglePauseSession: () => { pauseCount += 1; },
   });
+  const drainingIndicator = pausingWhileBusy.container.querySelector("[data-testid='focus-wip-indicator']");
+  assert.equal(drainingIndicator?.textContent.trim(), "Pausing session");
+  assert.equal(drainingIndicator?.querySelectorAll(".focus-wip-dots span").length, 3);
+  assert.ok(drainingIndicator?.querySelector(".focus-wip-arrow"));
+  assert.ok(drainingIndicator?.querySelector(".focus-wip-pause"));
   const drainingResumeButton = pausingWhileBusy.container.querySelector('[aria-label="Resume session"]');
   assert.ok(drainingResumeButton);
   assert.equal(drainingResumeButton.tagName, "BUTTON");
@@ -349,10 +360,29 @@ test("focus mode presents a minimal header and distinguishes ready, working, and
   assert.equal(pauseCount, 3);
   await pausingWhileBusy.unmount();
 
-  const pausedWithoutCallback = await renderChatArea({ focusMode: true, sessionPaused: true });
+  const pausedWithoutCallback = await renderChatArea({ focusMode: true, sessionPaused: true, isOpen: false });
+  const pausedIndicator = pausedWithoutCallback.container.querySelector("[data-testid='focus-wip-indicator']");
+  assert.equal(pausedIndicator?.textContent.trim(), "Session paused");
+  assert.equal(pausedIndicator?.querySelector(".focus-wip-dots"), null);
+  assert.equal(pausedIndicator?.querySelector(".focus-wip-arrow"), null);
+  assert.ok(pausedIndicator?.querySelector(".focus-wip-pause"));
   assert.equal(pausedWithoutCallback.container.querySelector('[aria-label="Resume session"]'), null);
   assert.ok(pausedWithoutCallback.container.querySelector('[aria-label="Session paused"]'));
   await pausedWithoutCallback.unmount();
+
+  const awaitingInputPaused = await renderChatArea({
+    focusMode: true,
+    status: "AWAITING_USER",
+    sessionPaused: true,
+    onTogglePauseSession: () => {},
+  });
+  const awaitingPausedIndicator = awaitingInputPaused.container.querySelector("[data-testid='focus-wip-indicator']");
+  assert.equal(awaitingPausedIndicator?.textContent.trim(), "Session paused");
+  assert.equal(awaitingPausedIndicator?.querySelector(".focus-wip-dots"), null);
+  assert.ok(awaitingPausedIndicator?.querySelector(".focus-wip-pause"));
+  assert.equal(awaitingInputPaused.container.querySelector(".focus-activity-ready"), null);
+  assert.ok(awaitingInputPaused.container.querySelector('[aria-label="Resume session"]'));
+  await awaitingInputPaused.unmount();
 
   const ended = await renderChatArea({
     focusMode: true,
@@ -361,6 +391,7 @@ test("focus mode presents a minimal header and distinguishes ready, working, and
     onTogglePauseSession: () => { pauseCount += 1; },
   });
   assert.equal(ended.container.querySelector('[aria-label="Resume session"]'), null);
+  assert.equal(ended.container.querySelector("[data-testid='focus-wip-indicator']"), null);
   assert.ok(ended.container.querySelector('[aria-label="Session ended"]'));
   await ended.unmount();
 
@@ -371,12 +402,14 @@ test("focus mode presents a minimal header and distinguishes ready, working, and
     onTogglePauseSession: () => { pauseCount += 1; },
   });
   assert.equal(failed.container.querySelector('[aria-label="Resume session"]'), null);
+  assert.equal(failed.container.querySelector("[data-testid='focus-wip-indicator']"), null);
   assert.ok(failed.container.querySelector('[aria-label="Session ended"]'));
   await failed.unmount();
 
   const error = await renderChatArea({ focusMode: true, status: "ERROR", sessionPaused: true, onTogglePauseSession: () => { pauseCount += 1; } });
   assert.equal(error.container.querySelector(".focus-activity-working"), null);
   assert.equal(error.container.querySelector(".focus-activity-ready"), null);
+  assert.equal(error.container.querySelector("[data-testid='focus-wip-indicator']"), null);
   assert.equal(error.container.querySelector('[aria-label="Resume session"]'), null);
   assert.ok(error.container.querySelector('[aria-label="Execution error"]'));
   assert.equal(pauseCount, 3);

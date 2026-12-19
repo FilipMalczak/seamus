@@ -3,6 +3,7 @@ import {
   AlertCircle,
   AlertTriangle,
   ArrowDown,
+  ArrowRight,
   ArrowUp,
   Ban,
   Bot,
@@ -1742,6 +1743,31 @@ export function ChatArea({
             toolCount={trailingCompact.toolCount}
             pixels={[...trailingCompact.pixels]}
           />
+        )}
+        {focusMode && sessionStatus === "ACTIVE" && status !== "ERROR" && (status !== "AWAITING_USER" || sessionPaused) && (
+          <div
+            className="focus-wip-indicator"
+            role="status"
+            data-testid="focus-wip-indicator"
+          >
+            <span className="focus-wip-status-text">
+              {sessionPaused ? (isBusy ? "Pausing session" : "Session paused") : "Session working"}
+            </span>
+            {isBusy && (
+              <span className="focus-wip-dots" aria-hidden="true">
+                <span />
+                <span />
+                <span />
+              </span>
+            )}
+            {isBusy && sessionPaused && (
+              <>
+                <ArrowRight className="focus-wip-arrow" aria-hidden="true" />
+                <Pause className="focus-wip-pause" aria-hidden="true" />
+              </>
+            )}
+            {!isBusy && sessionPaused && <Pause className="focus-wip-pause" aria-hidden="true" />}
+          </div>
         )}
         <div ref={viewportEndRef} />
       </div>
