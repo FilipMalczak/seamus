@@ -827,13 +827,29 @@ test("REQ-008: focus preference persists locally and focused header keeps toggle
   assert.ok(appSource.includes('const FOCUS_MODE_STORAGE_KEY = "seamus.chat.focusMode";'));
   assert.ok(appSource.includes("readBooleanStorage(FOCUS_MODE_STORAGE_KEY, false)"));
   assert.ok(appSource.includes("writeBooleanStorage(FOCUS_MODE_STORAGE_KEY, next)"));
+  assert.ok(appSource.includes('const FOCUS_PANEL_OPEN_STORAGE_KEY = "seamus.chat.focusPanelOpen";'));
+  assert.ok(appSource.includes("readBooleanStorage(FOCUS_PANEL_OPEN_STORAGE_KEY, true)"));
+  assert.ok(appSource.includes("writeBooleanStorage(FOCUS_PANEL_OPEN_STORAGE_KEY, next)"));
+  assert.match(appSource, /\{focusMode && \([\s\S]*?className=\{`focus-side-panel/);
+  assert.doesNotMatch(appSource, /\{!focusMode && \([\s\S]*?focus-side-panel/);
+  assert.match(appSource, /readBooleanStorage\(FOCUS_PANEL_OPEN_STORAGE_KEY, true\)/);
+  assert.match(appSource, /aria-expanded=\{focusPanelOpen\}[\s\S]*?onClick=\{toggleFocusPanel\}/);
+  assert.match(appSource, /focusPanelOpen && \([\s\S]*?Under construction/);
+  assert.ok(appSource.includes('className={focusMode ? "focused-chat-layout" : "chat-main-content"}'));
+  assert.ok(appCss.includes(".focus-side-panel {\n  display: none;"));
+  assert.ok(appCss.includes(".focus-mode .focus-side-panel {\n  display: flex;\n  flex: 0 0 300px;"));
   assert.ok(storageSource.includes("return fallback;"));
   assert.ok(storageSource.includes("catch {\n    // Ignore storage errors in restricted environments"));
   assert.equal(booleanStorage.readBooleanStorage("seamus.chat.focusMode", false), false);
+  assert.equal(booleanStorage.readBooleanStorage("seamus.chat.focusPanelOpen", true), true);
   localStorage.setItem("seamus.chat.focusMode", "true");
   assert.equal(booleanStorage.readBooleanStorage("seamus.chat.focusMode", false), true);
   booleanStorage.writeBooleanStorage("seamus.chat.focusMode", false);
   assert.equal(localStorage.getItem("seamus.chat.focusMode"), "false");
+  booleanStorage.writeBooleanStorage("seamus.chat.focusPanelOpen", false);
+  assert.equal(booleanStorage.readBooleanStorage("seamus.chat.focusPanelOpen", true), false);
+  booleanStorage.writeBooleanStorage("seamus.chat.focusPanelOpen", true);
+  assert.equal(localStorage.getItem("seamus.chat.focusPanelOpen"), "true");
 
   const storageDescriptor = Object.getOwnPropertyDescriptor(window, "localStorage");
   Object.defineProperty(window, "localStorage", {
