@@ -729,6 +729,7 @@ export function App() {
           selectedAgentId={selectedAgentId}
           selectedSessionId={selectedSessionId}
           selectedThreadId={selectedThreadId}
+          focusMode={focusMode}
           activeStatus={activeStatus}
           systemInfo={systemInfo}
           onSelectAgent={selectAgent}

@@ -66,6 +66,7 @@ interface SidebarProps {
   selectedAgentId: string | null;
   selectedSessionId: string | null;
   selectedThreadId: string | null;
+  focusMode?: boolean;
   activeStatus?: AgentStatus;
   mode?: SidebarMode;
   onChangeMode?: (mode: SidebarMode) => void;
@@ -115,6 +116,7 @@ export function Sidebar({
   selectedAgentId,
   selectedSessionId,
   selectedThreadId,
+  focusMode = false,
   activeStatus,
   mode = "active",
   onChangeMode,
@@ -327,9 +329,9 @@ export function Sidebar({
   ) => {
         const isSessionExpanded = expandedSessions[session.id] ?? true;
         const isSessionSelected =
-          session.id === selectedSessionId && selectedThreadId === null;
+          session.id === selectedSessionId && (focusMode || selectedThreadId === null);
         const isSessionParentOfSelectedThread =
-          session.id === selectedSessionId && selectedThreadId !== null;
+          !focusMode && session.id === selectedSessionId && selectedThreadId !== null;
         const threads = session.threads || [];
         const openThread =
           threads.find((t) => t.is_open) || threads[0];
@@ -392,20 +394,22 @@ export function Sidebar({
                 }
               }}
             >
-              <button
-                type="button"
-                className="tree-expand-btn"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  toggleSession(session.id);
-                }}
-              >
-                {isSessionExpanded ? (
-                  <ChevronDown className="size-3" />
-                ) : (
-                  <ChevronRight className="size-3" />
-                )}
-              </button>
+              {!focusMode && (
+                <button
+                  type="button"
+                  className="tree-expand-btn"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    toggleSession(session.id);
+                  }}
+                >
+                  {isSessionExpanded ? (
+                    <ChevronDown className="size-3" />
+                  ) : (
+                    <ChevronRight className="size-3" />
+                  )}
+                </button>
+              )}
 
               <MessageSquare className="size-3.5 text-indigo-400 node-icon" />
               {opts.showAgentChip && (
@@ -614,7 +618,7 @@ export function Sidebar({
               </div>
             </div>
 
-            {isSessionExpanded && (
+            {!focusMode && isSessionExpanded && (
               <div className="tree-threads-container">
                 {threads.length === 0 ? (
                   <div className="tree-sub-empty">No threads.</div>
@@ -921,8 +925,8 @@ export function Sidebar({
     writeExpansionMap(expandedAgentsKey, expandedAgents);
   }, [expandedAgents, expandedAgentsKey]);
   useEffect(() => {
-    writeExpansionMap(expandedSessionsKey, expandedSessions);
-  }, [expandedSessions, expandedSessionsKey]);
+    if (!focusMode) writeExpansionMap(expandedSessionsKey, expandedSessions);
+  }, [expandedSessions, expandedSessionsKey, focusMode]);
 
   useEffect(() => {
     writeExpansionMap(expandedStatusGroupsKey, expandedStatusGroups);
