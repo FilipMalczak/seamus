@@ -127,6 +127,7 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
   const [collapsedRepos, setCollapsedRepos] = useState<Record<string, boolean>>({});
   const [collapsedMatrix, setCollapsedMatrix] = useState<Record<string, boolean>>({});
   const [prFormOpen, setPrFormOpen] = useState<Record<string, boolean>>({});
+  const [prError, setPrError] = useState<Record<string, string>>({});
   const [prDrafts, setPrDrafts] = useState<
     Record<
       string,
@@ -322,6 +323,11 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
   };
 
   const openPrCreator = (repo: MountedRepoGitDetails) => {
+    setPrError((prev) => {
+      const next = { ...prev };
+      delete next[repo.attachment_id];
+      return next;
+    });
     setPrDrafts((prev) => ({
       ...prev,
       [repo.attachment_id]: prev[repo.attachment_id] ?? {
@@ -340,6 +346,11 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
     const draft = getPrDraft(repo);
     const key = `${repo.attachment_id}:pr-gen`;
     setBusyKey(key);
+    setPrError((prev) => {
+      const next = { ...prev };
+      delete next[repo.attachment_id];
+      return next;
+    });
     try {
       const res = await generateMountedRepoPrDescription(
         agentId,
@@ -361,11 +372,13 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
         },
       }));
     } catch (err: any) {
+      const errText = err?.message || "Failed to generate PR description.";
+      setPrError((prev) => ({ ...prev, [repo.attachment_id]: errText }));
       setActionMsg((prev) => ({
         ...prev,
         [repo.attachment_id]: {
           ok: false,
-          text: err?.message || "Failed to generate PR description.",
+          text: errText,
         },
       }));
     } finally {
@@ -377,14 +390,16 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
     if (!agentId || !sessionId) return;
     const draft = getPrDraft(repo);
     if (!draft.title.trim()) {
-      setActionMsg((prev) => ({
-        ...prev,
-        [repo.attachment_id]: { ok: false, text: "PR title is required." },
-      }));
+      setPrError((prev) => ({ ...prev, [repo.attachment_id]: "PR title is required." }));
       return;
     }
     const key = `${repo.attachment_id}:pr-create`;
     setBusyKey(key);
+    setPrError((prev) => {
+      const next = { ...prev };
+      delete next[repo.attachment_id];
+      return next;
+    });
     setActionMsg((prev) => {
       const next = { ...prev };
       delete next[repo.attachment_id];
@@ -409,11 +424,13 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
       }));
       await loadDetails();
     } catch (err: any) {
+      const errText = err?.message || "Failed to create Pull Request.";
+      setPrError((prev) => ({ ...prev, [repo.attachment_id]: errText }));
       setActionMsg((prev) => ({
         ...prev,
         [repo.attachment_id]: {
           ok: false,
-          text: err?.message || "Failed to create Pull Request.",
+          text: errText,
         },
       }));
     } finally {
@@ -1054,6 +1071,10 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
                         </button>
                       )}
                     </div>
+
+                    {prError[repo.attachment_id] && (
+                      <div className="git-action-msg err">{prError[repo.attachment_id]}</div>
+                    )}
 
                     {repo.open_pr ? (
                       <div className="git-pr-card">

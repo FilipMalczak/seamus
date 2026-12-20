@@ -2543,11 +2543,20 @@ async def create_mounted_repo_pr(
             draft=payload.draft,
         )
     except ValueError as exc:
+        logger.warning("PR creation validation error for %s/%s: %s", session.id, repo_id, exc)
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except ForgeAPIError as exc:
+        logger.warning(
+            "Forge API error creating PR for %s/%s (status=%s): %s",
+            session.id,
+            repo_id,
+            exc.status_code,
+            exc,
+        )
         status_code = exc.status_code if exc.status_code in (400, 401, 403, 404, 422) else 502
         raise HTTPException(status_code=status_code, detail=str(exc)) from exc
     except Exception as exc:
+        logger.exception("Unexpected error creating PR for %s/%s", session.id, repo_id)
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=f"Pull Request creation failed: {exc}",

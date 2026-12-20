@@ -96,9 +96,10 @@ class GitHubForge(ForgeClient):
 
     def _headers(self, token: str) -> dict[str, str]:
         return {
-            "Authorization": f"Bearer {token}",
+            "Authorization": f"Bearer {token.strip()}",
             "Accept": "application/vnd.github+json",
             "X-GitHub-Api-Version": "2022-11-28",
+            "User-Agent": "seamus",
         }
 
     def _client(self) -> httpx.Client:
