@@ -721,6 +721,54 @@ class GitDetailsMatrixRow(BaseModel):
     fork_sandbox: GitDetailsMatrixEdgeStatus = Field(default_factory=GitDetailsMatrixEdgeStatus)
 
 
+class MountedRepoPullRequestInfo(BaseModel):
+    """Tracked Pull Request for a mounted external repository in a session."""
+
+    forge_id: str
+    number: int
+    url: str
+    title: str
+    body: str = ""
+    head_branch: str
+    base_branch: str
+    state: str = "open"
+    gitea_pr_number: int | None = None
+    gitea_pr_url: str | None = None
+
+
+class GeneratePrDescriptionRequest(BaseModel):
+    """Request payload for generating a PR title and description via daemon."""
+
+    from_branch: str | None = None
+    to_branch: str | None = None
+
+
+class GeneratePrDescriptionResponse(BaseModel):
+    """Generated PR title and description."""
+
+    title: str
+    description: str
+    from_branch: str
+    to_branch: str
+
+
+class CreateMountedRepoPrRequest(BaseModel):
+    """Request payload for creating a Pull Request on an external forge."""
+
+    from_branch: str | None = None
+    to_branch: str | None = None
+    title: str
+    body: str = ""
+    draft: bool = False
+
+
+class CreateMountedRepoPrResponse(BaseModel):
+    """Response payload after creating a Pull Request on an external forge."""
+
+    pr: MountedRepoPullRequestInfo
+    gitea_pr_error: str | None = None
+
+
 class MountedRepoGitDetails(BaseModel):
     """Full Git remote, branch, divergence, and sync metadata for a mounted repository."""
 
@@ -737,6 +785,12 @@ class MountedRepoGitDetails(BaseModel):
     uncommitted_files_count: int = 0
     has_credential: bool = False
     credential_id: str | None = None
+    forge_id: str | None = None
+    forge_name: str | None = None
+    forge_repo_url: str | None = None
+    has_forge_credential: bool = False
+    forge_credential_id: str | None = None
+    open_pr: MountedRepoPullRequestInfo | None = None
     upstream_fetch_error: str | None = None
     gitea_enabled: bool = False
     gitea_repo_url: str | None = None

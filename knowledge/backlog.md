@@ -463,6 +463,20 @@ Persistent record of work intentionally left outstanding across the project, mai
 - **Provenance**: [0115-session-movability-and-manual-ordering.md](../decisions/0115-session-movability-and-manual-ordering.md), [0112-planning-tab-and-plan-archival.md](../decisions/0112-planning-tab-and-plan-archival.md), `src/seamus/persistence/workspace.py` (`open_sync_pr`, `move_session_between_agents`).
 
 
+### Auto-Sync Between External Forge PR and Gitea Session Fork PR
+- **Description**: Automatically synchronize state, title, description, and branch/head updates between the external forge Pull Request (e.g. GitHub) and the paired Pull Request in the session's Gitea fork (`agent-<hex>/project-<name>-<hash8>-<session_hash>`).
+- **Why Deferred**: [0138-forges-and-pull-requests.md](../decisions/0138-forges-and-pull-requests.md) establishes creation-time pairing (0/1 open PR per mounted repo per session, created on both the external forge and the Gitea session fork). Keeping both PRs continuously synchronized requires webhook/polling infrastructure and conflict-resolution rules for edits made outside Seamus.
+- **Revisit Trigger**: When operators routinely edit PR metadata or merge/close PRs externally and want Gitea fork PRs (and Seamus's local PR state) to stay automatically in sync.
+- **Provenance**: [0138-forges-and-pull-requests.md](../decisions/0138-forges-and-pull-requests.md), `src/seamus/forges/`, `src/seamus/persistence/external_repo.py`.
+
+
+### Reading and Writing External Forge PR Comments and Review Threads
+- **Description**: Support fetching, displaying, and posting PR comments and inline code review threads between Seamus and external forges (starting with GitHub), including surfacing reviewer feedback in the session UI or to the agent.
+- **Why Deferred**: Initial forge integration ([0138-forges-and-pull-requests.md](../decisions/0138-forges-and-pull-requests.md)) scopes to PR creation, branch selection, and AI-assisted title/description generation. Review-thread ingestion and reply workflows require dedicated UI surfaces, forge API pagination/mutation methods, and clear rules for whether/when comments become agent-visible.
+- **Revisit Trigger**: When operators want to review and respond to external PR feedback or feed PR review comments directly into an agent session from Seamus.
+- **Provenance**: [0138-forges-and-pull-requests.md](../decisions/0138-forges-and-pull-requests.md), `src/seamus/forges/`.
+
+
 ## Technical debt
 
 ### Whole Plan Document Rides on Every Inspect Response
@@ -763,6 +777,11 @@ Persistent record of work intentionally left outstanding across the project, mai
 - **Scope note**: the `GIT details` tab itself has no remaining `UI-001`/`UI-004` gaps — every branch-name token there (header pills, `Original Upstream` `Branch:` line, sandbox and session-fork rows, matrix cells, `Push to Git` popover rows) renders through `BranchName`. Branch names that appear inside sentences or action labels (``Pull 'master' from Gitea into sandbox``, commit-panel hints) are inline text by rule and need no change. The audit therefore covers the *other* surfaces listed above.
 - **Rationale**: [0119](../decisions/0119-ui-design-rules-and-branch-name-copy.md) established the rulebook and made only the `GIT details` tab compliant; the rest of the UI diverges in ways that will otherwise stay invisible and keep accumulating. The audit is deliberately scoped to *producing the per-surface entries* so the actual realignment stays reviewable feature by feature.
 - **Provenance**: [design.md](./design.md), [0119-ui-design-rules-and-branch-name-copy.md](../decisions/0119-ui-design-rules-and-branch-name-copy.md), [conventions.md](./conventions.md#ui-design-rules), `ui/src/utils/clipboard.ts`.
+
+### Automatically Append Model, Phase, Cost, Usage Details, and Labels to Created PRs
+- **Description**: Automatically enrich Pull Requests created from Seamus (both external forge PRs and Gitea session fork PRs) with structured metadata summarizing the models used, operational phases/modes traversed, token usage, and cost breakdown, and apply corresponding labels on the forge.
+- **Rationale**: Provides transparent provenance and cost/model attribution directly on each PR without requiring manual copy-paste from the Agent Inspector.
+- **Provenance**: [0138-forges-and-pull-requests.md](../decisions/0138-forges-and-pull-requests.md), [0097-llm-usage-and-cost-tracking.md](../decisions/0097-llm-usage-and-cost-tracking.md), `src/seamus/forges/`, `src/seamus/harness/usage.py`.
 
 ## Not formalized
 

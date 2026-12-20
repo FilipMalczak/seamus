@@ -356,6 +356,7 @@ Lightweight, non-agentic one-shot LLM utilities using plain `Instructions: ... I
 - **Parallel Slug Model**: User-assigned custom names take precedence over daemon-generated slugs while auto-naming continues running in the background, providing instantaneous fallback if the user clears their custom slug.
 - **Defensive Preemptive Output Parsing**: Resiliently cleans markdown code fences, triple quotes, blockquotes, and conversational prefixes from small or local model outputs into valid slug strings.
 - **Tier-N LLM Health Judge (Unified Replacement for Legacy Autocontinue)**: Unhandled crash recovery and stubborn stall escalation are unified under `health.judge` (Section 17 below, [0099](./decisions/0099-session-health-and-recovery.md)), running only after \$0 deterministic classifiers and retries cannot decide — returning structured JSON actions (`retry_clean_point`, `retry_with_reseed`, `inject_guidance`, `pause_consult`, `fail`) surfaced as inline `HEALTH_SIGNAL` → `HEALTH_INTERVENTION` cards (`session:{id}:daemon:health_judge`). Legacy `daemons.autocontinue` configs migrate transparently into `health.judge`.
+- **External Forge PR Creation & PR Description Daemon**: Recognizes supported upstream forges (currently GitHub) via `detect_forge`, uses a separate `api_token` `forge_credential` on `ExternalRepositoryConfig`, enforces 0/1 open PR per mounted repo per session paired with a Gitea session fork PR, lets the user pick `from` (default current) and `to` (default initial) branches, and includes a `pr_description` daemon that drafts a customizable PR title and description from the diff and clean user/assistant chat history. See [0138](./decisions/0138-forges-and-pull-requests.md).
 
 ### 14. Steerable Model Provider & Inspector Queue Editor
 
@@ -671,6 +672,7 @@ class HealthJudgeConfig(BaseModel):
 
 class DaemonsConfig(BaseModel):
     naming: DaemonNamingConfig = Field(default_factory=DaemonNamingConfig)
+    pr_description: DaemonPrDescriptionConfig = Field(default_factory=DaemonPrDescriptionConfig)
 
 
 class AgentConfig(BaseModel):

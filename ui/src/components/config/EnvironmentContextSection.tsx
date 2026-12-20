@@ -139,6 +139,19 @@ export function EnvironmentContextSection({
                       }
                     />
                   </div>
+                  <div className="config-item-subdivider">
+                    <CredentialPicker
+                      credential={repo.forge_credential ?? null}
+                      allowedTypes={["api_token"]}
+                      label="Forge API Token Credential (optional)"
+                      placeholder="-- None (PR creation disabled) --"
+                      onChangeCredential={(val) =>
+                        updateDraft((d) => {
+                          d.repositories[idx].forge_credential = val;
+                        })
+                      }
+                    />
+                  </div>
                 </div>
               );
             })}

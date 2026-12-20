@@ -10,13 +10,18 @@ import {
   ExternalLink,
   FolderGit2,
   GitCommitHorizontal,
+  GitPullRequest,
   KeyRound,
   Loader2,
   Minus,
   RefreshCw,
+  Sparkles,
 } from "lucide-react";
 import {
   commitMountedRepoAll,
+  createMountedRepoPr,
+  generateMountedRepoPrDescription,
+  getMountedRepoPr,
   getSessionGitDetails,
   fetchMountedRepoUpstream,
   pullMountedRepoFromGitea,
@@ -121,6 +126,13 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
   const [showMatrixExternal, setShowMatrixExternal] = useState<Record<string, boolean>>({});
   const [collapsedRepos, setCollapsedRepos] = useState<Record<string, boolean>>({});
   const [collapsedMatrix, setCollapsedMatrix] = useState<Record<string, boolean>>({});
+  const [prFormOpen, setPrFormOpen] = useState<Record<string, boolean>>({});
+  const [prDrafts, setPrDrafts] = useState<
+    Record<
+      string,
+      { fromBranch: string; toBranch: string; title: string; body: string; draft: boolean }
+    >
+  >({});
 
   const loadDetails = useCallback(async () => {
     if (!agentId || !sessionId) {
@@ -291,6 +303,138 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
       setActionMsg((prev) => ({
         ...prev,
         [repo.attachment_id]: { ok: false, text: err?.message || "Commit failed." },
+      }));
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const getPrDraft = (repo: MountedRepoGitDetails) => {
+    return (
+      prDrafts[repo.attachment_id] ?? {
+        fromBranch: repo.current_branch,
+        toBranch: repo.configured_branch,
+        title: "",
+        body: "",
+        draft: false,
+      }
+    );
+  };
+
+  const openPrCreator = (repo: MountedRepoGitDetails) => {
+    setPrDrafts((prev) => ({
+      ...prev,
+      [repo.attachment_id]: prev[repo.attachment_id] ?? {
+        fromBranch: repo.current_branch,
+        toBranch: repo.configured_branch,
+        title: "",
+        body: "",
+        draft: false,
+      },
+    }));
+    setPrFormOpen((prev) => ({ ...prev, [repo.attachment_id]: true }));
+  };
+
+  const handleGeneratePrDescription = async (repo: MountedRepoGitDetails) => {
+    if (!agentId || !sessionId) return;
+    const draft = getPrDraft(repo);
+    const key = `${repo.attachment_id}:pr-gen`;
+    setBusyKey(key);
+    try {
+      const res = await generateMountedRepoPrDescription(
+        agentId,
+        sessionId,
+        repo.attachment_id,
+        {
+          from_branch: draft.fromBranch,
+          to_branch: draft.toBranch,
+        }
+      );
+      setPrDrafts((prev) => ({
+        ...prev,
+        [repo.attachment_id]: {
+          ...draft,
+          fromBranch: res.from_branch,
+          toBranch: res.to_branch,
+          title: res.title,
+          body: res.description,
+        },
+      }));
+    } catch (err: any) {
+      setActionMsg((prev) => ({
+        ...prev,
+        [repo.attachment_id]: {
+          ok: false,
+          text: err?.message || "Failed to generate PR description.",
+        },
+      }));
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleCreatePr = async (repo: MountedRepoGitDetails) => {
+    if (!agentId || !sessionId) return;
+    const draft = getPrDraft(repo);
+    if (!draft.title.trim()) {
+      setActionMsg((prev) => ({
+        ...prev,
+        [repo.attachment_id]: { ok: false, text: "PR title is required." },
+      }));
+      return;
+    }
+    const key = `${repo.attachment_id}:pr-create`;
+    setBusyKey(key);
+    setActionMsg((prev) => {
+      const next = { ...prev };
+      delete next[repo.attachment_id];
+      return next;
+    });
+    try {
+      const res = await createMountedRepoPr(agentId, sessionId, repo.attachment_id, {
+        from_branch: draft.fromBranch,
+        to_branch: draft.toBranch,
+        title: draft.title.trim(),
+        body: draft.body,
+        draft: draft.draft,
+      });
+      setPrFormOpen((prev) => ({ ...prev, [repo.attachment_id]: false }));
+      const warn = res.gitea_pr_error ? ` (Gitea PR warning: ${res.gitea_pr_error})` : "";
+      setActionMsg((prev) => ({
+        ...prev,
+        [repo.attachment_id]: {
+          ok: true,
+          text: `Created PR #${res.pr.number}${warn}`,
+        },
+      }));
+      await loadDetails();
+    } catch (err: any) {
+      setActionMsg((prev) => ({
+        ...prev,
+        [repo.attachment_id]: {
+          ok: false,
+          text: err?.message || "Failed to create Pull Request.",
+        },
+      }));
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleRefreshPr = async (repo: MountedRepoGitDetails) => {
+    if (!agentId || !sessionId) return;
+    const key = `${repo.attachment_id}:pr-refresh`;
+    setBusyKey(key);
+    try {
+      await getMountedRepoPr(agentId, sessionId, repo.attachment_id, true);
+      await loadDetails();
+    } catch (err: any) {
+      setActionMsg((prev) => ({
+        ...prev,
+        [repo.attachment_id]: {
+          ok: false,
+          text: err?.message || "Failed to refresh PR status.",
+        },
       }));
     } finally {
       setBusyKey(null);
@@ -888,6 +1032,243 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
                     )}
                   </div>
                 </div>
+
+                {/* External Forge Pull Request */}
+                {repo.forge_id && (
+                  <div className="git-matrix-card">
+                    <div className="git-branches-card-header">
+                      <div className="git-branches-card-title">
+                        Pull Request ({repo.forge_name || repo.forge_id})
+                      </div>
+                      {repo.open_pr && (
+                        <button
+                          type="button"
+                          className="git-internal-toggle-btn"
+                          disabled={busyKey !== null}
+                          onClick={() => void handleRefreshPr(repo)}
+                          title="Refresh Pull Request status from forge"
+                        >
+                          {busyKey === `${repo.attachment_id}:pr-refresh`
+                            ? "Refreshing..."
+                            : "Refresh PR"}
+                        </button>
+                      )}
+                    </div>
+
+                    {repo.open_pr ? (
+                      <div className="git-pr-card">
+                        <div className="git-pr-card-top">
+                          <a
+                            href={repo.open_pr.url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="git-remote-link git-pr-title-link"
+                          >
+                            <GitPullRequest className="git-icon-xs" />
+                            <span>
+                              #{repo.open_pr.number}: {repo.open_pr.title}
+                            </span>
+                            <ExternalLink className="git-icon-xs" />
+                          </a>
+                          <span className="git-pr-state-pill">{repo.open_pr.state}</span>
+                        </div>
+                        <div className="git-pr-card-meta">
+                          <BranchName name={repo.open_pr.head_branch} />
+                          <span>→</span>
+                          <BranchName name={repo.open_pr.base_branch} />
+                          {repo.open_pr.gitea_pr_url && (
+                            <>
+                              <span>·</span>
+                              <a
+                                href={repo.open_pr.gitea_pr_url}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="git-remote-link"
+                              >
+                                <span>
+                                  Gitea PR #{repo.open_pr.gitea_pr_number ?? "fork"}
+                                </span>
+                                <ExternalLink className="git-icon-xs" />
+                              </a>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    ) : !repo.has_forge_credential ? (
+                      <div className="git-muted-note">
+                        Configure a Forge API Token credential in Agent Config to create Pull
+                        Requests on {repo.forge_name || repo.forge_id}.
+                      </div>
+                    ) : !prFormOpen[repo.attachment_id] ? (
+                      <div className="git-sync-controls">
+                        <button
+                          type="button"
+                          className="changes-gitea-link-pill"
+                          disabled={busyKey !== null}
+                          onClick={() => openPrCreator(repo)}
+                          title={`Create Pull Request on ${repo.forge_name || repo.forge_id}`}
+                        >
+                          <GitPullRequest className="git-icon-xs" />
+                          <span>Create Pull Request</span>
+                        </button>
+                      </div>
+                    ) : (
+                      (() => {
+                        const prDraft = getPrDraft(repo);
+                        const branchOptions = Array.from(
+                          new Set([
+                            repo.current_branch,
+                            repo.configured_branch,
+                            ...repo.sandbox_branches.map((b) => b.name),
+                            ...repo.gitea_branches
+                              .filter((b) => !b.is_internal)
+                              .map((b) => b.name),
+                          ])
+                        ).filter(Boolean);
+                        return (
+                          <div className="git-pr-form">
+                            <div className="git-pr-branch-row">
+                              <label className="git-pr-branch-field">
+                                <span>From</span>
+                                <select
+                                  className="config-select"
+                                  value={prDraft.fromBranch}
+                                  onChange={(e) =>
+                                    setPrDrafts((prev) => ({
+                                      ...prev,
+                                      [repo.attachment_id]: {
+                                        ...prDraft,
+                                        fromBranch: e.target.value,
+                                      },
+                                    }))
+                                  }
+                                >
+                                  {branchOptions.map((b) => (
+                                    <option key={`from-${b}`} value={b}>
+                                      {b}
+                                    </option>
+                                  ))}
+                                </select>
+                              </label>
+                              <label className="git-pr-branch-field">
+                                <span>To</span>
+                                <select
+                                  className="config-select"
+                                  value={prDraft.toBranch}
+                                  onChange={(e) =>
+                                    setPrDrafts((prev) => ({
+                                      ...prev,
+                                      [repo.attachment_id]: {
+                                        ...prDraft,
+                                        toBranch: e.target.value,
+                                      },
+                                    }))
+                                  }
+                                >
+                                  {branchOptions.map((b) => (
+                                    <option key={`to-${b}`} value={b}>
+                                      {b}
+                                    </option>
+                                  ))}
+                                </select>
+                              </label>
+                              <button
+                                type="button"
+                                className="changes-gitea-link-pill"
+                                disabled={busyKey !== null}
+                                onClick={() => void handleGeneratePrDescription(repo)}
+                                title="Draft PR title and description using the PR daemon"
+                              >
+                                {busyKey === `${repo.attachment_id}:pr-gen` ? (
+                                  <Loader2 className="git-icon-xs animate-spin" />
+                                ) : (
+                                  <Sparkles className="git-icon-xs" />
+                                )}
+                                <span>Generate with AI</span>
+                              </button>
+                            </div>
+                            <input
+                              type="text"
+                              className="config-input"
+                              placeholder="Pull Request title"
+                              value={prDraft.title}
+                              onChange={(e) =>
+                                setPrDrafts((prev) => ({
+                                  ...prev,
+                                  [repo.attachment_id]: {
+                                    ...prDraft,
+                                    title: e.target.value,
+                                  },
+                                }))
+                              }
+                            />
+                            <textarea
+                              className="config-textarea git-pr-body-input"
+                              rows={5}
+                              placeholder="Pull Request description (Markdown)"
+                              value={prDraft.body}
+                              onChange={(e) =>
+                                setPrDrafts((prev) => ({
+                                  ...prev,
+                                  [repo.attachment_id]: {
+                                    ...prDraft,
+                                    body: e.target.value,
+                                  },
+                                }))
+                              }
+                            />
+                            <div className="git-pr-form-actions">
+                              <label className="git-pr-draft-toggle">
+                                <input
+                                  type="checkbox"
+                                  checked={prDraft.draft}
+                                  onChange={(e) =>
+                                    setPrDrafts((prev) => ({
+                                      ...prev,
+                                      [repo.attachment_id]: {
+                                        ...prDraft,
+                                        draft: e.target.checked,
+                                      },
+                                    }))
+                                  }
+                                />
+                                <span>Create as draft</span>
+                              </label>
+                              <div className="git-pr-form-buttons">
+                                <button
+                                  type="button"
+                                  className="git-internal-toggle-btn"
+                                  disabled={busyKey !== null}
+                                  onClick={() =>
+                                    setPrFormOpen((prev) => ({
+                                      ...prev,
+                                      [repo.attachment_id]: false,
+                                    }))
+                                  }
+                                >
+                                  Cancel
+                                </button>
+                                <button
+                                  type="button"
+                                  className="changes-gitea-link-pill"
+                                  disabled={busyKey !== null || !prDraft.title.trim()}
+                                  onClick={() => void handleCreatePr(repo)}
+                                >
+                                  {busyKey === `${repo.attachment_id}:pr-create` ? (
+                                    <Loader2 className="git-icon-xs animate-spin" />
+                                  ) : (
+                                    <GitPullRequest className="git-icon-xs" />
+                                  )}
+                                  <span>Create Pull Request</span>
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })()
+                    )}
+                  </div>
+                )}
 
                 {/* Repo / Branch Matrix */}
                 <div className="git-matrix-card">

@@ -37,6 +37,7 @@ UsageSource = Literal["stream", "response"]
 UsageRole = Literal["agent", "daemon"]
 DaemonKind = Literal[
     "naming",
+    "pr_description",
     "autocontinue",
     "health_judge",
     "plan_execute_supervisor",
