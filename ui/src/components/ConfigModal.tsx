@@ -217,6 +217,8 @@ export function ConfigModal({
   const repoCount = Array.isArray(draft.repositories) ? draft.repositories.length : 0;
   const rulesCount = Array.isArray(draft.rules_patterns) ? draft.rules_patterns.length : 0;
   const namingEnabled = (draft.daemons?.naming ?? initialConfig.daemons?.naming)?.enabled ?? true;
+  const prDescEnabled =
+    (draft.daemons?.pr_description ?? initialConfig.daemons?.pr_description)?.enabled ?? true;
   const healthMode = (draft.health ?? initialConfig.health)?.mode ?? "observe";
   const judgeEnabled =
     (draft.health?.judge ?? initialConfig.health?.judge)?.enabled ?? true;
@@ -259,7 +261,7 @@ export function ConfigModal({
     {
       id: "daemons",
       label: "Background Daemons",
-      summary: `Naming ${namingEnabled ? "on" : "off"}`,
+      summary: `Naming ${namingEnabled ? "on" : "off"} · PR ${prDescEnabled ? "on" : "off"}`,
     },
     {
       id: "health",
@@ -421,7 +423,7 @@ export function ConfigModal({
                 <ConfigCard
                   id="daemons"
                   title="Background Daemons"
-                  summary={`Naming ${namingEnabled ? "on" : "off"}`}
+                  summary={`Naming ${namingEnabled ? "on" : "off"} · PR ${prDescEnabled ? "on" : "off"}`}
                   isExpanded={expandedCards.daemons}
                   onToggle={() => toggleCard("daemons")}
                   cardRef={(el) => {

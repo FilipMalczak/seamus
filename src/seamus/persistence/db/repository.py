@@ -2212,3 +2212,24 @@ class SqlPersistenceRepository:
                 .where(and_(t.c.session_id == session_id, t.c.repo_id == repo_id))
                 .values(state=state, updated_at=datetime.now(UTC))
             )
+
+    async def update_mounted_repo_pr_gitea(
+        self,
+        session_id: UUID,
+        repo_id: str,
+        *,
+        gitea_pr_number: int | None,
+        gitea_pr_url: str | None,
+    ) -> None:
+        """Update the paired Gitea fork PR number and URL for a tracked mounted repo PR."""
+        t = mounted_repo_prs_table
+        async with self.db.transaction() as conn:
+            await conn.execute(
+                update(t)
+                .where(and_(t.c.session_id == session_id, t.c.repo_id == repo_id))
+                .values(
+                    gitea_pr_number=gitea_pr_number,
+                    gitea_pr_url=gitea_pr_url,
+                    updated_at=datetime.now(UTC),
+                )
+            )

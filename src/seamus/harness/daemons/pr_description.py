@@ -8,7 +8,11 @@ import re
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
-from seamus.harness.daemons.engine import invoke_daemon
+from seamus.harness.daemons.engine import (
+    flush_runner_usage,
+    format_daemon_prompt,
+    invoke_daemon,
+)
 from seamus.harness.daemons.formatter import format_thread_history
 from seamus.harness.steerable import daemon_instance_id
 from seamus.harness.usage import OpenRouterRequestContext, RawUsage
@@ -107,6 +111,7 @@ async def generate_pr_title_and_description(
     from_branch: str,
     to_branch: str,
     repo_name: str,
+    runner: Any = None,
     usage_sink: Callable[[RawUsage], None] | None = None,
 ) -> tuple[str, str]:
     """Invoke the ``pr_description`` daemon to generate a PR title and description."""
@@ -127,24 +132,63 @@ async def generate_pr_title_and_description(
         f"Git Diff ({to_branch}...{from_branch}):\n{diff_section}"
     )
 
-    openrouter_context = OpenRouterRequestContext(
-        agent_id=session.agent_id,
-        session_id=session.id,
-        role="daemon",
-        daemon_kind="pr_description",
+    target_thread = session.get_open_thread()
+    if target_thread is None:
+        threads = session.resolve_attempt_threads()
+        target_thread = threads[-1] if threads else None
+
+    effective_usage_sink = usage_sink
+    if effective_usage_sink is None and runner is not None:
+        effective_usage_sink = runner.make_daemon_usage_sink(
+            daemon_kind="pr_description",
+            thread_id=target_thread.id if target_thread is not None else None,
+        )
+
+    openrouter_context = (
+        runner.build_openrouter_context(
+            role="daemon",
+            daemon_kind="pr_description",
+            thread_id=target_thread.id if target_thread is not None else None,
+            provider=provider,
+        )
+        if runner is not None
+        else OpenRouterRequestContext(
+            agent_id=session.agent_id,
+            session_id=session.id,
+            role="daemon",
+            daemon_kind="pr_description",
+        )
     )
 
-    raw, _reasoning = await invoke_daemon(
-        provider=provider,
-        model=model,
-        instructions=PR_DESCRIPTION_INSTRUCTIONS,
-        input_payload=input_payload,
-        fallback_credential_id=session.config.inference.credential,
-        steerable_instance_id=daemon_instance_id(session.id, "pr_description"),
-        raw=True,
-        usage_sink=usage_sink,
-        openrouter_context=openrouter_context,
-    )
+    try:
+        raw, reasoning = await invoke_daemon(
+            provider=provider,
+            model=model,
+            instructions=PR_DESCRIPTION_INSTRUCTIONS,
+            input_payload=input_payload,
+            fallback_credential_id=session.config.inference.credential,
+            steerable_instance_id=daemon_instance_id(session.id, "pr_description"),
+            raw=True,
+            usage_sink=effective_usage_sink,
+            openrouter_context=openrouter_context,
+        )
+    finally:
+        if runner is not None:
+            await flush_runner_usage(runner)
+
+    if raw and runner is not None:
+        try:
+            await runner._emit_daemon_answer(
+                daemon_kind="pr_description",
+                text=raw,
+                reasoning=reasoning,
+                thread=target_thread,
+                scope="session",
+                model=model,
+                prompt=format_daemon_prompt(PR_DESCRIPTION_INSTRUCTIONS, input_payload),
+            )
+        except Exception:
+            logger.debug("Failed emitting pr_description daemon answer bubble", exc_info=True)
 
     fallback_title = f"Merge {from_branch} into {to_branch}"
     return parse_pr_title_and_description(raw, fallback_title=fallback_title)

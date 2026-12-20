@@ -6,7 +6,7 @@ import json
 import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
 import httpx
@@ -280,6 +280,41 @@ class TestPrDescriptionDaemon:
         assert desc == "Implements GitHub PRs."
         assert mock_invoke.called
 
+    @pytest.mark.asyncio
+    async def test_generate_pr_description_emits_bubble_and_records_usage(self) -> None:
+        session = Session(
+            agent_id=uuid4(),
+            config=AgentConfig(
+                inference=InferenceConfig(format=InferenceFormat.STEERABLE),
+                model_name="steerable",
+            ),
+        )
+        fake_runner = MagicMock()
+        fake_sink = MagicMock()
+        fake_runner.make_daemon_usage_sink.return_value = fake_sink
+        fake_runner.build_openrouter_context.return_value = MagicMock()
+        fake_runner._emit_daemon_answer = AsyncMock()
+        fake_runner.flush_usage = AsyncMock()
+
+        with patch(
+            "seamus.harness.daemons.pr_description.invoke_daemon",
+            return_value=('{"title": "PR Title", "description": "PR Desc"}', "some reasoning"),
+        ):
+            title, desc = await generate_pr_title_and_description(
+                session=session,
+                diff_text="diff --git a/a.py b/a.py",
+                from_branch="feat/forge",
+                to_branch="main",
+                repo_name="seamus",
+                runner=fake_runner,
+            )
+        assert title == "PR Title"
+        assert desc == "PR Desc"
+        fake_runner.make_daemon_usage_sink.assert_called_once()
+        fake_runner._emit_daemon_answer.assert_awaited_once()
+        assert fake_runner._emit_daemon_answer.call_args.kwargs["daemon_kind"] == "pr_description"
+        fake_runner.flush_usage.assert_awaited_once()
+
 
 class TestMountedRepoPrPersistenceAndManager:
     @pytest.mark.asyncio
@@ -416,4 +451,78 @@ class TestMountedRepoPrPersistenceAndManager:
         assert result["number"] == 99
         assert result["gitea_pr_number"] == 5
         assert result["gitea_pr_url"] == "http://gitea.local/agent/fork/pulls/5"
+        mock_gitea.create_pull_request.assert_called_once()
+
+    def test_reconcile_forge_pr_closes_and_recreates_gitea_twin(self, tmp_path: Path) -> None:
+        agent_id = uuid4()
+        session_id = uuid4()
+        repo_cfg = ExternalRepositoryConfig(
+            id="r1",
+            url="https://github.com/octo/app.git",
+            branch="main",
+            forge_credential="gh_tok",
+        )
+        mock_gitea = MagicMock()
+        settings = MagicMock()
+        settings.enabled = True
+        settings.gitea_external_url = "http://gitea.local"
+        mgr = ExternalRepositoryManager(
+            workspace_root=tmp_path,
+            client=mock_gitea,
+            settings=settings,
+        )
+
+        pr_record = {
+            "number": 99,
+            "title": "PR title",
+            "body": "PR body",
+            "head_branch": "feat/a",
+            "base_branch": "main",
+            "state": "open",
+            "gitea_pr_number": 5,
+            "gitea_pr_url": "http://gitea.local/agent/fork/pulls/5",
+        }
+
+        # Case 1: GH PR closed, Gitea twin open -> auto-closes Gitea twin
+        fake_forge = MagicMock()
+        fake_forge.get_pull_request.return_value = MagicMock(state="closed")
+        mock_gitea.get_pull_request.return_value = {"number": 5, "state": "open"}
+        with (
+            patch("seamus.forges.detect_forge", return_value=(fake_forge, MagicMock())),
+            patch.object(mgr, "_resolve_forge_token", return_value="ghp_123"),
+        ):
+            res = mgr.reconcile_forge_pr(agent_id, session_id, repo_cfg, "app", pr_record)
+        assert res["state"] == "closed"
+        mock_gitea.close_pull_request.assert_called_once()
+
+        # Case 2: GH PR closed, Gitea twin already closed -> does NOT call close_pull_request
+        mock_gitea.reset_mock()
+        mock_gitea.get_pull_request.return_value = {"number": 5, "state": "closed"}
+        with (
+            patch("seamus.forges.detect_forge", return_value=(fake_forge, MagicMock())),
+            patch.object(mgr, "_resolve_forge_token", return_value="ghp_123"),
+        ):
+            res2 = mgr.reconcile_forge_pr(agent_id, session_id, repo_cfg, "app", pr_record)
+        assert res2["state"] == "closed"
+        mock_gitea.close_pull_request.assert_not_called()
+
+        # Case 3: GH PR open, Gitea twin closed -> creates new Gitea twin
+        mock_gitea.reset_mock()
+        fake_forge.get_pull_request.return_value = MagicMock(
+            state="open", title="PR title", body=""
+        )
+        mock_gitea.get_pull_request.return_value = {"number": 5, "state": "closed"}
+        mock_gitea.get_repo.return_value = {"name": "fork"}
+        mock_gitea.create_pull_request.return_value = {
+            "number": 6,
+            "html_url": "http://gitea.local/agent/fork/pulls/6",
+        }
+        with (
+            patch("seamus.forges.detect_forge", return_value=(fake_forge, MagicMock())),
+            patch.object(mgr, "_resolve_forge_token", return_value="ghp_123"),
+        ):
+            res3 = mgr.reconcile_forge_pr(agent_id, session_id, repo_cfg, "app", pr_record)
+        assert res3["state"] == "open"
+        assert res3["gitea_pr_number"] == 6
+        assert res3["gitea_pr_url"] == "http://gitea.local/agent/fork/pulls/6"
         mock_gitea.create_pull_request.assert_called_once()

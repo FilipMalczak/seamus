@@ -1859,24 +1859,15 @@ class ExternalRepositoryManager:
         gitea_pr_error: str | None = None
         if self.settings.enabled:
             try:
-                fork_name = self.ensure_session_fork_in_gitea(agent_id, session_id, repo_config)
-                agent_org = f"agent-{agent_id.hex}"
-                gitea_pr = self.client.create_pull_request(
-                    fork_name,
+                gitea_pr_number, gitea_pr_url = self._create_gitea_twin_pr(
+                    agent_id,
+                    session_id,
+                    repo_config,
                     title=clean_title,
-                    head=from_b,
-                    base=to_b,
+                    head_branch=from_b,
+                    base_branch=to_b,
                     body=body,
-                    owner=agent_org,
                 )
-                if gitea_pr.get("number") is not None:
-                    gitea_pr_number = int(gitea_pr["number"])
-                raw_gitea_url = gitea_pr.get("html_url") or gitea_pr.get("url")
-                if raw_gitea_url:
-                    gitea_pr_url = str(raw_gitea_url)
-                elif gitea_pr_number is not None and self.settings.gitea_external_url:
-                    ext_base = self.settings.gitea_external_url.rstrip("/")
-                    gitea_pr_url = f"{ext_base}/{agent_org}/{fork_name}/pulls/{gitea_pr_number}"
             except Exception as exc:
                 gitea_pr_error = str(exc)
                 logger.warning(
@@ -1897,6 +1888,171 @@ class ExternalRepositoryManager:
             "gitea_pr_number": gitea_pr_number,
             "gitea_pr_url": gitea_pr_url,
             "gitea_pr_error": gitea_pr_error,
+        }
+
+    def _create_gitea_twin_pr(
+        self,
+        agent_id: UUID,
+        session_id: UUID,
+        repo_config: ExternalRepositoryConfig,
+        *,
+        title: str,
+        head_branch: str,
+        base_branch: str,
+        body: str = "",
+    ) -> tuple[int | None, str | None]:
+        """Create a paired Pull Request in the session's Gitea fork."""
+        fork_name = self.ensure_session_fork_in_gitea(agent_id, session_id, repo_config)
+        agent_org = f"agent-{agent_id.hex}"
+        gitea_pr = self.client.create_pull_request(
+            fork_name,
+            title=title,
+            head=head_branch,
+            base=base_branch,
+            body=body,
+            owner=agent_org,
+        )
+        gitea_pr_number = int(gitea_pr["number"]) if gitea_pr.get("number") is not None else None
+        raw_gitea_url = gitea_pr.get("html_url") or gitea_pr.get("url")
+        if raw_gitea_url:
+            gitea_pr_url = str(raw_gitea_url)
+        elif gitea_pr_number is not None and self.settings.gitea_external_url:
+            ext_base = self.settings.gitea_external_url.rstrip("/")
+            gitea_pr_url = f"{ext_base}/{agent_org}/{fork_name}/pulls/{gitea_pr_number}"
+        else:
+            gitea_pr_url = None
+        return gitea_pr_number, gitea_pr_url
+
+    def reconcile_forge_pr(
+        self,
+        agent_id: UUID,
+        session_id: UUID,
+        repo_config: ExternalRepositoryConfig,
+        mount_name: str,
+        pr_record: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Reconcile an open tracked PR with the external forge and its Gitea session-fork twin.
+
+        - If the external forge PR is closed/merged, auto-close the Gitea twin (if still open).
+        - If the external forge PR is still open but the Gitea twin was closed/deleted, recreate
+          a new Gitea twin PR.
+        """
+        from seamus.forges import detect_forge
+
+        state = str(pr_record.get("state") or "open")
+        gitea_pr_number = pr_record.get("gitea_pr_number")
+        gitea_pr_url = pr_record.get("gitea_pr_url")
+
+        detected = detect_forge(repo_config.url)
+        if detected is None or not repo_config.forge_credential:
+            return {
+                "state": state,
+                "gitea_pr_number": gitea_pr_number,
+                "gitea_pr_url": gitea_pr_url,
+            }
+
+        forge_client, repo_ref = detected
+        try:
+            token = self._resolve_forge_token(repo_config.forge_credential)
+            ext_pr = forge_client.get_pull_request(repo_ref, int(pr_record["number"]), token=token)
+        except Exception as exc:
+            logger.debug(
+                "Best-effort forge PR #%s lookup failed during reconcile: %s",
+                pr_record.get("number"),
+                exc,
+            )
+            return {
+                "state": state,
+                "gitea_pr_number": gitea_pr_number,
+                "gitea_pr_url": gitea_pr_url,
+            }
+
+        if ext_pr is None:
+            return {
+                "state": state,
+                "gitea_pr_number": gitea_pr_number,
+                "gitea_pr_url": gitea_pr_url,
+            }
+
+        agent_org = f"agent-{agent_id.hex}"
+        fork_name = self.get_session_fork_repo_name(repo_config.url, session_id)
+
+        if ext_pr.state != "open":
+            if self.settings.enabled and gitea_pr_number is not None:
+                try:
+                    gitea_pr = self.client.get_pull_request(
+                        fork_name, int(gitea_pr_number), owner=agent_org
+                    )
+                    if str(gitea_pr.get("state") or "").lower() == "open":
+                        self.client.close_pull_request(
+                            fork_name, int(gitea_pr_number), owner=agent_org
+                        )
+                except Exception as exc:
+                    logger.debug(
+                        "Best-effort auto-close of Gitea twin PR #%s failed: %s",
+                        gitea_pr_number,
+                        exc,
+                    )
+            return {
+                "state": ext_pr.state,
+                "gitea_pr_number": gitea_pr_number,
+                "gitea_pr_url": gitea_pr_url,
+            }
+
+        if self.settings.enabled:
+            gitea_needs_recreate = False
+            if gitea_pr_number is None:
+                gitea_needs_recreate = True
+            else:
+                try:
+                    gitea_pr = self.client.get_pull_request(
+                        fork_name, int(gitea_pr_number), owner=agent_org
+                    )
+                    if str(gitea_pr.get("state") or "").lower() != "open":
+                        gitea_needs_recreate = True
+                except Exception:
+                    gitea_needs_recreate = True
+
+            if gitea_needs_recreate:
+                try:
+                    working_copy = self.get_working_copy_path(agent_id, session_id, mount_name)
+                    head_b = str(pr_record.get("head_branch") or "")
+                    base_b = str(pr_record.get("base_branch") or "")
+                    if (working_copy / ".git").exists():
+                        from seamus.persistence.git_lock import get_repo_lock
+
+                        with get_repo_lock(working_copy):
+                            for br in (head_b, base_b):
+                                if br and self._ref_exists(working_copy, f"refs/heads/{br}"):
+                                    self._run_git_with_gitea_auth(
+                                        working_copy,
+                                        ["push", "origin", f"refs/heads/{br}:refs/heads/{br}"],
+                                        check=False,
+                                    )
+                    new_num, new_url = self._create_gitea_twin_pr(
+                        agent_id,
+                        session_id,
+                        repo_config,
+                        title=str(pr_record.get("title") or ext_pr.title),
+                        head_branch=head_b,
+                        base_branch=base_b,
+                        body=str(pr_record.get("body") or ext_pr.body or ""),
+                    )
+                    if new_num is not None:
+                        gitea_pr_number = new_num
+                    if new_url is not None:
+                        gitea_pr_url = new_url
+                except Exception as exc:
+                    logger.warning(
+                        "Failed to recreate Gitea twin PR for external PR #%s: %s",
+                        pr_record.get("number"),
+                        exc,
+                    )
+
+        return {
+            "state": ext_pr.state,
+            "gitea_pr_number": gitea_pr_number,
+            "gitea_pr_url": gitea_pr_url,
         }
 
     def refresh_forge_pr_state(
