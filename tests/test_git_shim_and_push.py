@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -196,9 +197,9 @@ def test_git_shim_governance_and_rpc_endpoint(tmp_path: Path) -> None:
     assert (shim_dir / "git").exists()
 
 
-def test_push_to_upstream_scrubs_secrets_and_bundled_image_has_no_git(tmp_path: Path) -> None:
+def test_push_to_upstream_scrubs_secrets_and_bundled_image_has_git(tmp_path: Path) -> None:
     dockerfile = Path("opensandbox/Dockerfile.sandbox").read_text(encoding="utf-8")
-    assert "git \\" not in dockerfile
+    assert "    git \\" in dockerfile
 
     # Verify _scrub_secrets removes sensitive material
     scrubbed = ExternalRepositoryManager._scrub_secrets(
@@ -1193,3 +1194,108 @@ def test_commit_all_stages_commits_and_reports_errors(
     )
     assert conflicted.status_code == 400
     assert "Resolve merge conflicts" in conflicted.json()["detail"]
+
+
+def test_git_shim_routes_by_cwd_and_protects_boundaries(tmp_path: Path) -> None:
+    shim_dir = ensure_git_shim_dir(tmp_path / "shim")
+    shim_path = shim_dir / "git"
+
+    native_dir = tmp_path / "native-bin"
+    native_dir.mkdir()
+    native_git = native_dir / "git"
+    native_git.write_text(
+        "#!/usr/bin/env python3\n"
+        "import os, sys\n"
+        "print('NATIVE:' + os.getcwd() + ':' + ' '.join(sys.argv[1:]))\n",
+        encoding="utf-8",
+    )
+    native_git.chmod(0o755)
+
+    unmanaged_dir = tmp_path / "unmanaged"
+    unmanaged_dir.mkdir()
+
+    env_with_native = os.environ.copy()
+    env_with_native["PATH"] = f"{shim_dir}{os.pathsep}{native_dir}"
+    env_with_native.pop("SEAMUS_GIT_RPC_URL", None)
+    env_with_native.pop("SEAMUS_GIT_RPC_TOKEN", None)
+
+    # 1. Unmanaged cwd routes to native Git, skipping the shim directory on PATH.
+    native_proc = subprocess.run(
+        [str(shim_path), "status", "--short"],
+        cwd=unmanaged_dir,
+        env=env_with_native,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert native_proc.returncode == 0, native_proc.stderr
+    assert native_proc.stdout.strip() == f"NATIVE:{unmanaged_dir.resolve()}:status --short"
+
+    # 2. Unmanaged cwd fails clearly when native Git is absent rather than falling back to RPC.
+    env_without_native = env_with_native.copy()
+    env_without_native["PATH"] = str(shim_dir)
+    missing_proc = subprocess.run(
+        [str(shim_path), "status"],
+        cwd=unmanaged_dir,
+        env=env_without_native,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert missing_proc.returncode == 1
+    assert "native Git is unavailable" in missing_proc.stderr
+
+    # 3. Unmanaged cwd cannot target managed paths via --git-dir or --work-tree.
+    escape_proc = subprocess.run(
+        [str(shim_path), "--git-dir=/workspace/.git", "status"],
+        cwd=unmanaged_dir,
+        env=env_with_native,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert escape_proc.returncode == 1
+    assert "managed Git paths must be accessed" in escape_proc.stderr
+
+    # 4. Leading -C into /workspace routes to RPC (fails cleanly when RPC env is unset).
+    to_managed_proc = subprocess.run(
+        [str(shim_path), "-C", "/workspace", "status"],
+        cwd=unmanaged_dir,
+        env=env_with_native,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert to_managed_proc.returncode == 1
+    assert "Git RPC is not configured" in to_managed_proc.stderr
+
+    # 5. Server-side RPC supports /artifacts and rejects --git-dir / --work-tree.
+    settings = PersistenceSettings(
+        workspaces_dir=tmp_path / "workspaces",
+        external_repos_dir=tmp_path / "external_repos",
+        gitea_enabled=False,
+    )
+    ws_mgr = GitWorkspaceManager(settings)
+    reset_workspace_manager(ws_mgr)
+    ext_mgr = ExternalRepositoryManager(settings)
+    reset_external_repo_manager(ext_mgr)
+    harness = HarnessStore()
+    reset_harness_store(harness)
+    agent = harness.create_agent(
+        name="routing-agent",
+        config=AgentConfig(inference=InferenceConfig(credential="k")),
+    )
+    session = agent.create_session(name="routing-sess")
+
+    artifacts_dir = ws_mgr.get_session_artifacts_dir(agent.id, session.id)
+    artifacts_dir.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init"], cwd=artifacts_dir, check=True, capture_output=True)
+
+    art_res = execute_git_rpc(agent.id, session.id, "/artifacts", ["status"])
+    assert art_res["returncode"] == 0, art_res["stderr"]
+
+    bad_opt_res = execute_git_rpc(
+        agent.id, session.id, "/workspace", ["--git-dir=/tmp/evil", "status"]
+    )
+    assert bad_opt_res["returncode"] == 1
+    assert "--git-dir and --work-tree are not permitted" in bad_opt_res["stderr"]

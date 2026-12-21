@@ -74,8 +74,9 @@ def test_build_tool_usage() -> None:
     text = " ".join(tools).lower()
     assert "dedicated tools first" in text
     assert "reserve shell execution" in text
-    assert "shim-only" in text
-    assert "never install a git client" in text
+    assert "managed git governance" in text
+    assert "harness shim" in text
+    assert "native git client" in text
     assert "no colon before tool calls" in text
     assert "direct communication" in text
 

@@ -34,6 +34,82 @@ import urllib.parse
 import urllib.request
 
 
+def _managed_root(path: str) -> str | None:
+    \"\"\"Return the managed root prefix for `path`, or None if outside managed mounts.\"\"\"
+    resolved = os.path.realpath(path)
+    for root in ("/workspace", "/artifacts"):
+        if resolved == root or resolved.startswith(root + os.sep):
+            return root
+    if resolved.startswith("/projects/"):
+        return "/projects"
+    return None
+
+
+def _effective_cwd(args: list[str]) -> tuple[str, list[str], bool, bool]:
+    \"\"\"Resolve leading `-C` flags and detect `--git-dir`/`--work-tree` boundary crossings.\"\"\"
+    cwd = os.path.realpath(os.getcwd())
+    remaining: list[str] = []
+    has_repo_path_option = False
+    option_targets_managed_path = False
+    idx = 0
+    while idx < len(args):
+        arg = args[idx]
+        if arg == "-C" and idx + 1 < len(args):
+            target = args[idx + 1]
+            cwd = os.path.realpath(target if os.path.isabs(target) else os.path.join(cwd, target))
+            idx += 2
+            continue
+        if arg.startswith("-C") and len(arg) > 2:
+            target = arg[2:]
+            cwd = os.path.realpath(target if os.path.isabs(target) else os.path.join(cwd, target))
+            idx += 1
+            continue
+        if arg == "--":
+            remaining.extend(args[idx:])
+            break
+        if not arg.startswith("-"):
+            remaining.extend(args[idx:])
+            break
+        remaining.append(arg)
+        if arg in ("--git-dir", "--work-tree") and idx + 1 < len(args):
+            has_repo_path_option = True
+            target = args[idx + 1]
+            target_path = target if os.path.isabs(target) else os.path.join(cwd, target)
+            option_targets_managed_path = option_targets_managed_path or bool(
+                _managed_root(target_path)
+            )
+            remaining.append(target)
+            idx += 2
+            continue
+        if arg.startswith("--git-dir=") or arg.startswith("--work-tree="):
+            has_repo_path_option = True
+            target = arg.split("=", 1)[1]
+            target_path = target if os.path.isabs(target) else os.path.join(cwd, target)
+            option_targets_managed_path = option_targets_managed_path or bool(
+                _managed_root(target_path)
+            )
+        if arg == "-c" and idx + 1 < len(args):
+            remaining.append(args[idx + 1])
+            idx += 2
+            continue
+        idx += 1
+    return cwd, remaining, has_repo_path_option, option_targets_managed_path
+
+
+def _native_git_path() -> str | None:
+    \"\"\"Find a native `git` executable on PATH, excluding this shim and its directory.\"\"\"
+    shim_path = os.path.realpath(__file__)
+    shim_dir = os.path.dirname(shim_path)
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        if os.path.realpath(entry or os.curdir) == shim_dir:
+            continue
+        candidate = os.path.join(entry or os.curdir, "git")
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            if os.path.realpath(candidate) != shim_path:
+                return candidate
+    return None
+
+
 def _default_gateway_ip() -> str | None:
     \"\"\"Return the container's default IPv4 gateway from /proc/net/route, if available.\"\"\"
     try:
@@ -60,6 +136,33 @@ def _candidate_rpc_urls(rpc_url: str) -> list[str]:
 
 
 def main() -> int:
+    effective_cwd, git_args, has_repo_path_option, option_targets_managed_path = _effective_cwd(
+        sys.argv[1:]
+    )
+    managed_root = _managed_root(effective_cwd)
+    if managed_root is None:
+        if option_targets_managed_path:
+            sys.stderr.write(
+                "seamus-git-shim: managed Git paths must be accessed from their "
+                "managed working directory.\\n"
+            )
+            return 1
+        native_git = _native_git_path()
+        if native_git is None:
+            sys.stderr.write(
+                "seamus-git-shim: native Git is unavailable for unmanaged directories.\\n"
+            )
+            return 1
+        os.execvpe(native_git, [native_git, *sys.argv[1:]], os.environ.copy())
+        return 1
+
+    if has_repo_path_option:
+        sys.stderr.write(
+            "seamus-git-shim: --git-dir and --work-tree are not permitted in "
+            "managed directories.\\n"
+        )
+        return 1
+
     rpc_url = os.environ.get("SEAMUS_GIT_RPC_URL", "").strip()
     rpc_token = os.environ.get("SEAMUS_GIT_RPC_TOKEN", "").strip()
     if not rpc_url or not rpc_token:
@@ -68,7 +171,7 @@ def main() -> int:
         )
         return 1
 
-    payload = json.dumps({"cwd": os.getcwd(), "args": sys.argv[1:]}).encode("utf-8")
+    payload = json.dumps({"cwd": effective_cwd, "args": git_args}).encode("utf-8")
     headers = {
         "Content-Type": "application/json",
         "X-Seamus-Git-Token": rpc_token,
@@ -158,10 +261,10 @@ _SESSION_GIT_TOKENS: dict[str, tuple[UUID, UUID]] = {}
 
 
 def describe_git_shim() -> SandboxToolInfo:
-    """Describe the in-sandbox Git shim for the system-prompt capability catalog.
+    """Describe managed Git RPC governance for the system-prompt capability catalog.
 
     Generated from `_LOCAL_ALLOWED_VERBS`, so the prompt can neither advertise a verb the
-    shim rejects nor omit one it accepts.
+    managed RPC rejects nor omit one it accepts.
     """
     verbs = " ".join(sorted(_LOCAL_ALLOWED_VERBS))
     return SandboxToolInfo(
@@ -170,9 +273,9 @@ def describe_git_shim() -> SandboxToolInfo:
         version="seamus-git (harness-mediated)",
         usage=f"git <verb>  (permitted verbs: {verbs})",
         description=(
-            "Harness-mediated Git RPC shim (not native git); no native Git client exists in the "
-            "sandbox and none will be installed; "
-            "`git remote add|set-url|remove|rm|rename|get-url` is rejected."
+            "Git calls in `/workspace`, `/artifacts`, and `/projects/<mount>` are routed through "
+            "the harness RPC and governed; Git elsewhere uses the sandbox native client. In "
+            "managed directories, `git remote add|set-url|remove|rm|rename|get-url` is rejected."
         ),
     )
 
@@ -222,7 +325,7 @@ def ensure_git_shim_dir(base_dir: Path | None = None) -> Path:
 def _map_sandbox_cwd_to_host(
     agent_id: UUID, session_id: UUID, sandbox_cwd: str
 ) -> tuple[Path, Path]:
-    """Map `/projects/<mount>/...` or `/workspace/...` to `(host_cwd, repo_root)`."""
+    """Map `/workspace/...`, `/artifacts/...`, or `/projects/<mount>/...` to host paths."""
     norm = Path(sandbox_cwd).as_posix()
     ws_mgr = get_workspace_manager()
     ext_mgr = get_external_repo_manager()
@@ -230,26 +333,30 @@ def _map_sandbox_cwd_to_host(
     if norm == "/workspace" or norm.startswith("/workspace/"):
         rel = norm[len("/workspace") :].lstrip("/")
         host_base = ws_mgr.get_session_workspace_path(agent_id, session_id).resolve()
-        candidate = (host_base / rel).resolve()
-        if candidate != host_base and host_base not in candidate.parents:
-            raise ValueError("Path escapes /workspace boundary.")
-        return candidate, host_base
-
-    if norm.startswith("/projects/"):
+        boundary = "/workspace"
+    elif norm == "/artifacts" or norm.startswith("/artifacts/"):
+        rel = norm[len("/artifacts") :].lstrip("/")
+        host_base = ws_mgr.get_session_artifacts_dir(agent_id, session_id).resolve()
+        boundary = "/artifacts"
+    elif norm.startswith("/projects/"):
         rest = norm[len("/projects/") :]
         parts = rest.split("/", 1)
         mount_name = parts[0]
+        if not mount_name:
+            raise ValueError("A project mount name is required.")
         rel = parts[1] if len(parts) > 1 else ""
         host_base = ext_mgr.get_working_copy_path(agent_id, session_id, mount_name).resolve()
-        candidate = (host_base / rel).resolve()
-        if candidate != host_base and host_base not in candidate.parents:
-            raise ValueError("Path escapes /projects mount boundary.")
-        return candidate, host_base
+        boundary = "/projects mount"
+    else:
+        raise ValueError(
+            f"Git operations are only permitted inside /workspace, /artifacts, or /projects/<name> "
+            f"(got '{sandbox_cwd}')."
+        )
 
-    raise ValueError(
-        f"Git operations are only permitted inside /workspace or /projects/<name> "
-        f"(got '{sandbox_cwd}')."
-    )
+    candidate = (host_base / rel).resolve()
+    if candidate != host_base and host_base not in candidate.parents:
+        raise ValueError(f"Path escapes {boundary} boundary.")
+    return candidate, host_base
 
 
 def _extract_verb_and_args(args: list[str]) -> tuple[str | None, list[str]]:
@@ -302,6 +409,18 @@ def execute_git_rpc(
             "returncode": 1,
             "stdout": "",
             "stderr": f"seamus-git: directory does not exist: {cwd}\n",
+        }
+
+    if any(
+        arg in ("--git-dir", "--work-tree") or arg.startswith(("--git-dir=", "--work-tree="))
+        for arg in args
+    ):
+        return {
+            "returncode": 1,
+            "stdout": "",
+            "stderr": (
+                "seamus-git: --git-dir and --work-tree are not permitted in managed directories.\n"
+            ),
         }
 
     verb, rest = _extract_verb_and_args(args)
