@@ -37,7 +37,7 @@ DEFAULT_OPERATIONAL_DIR = "/workspace"
 DEFAULT_RULES_PATTERNS: list[str] = ["AGENTS.md", ".seamus/rules/**"]
 PLAN_CONTEXT_FILENAMES: tuple[str, ...] = ("plan.md", "plan.txt")
 GIT_SHIM_DISCLOSURE = (
-    "Git calls in `/workspace`, `/artifacts`, and `/projects/<mount>` use the governed "
+    "Git calls in Seamus-managed directories use the governed "
     "harness-mediated RPC shim; Git elsewhere uses the sandbox's native client."
 )
 
@@ -685,7 +685,7 @@ def build_tool_usage(
             "tests, linters, type checks, and `git`."
         ),
         (
-            "Managed Git governance: In `/workspace`, `/artifacts`, and `/projects/<mount>`, "
+            "Managed Git governance: In Seamus-managed directories, "
             "`git` is routed through the harness shim and limited to the verbs listed in "
             "`toolchain_catalog`; elsewhere the shim executes the sandbox's native Git client. "
             "Do not use Git path options to cross the managed-directory boundary."

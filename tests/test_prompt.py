@@ -53,7 +53,7 @@ def test_build_operating_environment() -> None:
     for env in (env_default, mounted):
         text = env.filesystem_persistence
         assert "harness-mediated RPC shim" in text
-        assert "never install one" in text
+        assert "native client" in text
         assert "standard local `git` commands" not in text.lower()
 
 
@@ -156,7 +156,7 @@ def test_git_shim_disclosure_in_effective_prompt() -> None:
         mounted_projects=["/projects/seamus"],
     )
     assert "harness-mediated RPC shim" in prompt
-    assert "never install one" in prompt
+    assert "native client" in prompt
     assert "standard local `git` commands" not in prompt.lower()
 
 

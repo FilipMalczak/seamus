@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -299,7 +300,7 @@ def test_git_shim_script_falls_back_to_gateway_ip(
             f"http://seamus-harness.invalid:{port}/api/v-alpha/internal/git-rpc",
         )
         monkeypatch.setenv("SEAMUS_GIT_RPC_TOKEN", "tok-123")
-        monkeypatch.setattr("sys.argv", ["git", "status"])
+        monkeypatch.setattr("sys.argv", ["git", "-C", "/workspace", "status"])
 
         rc = mod.main()
         assert rc == 0
@@ -1214,8 +1215,9 @@ def test_git_shim_routes_by_cwd_and_protects_boundaries(tmp_path: Path) -> None:
     unmanaged_dir = tmp_path / "unmanaged"
     unmanaged_dir.mkdir()
 
+    python_bin_dir = os.path.dirname(sys.executable)
     env_with_native = os.environ.copy()
-    env_with_native["PATH"] = f"{shim_dir}{os.pathsep}{native_dir}"
+    env_with_native["PATH"] = f"{shim_dir}{os.pathsep}{native_dir}{os.pathsep}{python_bin_dir}"
     env_with_native.pop("SEAMUS_GIT_RPC_URL", None)
     env_with_native.pop("SEAMUS_GIT_RPC_TOKEN", None)
 
@@ -1233,7 +1235,7 @@ def test_git_shim_routes_by_cwd_and_protects_boundaries(tmp_path: Path) -> None:
 
     # 2. Unmanaged cwd fails clearly when native Git is absent rather than falling back to RPC.
     env_without_native = env_with_native.copy()
-    env_without_native["PATH"] = str(shim_dir)
+    env_without_native["PATH"] = f"{shim_dir}{os.pathsep}{python_bin_dir}"
     missing_proc = subprocess.run(
         [str(shim_path), "status"],
         cwd=unmanaged_dir,

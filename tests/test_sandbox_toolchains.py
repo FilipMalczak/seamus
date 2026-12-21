@@ -164,7 +164,7 @@ def test_git_shim_entry_lists_every_allowed_verb() -> None:
     assert entry.manager == "seamus-shim"
     assert entry.description
     assert "native client" in entry.description
-    assert "/workspace" in entry.description
+    assert "Seamus-managed" in entry.description
     assert entry.usage is not None
     permitted = re.search(r"permitted verbs: ([^)]*)", entry.usage)
     assert permitted is not None

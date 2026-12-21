@@ -397,9 +397,9 @@ def describe_git_shim() -> SandboxToolInfo:
         version="seamus-git (harness-mediated)",
         usage=f"git <verb>  (permitted verbs: {verbs})",
         description=(
-            "Git calls in `/workspace`, `/artifacts`, and `/projects/<mount>` are routed through "
-            "the harness RPC and governed; Git elsewhere uses the sandbox native client. In "
-            "managed directories, `git remote add|set-url|remove|rm|rename|get-url` is rejected."
+            "Git calls in Seamus-managed directories are routed through the harness RPC and "
+            "governed; Git elsewhere uses the sandbox native client. In managed directories, "
+            "`git remote add|set-url|remove|rm|rename|get-url` is rejected."
         ),
     )
 
