@@ -96,6 +96,21 @@ class TestGitHubForgeClient:
                         "base": {"ref": "main"},
                     },
                 )
+            if request.method == "PATCH" and request.url.path == "/repos/octo/app/pulls/42":
+                body = json.loads(request.content.decode())
+                assert body["state"] == "closed"
+                return httpx.Response(
+                    200,
+                    json={
+                        "number": 42,
+                        "html_url": "https://github.com/octo/app/pull/42",
+                        "title": "Add feature",
+                        "body": "Details",
+                        "state": "closed",
+                        "head": {"ref": "feat/x"},
+                        "base": {"ref": "main"},
+                    },
+                )
             if request.method == "GET" and request.url.path == "/repos/octo/app/pulls":
                 return httpx.Response(
                     200,
@@ -139,6 +154,9 @@ class TestGitHubForgeClient:
         listed = forge.list_pull_requests(ref, head="feat/x", token="ghp_secret")
         assert len(listed) == 1
         assert listed[0].number == 42
+
+        closed = forge.close_pull_request(ref, 42, token="ghp_secret")
+        assert closed.state == "closed"
 
     def test_error_response_raises_forge_api_error(self) -> None:
         def handler(request: httpx.Request) -> httpx.Response:
@@ -189,6 +207,23 @@ class TestConfigAndCredentials:
         assert "git_ssh" in refs
         assert "gh_token" in refs
         assert cfg.daemons.pr_description.enabled is True
+        assert cfg.close_prs_on_archive is True
+
+        overridden = cfg.copy_with_overrides(
+            AgentConfig(
+                inference=InferenceConfig(credential="openrouter"),
+                model_name="openai/gpt-4o",
+                close_prs_on_archive=False,
+            )
+        )
+        assert overridden.close_prs_on_archive is False
+        inherited = cfg.copy_with_overrides(
+            AgentConfig(
+                inference=InferenceConfig(credential="openrouter"),
+                model_name="openai/gpt-4o",
+            )
+        )
+        assert inherited.close_prs_on_archive is True
 
     def test_pr_description_daemon_config_validation(self) -> None:
         with pytest.raises(ValueError, match="pr_description.model"):
@@ -526,3 +561,37 @@ class TestMountedRepoPrPersistenceAndManager:
         assert res3["gitea_pr_number"] == 6
         assert res3["gitea_pr_url"] == "http://gitea.local/agent/fork/pulls/6"
         mock_gitea.create_pull_request.assert_called_once()
+
+    def test_close_forge_pull_request_closes_both_prs(self, tmp_path: Path) -> None:
+        agent_id = uuid4()
+        session_id = uuid4()
+        repo_cfg = ExternalRepositoryConfig(
+            id="r1",
+            url="https://github.com/octo/app.git",
+            branch="main",
+            forge_credential="gh_tok",
+        )
+        mock_gitea = MagicMock()
+        mock_gitea.get_pull_request.return_value = {"number": 5, "state": "open"}
+        settings = MagicMock()
+        settings.enabled = True
+        mgr = ExternalRepositoryManager(
+            workspace_root=tmp_path,
+            client=mock_gitea,
+            settings=settings,
+        )
+        fake_forge = MagicMock()
+        fake_forge.close_pull_request.return_value = MagicMock(state="closed")
+        with (
+            patch("seamus.forges.detect_forge", return_value=(fake_forge, MagicMock())),
+            patch.object(mgr, "_resolve_forge_token", return_value="ghp_123"),
+        ):
+            state = mgr.close_forge_pull_request(
+                agent_id,
+                session_id,
+                repo_cfg,
+                {"number": 99, "gitea_pr_number": 5},
+            )
+        assert state == "closed"
+        fake_forge.close_pull_request.assert_called_once()
+        mock_gitea.close_pull_request.assert_called_once()

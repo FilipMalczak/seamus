@@ -43,6 +43,35 @@ interface GitDetailsViewProps {
   sessionId: string | null;
 }
 
+type PrDraftState = {
+  fromBranch: string;
+  toBranch: string;
+  title: string;
+  body: string;
+  draft: boolean;
+};
+
+function readSessionJson<T>(key: string | null, fallback: T): T {
+  if (!key || typeof window === "undefined") return fallback;
+  try {
+    const raw = window.sessionStorage.getItem(key);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? (parsed as T) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeSessionJson<T>(key: string | null, value: T): void {
+  if (!key || typeof window === "undefined") return;
+  try {
+    window.sessionStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Ignore storage quota / privacy mode errors
+  }
+}
+
 function fallbackPeerStatus(
   existsOnPeer: boolean,
   ahead: number | null,
@@ -126,14 +155,46 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
   const [showMatrixExternal, setShowMatrixExternal] = useState<Record<string, boolean>>({});
   const [collapsedRepos, setCollapsedRepos] = useState<Record<string, boolean>>({});
   const [collapsedMatrix, setCollapsedMatrix] = useState<Record<string, boolean>>({});
-  const [prFormOpen, setPrFormOpen] = useState<Record<string, boolean>>({});
+  const prDraftsKey =
+    agentId && sessionId ? `seamus.gitDetails.prDrafts:${agentId}:${sessionId}` : null;
+  const prFormOpenKey =
+    agentId && sessionId ? `seamus.gitDetails.prFormOpen:${agentId}:${sessionId}` : null;
+
+  const [prFormOpen, setPrFormOpen] = useState<Record<string, boolean>>(() =>
+    readSessionJson(prFormOpenKey, {})
+  );
   const [prError, setPrError] = useState<Record<string, string>>({});
-  const [prDrafts, setPrDrafts] = useState<
-    Record<
-      string,
-      { fromBranch: string; toBranch: string; title: string; body: string; draft: boolean }
-    >
-  >({});
+  const [prDrafts, setPrDrafts] = useState<Record<string, PrDraftState>>(() =>
+    readSessionJson(prDraftsKey, {})
+  );
+
+  useEffect(() => {
+    setPrFormOpen(readSessionJson(prFormOpenKey, {}));
+    setPrDrafts(readSessionJson(prDraftsKey, {}));
+    setPrError({});
+  }, [prFormOpenKey, prDraftsKey]);
+
+  const updatePrFormOpen = useCallback(
+    (updater: (prev: Record<string, boolean>) => Record<string, boolean>) => {
+      setPrFormOpen((prev) => {
+        const next = updater(prev);
+        writeSessionJson(prFormOpenKey, next);
+        return next;
+      });
+    },
+    [prFormOpenKey]
+  );
+
+  const updatePrDrafts = useCallback(
+    (updater: (prev: Record<string, PrDraftState>) => Record<string, PrDraftState>) => {
+      setPrDrafts((prev) => {
+        const next = updater(prev);
+        writeSessionJson(prDraftsKey, next);
+        return next;
+      });
+    },
+    [prDraftsKey]
+  );
 
   const loadDetails = useCallback(async () => {
     if (!agentId || !sessionId) {
@@ -328,7 +389,7 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
       delete next[repo.attachment_id];
       return next;
     });
-    setPrDrafts((prev) => ({
+    updatePrDrafts((prev) => ({
       ...prev,
       [repo.attachment_id]: prev[repo.attachment_id] ?? {
         fromBranch: repo.current_branch,
@@ -338,7 +399,7 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
         draft: false,
       },
     }));
-    setPrFormOpen((prev) => ({ ...prev, [repo.attachment_id]: true }));
+    updatePrFormOpen((prev) => ({ ...prev, [repo.attachment_id]: true }));
   };
 
   const handleGeneratePrDescription = async (repo: MountedRepoGitDetails) => {
@@ -361,7 +422,7 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
           to_branch: draft.toBranch,
         }
       );
-      setPrDrafts((prev) => ({
+      updatePrDrafts((prev) => ({
         ...prev,
         [repo.attachment_id]: {
           ...draft,
@@ -413,7 +474,12 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
         body: draft.body,
         draft: draft.draft,
       });
-      setPrFormOpen((prev) => ({ ...prev, [repo.attachment_id]: false }));
+      updatePrFormOpen((prev) => ({ ...prev, [repo.attachment_id]: false }));
+      updatePrDrafts((prev) => {
+        const next = { ...prev };
+        delete next[repo.attachment_id];
+        return next;
+      });
       const warn = res.gitea_pr_error ? ` (Gitea PR warning: ${res.gitea_pr_error})` : "";
       setActionMsg((prev) => ({
         ...prev,
@@ -1155,7 +1221,7 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
                                   className="config-select"
                                   value={prDraft.fromBranch}
                                   onChange={(e) =>
-                                    setPrDrafts((prev) => ({
+                                    updatePrDrafts((prev) => ({
                                       ...prev,
                                       [repo.attachment_id]: {
                                         ...prDraft,
@@ -1177,7 +1243,7 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
                                   className="config-select"
                                   value={prDraft.toBranch}
                                   onChange={(e) =>
-                                    setPrDrafts((prev) => ({
+                                    updatePrDrafts((prev) => ({
                                       ...prev,
                                       [repo.attachment_id]: {
                                         ...prDraft,
@@ -1214,7 +1280,7 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
                               placeholder="Pull Request title"
                               value={prDraft.title}
                               onChange={(e) =>
-                                setPrDrafts((prev) => ({
+                                updatePrDrafts((prev) => ({
                                   ...prev,
                                   [repo.attachment_id]: {
                                     ...prDraft,
@@ -1229,7 +1295,7 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
                               placeholder="Pull Request description (Markdown)"
                               value={prDraft.body}
                               onChange={(e) =>
-                                setPrDrafts((prev) => ({
+                                updatePrDrafts((prev) => ({
                                   ...prev,
                                   [repo.attachment_id]: {
                                     ...prDraft,
@@ -1244,7 +1310,7 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
                                   type="checkbox"
                                   checked={prDraft.draft}
                                   onChange={(e) =>
-                                    setPrDrafts((prev) => ({
+                                    updatePrDrafts((prev) => ({
                                       ...prev,
                                       [repo.attachment_id]: {
                                         ...prDraft,
@@ -1260,12 +1326,17 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
                                   type="button"
                                   className="git-internal-toggle-btn"
                                   disabled={busyKey !== null}
-                                  onClick={() =>
-                                    setPrFormOpen((prev) => ({
+                                  onClick={() => {
+                                    updatePrFormOpen((prev) => ({
                                       ...prev,
                                       [repo.attachment_id]: false,
-                                    }))
-                                  }
+                                    }));
+                                    updatePrDrafts((prev) => {
+                                      const next = { ...prev };
+                                      delete next[repo.attachment_id];
+                                      return next;
+                                    });
+                                  }}
                                 >
                                   Cancel
                                 </button>

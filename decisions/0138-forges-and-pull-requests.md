@@ -26,6 +26,13 @@ Seamus mounts external Git repositories into agent sandboxes (`/projects/<mount_
 4. **Branch Selection and PR Description Daemon**:
    - Users choose `from_branch` (defaulting to the agent's current branch in the sandbox) and `to_branch` (defaulting to the agent's configured initial branch `ExternalRepositoryConfig.branch`).
    - Add a `pr_description` daemon (`DaemonsConfig.pr_description`) that accepts the branch diff and clean conversation history (only user and assistant messages — excluding supervisory directives, reasoning, health advice, and tool calls) and returns a suggested PR title and description, which the user can customize before creating the PR.
+   - The daemon emits a `pr_description` daemon answer bubble and records usage/cost under `daemons` (`pr_description`).
+   - Unsubmitted PR form drafts (open state, branches, title, description, draft flag) are memoized in browser `sessionStorage` per `(agent_id, session_id)` so navigating across tabs or sessions preserves the draft without TTL.
+
+5. **PR Lifecycle, Session States, and Archiving**:
+   - **GH ↔ Gitea Twin Reconciliation**: On `git-details` / PR refresh / PR creation conflict checks, if the external GitHub PR was closed/merged, Seamus marks it closed/merged (removing it from active display) and auto-closes the Gitea twin if still open; if the Gitea twin was closed while GitHub remains open, Seamus creates a new Gitea twin.
+   - **Session State Capability Rule**: Any session state (including `archived`, `killed`, or `failed`/errored) that retains the ability to push branches out must also be able to manage PRs; if a session can no longer push branches out (such as the read-only archive browser), PR management is out of scope for that state.
+   - **Auto-Close on Archive**: `AgentConfig.close_prs_on_archive: bool = True` (inherited from Config Template → Agent Config → Session Config) automatically closes open external forge PRs and their Gitea twins when a session is archived.
 
 ## Consequences
 

@@ -253,3 +253,37 @@ class GitHubForge(ForgeClient):
         return [
             _parse_github_pr(item) for item in data if isinstance(item, dict) and "number" in item
         ]
+
+    def close_pull_request(
+        self,
+        repo_ref: ForgeRepoRef,
+        number: int,
+        *,
+        token: str,
+    ) -> ForgePullRequest:
+        url = f"{repo_ref.api_base_url}/repos/{repo_ref.owner}/{repo_ref.repo}/pulls/{number}"
+        try:
+            with self._client() as client:
+                res = client.patch(url, headers=self._headers(token), json={"state": "closed"})
+        except httpx.HTTPError as exc:
+            raise ForgeAPIError(
+                f"GitHub API request failed: {exc}",
+                forge_id=self.forge_id,
+            ) from exc
+
+        if res.status_code != 200:
+            detail = _extract_github_error(res)
+            raise ForgeAPIError(
+                f"GitHub PR close failed ({res.status_code}): {detail}",
+                forge_id=self.forge_id,
+                status_code=res.status_code,
+            )
+
+        data = res.json()
+        if not isinstance(data, dict) or "number" not in data:
+            raise ForgeAPIError(
+                "GitHub API returned an unexpected pull request payload.",
+                forge_id=self.forge_id,
+                status_code=res.status_code,
+            )
+        return _parse_github_pr(data)

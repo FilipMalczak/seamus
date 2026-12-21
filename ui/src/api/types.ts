@@ -213,6 +213,7 @@ export type AgentConfig = {
   plan_execute_supervision?: PlanExecuteSupervisionConfig;
   chat_supervision?: ChatSupervisionConfig;
   repositories?: ExternalRepositoryConfig[];
+  close_prs_on_archive?: boolean;
   sandbox_image?: string | null;
   toolchains?: { java: string; python: string; node: string } | null;
   daemons?: DaemonsConfig;

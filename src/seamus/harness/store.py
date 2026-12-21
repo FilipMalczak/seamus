@@ -1871,6 +1871,48 @@ class HarnessStore:
         from seamus.persistence.outbox import OutboxOpType, get_outbox_worker
 
         sql_repo = SqlPersistenceRepository()
+        if session.config.close_prs_on_archive and session.config.repositories:
+            try:
+                tracked_prs = await sql_repo.list_session_mounted_repo_prs(session.id)
+                open_prs = {
+                    rid: rec for rid, rec in tracked_prs.items() if rec.get("state") == "open"
+                }
+                if open_prs:
+                    from seamus.persistence.external_repo import get_external_repo_manager
+
+                    ext_mgr = get_external_repo_manager()
+                    for rid, rec in open_prs.items():
+                        repo_cfg = next(
+                            (r for r in session.config.repositories if r.id == rid), None
+                        )
+                        if repo_cfg is None:
+                            continue
+                        try:
+                            new_state = await asyncio.to_thread(
+                                ext_mgr.close_forge_pull_request,
+                                agent.id,
+                                session.id,
+                                repo_cfg,
+                                rec,
+                            )
+                            if new_state:
+                                await sql_repo.update_mounted_repo_pr_state(
+                                    session.id, rid, new_state
+                                )
+                        except Exception as exc:
+                            logger.warning(
+                                "Best-effort close of forge PR #%s on archive of %s failed: %s",
+                                rec.get("number"),
+                                session.id,
+                                exc,
+                            )
+            except Exception as exc:
+                logger.warning(
+                    "Failed to list/close open PRs while archiving session %s: %s",
+                    session.id,
+                    exc,
+                )
+
         async with sql_repo.db.transaction() as conn:
             await sql_repo.archive_session_sql(conn, session.id)
             await sql_repo.enqueue_outbox_job(

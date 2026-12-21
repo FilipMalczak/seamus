@@ -517,6 +517,7 @@ class AgentConfig(BaseModel):
     chat_supervision: ChatSupervisionConfig = Field(default_factory=ChatSupervisionConfig)
     budget: BudgetConfig = Field(default_factory=BudgetConfig)
     repositories: list[ExternalRepositoryConfig] = Field(default_factory=list)
+    close_prs_on_archive: bool = True
     sandbox_image: str | None = None
     toolchains: ToolchainManifest | None = None
     daemons: DaemonsConfig = Field(default_factory=DaemonsConfig)
@@ -730,6 +731,11 @@ class AgentConfig(BaseModel):
                     [r.model_copy(deep=True) for r in overrides.repositories]
                     if "repositories" in overrides.model_fields_set
                     else [r.model_copy(deep=True) for r in self.repositories]
+                ),
+                "close_prs_on_archive": (
+                    overrides.close_prs_on_archive
+                    if "close_prs_on_archive" in overrides.model_fields_set
+                    else self.close_prs_on_archive
                 ),
                 "sandbox_image": (
                     overrides.sandbox_image

@@ -93,3 +93,13 @@ class ForgeClient(ABC):
         token: str,
     ) -> list[ForgePullRequest]:
         """List Pull Requests on the forge matching the given filters."""
+
+    @abstractmethod
+    def close_pull_request(
+        self,
+        repo_ref: ForgeRepoRef,
+        number: int,
+        *,
+        token: str,
+    ) -> ForgePullRequest:
+        """Close an open Pull Request on the forge and return its updated representation."""

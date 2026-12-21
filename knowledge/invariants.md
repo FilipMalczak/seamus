@@ -657,6 +657,16 @@ Properties and rules that must always hold across the repository.
 - **Enforcement**: `src/seamus/persistence/db/repository.py` (`upsert_session` conflict set, `update_session_pinned`), `src/seamus/persistence/db/engine.py` (additive migration), `src/seamus/harness/store.py` (`set_session_pinned_async`), `src/seamus/server/routes/sessions.py` (`pin_session`), `ui/src/components/Sidebar.tsx` (pinned roster, status filter), `tests/test_server.py`, `tests/test_sql_persistence.py`, `tests/test_archive.py`, `ui/tests/sidebar.test.mjs`.
 
 
+### INV-097: External Forge PR Capability Parity Across Push-Capable Session States
+- **Statement**:
+  1. **Push-capable parity**: Any session state (including `archived`, `killed`, or `failed`/errored) that retains the ability to push branches out must also be able to manage external forge Pull Requests; if a session can no longer push branches out (e.g. read-only archived surface), PR management is not required.
+  2. **0/1 open PR & Gitea twin invariant**: Each `(session_id, repo_id)` pair has at most one open PR at a time, paired with a Gitea session-fork twin. Reconciling an open PR auto-closes the Gitea twin when the external PR closes, and recreates the Gitea twin if closed externally while the external PR remains open.
+  3. **Auto-close on archive**: When `AgentConfig.close_prs_on_archive` is `True` (default, inherited via Config Template → Agent Config → Session Config), archiving a session best-effort closes its open external forge PRs and Gitea twins.
+- **Rationale**: Killed or errored sessions may still hold valuable committed work on branches that operators want to push and open a PR for, while archived sessions (when `close_prs_on_archive` is enabled) should not leave orphaned open PRs on external forges.
+- **Justification**: [0138-forges-and-pull-requests.md](../decisions/0138-forges-and-pull-requests.md).
+- **Enforcement**: `src/seamus/config/models.py` (`AgentConfig.close_prs_on_archive`), `src/seamus/persistence/external_repo.py` (`create_forge_pull_request`, `reconcile_forge_pr`, `close_forge_pull_request`), `src/seamus/harness/store.py` (`archive_session_async`), `src/seamus/server/routes/sessions.py`, `tests/test_forges_and_prs.py`.
+
+
 ## Cross-References
 - [backlog.md](./backlog.md)
 - [requirements.md](./requirements.md)
