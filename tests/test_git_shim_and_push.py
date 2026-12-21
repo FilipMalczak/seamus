@@ -1307,6 +1307,30 @@ def test_git_shim_routes_by_cwd_and_protects_boundaries(tmp_path: Path) -> None:
     assert clone_managed_src.returncode == 1
     assert "Git RPC is not configured" in clone_managed_src.stderr
 
+    # 4d. `git ls-remote` on an explicit unmanaged path routes to native Git even from
+    # a managed cwd, while remote names (e.g. `origin`) from a managed cwd stay in RPC.
+    ls_unmanaged = subprocess.run(
+        [str(shim_path), "-C", "/workspace", "ls-remote", "--heads", str(init_target), "main"],
+        cwd=unmanaged_dir,
+        env=env_with_native,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert ls_unmanaged.returncode == 0, ls_unmanaged.stderr
+    assert ls_unmanaged.stdout.strip().startswith("NATIVE:")
+
+    ls_origin_managed = subprocess.run(
+        [str(shim_path), "-C", "/workspace", "ls-remote", "origin"],
+        cwd=unmanaged_dir,
+        env=env_with_native,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert ls_origin_managed.returncode == 1
+    assert "Git RPC is not configured" in ls_origin_managed.stderr
+
     # 5. Server-side RPC supports /artifacts and rejects --git-dir / --work-tree.
     settings = PersistenceSettings(
         workspaces_dir=tmp_path / "workspaces",

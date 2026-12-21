@@ -108,6 +108,16 @@ def _is_local_repo_managed(effective_cwd: str, repo: str) -> bool:
     return _managed_root(_resolve_against(effective_cwd, repo)) is not None
 
 
+def _is_explicit_unmanaged_path(effective_cwd: str, repo: str) -> bool:
+    if repo.startswith("file://"):
+        return _managed_root(repo[len("file://") :]) is None
+    if "://" in repo or repo.startswith("git@"):
+        return False
+    if repo.startswith(("/", "./", "../")) or os.path.sep in repo:
+        return _managed_root(_resolve_against(effective_cwd, repo)) is None
+    return False
+
+
 def _parse_subcommand_args(
     args: list[str], value_flags: tuple[str, ...], effective_cwd: str
 ) -> tuple[list[str], bool]:
@@ -195,6 +205,18 @@ def _is_managed_invocation(effective_cwd: str, git_args: list[str]) -> bool:
             return True
         dst = _resolve_against(effective_cwd, pos[1]) if len(pos) >= 2 else effective_cwd
         return _managed_root(dst) is not None
+    if verb == "ls-remote":
+        pos, _ = _parse_subcommand_args(
+            rest,
+            ("--upload-pack", "--exec", "-o", "--server-option", "--sort"),
+            effective_cwd,
+        )
+        if pos:
+            if _is_local_repo_managed(effective_cwd, pos[0]):
+                return True
+            if _is_explicit_unmanaged_path(effective_cwd, pos[0]):
+                return False
+        return _managed_root(effective_cwd) is not None
     return _managed_root(effective_cwd) is not None
 
 
