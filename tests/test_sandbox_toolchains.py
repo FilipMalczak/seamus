@@ -197,9 +197,9 @@ def test_catalog_json_matches_declarative_tier_order() -> None:
     assert declared == tier_one
 
 
-def test_dockerfile_installs_no_native_git() -> None:
+def test_dockerfile_installs_native_git() -> None:
     dockerfile = DOCKERFILE.read_text(encoding="utf-8")
-    assert "git \\" not in dockerfile
+    assert "    git \\" in dockerfile
 
 
 def test_dockerfile_continuations_keep_every_json_line_inside_run() -> None:

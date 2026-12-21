@@ -96,6 +96,108 @@ def _effective_cwd(args: list[str]) -> tuple[str, list[str], bool, bool]:
     return cwd, remaining, has_repo_path_option, option_targets_managed_path
 
 
+def _resolve_against(base: str, target: str) -> str:
+    return os.path.realpath(target if os.path.isabs(target) else os.path.join(base, target))
+
+
+def _is_local_repo_managed(effective_cwd: str, repo: str) -> bool:
+    if repo.startswith("file://"):
+        return _managed_root(repo[len("file://") :]) is not None
+    if "://" in repo or repo.startswith("git@"):
+        return False
+    return _managed_root(_resolve_against(effective_cwd, repo)) is not None
+
+
+def _parse_subcommand_args(
+    args: list[str], value_flags: tuple[str, ...], effective_cwd: str
+) -> tuple[list[str], bool]:
+    \"\"\"Extract positional args and whether `--separate-git-dir` targets a managed root.\"\"\"
+    positional: list[str] = []
+    separate_managed = False
+    idx = 0
+    while idx < len(args):
+        arg = args[idx]
+        if arg == "--":
+            positional.extend(args[idx + 1 :])
+            break
+        if arg == "--separate-git-dir" and idx + 1 < len(args):
+            separate_managed = separate_managed or (
+                _managed_root(_resolve_against(effective_cwd, args[idx + 1])) is not None
+            )
+            idx += 2
+            continue
+        if arg.startswith("--separate-git-dir="):
+            val = arg.split("=", 1)[1]
+            separate_managed = separate_managed or (
+                _managed_root(_resolve_against(effective_cwd, val)) is not None
+            )
+            idx += 1
+            continue
+        if arg in value_flags and idx + 1 < len(args):
+            idx += 2
+            continue
+        if arg.startswith("-"):
+            idx += 1
+            continue
+        positional.append(arg)
+        idx += 1
+    return positional, separate_managed
+
+
+def _is_managed_invocation(effective_cwd: str, git_args: list[str]) -> bool:
+    \"\"\"Determine whether the Git invocation targets a Seamus-managed directory.\"\"\"
+    if not git_args:
+        return _managed_root(effective_cwd) is not None
+    verb = git_args[0]
+    rest = git_args[1:]
+    if verb == "init":
+        pos, separate_managed = _parse_subcommand_args(
+            rest,
+            ("-b", "--initial-branch", "--template", "--object-format", "--ref-format"),
+            effective_cwd,
+        )
+        if separate_managed:
+            return True
+        if pos:
+            return _managed_root(_resolve_against(effective_cwd, pos[0])) is not None
+        return _managed_root(effective_cwd) is not None
+    if verb == "clone":
+        pos, separate_managed = _parse_subcommand_args(
+            rest,
+            (
+                "-o",
+                "--origin",
+                "-b",
+                "--branch",
+                "-u",
+                "--upload-pack",
+                "--reference",
+                "--reference-if-able",
+                "--depth",
+                "--shallow-since",
+                "--shallow-exclude",
+                "--filter",
+                "-j",
+                "--jobs",
+                "--template",
+                "-c",
+                "--config",
+                "--server-option",
+                "--bundle-uri",
+            ),
+            effective_cwd,
+        )
+        if separate_managed:
+            return True
+        if not pos:
+            return _managed_root(effective_cwd) is not None
+        if _is_local_repo_managed(effective_cwd, pos[0]):
+            return True
+        dst = _resolve_against(effective_cwd, pos[1]) if len(pos) >= 2 else effective_cwd
+        return _managed_root(dst) is not None
+    return _managed_root(effective_cwd) is not None
+
+
 def _native_git_path() -> str | None:
     \"\"\"Find a native `git` executable on PATH, excluding this shim and its directory.\"\"\"
     shim_path = os.path.realpath(__file__)
@@ -139,8 +241,8 @@ def main() -> int:
     effective_cwd, git_args, has_repo_path_option, option_targets_managed_path = _effective_cwd(
         sys.argv[1:]
     )
-    managed_root = _managed_root(effective_cwd)
-    if managed_root is None:
+    is_managed = _is_managed_invocation(effective_cwd, git_args)
+    if not is_managed:
         if option_targets_managed_path:
             sys.stderr.write(
                 "seamus-git-shim: managed Git paths must be accessed from their "

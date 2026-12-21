@@ -1269,6 +1269,44 @@ def test_git_shim_routes_by_cwd_and_protects_boundaries(tmp_path: Path) -> None:
     assert to_managed_proc.returncode == 1
     assert "Git RPC is not configured" in to_managed_proc.stderr
 
+    # 4b. `git init` and `git clone` with explicit unmanaged targets route to native Git
+    # even when invoked from a managed cwd (e.g. /projects/seamus without passing cwd=).
+    init_target = tmp_path / "init-target.git"
+    init_from_managed = subprocess.run(
+        [str(shim_path), "-C", "/workspace", "init", "--bare", "-b", "main", str(init_target)],
+        cwd=unmanaged_dir,
+        env=env_with_native,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert init_from_managed.returncode == 0, init_from_managed.stderr
+    assert init_from_managed.stdout.strip().startswith("NATIVE:")
+
+    clone_dst = tmp_path / "clone-dst"
+    clone_from_managed = subprocess.run(
+        [str(shim_path), "-C", "/workspace", "clone", str(init_target), str(clone_dst)],
+        cwd=unmanaged_dir,
+        env=env_with_native,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert clone_from_managed.returncode == 0, clone_from_managed.stderr
+    assert clone_from_managed.stdout.strip().startswith("NATIVE:")
+
+    # 4c. `git clone` reading from a managed repo into an unmanaged dst stays governed (RPC).
+    clone_managed_src = subprocess.run(
+        [str(shim_path), "clone", "/projects/seamus", str(clone_dst)],
+        cwd=unmanaged_dir,
+        env=env_with_native,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert clone_managed_src.returncode == 1
+    assert "Git RPC is not configured" in clone_managed_src.stderr
+
     # 5. Server-side RPC supports /artifacts and rejects --git-dir / --work-tree.
     settings = PersistenceSettings(
         workspaces_dir=tmp_path / "workspaces",
