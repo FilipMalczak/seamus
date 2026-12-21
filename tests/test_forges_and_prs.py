@@ -5,7 +5,9 @@ from __future__ import annotations
 import json
 import subprocess
 from datetime import UTC, datetime
+from decimal import Decimal
 from pathlib import Path
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
@@ -29,6 +31,7 @@ from seamus.harness.daemons.pr_description import (
     generate_pr_title_and_description,
     parse_pr_title_and_description,
 )
+from seamus.harness.usage import UsageRecord, format_session_pr_usage_summary
 from seamus.persistence.config import DatabaseSettings
 from seamus.persistence.db.engine import DatabaseManager
 from seamus.persistence.db.repository import SqlPersistenceRepository
@@ -595,3 +598,154 @@ class TestMountedRepoPrPersistenceAndManager:
         assert state == "closed"
         fake_forge.close_pull_request.assert_called_once()
         mock_gitea.close_pull_request.assert_called_once()
+
+
+class TestSessionPrUsageSummary:
+    def test_format_session_pr_usage_summary_hierarchy_and_order(self) -> None:
+        rows: list[dict[str, Any]] = [
+            {
+                "thread_id": "t1",
+                "role": "agent",
+                "daemon_kind": None,
+                "model": "openai/gpt-oss-120b",
+                "input_tokens": 1000,
+                "cached_input_tokens": 500,
+                "output_tokens": 200,
+                "cost_usd": Decimal("0.0100"),
+                "thread_mode": "plan",
+                "thread_phase": "discuss",
+            },
+            {
+                "thread_id": "t1",
+                "role": "daemon",
+                "daemon_kind": "naming",
+                "model": "openai/gpt-oss-20b",
+                "input_tokens": 100,
+                "cached_input_tokens": 0,
+                "output_tokens": 20,
+                "cost_usd": Decimal("0.0005"),
+                "thread_mode": "plan",
+                "thread_phase": "discuss",
+            },
+            {
+                "thread_id": "t2",
+                "role": "agent",
+                "daemon_kind": None,
+                "model": "anthropic/claude-3.7",
+                "input_tokens": 2000,
+                "cached_input_tokens": 1000,
+                "output_tokens": 300,
+                "cost_usd": Decimal("0.0200"),
+                "thread_mode": "plan",
+                "thread_phase": "execute",
+            },
+        ]
+        summary = format_session_pr_usage_summary(rows)
+        assert summary.startswith(
+            "<details><summary>Costs</summary><p>\n\n```text\n"
+            "Total: $0.0305 / input: 3100t (cached: 1500t), output: 520t"
+        )
+        assert summary.endswith("\n```\n\n</p></details>")
+        assert "\n  - agent: $0.0300 / input: 3000t (cached: 1500t), output: 500t" in summary
+        assert (
+            "\n    > openai/gpt-oss-120b: $0.0100 / input: 1000t (cached: 500t), output: 200t"
+            in summary
+        )
+        assert "\n  - naming daemon: $0.0005 / input: 100t (cached: 0t), output: 20t" in summary
+        assert "\n  * plan/discuss: $0.0105 / input: 1100t (cached: 500t), output: 220t" in summary
+        assert "\n    - agent: $0.0100 / input: 1000t (cached: 500t), output: 200t" in summary
+        assert (
+            "\n      > openai/gpt-oss-120b: $0.0100 / input: 1000t (cached: 500t), output: 200t"
+            in summary
+        )
+        assert summary.index("* plan/discuss:") < summary.index("* plan/execute:")
+
+    @pytest.mark.asyncio
+    async def test_get_session_usage_rows_joins_thread_mode_and_phase(self, tmp_path: Path) -> None:
+        db = DatabaseManager(
+            DatabaseSettings(database_url=f"sqlite+aiosqlite:///{tmp_path / 'usage_rows.db'}")
+        )
+        await db.init_schema()
+        repo = SqlPersistenceRepository(db)
+
+        agent_id = uuid4()
+        session_id = uuid4()
+        thread_id = uuid4()
+        now = datetime.now(UTC)
+        cfg_json = AgentConfig(
+            inference=InferenceConfig(format=InferenceFormat.STEERABLE),
+            model_name="steerable",
+        ).model_dump(mode="json")
+
+        async with db.transaction() as conn:
+            await repo.upsert_agent(
+                conn,
+                agent_id=agent_id,
+                custom_name="u-agent",
+                generated_name="u-agent",
+                config_json=cfg_json,
+                archived=False,
+                created_at=now,
+                updated_at=now,
+            )
+            await repo.upsert_session(
+                conn,
+                session_id=session_id,
+                agent_id=agent_id,
+                custom_name=None,
+                daemon_name=None,
+                config_json=cfg_json,
+                status="active",
+                active_plan_id=None,
+                provenance_json=None,
+                lineage_json=[],
+                total_exchange_count=0,
+                archived=False,
+                created_at=now,
+                touched_at=now,
+            )
+            await repo.upsert_thread(
+                conn,
+                thread_id=thread_id,
+                session_id=session_id,
+                attempt_id=None,
+                custom_name=None,
+                daemon_name=None,
+                is_open=True,
+                status="awaiting_user",
+                mode="plan",
+                phase="make",
+                exchange_count=1,
+                active_skills_json=[],
+                todos_json=[],
+                created_at=now,
+                touched_at=now,
+            )
+
+        async with db.transaction() as conn:
+            await repo.append_llm_usage_batch(
+                conn,
+                records=[
+                    UsageRecord(
+                        agent_id=agent_id,
+                        session_id=session_id,
+                        thread_id=thread_id,
+                        role="agent",
+                        model="openai/gpt-oss-120b",
+                        provider_format="openrouter",
+                        input_tokens=500,
+                        output_tokens=100,
+                        cached_input_tokens=250,
+                        cost_usd=Decimal("0.0050"),
+                        cost_source="provider",
+                        usage_source="stream",
+                    )
+                ],
+            )
+        rows = await repo.get_session_usage_rows(session_id)
+        assert len(rows) == 1
+        assert rows[0]["thread_mode"] == "plan"
+        assert rows[0]["thread_phase"] == "make"
+        summary = format_session_pr_usage_summary(rows)
+        assert "  * plan/make: $0.0050 / input: 500t (cached: 250t), output: 100t" in summary
+        await db.close()

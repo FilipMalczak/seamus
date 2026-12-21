@@ -778,9 +778,9 @@ Persistent record of work intentionally left outstanding across the project, mai
 - **Rationale**: [0119](../decisions/0119-ui-design-rules-and-branch-name-copy.md) established the rulebook and made only the `GIT details` tab compliant; the rest of the UI diverges in ways that will otherwise stay invisible and keep accumulating. The audit is deliberately scoped to *producing the per-surface entries* so the actual realignment stays reviewable feature by feature.
 - **Provenance**: [design.md](./design.md), [0119-ui-design-rules-and-branch-name-copy.md](../decisions/0119-ui-design-rules-and-branch-name-copy.md), [conventions.md](./conventions.md#ui-design-rules), `ui/src/utils/clipboard.ts`.
 
-### Automatically Append Model, Phase, Cost, Usage Details, and Labels to Created PRs
-- **Description**: Automatically enrich Pull Requests created from Seamus (both external forge PRs and Gitea session fork PRs) with structured metadata summarizing the models used, operational phases/modes traversed, token usage, and cost breakdown, and apply corresponding labels on the forge.
-- **Rationale**: Provides transparent provenance and cost/model attribution directly on each PR without requiring manual copy-paste from the Agent Inspector.
+### Automatically Add Timing Details and Labels to Created PRs
+- **Description**: Extend the PR session-details prefix ([0138-forges-and-pull-requests.md](../decisions/0138-forges-and-pull-requests.md), which already prepends total and per-stage/role/model cost and token usage when `add_session_details` is enabled) to also include timing details (e.g. elapsed wall-clock / active duration such as `"took 2h"`) and automatically apply relevant labels (models, modes/phases, or cost/duration tags) on the external forge PR and Gitea twin.
+- **Rationale**: Completes full operational provenance on created PRs without manual tagging or timing lookups.
 - **Provenance**: [0138-forges-and-pull-requests.md](../decisions/0138-forges-and-pull-requests.md), [0097-llm-usage-and-cost-tracking.md](../decisions/0097-llm-usage-and-cost-tracking.md), `src/seamus/forges/`, `src/seamus/harness/usage.py`.
 
 ## Not formalized

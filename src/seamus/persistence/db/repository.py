@@ -2092,6 +2092,46 @@ class SqlPersistenceRepository:
                 costs[tid] = self._to_decimal_8dp(row[1])
             return costs
 
+    async def get_session_usage_rows(self, session_id: UUID) -> list[dict[str, Any]]:
+        """Return ordered ``llm_usage`` rows for ``session_id`` joined with thread mode/phase."""
+        u = llm_usage_table
+        t = threads_table
+        async with self.db.connection() as conn:
+            res = await conn.execute(
+                select(
+                    u.c.thread_id,
+                    u.c.role,
+                    u.c.daemon_kind,
+                    u.c.model,
+                    u.c.input_tokens,
+                    u.c.output_tokens,
+                    u.c.cached_input_tokens,
+                    u.c.cost_usd,
+                    t.c.mode,
+                    t.c.phase,
+                )
+                .select_from(u.outerjoin(t, u.c.thread_id == t.c.id))
+                .where(u.c.session_id == session_id)
+                .order_by(u.c.created_at.asc(), u.c.id.asc())
+            )
+            rows: list[dict[str, Any]] = []
+            for r in res.all():
+                rows.append(
+                    {
+                        "thread_id": r[0],
+                        "role": str(r[1]),
+                        "daemon_kind": str(r[2]) if r[2] is not None else None,
+                        "model": str(r[3]),
+                        "input_tokens": int(r[4] or 0),
+                        "output_tokens": int(r[5] or 0),
+                        "cached_input_tokens": int(r[6] or 0),
+                        "cost_usd": self._to_decimal_8dp(r[7]),
+                        "thread_mode": str(r[8]) if r[8] is not None else None,
+                        "thread_phase": str(r[9]) if r[9] is not None else None,
+                    }
+                )
+            return rows
+
     @staticmethod
     def _row_to_mounted_repo_pr(row: Any) -> dict[str, Any]:
         return {

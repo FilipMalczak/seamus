@@ -2580,6 +2580,19 @@ async def create_mounted_repo_pr(
                 ),
             )
 
+    effective_body = payload.body
+    if payload.add_session_details:
+        from seamus.harness.usage import format_session_pr_usage_summary
+
+        usage_rows = await sql_repo.get_session_usage_rows(session.id)
+        thread_stages = {
+            str(t.id): (f"{t.mode}/{t.phase}" if t.phase else t.mode)
+            for t in session.resolve_attempt_threads()
+        }
+        prefix = format_session_pr_usage_summary(usage_rows, thread_stages=thread_stages)
+        trimmed_body = payload.body.strip()
+        effective_body = f"{prefix}\n\n---\n\n{trimmed_body}" if trimmed_body else prefix
+
     try:
         from_branch, to_branch = await asyncio.to_thread(
             _resolve_mounted_repo_branches,
@@ -2600,7 +2613,7 @@ async def create_mounted_repo_pr(
             from_branch=from_branch,
             to_branch=to_branch,
             title=payload.title,
-            body=payload.body,
+            body=effective_body,
             draft=payload.draft,
         )
     except ValueError as exc:

@@ -8723,6 +8723,13 @@ a.changes-pr-badge:hover {
   flex-wrap: wrap;
 }
 
+.git-pr-form-toggles {
+  display: flex;
+  align-items: center;
+  gap: 0.9rem;
+  flex-wrap: wrap;
+}
+
 .git-pr-draft-toggle {
   display: inline-flex;
   align-items: center;

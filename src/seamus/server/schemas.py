@@ -760,6 +760,7 @@ class CreateMountedRepoPrRequest(BaseModel):
     title: str
     body: str = ""
     draft: bool = False
+    add_session_details: bool = True
 
 
 class CreateMountedRepoPrResponse(BaseModel):

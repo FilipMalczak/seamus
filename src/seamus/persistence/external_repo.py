@@ -2091,46 +2091,6 @@ class ExternalRepositoryManager:
                 )
         return closed_pr.state
 
-    def close_forge_pull_request(
-        self,
-        agent_id: UUID,
-        session_id: UUID,
-        repo_config: ExternalRepositoryConfig,
-        pr_record: dict[str, Any],
-    ) -> str | None:
-        """Close an open PR on the external forge and its paired Gitea session-fork twin."""
-        from seamus.forges import detect_forge
-
-        detected = detect_forge(repo_config.url)
-        if detected is None or not repo_config.forge_credential:
-            return None
-
-        forge_client, repo_ref = detected
-        token = self._resolve_forge_token(repo_config.forge_credential)
-        closed_pr = forge_client.close_pull_request(
-            repo_ref, int(pr_record["number"]), token=token
-        )
-
-        gitea_pr_number = pr_record.get("gitea_pr_number")
-        if self.settings.enabled and gitea_pr_number is not None:
-            agent_org = f"agent-{agent_id.hex}"
-            fork_name = self.get_session_fork_repo_name(repo_config.url, session_id)
-            try:
-                gitea_pr = self.client.get_pull_request(
-                    fork_name, int(gitea_pr_number), owner=agent_org
-                )
-                if str(gitea_pr.get("state") or "").lower() == "open":
-                    self.client.close_pull_request(
-                        fork_name, int(gitea_pr_number), owner=agent_org
-                    )
-            except Exception as exc:
-                logger.debug(
-                    "Best-effort close of Gitea twin PR #%s during archive failed: %s",
-                    gitea_pr_number,
-                    exc,
-                )
-        return closed_pr.state
-
     def refresh_forge_pr_state(
         self,
         repo_config: ExternalRepositoryConfig,

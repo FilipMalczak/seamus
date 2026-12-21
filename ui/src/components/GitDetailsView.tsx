@@ -49,6 +49,7 @@ type PrDraftState = {
   title: string;
   body: string;
   draft: boolean;
+  addSessionDetails?: boolean;
 };
 
 function readSessionJson<T>(key: string | null, fallback: T): T {
@@ -372,15 +373,21 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
   };
 
   const getPrDraft = (repo: MountedRepoGitDetails) => {
-    return (
-      prDrafts[repo.attachment_id] ?? {
-        fromBranch: repo.current_branch,
-        toBranch: repo.configured_branch,
-        title: "",
-        body: "",
-        draft: false,
-      }
-    );
+    const existing = prDrafts[repo.attachment_id];
+    if (existing) {
+      return {
+        ...existing,
+        addSessionDetails: existing.addSessionDetails ?? true,
+      };
+    }
+    return {
+      fromBranch: repo.current_branch,
+      toBranch: repo.configured_branch,
+      title: "",
+      body: "",
+      draft: false,
+      addSessionDetails: true,
+    };
   };
 
   const openPrCreator = (repo: MountedRepoGitDetails) => {
@@ -397,6 +404,7 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
         title: "",
         body: "",
         draft: false,
+        addSessionDetails: true,
       },
     }));
     updatePrFormOpen((prev) => ({ ...prev, [repo.attachment_id]: true }));
@@ -473,6 +481,7 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
         title: draft.title.trim(),
         body: draft.body,
         draft: draft.draft,
+        add_session_details: draft.addSessionDetails ?? true,
       });
       updatePrFormOpen((prev) => ({ ...prev, [repo.attachment_id]: false }));
       updatePrDrafts((prev) => {
@@ -1305,22 +1314,40 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
                               }
                             />
                             <div className="git-pr-form-actions">
-                              <label className="git-pr-draft-toggle">
-                                <input
-                                  type="checkbox"
-                                  checked={prDraft.draft}
-                                  onChange={(e) =>
-                                    updatePrDrafts((prev) => ({
-                                      ...prev,
-                                      [repo.attachment_id]: {
-                                        ...prDraft,
-                                        draft: e.target.checked,
-                                      },
-                                    }))
-                                  }
-                                />
-                                <span>Create as draft</span>
-                              </label>
+                              <div className="git-pr-form-toggles">
+                                <label className="git-pr-draft-toggle">
+                                  <input
+                                    type="checkbox"
+                                    checked={prDraft.draft}
+                                    onChange={(e) =>
+                                      updatePrDrafts((prev) => ({
+                                        ...prev,
+                                        [repo.attachment_id]: {
+                                          ...prDraft,
+                                          draft: e.target.checked,
+                                        },
+                                      }))
+                                    }
+                                  />
+                                  <span>Create as draft</span>
+                                </label>
+                                <label className="git-pr-draft-toggle">
+                                  <input
+                                    type="checkbox"
+                                    checked={prDraft.addSessionDetails ?? true}
+                                    onChange={(e) =>
+                                      updatePrDrafts((prev) => ({
+                                        ...prev,
+                                        [repo.attachment_id]: {
+                                          ...prDraft,
+                                          addSessionDetails: e.target.checked,
+                                        },
+                                      }))
+                                    }
+                                  />
+                                  <span>Add session details</span>
+                                </label>
+                              </div>
                               <div className="git-pr-form-buttons">
                                 <button
                                   type="button"

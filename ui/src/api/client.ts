@@ -1608,6 +1608,7 @@ export async function createMountedRepoPr(
     title: string;
     body?: string;
     draft?: boolean;
+    add_session_details?: boolean;
   }
 ): Promise<CreateMountedRepoPrResponse> {
   const res = await fetch(
