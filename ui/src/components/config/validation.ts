@@ -53,6 +53,13 @@ export function validateConfigDraft(parsed: unknown): string | null {
   }
 
   if (
+    cfg.daemons?.pr_description?.enabled &&
+    (!cfg.daemons?.pr_description?.model || !String(cfg.daemons.pr_description.model).trim())
+  ) {
+    return "PR description daemon model must be specified when PR description daemon is enabled.";
+  }
+
+  if (
     cfg.health?.judge?.enabled &&
     (!cfg.health?.judge?.model || !String(cfg.health.judge.model).trim())
   ) {

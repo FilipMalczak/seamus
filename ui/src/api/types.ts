@@ -91,9 +91,16 @@ export type ExternalRepositoryConfig = {
   url: string;
   branch?: string;
   credential?: string | null;
+  forge_credential?: string | null;
 };
 
 export type DaemonNamingConfig = {
+  enabled?: boolean;
+  provider?: InferenceConfig | null;
+  model?: string | null;
+};
+
+export type DaemonPrDescriptionConfig = {
   enabled?: boolean;
   provider?: InferenceConfig | null;
   model?: string | null;
@@ -153,6 +160,7 @@ export type ChatSupervisionConfig = {
 
 export type DaemonsConfig = {
   naming?: DaemonNamingConfig;
+  pr_description?: DaemonPrDescriptionConfig;
 };
 
 
@@ -205,6 +213,7 @@ export type AgentConfig = {
   plan_execute_supervision?: PlanExecuteSupervisionConfig;
   chat_supervision?: ChatSupervisionConfig;
   repositories?: ExternalRepositoryConfig[];
+  close_prs_on_archive?: boolean;
   sandbox_image?: string | null;
   toolchains?: { java: string; python: string; node: string } | null;
   daemons?: DaemonsConfig;
@@ -828,6 +837,31 @@ export type GitDetailsMatrixRow = {
   fork_sandbox: GitDetailsMatrixEdgeStatus;
 };
 
+export type MountedRepoPullRequestInfo = {
+  forge_id: string;
+  number: number;
+  url: string;
+  title: string;
+  body: string;
+  head_branch: string;
+  base_branch: string;
+  state: string;
+  gitea_pr_number?: number | null;
+  gitea_pr_url?: string | null;
+};
+
+export type GeneratePrDescriptionResponse = {
+  title: string;
+  description: string;
+  from_branch: string;
+  to_branch: string;
+};
+
+export type CreateMountedRepoPrResponse = {
+  pr: MountedRepoPullRequestInfo;
+  gitea_pr_error?: string | null;
+};
+
 export type MountedRepoGitDetails = {
   attachment_id: string;
   mount_name: string;
@@ -842,6 +876,12 @@ export type MountedRepoGitDetails = {
   uncommitted_files_count: number;
   has_credential: boolean;
   credential_id?: string | null;
+  forge_id?: string | null;
+  forge_name?: string | null;
+  forge_repo_url?: string | null;
+  has_forge_credential?: boolean;
+  forge_credential_id?: string | null;
+  open_pr?: MountedRepoPullRequestInfo | null;
   upstream_fetch_error?: string | null;
   gitea_enabled: boolean;
   gitea_repo_url?: string | null;
@@ -1072,7 +1112,7 @@ export interface UsageUpdatedEvent {
   attempt_id?: string | null;
   thread_id?: string | null;
   role: "agent" | "daemon";
-  daemon_kind?: "naming" | "autocontinue" | "health_judge" | "plan_execute_supervisor"
+  daemon_kind?: "naming" | "pr_description" | "autocontinue" | "health_judge" | "plan_execute_supervisor"
     | "chat_prompt_prep" | "chat_supervisor" | null;
   model: string;
   input_tokens: number;

@@ -253,10 +253,11 @@ def collect_credential_ids_from_config(config: Any) -> list[str]:
 
     daemons = getattr(config, "daemons", None)
     if daemons is not None:
-        naming_cfg = getattr(daemons, "naming", None)
-        provider = getattr(naming_cfg, "provider", None) if naming_cfg is not None else None
-        if provider is not None:
-            _add(getattr(provider, "credential", None))
+        for daemon_attr in ("naming", "pr_description"):
+            daemon_cfg = getattr(daemons, daemon_attr, None)
+            provider = getattr(daemon_cfg, "provider", None) if daemon_cfg is not None else None
+            if provider is not None:
+                _add(getattr(provider, "credential", None))
 
     health = getattr(config, "health", None)
     judge = getattr(health, "judge", None) if health is not None else None
@@ -267,5 +268,6 @@ def collect_credential_ids_from_config(config: Any) -> list[str]:
     repositories = getattr(config, "repositories", None) or ()
     for repo in repositories:
         _add(getattr(repo, "credential", None))
+        _add(getattr(repo, "forge_credential", None))
 
     return seen

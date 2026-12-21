@@ -401,3 +401,27 @@ llm_usage_table = Table(
 )
 Index("ix_llm_usage_session_role", llm_usage_table.c.session_id, llm_usage_table.c.role)
 Index("ix_llm_usage_agent_created", llm_usage_table.c.agent_id, llm_usage_table.c.created_at)
+
+mounted_repo_prs_table = Table(
+    "mounted_repo_prs",
+    metadata,
+    Column(
+        "session_id",
+        Uuid(as_uuid=True),
+        ForeignKey("sessions.id", ondelete="CASCADE"),
+        primary_key=True,
+    ),
+    Column("repo_id", Text, primary_key=True),
+    Column("forge_id", Text, nullable=False),
+    Column("pr_number", Integer, nullable=False),
+    Column("pr_url", Text, nullable=False),
+    Column("title", Text, nullable=False),
+    Column("body", Text, nullable=False),
+    Column("head_branch", Text, nullable=False),
+    Column("base_branch", Text, nullable=False),
+    Column("state", Text, nullable=False),
+    Column("gitea_pr_number", Integer, nullable=True),
+    Column("gitea_pr_url", Text, nullable=True),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+)
