@@ -313,6 +313,7 @@ class ExternalRepositoryConfig(BaseModel):
     url: str
     branch: str = "main"
     credential: str | None = None
+    forge_credential: str | None = None
 
     @field_validator("url")
     @classmethod
@@ -331,7 +332,7 @@ class ExternalRepositoryConfig(BaseModel):
             )
         return trimmed
 
-    @field_validator("credential")
+    @field_validator("credential", "forge_credential")
     @classmethod
     def _validate_credential_ref(cls, v: str | None) -> str | None:
         if v is None:
@@ -342,7 +343,7 @@ class ExternalRepositoryConfig(BaseModel):
         if "${" in trimmed:
             raise ValueError(
                 "Secret/template expressions ('${') are not permitted in "
-                "'repositories[].credential'; reference a credential ID instead."
+                "repository credential references; reference a credential ID instead."
             )
         return trimmed
 
@@ -434,10 +435,38 @@ class ChatSupervisionConfig(BaseModel):
         return self
 
 
+class DaemonPrDescriptionConfig(BaseModel):
+    """Configuration for the Pull Request title and description generation daemon."""
+
+    enabled: bool = True
+    provider: InferenceConfig | None = None
+    model: str | None = "openai/gpt-oss-20b"
+
+    @model_validator(mode="after")
+    def _validate_model_if_enabled(self) -> Self:
+        if self.enabled and not (self.model and self.model.strip()):
+            msg = (
+                "daemons.pr_description.model must be specified when "
+                "daemons.pr_description is enabled."
+            )
+            raise ValueError(msg)
+        return self
+
+    @model_validator(mode="after")
+    def _reject_secret_refs(self) -> Self:
+        if isinstance(self.model, str) and "${" in self.model:
+            raise ValueError(
+                "Secret/template expressions ('${') are not permitted in "
+                "'daemons.pr_description.model'."
+            )
+        return self
+
+
 class DaemonsConfig(BaseModel):
     """Configuration container for background daemon services."""
 
     naming: DaemonNamingConfig = Field(default_factory=DaemonNamingConfig)
+    pr_description: DaemonPrDescriptionConfig = Field(default_factory=DaemonPrDescriptionConfig)
 
 
 class ToolchainManifest(BaseModel):
@@ -488,6 +517,7 @@ class AgentConfig(BaseModel):
     chat_supervision: ChatSupervisionConfig = Field(default_factory=ChatSupervisionConfig)
     budget: BudgetConfig = Field(default_factory=BudgetConfig)
     repositories: list[ExternalRepositoryConfig] = Field(default_factory=list)
+    close_prs_on_archive: bool = True
     sandbox_image: str | None = None
     toolchains: ToolchainManifest | None = None
     daemons: DaemonsConfig = Field(default_factory=DaemonsConfig)
@@ -701,6 +731,11 @@ class AgentConfig(BaseModel):
                     [r.model_copy(deep=True) for r in overrides.repositories]
                     if "repositories" in overrides.model_fields_set
                     else [r.model_copy(deep=True) for r in self.repositories]
+                ),
+                "close_prs_on_archive": (
+                    overrides.close_prs_on_archive
+                    if "close_prs_on_archive" in overrides.model_fields_set
+                    else self.close_prs_on_archive
                 ),
                 "sandbox_image": (
                     overrides.sandbox_image

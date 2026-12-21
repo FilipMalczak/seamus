@@ -37,6 +37,7 @@ UsageSource = Literal["stream", "response"]
 UsageRole = Literal["agent", "daemon"]
 DaemonKind = Literal[
     "naming",
+    "pr_description",
     "autocontinue",
     "health_judge",
     "plan_execute_supervisor",
@@ -497,3 +498,102 @@ def reset_pricing_catalog(catalog: PricingCatalog | None = None) -> PricingCatal
     global _GLOBAL_PRICING_CATALOG
     _GLOBAL_PRICING_CATALOG = catalog if catalog is not None else PricingCatalog()
     return _GLOBAL_PRICING_CATALOG
+
+
+def _format_usage_line(
+    label: str,
+    indent: str,
+    cost: Decimal,
+    input_tokens: int,
+    cached_tokens: int,
+    output_tokens: int,
+) -> str:
+    return (
+        f"{indent}{label}: ${cost:.4f} / "
+        f"input: {input_tokens}t (cached: {cached_tokens}t), output: {output_tokens}t"
+    )
+
+
+def format_session_pr_usage_summary(
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    thread_stages: Mapping[str, str] | None = None,
+) -> str:
+    """Format session cost, token usage, and models by stage -> role -> model for PRs."""
+
+    # Accumulate stats as [cost, input, cached, output]
+    def _empty_bucket() -> list[Any]:
+        return [Decimal("0"), 0, 0, 0]
+
+    def _add_to_bucket(bucket: list[Any], row: Mapping[str, Any]) -> None:
+        cost = row.get("cost_usd")
+        if cost is not None:
+            bucket[0] += Decimal(str(cost))
+        bucket[1] += int(row.get("input_tokens") or 0)
+        bucket[2] += int(row.get("cached_input_tokens") or 0)
+        bucket[3] += int(row.get("output_tokens") or 0)
+
+    def _role_label(row: Mapping[str, Any]) -> str:
+        role = str(row.get("role") or "agent")
+        daemon_kind = row.get("daemon_kind")
+        if role == "daemon" and daemon_kind:
+            return f"{daemon_kind} daemon"
+        return role
+
+    def _stage_label(row: Mapping[str, Any]) -> str:
+        mode = row.get("thread_mode")
+        phase = row.get("thread_phase")
+        if mode and phase:
+            return f"{mode}/{phase}"
+        if mode:
+            return str(mode)
+        tid = row.get("thread_id")
+        if tid is not None and thread_stages and str(tid) in thread_stages:
+            return thread_stages[str(tid)]
+        return "session"
+
+    stage_order: list[str] = ["Total"]
+    stage_totals: dict[str, list[Any]] = {"Total": _empty_bucket()}
+    # stage -> role -> model -> bucket
+    hierarchy: dict[str, dict[str, dict[str, list[Any]]]] = {"Total": {}}
+
+    for row in rows:
+        role = _role_label(row)
+        model = str(row.get("model") or "unknown")
+        stage = _stage_label(row)
+        if stage not in stage_totals:
+            stage_order.append(stage)
+            stage_totals[stage] = _empty_bucket()
+            hierarchy[stage] = {}
+
+        for target_stage in ("Total", stage):
+            _add_to_bucket(stage_totals[target_stage], row)
+            role_map = hierarchy[target_stage].setdefault(role, {})
+            model_bucket = role_map.setdefault(model, _empty_bucket())
+            _add_to_bucket(model_bucket, row)
+
+    lines: list[str] = []
+    for stage in stage_order:
+        is_total = stage == "Total"
+        stage_indent = "" if is_total else "  * "
+        role_indent = "  - " if is_total else "    - "
+        model_indent = "    > " if is_total else "      > "
+
+        sc, si, sca, so = stage_totals[stage]
+        lines.append(_format_usage_line(stage, stage_indent, sc, si, sca, so))
+
+        # Order 'agent' first, then remaining roles in order of first appearance
+        roles = list(hierarchy[stage].keys())
+        ordered_roles = (["agent"] if "agent" in roles else []) + [r for r in roles if r != "agent"]
+        for role in ordered_roles:
+            model_map = hierarchy[stage][role]
+            rc = sum((b[0] for b in model_map.values()), Decimal("0"))
+            ri = sum(int(b[1]) for b in model_map.values())
+            rca = sum(int(b[2]) for b in model_map.values())
+            ro = sum(int(b[3]) for b in model_map.values())
+            lines.append(_format_usage_line(role, role_indent, rc, ri, rca, ro))
+            for model, mb in model_map.items():
+                lines.append(_format_usage_line(model, model_indent, mb[0], mb[1], mb[2], mb[3]))
+
+    code_block = "```text\n" + "\n".join(lines) + "\n```"
+    return f"<details><summary>Costs</summary><p>\n\n{code_block}\n\n</p></details>"

@@ -18,6 +18,7 @@ from ag_ui.core.events import EventType
 
 DAEMON_LABELS: dict[str, str] = {
     "naming": "Thread Naming",
+    "pr_description": "PR Description",
     "chat_prompt_prep": "Prompt Prep",
     "chat_supervisor": "Chat Supervisor",
     "plan_execute_supervisor": "Plan Execute Supervisor",
