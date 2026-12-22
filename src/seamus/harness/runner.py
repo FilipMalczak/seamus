@@ -973,7 +973,10 @@ class WaitForClickInput(BaseModel):
     artifact_id: str = Field(description="UUID of the artifact to observe.")
     button_id: str | None = Field(
         default=None,
-        description="Optional button ID to filter on; if omitted, resumes on any button click.",
+        description=(
+            "Optional button ID to filter on (e.g. 'submit_btn' for questionnaires/forms, "
+            "'proceed_btn' for plans); if omitted, resumes on any button click."
+        ),
     )
     fresh: bool = Field(
         default=True,
@@ -1588,8 +1591,8 @@ class SessionAgentRunner:
             name="make_questionnaire",
             description=(
                 "Create an atomic questionnaire artifact with a list of questions, whitelisted "
-                "submit button, and optional blocking behavior. User answers are automatically "
-                "captured on submission and summarized in answers.md."
+                "submit button ('submit_btn'), and optional blocking behavior. User answers are "
+                "automatically captured on submission and summarized in answers.md."
             ),
             func=self.handle_make_questionnaire,
             args_schema=MakeQuestionnaireInput,
@@ -1599,8 +1602,8 @@ class SessionAgentRunner:
             name="make_form",
             description=(
                 "Create an atomic non-blocking form artifact in a dedicated tab with fields "
-                "and whitelisted submit button. User answers are automatically captured on "
-                "submission and summarized in answers.md."
+                "and whitelisted submit button ('submit_btn'). User answers are automatically "
+                "captured on submission and summarized in answers.md."
             ),
             func=self.handle_make_form,
             args_schema=MakeFormInput,
@@ -4176,6 +4179,22 @@ class SessionAgentRunner:
                     if result is not None:
                         return result
 
+        # Validate button_id against declared manifest buttons before suspending
+        effective_button_id = button_id
+        if button_id is not None:
+            declared_ids = [btn.id for btn in matched.manifest.buttons]
+            norm_id = button_id.replace("-", "_")
+            if button_id in declared_ids:
+                effective_button_id = button_id
+            elif norm_id in declared_ids:
+                effective_button_id = norm_id
+            else:
+                available = ", ".join(declared_ids) or "none"
+                raise ValueError(
+                    f"Button '{button_id}' does not exist on artifact '{artifact_id}'. "
+                    f"Available buttons: {available}."
+                )
+
         # We must suspend waiting for a user click
         thread = self.session.get_open_thread()
         tool_call_id: str | None = None
@@ -4197,7 +4216,7 @@ class SessionAgentRunner:
 
         wait_payload = {
             "artifact_id": artifact_id,
-            "button_id": button_id,
+            "button_id": effective_button_id,
             "tool_call_id": tool_call_id,
             "thread_id": str(thread.id),
         }
@@ -4240,7 +4259,7 @@ class SessionAgentRunner:
         )
 
         fut: asyncio.Future[str] = asyncio.get_running_loop().create_future()
-        key = (artifact_id, button_id)
+        key = (artifact_id, effective_button_id)
         self._pending_clicks[key] = fut
 
         try:
@@ -4698,9 +4717,15 @@ class SessionAgentRunner:
                 return click_res
 
             # Check in-memory pending click future
+            artifact_closed = resolver.is_closed(family, uuid)
             fut = self._pending_clicks.get((uuid, button_id)) or self._pending_clicks.get(
                 (uuid, None)
             )
+            if fut is None and artifact_closed:
+                for (pending_uuid, _pending_btn), candidate_fut in self._pending_clicks.items():
+                    if pending_uuid == uuid and not candidate_fut.done():
+                        fut = candidate_fut
+                        break
             if fut is not None and not fut.done():
                 fut.set_result(click_res.model_dump_json())
                 return click_res
@@ -4712,6 +4737,7 @@ class SessionAgentRunner:
                     if wait_record.get("artifact_id") == uuid and (
                         wait_record.get("button_id") is None
                         or wait_record.get("button_id") == button_id
+                        or artifact_closed
                     ):
                         thread.pending_wait = None
                         try:
