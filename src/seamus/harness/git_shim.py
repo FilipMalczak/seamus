@@ -911,6 +911,7 @@ def _handle_ls_remote(
     )
 
     refs: list[str] = []
+    explicit_external_url: str | None = None
     if positional:
         target = positional[0]
         refs = positional[1:]
@@ -921,21 +922,36 @@ def _handle_ls_remote(
         )
         if target != "origin" and not matches_upstream:
             if "://" in target or target.startswith("git@"):
+                gitea_urls = [
+                    u
+                    for u in (ext_mgr.settings.gitea_url, ext_mgr.settings.gitea_external_url)
+                    if u
+                ]
+                target_norm = _strip_url_userinfo(target).rstrip("/")
+                if any(target_norm.startswith(g.rstrip("/")) for g in gitea_urls):
+                    return {
+                        "returncode": 1,
+                        "stdout": "",
+                        "stderr": (
+                            "seamus-git: internal Gitea URLs cannot be inspected directly; "
+                            "use 'origin' to inspect the configured upstream.\n"
+                        ),
+                    }
+                explicit_external_url = target
+            else:
                 return {
-                    "returncode": 1,
+                    "returncode": 128,
                     "stdout": "",
-                    "stderr": (
-                        "seamus-git: external repository URLs are managed by the Seamus harness; "
-                        "use 'origin' to inspect the configured upstream.\n"
-                    ),
+                    "stderr": f"fatal: '{target}' does not appear to be a git repository\n",
                 }
-            return {
-                "returncode": 128,
-                "stdout": "",
-                "stderr": f"fatal: '{target}' does not appear to be a git repository\n",
-            }
 
     if "--get-url" in flags:
+        if explicit_external_url is not None:
+            return {
+                "returncode": 0,
+                "stdout": f"{_strip_url_userinfo(explicit_external_url)}\n",
+                "stderr": "",
+            }
         if display_url is None:
             return {
                 "returncode": 128,
@@ -943,6 +959,21 @@ def _handle_ls_remote(
                 "stderr": "fatal: No remote configured to list refs from.\n",
             }
         return {"returncode": 0, "stdout": f"{display_url}\n", "stderr": ""}
+
+    if explicit_external_url is not None:
+        proc = subprocess.run(
+            ["git", "ls-remote", *flags, explicit_external_url, *refs],
+            cwd=host_cwd,
+            capture_output=True,
+            text=True,
+            check=False,
+            env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+        )
+        return {
+            "returncode": proc.returncode,
+            "stdout": _sanitize_output(proc.stdout, gitea_password=gitea_pw),
+            "stderr": _sanitize_output(proc.stderr, gitea_password=gitea_pw),
+        }
 
     if repo_config is not None:
         rc, out, err = _run_upstream_git_result(

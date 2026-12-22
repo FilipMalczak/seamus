@@ -12,7 +12,7 @@ Previously, the in-sandbox Git RPC shim (`src/seamus/harness/git_shim.py`) block
 1. **Read-only remote inspection exposing the actual upstream**:
    - In `/projects/<mount_name>`, remote inspection commands (`git remote`, `git remote -v`/`--verbose`, `git remote get-url`, `git remote show`, `git ls-remote`, and read-only `git config --get remote.origin.url` / `git config -l` output) expose the sanitized actual upstream URL (`ExternalRepositoryConfig.url` with any embedded `user:pass@` stripped), never the internal Gitea session fork or mirror URLs.
    - `git remote` listing outputs only `origin` (never internal `seamus_upstream` or `seamus_mirror` remotes).
-   - `git ls-remote` executes on the harness host against the actual upstream URL using `ExternalRepositoryConfig.credential` when configured, scrubbing all resolved secrets and internal URLs from `stdout` and `stderr`.
+   - `git ls-remote` executes on the harness host against the actual upstream URL (using `ExternalRepositoryConfig.credential` when configured) when given `origin` or no remote, and also supports listing any arbitrary external repository URL unauthenticated (`GIT_TERMINAL_PROMPT=0`, blocking internal Gitea URLs), scrubbing all resolved secrets and internal URLs from `stdout` and `stderr`.
    - All remote-mutating subcommands (`git remote add|set-url|remove|rm|rename|set-head|set-branches|prune|update`, `git config` writes on `remote.*`, and `credential`/`http.extraheader`/`url.` config reads/writes) remain blocked.
 
 2. **Single-command chained `git pull` / `git fetch` and `git push`**:

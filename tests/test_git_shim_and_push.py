@@ -1556,10 +1556,40 @@ def test_git_shim_remote_inspection_lists_upstream_not_gitea_fork(tmp_path: Path
         assert r_ls_url["returncode"] == 0
         assert r_ls_url["stdout"] == f"{upstream_bare}\n"
 
-        r_ls_bad = execute_git_rpc(
-            agent.id, session.id, "/projects/upstream-repo", ["ls-remote", "https://evil.com/x.git"]
+        other_bare = tmp_path / "other-external.git"
+        subprocess.run(["git", "init", "--bare", "-b", "main", str(other_bare)], check=True)
+        subprocess.run(
+            ["git", "push", str(other_bare), "main:refs/heads/other-branch"],
+            cwd=seed,
+            check=True,
         )
-        assert r_ls_bad["returncode"] == 1
+        other_file_url = f"file://{other_bare}"
+        r_ls_other = execute_git_rpc(
+            agent.id,
+            session.id,
+            "/projects/upstream-repo",
+            ["ls-remote", "--heads", other_file_url],
+        )
+        assert r_ls_other["returncode"] == 0, r_ls_other["stderr"]
+        assert "refs/heads/other-branch" in r_ls_other["stdout"]
+
+        r_ls_other_url = execute_git_rpc(
+            agent.id,
+            session.id,
+            "/projects/upstream-repo",
+            ["ls-remote", "--get-url", other_file_url],
+        )
+        assert r_ls_other_url["returncode"] == 0
+        assert r_ls_other_url["stdout"] == f"{other_file_url}\n"
+
+        r_ls_gitea = execute_git_rpc(
+            agent.id,
+            session.id,
+            "/projects/upstream-repo",
+            ["ls-remote", "http://gitea.local:3000/org/fork.git"],
+        )
+        assert r_ls_gitea["returncode"] == 1
+        assert "internal Gitea URLs" in r_ls_gitea["stderr"]
     finally:
         reset_workspace_manager(None)
         reset_external_repo_manager(None)
