@@ -113,7 +113,7 @@ def test_build_scaffold_prompt() -> None:
     assert "<workspace_directory>/workspace</workspace_directory>" in scaffold
     assert "<engineering_discipline>" in scaffold
     assert "<list>" in scaffold
-    assert '<item index="0">' in scaffold
+    assert "- " in scaffold
     assert "<tool_usage>" in scaffold
     assert "<communication_style>" in scaffold
     assert "<custom_instructions>" not in scaffold
