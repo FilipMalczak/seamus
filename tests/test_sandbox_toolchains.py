@@ -163,7 +163,8 @@ def test_git_shim_entry_lists_every_allowed_verb() -> None:
     assert entry.name == "git"
     assert entry.manager == "seamus-shim"
     assert entry.description
-    assert "no native Git client" in entry.description
+    assert "native client" in entry.description
+    assert "Seamus-managed" in entry.description
     assert entry.usage is not None
     permitted = re.search(r"permitted verbs: ([^)]*)", entry.usage)
     assert permitted is not None
@@ -196,9 +197,9 @@ def test_catalog_json_matches_declarative_tier_order() -> None:
     assert declared == tier_one
 
 
-def test_dockerfile_installs_no_native_git() -> None:
+def test_dockerfile_installs_native_git() -> None:
     dockerfile = DOCKERFILE.read_text(encoding="utf-8")
-    assert "git \\" not in dockerfile
+    assert "    git \\" in dockerfile
 
 
 def test_dockerfile_continuations_keep_every_json_line_inside_run() -> None:
