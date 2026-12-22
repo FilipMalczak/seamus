@@ -1826,3 +1826,78 @@ async def test_concurrent_artifact_creation(tmp_path: Path) -> None:
     assert len(set(uuids)) == 50
     resolver = ArtifactResolver(artifacts_dir)
     assert len(resolver.list_artifacts()) == 50
+
+
+@pytest.mark.asyncio
+async def test_wait_for_click_validates_button_and_unblocks_on_close(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """wait_for_click rejects unknown buttons, normalizes hyphens, and unblocks on close."""
+    import asyncio
+
+    from seamus.domain.entities import AgentStatus
+    from seamus.persistence import GitWorkspaceManager, reset_workspace_manager
+
+    monkeypatch.setenv("SEAMUS_PERSISTENCE_ENABLED", "false")
+    ws_mgr = GitWorkspaceManager()
+    ws_mgr.workspace_root = tmp_path
+    reset_workspace_manager(ws_mgr)
+
+    store = HarnessStore()
+    config = _make_agent_config()
+    agent = store.create_agent(config=config, name="agent-wait-validate")
+    session = store.create_session(agent_identifier=str(agent.id), name="session-wait-validate")
+    runner = SessionAgentRunner(session=session)
+    artifacts_dir = ws_mgr.get_session_artifacts_dir(session.agent_id, session.id)
+
+    q_uuid = runner.handle_make_questionnaire(
+        title="Confirm",
+        questions=[{"body": "Proceed?", "answers": ["Yes", "No"]}],
+    )
+
+    # Invalid button_id fails fast instead of deadlocking forever
+    with pytest.raises(ValueError, match="Available buttons: submit_btn"):
+        await runner.handle_wait_for_click(q_uuid, button_id="submit", fresh=True)
+
+    # Hyphenated button_id normalizes to submit_btn and unblocks on click
+    thread = session.get_open_thread()
+    assert thread is not None
+    thread.status = AgentStatus.EXECUTING_TOOL
+    wait_task = asyncio.create_task(
+        runner.handle_wait_for_click(q_uuid, button_id="submit-btn", fresh=True)
+    )
+    await asyncio.sleep(0.05)
+    assert (q_uuid, "submit_btn") in runner._pending_clicks
+
+    await runner.dispatch_artifact_click("questionnaires", q_uuid, "submit_btn", data={"q": "Yes"})
+    res = json.loads(await wait_task)
+    assert res["artifact_id"] == q_uuid
+    assert res["button_id"] == "submit_btn"
+
+    # Closing click on a multi-button artifact unblocks a wait targeting another button
+    multi_uuid = ArtifactBuilder.create_artifact(
+        artifacts_dir=artifacts_dir,
+        family="custom",
+        manifest=ArtifactManifest(
+            name="Multi",
+            buttons=[
+                ManifestButton(id="confirm_btn", clicks="*", unblocking=False, closing=False),
+                ManifestButton(id="cancel_btn", clicks=1, unblocking=True, closing=True),
+            ],
+        ),
+        components=[
+            {"id": "root", "component": "Column", "children": ["confirm_btn", "cancel_btn"]},
+            {"id": "confirm_btn", "component": "Button", "child": "l1"},
+            {"id": "l1", "component": "Text", "text": "Confirm"},
+            {"id": "cancel_btn", "component": "Button", "child": "l2"},
+            {"id": "l2", "component": "Text", "text": "Cancel"},
+        ],
+    )
+    thread.status = AgentStatus.EXECUTING_TOOL
+    multi_wait = asyncio.create_task(
+        runner.handle_wait_for_click(multi_uuid, button_id="confirm_btn", fresh=True)
+    )
+    await asyncio.sleep(0.05)
+    await runner.dispatch_artifact_click("custom", multi_uuid, "cancel_btn")
+    multi_res = json.loads(await multi_wait)
+    assert multi_res["button_id"] == "cancel_btn"
