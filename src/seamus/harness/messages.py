@@ -18,6 +18,7 @@ from seamus.server.schemas import (
     HealthEventInfoSchema,
     HiddenContentSummarySchema,
     InferenceStoppedInfoSchema,
+    MapItemSchema,
     MessagePartSchema,
     PaginatedMessagesResponse,
     RunErrorInfoSchema,
@@ -1417,6 +1418,24 @@ def extract_bubbles_from_messages(
             include_daemons=include_daemons,
         )
     ]
+
+
+def build_conversation_map(messages: list[ChatMessageResponse]) -> list[MapItemSchema]:
+    """Project a full timeline to bubble IDs, kinds, and timestamps only."""
+    items: list[MapItemSchema] = []
+    for bubble_id, message_index, kind in _extract_typed_bubbles(messages):
+        if kind == "comment":
+            map_kind: Literal["message", "transition", "comment"] = "comment"
+        elif kind == "transition":
+            map_kind = "transition"
+        elif kind in {"user", "text"}:
+            map_kind = "message"
+        else:
+            continue
+        items.append(
+            MapItemSchema(id=bubble_id, kind=map_kind, timestamp=messages[message_index].timestamp)
+        )
+    return items
 
 
 def extract_typed_bubbles(

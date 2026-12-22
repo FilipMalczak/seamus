@@ -652,6 +652,23 @@ export type ChatMessage = {
   hiddenBefore?: Record<string, HiddenContentSummary> | null;
 };
 
+export type MapItem = {
+  id: string;
+  kind: "message" | "transition" | "comment";
+  timestamp: string;
+  targetId?: string;
+  label?: string;
+};
+
+export type ConversationMapItem = MapItem;
+
+export type ConversationMapResponse = {
+  items: MapItem[];
+  total_bubbles: number;
+  attempt_id: string;
+  attempt_index: number;
+};
+
 export interface PaginatedMessagesResponse {
   messages: ChatMessage[];
   total_bubbles: number;

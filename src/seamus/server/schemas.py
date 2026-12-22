@@ -967,6 +967,31 @@ class ChatMessageResponse(BaseModel):
     hiddenBefore: dict[str, HiddenContentSummarySchema] | None = None
 
 
+class ConversationMapItemSchema(BaseModel):
+    id: str
+    kind: Literal["message", "transition", "comment"]
+    timestamp: str
+    targetId: str = Field(exclude=True)
+    label: str = Field(exclude=True)
+
+
+class MapItemSchema(BaseModel):
+    """Minimal conversation position exposed to map clients."""
+
+    id: str
+    kind: Literal["message", "transition", "comment"]
+    timestamp: str
+
+
+class ConversationMapResponse(BaseModel):
+    """Body-free positional summary for one selected attempt's conversation."""
+
+    items: list[MapItemSchema] = Field(default_factory=list)
+    total_bubbles: int = 0
+    attempt_id: UUID
+    attempt_index: int
+
+
 class PaginatedMessagesResponse(BaseModel):
     """Paginated slice of conversation messages and bubble navigation metadata."""
 

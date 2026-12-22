@@ -44,6 +44,8 @@ from seamus.harness.inspector import (
 )
 from seamus.harness.messages import (
     build_attempt_chat_messages,
+    build_conversation_map,
+    extract_typed_bubbles,
     paginate_chat_messages,
 )
 from seamus.harness.runner import SessionBusyError, get_runner_registry
@@ -55,6 +57,7 @@ from seamus.server.schemas import (
     AttemptSummaryResponse,
     BranchSessionRequest,
     BudgetExtendRequest,
+    ConversationMapResponse,
     EntityMetadataSchema,
     EntityMetadataUpdateRequest,
     InspectorToolToggleRequest,
@@ -363,6 +366,37 @@ async def get_session_attempt(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
     return attempt_to_detail(attempt)
+
+
+@router.get("/{session_identifier}/conversation-map", response_model=ConversationMapResponse)
+async def get_session_conversation_map(
+    agent_identifier: str,
+    session_identifier: str,
+    attempt_id: str | None = None,
+) -> ConversationMapResponse:
+    store = get_harness_store()
+    try:
+        agent = store.resolve_agent(agent_identifier)
+        session = resolve_session(agent, session_identifier)
+        target_attempt = (
+            resolve_attempt(session, attempt_id) if attempt_id else session.head_attempt
+        )
+    except EntityNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    for thread in session.resolve_attempt_threads(target_attempt):
+        await store.ensure_thread_events_loaded(session, thread.id)
+    messages = build_attempt_chat_messages(
+        target_attempt,
+        attempts_by_id={str(attempt.id): attempt for attempt in session.attempts.values()},
+        session=session,
+    )
+    return ConversationMapResponse(
+        items=build_conversation_map(messages),
+        total_bubbles=len(extract_typed_bubbles(messages)),
+        attempt_id=target_attempt.id,
+        attempt_index=target_attempt.index,
+    )
 
 
 @router.get("/{session_identifier}/messages", response_model=PaginatedMessagesResponse)

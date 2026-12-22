@@ -2559,6 +2559,41 @@ export function useThreadStream(
     }
   }, [agentId, sessionId, threadId, apiBatchSize]);
 
+  const loadMessagesAround = useCallback(async (bubbleId: string) => {
+    if (!agentId || !sessionId) return false;
+    try {
+      const queryOpts = {
+        aroundId: bubbleId,
+        limit: apiBatchSize,
+        includeReasoning: showReasoningRef.current,
+        includeToolCalls: showToolCallsRef.current,
+        includeHealth: showHealthRef.current,
+        ...(attemptId && !threadId ? { attemptId } : {}),
+      };
+      const res = threadId
+        ? archived
+          ? await getArchivedThreadMessages(agentId, sessionId, threadId, queryOpts)
+          : await getThreadMessages(agentId, sessionId, threadId, queryOpts)
+        : archived
+          ? await getArchivedSessionMessages(agentId, sessionId, queryOpts)
+          : await getSessionMessages(agentId, sessionId, queryOpts);
+      setMessages(res.messages || []);
+      setHasMoreBefore(Boolean(res.has_more_before));
+      hasMoreBeforeRef.current = Boolean(res.has_more_before);
+      setHasMoreAfter(Boolean(res.has_more_after));
+      hasMoreAfterRef.current = Boolean(res.has_more_after);
+      setOldestBubbleId(res.oldest_bubble_id || null);
+      oldestBubbleIdRef.current = res.oldest_bubble_id || null;
+      setNewestBubbleId(res.newest_bubble_id || null);
+      newestBubbleIdRef.current = res.newest_bubble_id || null;
+      setTotalBubbles(res.total_bubbles || 0);
+      return true;
+    } catch (err) {
+      console.error("Failed to navigate to conversation position:", err);
+      return false;
+    }
+  }, [agentId, sessionId, threadId, apiBatchSize, attemptId, archived]);
+
   const jumpToLatest = useCallback(async () => {
     if (!agentId || !sessionId) return;
     try {
@@ -2955,6 +2990,7 @@ export function useThreadStream(
     totalBubbles,
     loadOlderMessages,
     loadNewerMessages,
+    loadMessagesAround,
     jumpToLatest,
     syncVisibilityWindow,
     pruneMemory,

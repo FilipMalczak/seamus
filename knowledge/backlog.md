@@ -465,6 +465,11 @@ Persistent record of work intentionally left outstanding across the project, mai
 
 ## Technical debt
 
+### Conversation Map Eagerly Materializes Attempt Messages
+- **Current Problem**: The live and archive conversation-map endpoints hydrate all events for the selected attempt and build full `ChatMessageResponse` objects in memory before projecting stable IDs and labels. The response omits transcript bodies, but server memory and CPU still scale with the entire attempt history.
+- **Improvement**: If real session sizes make endpoint latency or memory material, implement an event/SQL-level projection that extracts stable bubble IDs, transitions, and comment positions without constructing transcript message bodies; preserve the current bubble ordering and comment-anchor semantics.
+- **Provenance**: [0132-focused-session-conversation-map.md](../decisions/0132-focused-session-conversation-map.md), [INV-097](./invariants.md#inv-097-focused-session-conversation-map-projection-and-navigation), `src/seamus/server/routes/sessions.py`, `src/seamus/server/routes/archive.py`, `src/seamus/harness/messages.py`.
+
 ### Whole Plan Document Rides on Every Inspect Response
 - **Current Problem**: The Inspector's `plan_document` is reported untrimmed ([INV-088](./invariants.md#inv-088-plan-documents-are-read-from-workspace-and-archived-out-of-it)), so `GET .../inspect` now serializes the entire plan on every fetch and every refresh — up to the 2 MB ceiling — even when the operator is looking at an unrelated inspector tab and never opens the Planning section. The document is read from disk on each report build with no dedicated route, caching, or conditional-request support.
 - **Improvement**: Split the plan document out of the inspect report into its own endpoint, or serve it conditionally (`ETag`/`If-None-Match`, or a size/mtime fingerprint) so an unchanged plan is not re-serialized on refresh; the Planning tab then fetches the body only when its section is expanded.

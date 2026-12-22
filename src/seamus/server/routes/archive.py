@@ -44,7 +44,9 @@ from seamus.harness.artifacts import ArtifactResolver
 from seamus.harness.inspector import AgentInspectReport, InspectDirs, build_inspect_report
 from seamus.harness.messages import (
     build_attempt_chat_messages,
+    build_conversation_map,
     build_thread_chat_messages,
+    extract_typed_bubbles,
     paginate_chat_messages,
 )
 from seamus.persistence.workspace import get_workspace_manager
@@ -64,6 +66,7 @@ from seamus.server.schemas import (
     ArchiveWorkspaceState,
     AttemptDetailResponse,
     AttemptSummaryResponse,
+    ConversationMapResponse,
     EntityMetadataSchema,
     PaginatedMessagesResponse,
     SessionDiffResponse,
@@ -254,6 +257,38 @@ async def get_archived_attempt(
     except EntityNotFoundError as exc:
         raise _not_found(exc) from exc
     return attempt_to_detail(attempt)
+
+
+@router.get(f"{_PREFIX}/conversation-map", response_model=ConversationMapResponse)
+async def get_archived_session_conversation_map(
+    agent_identifier: str,
+    session_identifier: str,
+    attempt_id: str | None = None,
+) -> ConversationMapResponse:
+    index = await _archive_index()
+    try:
+        _, session = _load_session(index, agent_identifier, session_identifier)
+        target_attempt = (
+            resolve_archived_attempt(session, attempt_id) if attempt_id else session.head_attempt
+        )
+    except AmbiguousArchiveIdentifier as exc:
+        raise _conflict(exc) from exc
+    except EntityNotFoundError as exc:
+        raise _not_found(exc) from exc
+
+    for thread in session.resolve_attempt_threads(target_attempt):
+        await load_thread_events(session, thread.id)
+    messages = build_attempt_chat_messages(
+        target_attempt,
+        attempts_by_id={str(attempt.id): attempt for attempt in session.attempts.values()},
+        session=session,
+    )
+    return ConversationMapResponse(
+        items=build_conversation_map(messages),
+        total_bubbles=len(extract_typed_bubbles(messages)),
+        attempt_id=target_attempt.id,
+        attempt_index=target_attempt.index,
+    )
 
 
 @router.get(f"{_PREFIX}/messages", response_model=PaginatedMessagesResponse)

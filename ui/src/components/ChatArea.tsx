@@ -146,6 +146,9 @@ interface ChatAreaProps {
   /** Archived sessions render read-only against the /archive API surface. */
   archived?: boolean;
   onRefreshArchive?: () => Promise<void>;
+  mapTargetId?: string | null;
+  onMapTargetHandled?: () => void;
+  onMapViewportChange?: (viewport: { firstBubbleId: string | null; lastBubbleId: string | null }) => void;
 }
 
 export function ChatArea({
@@ -198,6 +201,9 @@ export function ChatArea({
   onUsageUpdate,
   archived = false,
   onRefreshArchive,
+  mapTargetId,
+  onMapTargetHandled,
+  onMapViewportChange,
 }: ChatAreaProps) {
   const draftKey = composerDraftKey({
     sessionId,
@@ -287,6 +293,7 @@ export function ChatArea({
     pruneMemory,
     refreshMessages,
     trailingHiddenRef,
+    loadMessagesAround,
   } = useThreadStream(
     agentId,
     sessionId,
@@ -694,6 +701,46 @@ export function ChatArea({
     ? compactGaps?.get(TRAILING_GAP_KEY) ?? null
     : null;
 
+  useEffect(() => {
+    const viewport = viewportRef.current;
+    if (!viewport || !onMapViewportChange) return;
+    const bounds = viewport.getBoundingClientRect();
+    const visible = Array.from(viewport.querySelectorAll("[data-bubble-id]"))
+      .filter((node) => {
+        const rect = node.getBoundingClientRect();
+        return rect.bottom > bounds.top && rect.top < bounds.bottom;
+      });
+    onMapViewportChange({
+      firstBubbleId: visible[0]?.getAttribute("data-bubble-id") ?? null,
+      lastBubbleId: visible.at(-1)?.getAttribute("data-bubble-id") ?? null,
+    });
+  }, [messages, renderedMessages, focusMessages, onMapViewportChange]);
+
+  useEffect(() => {
+    if (!mapTargetId || !onMapTargetHandled) return;
+    let cancelled = false;
+    const navigate = async () => {
+      const escapedTargetId = typeof CSS !== "undefined" && CSS.escape
+        ? CSS.escape(mapTargetId)
+        : mapTargetId.replace(/["\\]/g, "\\$&");
+      let target = viewportRef.current?.querySelector(`[data-bubble-id="${escapedTargetId}"]`);
+      if (!target) {
+        const loaded = await loadMessagesAround(mapTargetId);
+        if (!loaded || cancelled) return;
+        requestAnimationFrame(() => {
+          const found = viewportRef.current?.querySelector(`[data-bubble-id="${escapedTargetId}"]`);
+          found?.scrollIntoView({ block: "center", behavior: "smooth" });
+          if (found) onMapTargetHandled();
+        });
+        return;
+      }
+      target.scrollIntoView({ block: "center", behavior: "smooth" });
+      onMapTargetHandled();
+    };
+    void navigate();
+    return () => { cancelled = true; };
+  }, [mapTargetId, onMapTargetHandled, loadMessagesAround]);
+
   // Notify parent of active thread status changes
   useEffect(() => {
     onStatusChange?.(status);
@@ -727,6 +774,17 @@ export function ChatArea({
         closestId = node.getAttribute("data-bubble-id");
       }
     });
+
+    if (onMapViewportChange) {
+      const visible = Array.from(bubbleElements).filter((node) => {
+        const rect = node.getBoundingClientRect();
+        return rect.bottom > containerRect.top && rect.top < containerRect.bottom;
+      });
+      onMapViewportChange({
+        firstBubbleId: visible[0]?.getAttribute("data-bubble-id") ?? null,
+        lastBubbleId: visible.at(-1)?.getAttribute("data-bubble-id") ?? null,
+      });
+    }
 
     if (closestId) {
       setAnchorBubbleId(closestId);
@@ -764,6 +822,7 @@ export function ChatArea({
     allBubbles.length,
     memoryBatchSize,
     pruneMemory,
+    onMapViewportChange,
   ]);
 
   useLayoutEffect(() => {

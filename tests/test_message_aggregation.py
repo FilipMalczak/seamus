@@ -1,15 +1,24 @@
 """Unit tests for event-to-bubble aggregation, bubble extraction, and pagination."""
 
+from datetime import UTC, datetime
 from typing import Any
+from uuid import UUID
 
 from seamus.domain.artifacts import SUPERVISORY_MESSAGE_INDICATOR
 from seamus.harness.messages import (
     aggregate_events_to_chat_messages,
+    build_conversation_map,
     extract_branchable_bubbles,
     extract_bubbles_from_messages,
     paginate_chat_messages,
 )
-from seamus.server.schemas import ChatMessageResponse, MessagePartSchema, ToolCallRecordSchema
+from seamus.server.schemas import (
+    ChatMessageResponse,
+    CommentInfoSchema,
+    MessagePartSchema,
+    ThreadTransitionInfoSchema,
+    ToolCallRecordSchema,
+)
 
 
 def test_aggregate_events_user_and_assistant_turn() -> None:
@@ -1059,6 +1068,60 @@ def test_daemon_events_build_single_system_message_without_touching_assistant() 
 
     # A genuine run that produced assistant text must not gain a stopped marker.
     assert all(m.inferenceStopped is None for m in messages)
+
+
+def test_conversation_map_projects_comments_transitions_and_visible_messages() -> None:
+    messages = [
+        ChatMessageResponse(id="u1", role="user", text="first", timestamp="2025-01-01T00:00:00Z"),
+        ChatMessageResponse(
+            id="comment-c1",
+            role="system",
+            text="note",
+            timestamp="2025-01-01T00:00:01Z",
+            comment=CommentInfoSchema(
+                id=UUID("00000000-0000-0000-0000-0000000000c1"),
+                thread_id=UUID("00000000-0000-0000-0000-0000000000c1"),
+                text="note",
+                anchor_seq=1,
+                sort_order=0,
+                created_at=datetime(2025, 1, 1, 0, 0, 1, tzinfo=UTC),
+                updated_at=datetime(2025, 1, 1, 0, 0, 1, tzinfo=UTC),
+            ),
+        ),
+        ChatMessageResponse(id="u2", role="user", text="second", timestamp="2025-01-01T00:00:02Z"),
+    ]
+
+    items = build_conversation_map(messages)
+
+    assert [(item.id, item.kind) for item in items] == [
+        ("u1", "message"),
+        ("comment-c1", "comment"),
+        ("u2", "message"),
+    ]
+    assert all(not hasattr(item, "text") for item in items)
+
+
+def test_conversation_map_transition_targets_next_message_and_has_truthful_bubble_count() -> None:
+    from seamus.harness.messages import extract_typed_bubbles
+
+    messages = [
+        ChatMessageResponse(
+            id="transition-t2",
+            role="system",
+            text="",
+            timestamp="2025-01-01T00:00:01Z",
+            threadTransition=ThreadTransitionInfoSchema(threadId="t2", threadName="Follow-up"),
+        ),
+        ChatMessageResponse(id="u2", role="user", text="second", timestamp="2025-01-01T00:00:02Z"),
+    ]
+
+    items = build_conversation_map(messages)
+
+    assert [(item.id, item.kind) for item in items] == [
+        ("transition-t2", "transition"),
+        ("u2", "message"),
+    ]
+    assert len(items) == len(extract_typed_bubbles(messages))
 
 
 def test_daemon_bubbles_are_one_kind_and_paginate() -> None:

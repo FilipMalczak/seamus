@@ -11,6 +11,8 @@ import type {
   BudgetInspectInfo,
   ClickResult,
   ConfigTemplateResponse,
+  ConversationMapResponse,
+  MapItem,
   CredentialImpactResponse,
   CredentialItem,
   CredentialListResponse,
@@ -715,6 +717,33 @@ function buildMessagesQuery(options?: GetMessagesOptions): string {
   if (options?.attemptId) params.set("attempt_id", options.attemptId);
   return params.toString() ? `?${params.toString()}` : "";
 }
+
+export async function fetchMap(
+  agentId: string,
+  sessionId: string,
+  attemptId?: string | null,
+  archived = false,
+): Promise<MapItem[]> {
+  const params = new URLSearchParams();
+  if (attemptId) params.set("attempt_id", attemptId);
+  const query = params.toString() ? `?${params.toString()}` : "";
+  const base = archived
+    ? `${archiveBase(agentId, sessionId)}/conversation-map`
+    : `${BASE_URL}/agent/${encodeURIComponent(agentId)}/session/${encodeURIComponent(sessionId)}/conversation-map`;
+  const res = await fetch(`${base}${query}`);
+  const response = await handleResponse<ConversationMapResponse>(res);
+  return response.items;
+}
+
+export const getSessionConversationMap = async (
+  agentId: string,
+  sessionId: string,
+  attemptId?: string | null,
+  archived = false,
+): Promise<ConversationMapResponse> => {
+  const items = await fetchMap(agentId, sessionId, attemptId, archived);
+  return { items, total_bubbles: items.length, attempt_id: attemptId ?? "", attempt_index: 0 };
+};
 
 export async function getSessionMessages(
   agentId: string,

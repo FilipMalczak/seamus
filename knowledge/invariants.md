@@ -634,6 +634,18 @@ Properties and rules that must always hold across the repository.
 - **Enforcement**: Browser preference state and retained panel rendering in `App.tsx`, focus header/projection and activity control in `ChatArea.tsx` and `App.css`, and UI component tests.
 
 
+### INV-097: Focused Session Conversation Map Projection and Navigation
+- **Statement**:
+  1. **Strict presentation gate**: The conversation map appears only when focus mode is active and selection is the merged session-wide view; it is absent in developer, ordinary session, and isolated-thread presentations.
+  2. **Body-free map contract**: Live and archived projections include stable bubble IDs, timestamps, message/transition/comment kinds, and selected-attempt metadata, but never transcript bodies. They cover the selected attempt's resolved timeline, independent of the ChatArea's currently loaded/pruned window.
+  3. **Chat owns navigation**: The map reports a viewport derived from visible DOM bubble IDs and sends navigation by stable bubble ID. ChatArea loads around unloaded IDs and performs the scroll, retaining its existing pagination and scroll ownership.
+  4. **Comments remain positional annotations**: A comment marker is associated with its position in the resolved event ordering and targets a nearby navigable message when available; comment content is not returned by the map API and no positional-anchor persistence is introduced.
+  5. **Bounded response, eager server projection**: The endpoint does not transfer transcript bodies, but it currently hydrates and aggregates the full selected attempt in server memory to construct the projection; memory and CPU scale with that attempt's history.
+- **Rationale**: A truthful full-session map cannot be derived from a pruned client window. Keeping the response body-free and Chat as the sole navigation owner avoids duplicating transcript state, while the explicit eager-server tradeoff remains visible for future scaling decisions.
+- **Justification**: [REQ-083](./requirements.md#req-083-focused-session-conversation-map), [0132-focused-session-conversation-map.md](../decisions/0132-focused-session-conversation-map.md).
+- **Enforcement**: `build_conversation_map()` in `src/seamus/harness/messages.py`, live/archive `conversation-map` routes, `ConversationMap.tsx`, ChatArea viewport/navigation bridge, and projection/UI tests.
+
+
 ### INV-096: Agent Avatar Identity and Provisioning
 - **Statement**:
   1. **UUID-only identity**: An agent avatar is a deterministic function of the immutable agent UUID; names and mutable configuration do not affect its generated SVG. Generation uses an isolated UUID-seeded RNG and never changes Python's global random state.

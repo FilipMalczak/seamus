@@ -25,6 +25,11 @@ import { ArtifactRenderer } from "./components/ArtifactRenderer";
 import { AgentInspector, type InspectorSubTab } from "./components/AgentInspector";
 import { ChangesViewer } from "./components/ChangesViewer";
 import { ChatArea } from "./components/ChatArea";
+import {
+  ConversationMap,
+  shouldShowConversationMap,
+  type ConversationMapViewport,
+} from "./components/ConversationMap";
 import { ChatStreamToggles } from "./components/ChatStreamToggles";
 import { ConfigModal } from "./components/ConfigModal";
 import { GitDetailsView } from "./components/GitDetailsView";
@@ -94,6 +99,11 @@ export function App() {
     return "active";
   });
   const archiveMode = sidebarMode === "archived";
+  const [mapTargetId, setMapTargetId] = useState<string | null>(null);
+  const [mapViewport, setMapViewport] = useState<ConversationMapViewport>({
+    firstBubbleId: null,
+    lastBubbleId: null,
+  });
   const [showReasoning, setShowReasoning] = useState<boolean>(() =>
     readBooleanStorage(SHOW_REASONING_STORAGE_KEY, true)
   );
@@ -893,11 +903,12 @@ export function App() {
 
           <div className="main-panel-content">
             <div
+              className={focusMode && selectedThreadId === null ? "focus-session-conversation-layout" : undefined}
               style={{
                 display: focusMode || activeMainTab === "chat" ? "flex" : "none",
                 height: "100%",
                 width: "100%",
-                flexDirection: "column",
+                flexDirection: focusMode && selectedThreadId === null ? "row" : "column",
               }}
             >
               {!archiveMode && activeSession?.runnability && !activeSession.runnability.ok && (
@@ -921,6 +932,9 @@ export function App() {
               )}
               <ChatArea
                 focusMode={focusMode}
+                mapTargetId={focusMode && selectedThreadId === null ? mapTargetId : null}
+                onMapTargetHandled={() => setMapTargetId(null)}
+                onMapViewportChange={setMapViewport}
                 agentId={selectedAgentId}
                 agentName={activeAgent?.name || null}
                 sessionId={selectedSessionId}
@@ -1088,6 +1102,16 @@ export function App() {
                 }}
                 onNavigateToSession={handleNavigateToSession}
               />
+              {shouldShowConversationMap(focusMode, selectedThreadId === null, activeMainTab) && (
+                <ConversationMap
+                  agentId={selectedAgentId}
+                  sessionId={selectedSessionId}
+                  attemptId={selectedAttemptId}
+                  archived={archiveMode}
+                  viewport={mapViewport}
+                  onNavigate={setMapTargetId}
+                />
+              )}
             </div>
 
             {activeMainTab === "inspector" && (

@@ -3187,6 +3187,85 @@ body {
   flex-shrink: 0;
 }
 
+.focus-session-conversation-layout {
+  min-width: 0;
+  min-height: 0;
+  align-items: stretch;
+  gap: 0.75rem;
+}
+
+.conversation-map {
+  display: flex;
+  height: 100%;
+  box-sizing: border-box;
+  flex: 0 0 3rem;
+  min-height: 0;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.8rem 0.35rem;
+  border-left: 1px solid var(--border-color);
+  color: var(--text-muted);
+}
+
+.conversation-map-track {
+  position: relative;
+  width: 1.4rem;
+  flex: 1;
+  min-height: 6rem;
+  border-radius: 0.7rem;
+  background: var(--bg-secondary);
+  touch-action: none;
+  cursor: crosshair;
+}
+
+.conversation-map-viewport {
+  position: absolute;
+  right: 0;
+  left: 0;
+  min-height: 2px;
+  border: 1px solid var(--accent-primary);
+  border-radius: 0.7rem;
+  background: color-mix(in srgb, var(--accent-primary) 22%, transparent);
+  pointer-events: none;
+}
+
+.conversation-map-marker {
+  position: absolute;
+  z-index: 1;
+  left: 50%;
+  width: 0.5rem;
+  height: 0.5rem;
+  padding: 0;
+  transform: translate(-50%, -50%);
+  border: 1px solid var(--bg-primary);
+  border-radius: 50%;
+  background: var(--text-muted);
+  cursor: pointer;
+}
+
+.conversation-map-marker-transition {
+  width: 0.7rem;
+  height: 0.7rem;
+  border-radius: 2px;
+  background: var(--accent-primary);
+}
+
+.conversation-map-marker-comment {
+  border-radius: 1px;
+  background: var(--warning-color);
+}
+
+.conversation-map-marker:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}
+
+.conversation-map-label {
+  font-size: 0.65rem;
+  writing-mode: vertical-rl;
+}
+
 .focus-mode .main-panel-tabs {
   display: none;
 }
@@ -3198,6 +3277,11 @@ body {
 .focus-mode .main-panel-content > :nth-child(n + 2) {
   display: none !important;
   pointer-events: none;
+}
+
+.focus-session-conversation-layout > .chat-main {
+  min-width: 0;
+  min-height: 0;
 }
 
 .chat-focus-mode .chat-breadcrumbs {
