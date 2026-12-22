@@ -617,6 +617,7 @@ def test_staggered_wakeup_hydration_retry_and_unpushed_commit_sync(tmp_path: Pat
     bare_session_repo = bare_root / org_name / f"session-{session.id}.git"
     bare_files = subprocess.check_output(
         ["git", f"--git-dir={bare_session_repo}", "ls-tree", "-r", "--name-only", "main"],
+        cwd=tmp_path,
         text=True,
     ).splitlines()
     assert "data/offline_note.md" in bare_files
