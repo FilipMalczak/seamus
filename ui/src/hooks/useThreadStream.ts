@@ -364,6 +364,7 @@ export function useThreadStream(
     attemptId?: string | null;
     isHistoricalAttempt?: boolean;
     archived?: boolean;
+    focusOnly?: boolean;
     onAttemptTransition?: (event: any) => void;
     onSessionPausedChange?: (event: any) => void;
     onUsageUpdate?: (event: UsageUpdatedEvent) => void;
@@ -374,6 +375,8 @@ export function useThreadStream(
   const isHistoricalAttempt = Boolean(visibility?.isHistoricalAttempt);
   // Archived sessions read from the read-only /archive surface and never write.
   const archived = Boolean(visibility?.archived);
+  const focusOnlyRef = useRef<boolean>(Boolean(visibility?.focusOnly));
+  focusOnlyRef.current = Boolean(visibility?.focusOnly);
 
   // Archived sessions read artifacts from the restored read-only clone instead of the live store.
   const readArtifact = (kind: string, name: string) =>
@@ -663,7 +666,28 @@ export function useThreadStream(
       });
       return changed ? next : prev;
     });
-  }, [artifacts, messages]);
+
+    // Also attach embedded artifacts that have no stub yet (e.g. if refreshArtifacts
+    // finished before fetchInitial populated messages, or if ARTIFACT_CREATED was absent).
+    if (messages.length > 0) {
+      for (const art of artifacts) {
+        if (art.manifest?.exposition === "tabbed") continue;
+        const artId = art.uuid || art.name;
+        const alreadyAttached = messages.some((m) =>
+          m.parts?.some(
+            (p) =>
+              p.type === "artifact" &&
+              (p.artifact?.uuid === artId ||
+                p.artifact?.name === artId ||
+                p.id === `artifact-${artId}`)
+          )
+        );
+        if (!alreadyAttached) {
+          attachArtifactToMessages(art);
+        }
+      }
+    }
+  }, [artifacts, messages, attachArtifactToMessages]);
 
   // Poll status occasionally or fetch initial status
   useEffect(() => {
@@ -701,7 +725,8 @@ export function useThreadStream(
     }
   }, [sessionStatus]);
 
-  // Connect to SSE stream
+  // History fetches are independent of the shared SSE connection so presentation mode changes
+  // can reload cursors without interrupting live updates.
   useEffect(() => {
     if (!agentId || !sessionId) {
       setMessages([]);
@@ -722,17 +747,6 @@ export function useThreadStream(
     hasOmittedReasoningRef.current = false;
     hasOmittedToolCallsRef.current = false;
     hasOmittedHealthRef.current = false;
-    setLiveHealth(null);
-    runActiveRef.current = false;
-    sawTextInRunRef.current = false;
-    lastNonTextKindRef.current = "none";
-    lastToolNameRef.current = null;
-    sawArtifactInRunRef.current = false;
-    hadErrorInRunRef.current = false;
-    currentRunIdRef.current = null;
-    currentTextMsgRoleRef.current = "assistant";
-    setStreamError(null);
-    setStreamErrorDetails(null);
 
     let active = true;
     const fetchInitial = async () => {
@@ -743,6 +757,7 @@ export function useThreadStream(
           includeReasoning: showReasoningRef.current,
           includeToolCalls: showToolCallsRef.current,
           includeHealth: showHealthRef.current,
+          focusOnly: focusOnlyRef.current,
           ...(attemptId && !threadId ? { attemptId } : {}),
         };
         const res = threadId
@@ -781,6 +796,28 @@ export function useThreadStream(
       }
     };
     void fetchInitial();
+    return () => {
+      active = false;
+    };
+  }, [agentId, sessionId, threadId, apiBatchSize, attemptId, archived, visibility?.focusOnly]);
+
+  // Connect to SSE stream
+  useEffect(() => {
+    if (!agentId || !sessionId) {
+      return;
+    }
+
+    setLiveHealth(null);
+    runActiveRef.current = false;
+    sawTextInRunRef.current = false;
+    lastNonTextKindRef.current = "none";
+    lastToolNameRef.current = null;
+    sawArtifactInRunRef.current = false;
+    hadErrorInRunRef.current = false;
+    currentRunIdRef.current = null;
+    currentTextMsgRoleRef.current = "assistant";
+    setStreamError(null);
+    setStreamErrorDetails(null);
 
     let activeToolGroupId: string | null = null;
     const onEventHandler = (event: any) => {
@@ -2420,9 +2457,7 @@ export function useThreadStream(
     };
 
     if (isHistoricalAttempt || archived) {
-      return () => {
-        active = false;
-      };
+      return;
     }
 
     const unsubscribe = threadId
@@ -2437,7 +2472,6 @@ export function useThreadStream(
         );
 
     return () => {
-      active = false;
       unsubscribe();
     };
   }, [agentId, sessionId, threadId, apiBatchSize, attemptId, isHistoricalAttempt]);
@@ -2461,6 +2495,7 @@ export function useThreadStream(
         includeReasoning: showReasoningRef.current,
         includeToolCalls: showToolCallsRef.current,
         includeHealth: showHealthRef.current,
+        focusOnly: focusOnlyRef.current,
         ...(attemptId && !threadId ? { attemptId } : {}),
       };
       const res = threadId
@@ -2516,6 +2551,7 @@ export function useThreadStream(
         includeReasoning: showReasoningRef.current,
         includeToolCalls: showToolCallsRef.current,
         includeHealth: showHealthRef.current,
+        focusOnly: focusOnlyRef.current,
         ...(attemptId && !threadId ? { attemptId } : {}),
       };
       const res = threadId
@@ -2603,6 +2639,7 @@ export function useThreadStream(
         includeReasoning: showReasoningRef.current,
         includeToolCalls: showToolCallsRef.current,
         includeHealth: showHealthRef.current,
+        focusOnly: focusOnlyRef.current,
         ...(attemptId && !threadId ? { attemptId } : {}),
       };
       const res = threadId
@@ -2650,6 +2687,7 @@ export function useThreadStream(
           includeReasoning: showReasoningRef.current,
           includeToolCalls: showToolCallsRef.current,
           includeHealth: showHealthRef.current,
+          focusOnly: focusOnlyRef.current,
           ...(attemptId && !threadId ? { attemptId } : {}),
         };
         const res = threadId
@@ -2709,7 +2747,7 @@ export function useThreadStream(
       const needsToolCallsUpfetch = showToolCalls && hasOmittedToolCallsRef.current;
       const needsHealthUpfetch = showHealth && hasOmittedHealthRef.current;
       if (!needsReasoningUpfetch && !needsToolCallsUpfetch && !needsHealthUpfetch) {
-        return;
+        if (!focusOnlyRef.current) return;
       }
 
       const reqId = ++visibilityReqIdRef.current;
@@ -2722,6 +2760,7 @@ export function useThreadStream(
             includeReasoning: showReasoning,
             includeToolCalls: showToolCalls,
             includeHealth: showHealth,
+            focusOnly: focusOnlyRef.current,
             ...(attemptId && !threadId ? { attemptId } : {}),
           }
         : {
@@ -2730,18 +2769,24 @@ export function useThreadStream(
             includeReasoning: showReasoning,
             includeToolCalls: showToolCalls,
             includeHealth: showHealth,
+            focusOnly: focusOnlyRef.current,
             ...(attemptId && !threadId ? { attemptId } : {}),
           };
 
       try {
         const res = threadId
-          ? await getThreadMessages(agentId, sessionId, threadId, queryOpts)
-          : await getSessionMessages(agentId, sessionId, queryOpts);
+          ? archived
+            ? await getArchivedThreadMessages(agentId, sessionId, threadId, queryOpts)
+            : await getThreadMessages(agentId, sessionId, threadId, queryOpts)
+          : archived
+            ? await getArchivedSessionMessages(agentId, sessionId, queryOpts)
+            : await getSessionMessages(agentId, sessionId, queryOpts);
         if (reqId !== visibilityReqIdRef.current) return;
 
         hasOmittedReasoningRef.current = !showReasoning;
         hasOmittedToolCallsRef.current = !showToolCalls;
         hasOmittedHealthRef.current = !showHealth;
+        if (typeof res.total_bubbles === "number") setTotalBubbles(res.total_bubbles);
         if (useTail && !res.has_more_after) {
           setMessages((prev) => {
             const resIds = new Set((res.messages || []).map((m) => m.id));
@@ -2772,7 +2817,7 @@ export function useThreadStream(
         }
       }
     },
-    [agentId, sessionId, threadId, apiBatchSize]
+    [agentId, sessionId, threadId, apiBatchSize, archived]
   );
 
   const pruneMemory = useCallback(

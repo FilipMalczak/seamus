@@ -32,6 +32,12 @@ Persistent record of work intentionally left outstanding across the project, mai
 
 ## Deferred
 
+### Configurable Git Shim Remote URL Policies (Asymmetric Pull/Push Targets)
+- **Description**: Add higher configurability for how the in-sandbox Git RPC shim maps `origin` for read/pull vs. push operations in managed directories (e.g., allowing a repository or agent to pull from upstream while pushing only to the Gitea session fork/mirror instead of chaining all the way to upstream, or configuring distinct fetch/push URLs).
+- **Why Deferred**: [0139-git-shim-upstream-remotes-and-chained-sync.md](../decisions/0139-git-shim-upstream-remotes-and-chained-sync.md) standardizes on exposing the actual upstream as `origin` and chaining `git pull` (`Upstream → Mirror → Fork → Sandbox`) and `git push` (`Sandbox → Fork → Mirror → Upstream`) behind a single `git` command. Per-repo or per-direction URL policy overrides add configuration surface that is not yet needed.
+- **Revisit Trigger**: When workflows require agents to push autonomously to Gitea only while still pulling from upstream, or require asymmetric pull/push remote policies per mounted repository.
+- **Provenance**: [0139-git-shim-upstream-remotes-and-chained-sync.md](../decisions/0139-git-shim-upstream-remotes-and-chained-sync.md), `src/seamus/harness/git_shim.py`.
+
 ### Search and Filtering over User Metadata and Comments
 - **Description**: Provide a way to find annotated work by its own annotations: query/filter agents, sessions, and threads by `labels` and `properties`, free-text search over `notes`, and jump-to-hit over thread comments from the sidebar and the merged session view. Would need a SQL-side query surface (JSONB/GIN indexes on `metadata_json` in PostgreSQL, with a degraded fallback on SQLite) plus matching UI affordances.
 - **Why Deferred**: [0124-user-metadata-and-comments.md](../decisions/0124-user-metadata-and-comments.md) ships metadata and comments as *read and write* annotation only. The tree is small enough that indicators and pills are sufficient for discovery, and designing the query surface before real annotation habits exist risks indexing the wrong thing. The JSON representation and the slug/property validation are already in place, so the storage work stays additive.
@@ -463,6 +469,20 @@ Persistent record of work intentionally left outstanding across the project, mai
 - **Provenance**: [0115-session-movability-and-manual-ordering.md](../decisions/0115-session-movability-and-manual-ordering.md), [0112-planning-tab-and-plan-archival.md](../decisions/0112-planning-tab-and-plan-archival.md), `src/seamus/persistence/workspace.py` (`open_sync_pr`, `move_session_between_agents`).
 
 
+### Auto-Sync Between External Forge PR and Gitea Session Fork PR
+- **Description**: Automatically synchronize state, title, description, and branch/head updates between the external forge Pull Request (e.g. GitHub) and the paired Pull Request in the session's Gitea fork (`agent-<hex>/project-<name>-<hash8>-<session_hash>`).
+- **Why Deferred**: [0138-forges-and-pull-requests.md](../decisions/0138-forges-and-pull-requests.md) establishes creation-time pairing (0/1 open PR per mounted repo per session, created on both the external forge and the Gitea session fork). Keeping both PRs continuously synchronized requires webhook/polling infrastructure and conflict-resolution rules for edits made outside Seamus.
+- **Revisit Trigger**: When operators routinely edit PR metadata or merge/close PRs externally and want Gitea fork PRs (and Seamus's local PR state) to stay automatically in sync.
+- **Provenance**: [0138-forges-and-pull-requests.md](../decisions/0138-forges-and-pull-requests.md), `src/seamus/forges/`, `src/seamus/persistence/external_repo.py`.
+
+
+### Reading and Writing External Forge PR Comments and Review Threads
+- **Description**: Support fetching, displaying, and posting PR comments and inline code review threads between Seamus and external forges (starting with GitHub), including surfacing reviewer feedback in the session UI or to the agent.
+- **Why Deferred**: Initial forge integration ([0138-forges-and-pull-requests.md](../decisions/0138-forges-and-pull-requests.md)) scopes to PR creation, branch selection, and AI-assisted title/description generation. Review-thread ingestion and reply workflows require dedicated UI surfaces, forge API pagination/mutation methods, and clear rules for whether/when comments become agent-visible.
+- **Revisit Trigger**: When operators want to review and respond to external PR feedback or feed PR review comments directly into an agent session from Seamus.
+- **Provenance**: [0138-forges-and-pull-requests.md](../decisions/0138-forges-and-pull-requests.md), `src/seamus/forges/`.
+
+
 ## Technical debt
 
 ### Conversation Map Eagerly Materializes Attempt Messages
@@ -769,6 +789,11 @@ Persistent record of work intentionally left outstanding across the project, mai
 - **Rationale**: [0119](../decisions/0119-ui-design-rules-and-branch-name-copy.md) established the rulebook and made only the `GIT details` tab compliant; the rest of the UI diverges in ways that will otherwise stay invisible and keep accumulating. The audit is deliberately scoped to *producing the per-surface entries* so the actual realignment stays reviewable feature by feature.
 - **Provenance**: [design.md](./design.md), [0119-ui-design-rules-and-branch-name-copy.md](../decisions/0119-ui-design-rules-and-branch-name-copy.md), [conventions.md](./conventions.md#ui-design-rules), `ui/src/utils/clipboard.ts`.
 
+### Automatically Add Timing Details and Labels to Created PRs
+- **Description**: Extend the PR session-details prefix ([0138-forges-and-pull-requests.md](../decisions/0138-forges-and-pull-requests.md), which already prepends total and per-stage/role/model cost and token usage when `add_session_details` is enabled) to also include timing details (e.g. elapsed wall-clock / active duration such as `"took 2h"`) and automatically apply relevant labels (models, modes/phases, or cost/duration tags) on the external forge PR and Gitea twin.
+- **Rationale**: Completes full operational provenance on created PRs without manual tagging or timing lookups.
+- **Provenance**: [0138-forges-and-pull-requests.md](../decisions/0138-forges-and-pull-requests.md), [0097-llm-usage-and-cost-tracking.md](../decisions/0097-llm-usage-and-cost-tracking.md), `src/seamus/forges/`, `src/seamus/harness/usage.py`.
+
 ## Not formalized
 
 - [HIGH] I think that the exact context (the inference-level message stream) is incorrect after branching off; it happened a bunch of times that after the error, when branched to retry, the agent asked for clarifications on what its supposed to do now (well, more like a confirmation) ; put lots of work here, unclear if still occurs, so keeping this entry for a while
@@ -782,6 +807,8 @@ Persistent record of work intentionally left outstanding across the project, mai
 - In scenario examples/steerable/budgeting/03-grace-then-pause.json the supervisor message about busget has duplicated line
 - More thorough manual testing is needed
 - "no thresholds" should be allowed
+
+- "Show/Hide external" (about branches in GIT details tab) sould be right-aligned, next to "Show/hide internal"
 
 - costs per thread should be summed across thread attempts; they should always sum to toal cost of session (so, session cost is also taken across attempts)
 

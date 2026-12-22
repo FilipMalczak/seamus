@@ -99,6 +99,20 @@ def test_session_and_thread_messages_pagination(client: TestClient) -> None:
     assert data_session["has_more_after"] is False
     assert data_session["newest_bubble_id"] == "t2-msg-39"
 
+    focused_thread = client.get(
+        f"/api/v-alpha/agent/{agent.id}/session/{session.id}/thread/{t1.id}/messages"
+        "?focus_only=true&limit=1&tail=true"
+    )
+    assert focused_thread.status_code == 200
+    assert focused_thread.json()["total_bubbles"] == 30
+    assert focused_thread.json()["oldest_bubble_id"] == "t1-msg-29"
+    focused_session = client.get(
+        f"/api/v-alpha/agent/{agent.id}/session/{session.id}/messages"
+        "?focus_only=true&limit=1&tail=true"
+    )
+    assert focused_session.status_code == 200
+    assert focused_session.json()["total_bubbles"] == 70
+
     # Backward pagination from oldest in current batch
     oldest_in_tail = data_session["oldest_bubble_id"]
     res_older = client.get(

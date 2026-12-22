@@ -308,6 +308,7 @@ test("focus mode presents a minimal header and distinguishes ready, working, and
   assert.equal(ready.container.querySelector(".transcript-export-btn"), null);
   const readyButton = ready.container.querySelector(".focus-activity-ready");
   assert.ok(readyButton?.disabled);
+  assert.equal(ready.container.querySelector("[data-testid='focus-wip-indicator']"), null);
   await click(readyButton);
   assert.equal(pauseCount, 0);
   await ready.unmount();
@@ -319,6 +320,11 @@ test("focus mode presents a minimal header and distinguishes ready, working, and
   });
   const workingButton = working.container.querySelector(".focus-activity-working");
   assert.ok(workingButton);
+  const workingIndicator = working.container.querySelector("[data-testid='focus-wip-indicator']");
+  assert.equal(workingIndicator?.textContent.trim(), "Session working");
+  assert.equal(workingIndicator?.querySelectorAll(".focus-wip-dots span").length, 3);
+  assert.equal(workingIndicator?.querySelector(".focus-wip-arrow"), null);
+  assert.equal(workingIndicator?.querySelector(".focus-wip-pause"), null);
   await click(workingButton);
   assert.equal(pauseCount, 1);
   await working.unmount();
@@ -341,6 +347,11 @@ test("focus mode presents a minimal header and distinguishes ready, working, and
     sessionPaused: true,
     onTogglePauseSession: () => { pauseCount += 1; },
   });
+  const drainingIndicator = pausingWhileBusy.container.querySelector("[data-testid='focus-wip-indicator']");
+  assert.equal(drainingIndicator?.textContent.trim(), "Pausing session");
+  assert.equal(drainingIndicator?.querySelectorAll(".focus-wip-dots span").length, 3);
+  assert.ok(drainingIndicator?.querySelector(".focus-wip-arrow"));
+  assert.ok(drainingIndicator?.querySelector(".focus-wip-pause"));
   const drainingResumeButton = pausingWhileBusy.container.querySelector('[aria-label="Resume session"]');
   assert.ok(drainingResumeButton);
   assert.equal(drainingResumeButton.tagName, "BUTTON");
@@ -349,10 +360,29 @@ test("focus mode presents a minimal header and distinguishes ready, working, and
   assert.equal(pauseCount, 3);
   await pausingWhileBusy.unmount();
 
-  const pausedWithoutCallback = await renderChatArea({ focusMode: true, sessionPaused: true });
+  const pausedWithoutCallback = await renderChatArea({ focusMode: true, sessionPaused: true, isOpen: false });
+  const pausedIndicator = pausedWithoutCallback.container.querySelector("[data-testid='focus-wip-indicator']");
+  assert.equal(pausedIndicator?.textContent.trim(), "Session paused");
+  assert.equal(pausedIndicator?.querySelector(".focus-wip-dots"), null);
+  assert.equal(pausedIndicator?.querySelector(".focus-wip-arrow"), null);
+  assert.ok(pausedIndicator?.querySelector(".focus-wip-pause"));
   assert.equal(pausedWithoutCallback.container.querySelector('[aria-label="Resume session"]'), null);
   assert.ok(pausedWithoutCallback.container.querySelector('[aria-label="Session paused"]'));
   await pausedWithoutCallback.unmount();
+
+  const awaitingInputPaused = await renderChatArea({
+    focusMode: true,
+    status: "AWAITING_USER",
+    sessionPaused: true,
+    onTogglePauseSession: () => {},
+  });
+  const awaitingPausedIndicator = awaitingInputPaused.container.querySelector("[data-testid='focus-wip-indicator']");
+  assert.equal(awaitingPausedIndicator?.textContent.trim(), "Session paused");
+  assert.equal(awaitingPausedIndicator?.querySelector(".focus-wip-dots"), null);
+  assert.ok(awaitingPausedIndicator?.querySelector(".focus-wip-pause"));
+  assert.equal(awaitingInputPaused.container.querySelector(".focus-activity-ready"), null);
+  assert.ok(awaitingInputPaused.container.querySelector('[aria-label="Resume session"]'));
+  await awaitingInputPaused.unmount();
 
   const ended = await renderChatArea({
     focusMode: true,
@@ -361,6 +391,7 @@ test("focus mode presents a minimal header and distinguishes ready, working, and
     onTogglePauseSession: () => { pauseCount += 1; },
   });
   assert.equal(ended.container.querySelector('[aria-label="Resume session"]'), null);
+  assert.equal(ended.container.querySelector("[data-testid='focus-wip-indicator']"), null);
   assert.ok(ended.container.querySelector('[aria-label="Session ended"]'));
   await ended.unmount();
 
@@ -371,16 +402,84 @@ test("focus mode presents a minimal header and distinguishes ready, working, and
     onTogglePauseSession: () => { pauseCount += 1; },
   });
   assert.equal(failed.container.querySelector('[aria-label="Resume session"]'), null);
+  assert.equal(failed.container.querySelector("[data-testid='focus-wip-indicator']"), null);
   assert.ok(failed.container.querySelector('[aria-label="Session ended"]'));
   await failed.unmount();
 
   const error = await renderChatArea({ focusMode: true, status: "ERROR", sessionPaused: true, onTogglePauseSession: () => { pauseCount += 1; } });
   assert.equal(error.container.querySelector(".focus-activity-working"), null);
   assert.equal(error.container.querySelector(".focus-activity-ready"), null);
+  assert.equal(error.container.querySelector("[data-testid='focus-wip-indicator']"), null);
   assert.equal(error.container.querySelector('[aria-label="Resume session"]'), null);
   assert.ok(error.container.querySelector('[aria-label="Execution error"]'));
   assert.equal(pauseCount, 3);
   await error.unmount();
+});
+
+test("focus toggles reload history without reconnecting the shared SSE stream", async () => {
+  const handle = await renderChatArea({ focusMode: false, onMessages: async () => new Response(JSON.stringify({
+    messages: [],
+    total_bubbles: 0,
+    has_more_before: false,
+    has_more_after: false,
+  }), { status: 200, headers: { "Content-Type": "application/json" } }) });
+  await settleInAct(50);
+
+  const initialMessageCalls = handle.calls.filter((call) => call.url.includes("/messages"));
+  const isThreadStream = (call) => new RegExp(`/thread/${THREAD_ID}(?:\\?|$)`).test(call.url);
+  const initialStreamCalls = handle.calls.filter((call) => call.url.includes("/stream") || isThreadStream(call));
+  assert.equal(initialMessageCalls.length, 1);
+  assert.equal(initialStreamCalls.length, 1);
+  assert.doesNotMatch(initialMessageCalls[0].url, /focus_only=true/);
+
+  await handle.rerender(React.createElement(ChatArea, {
+    agentId: AGENT_ID,
+    agentName: "agent",
+    sessionId: SESSION_ID,
+    sessionName: "session",
+    focusMode: true,
+    thread: {
+      id: THREAD_ID,
+      name: "thread",
+      created_at: "2026-01-01T00:00:00Z",
+      last_touched_at: "2026-01-01T00:00:00Z",
+      is_open: true,
+      status: "AWAITING_USER",
+      mode: "chat",
+      phase: null,
+    },
+  }));
+  await settleInAct(50);
+
+  const focusedMessageCalls = handle.calls.filter((call) => call.url.includes("/messages"));
+  const streamCalls = handle.calls.filter((call) => call.url.includes("/stream") || isThreadStream(call));
+  assert.equal(focusedMessageCalls.length, 2);
+  assert.match(focusedMessageCalls[1].url, /focus_only=true/);
+  assert.equal(streamCalls.length, 1, "focus toggle preserves the active SSE connection");
+
+  await handle.rerender(React.createElement(ChatArea, {
+    agentId: AGENT_ID,
+    agentName: "agent",
+    sessionId: SESSION_ID,
+    sessionName: "session",
+    focusMode: false,
+    thread: {
+      id: THREAD_ID,
+      name: "thread",
+      created_at: "2026-01-01T00:00:00Z",
+      last_touched_at: "2026-01-01T00:00:00Z",
+      is_open: true,
+      status: "AWAITING_USER",
+      mode: "chat",
+      phase: null,
+    },
+  }));
+  await settleInAct(50);
+  const allMessageCalls = handle.calls.filter((call) => call.url.includes("/messages"));
+  assert.equal(allMessageCalls.length, 3);
+  assert.doesNotMatch(allMessageCalls[2].url, /focus_only=true/);
+  assert.equal(handle.calls.filter((call) => call.url.includes("/stream") || isThreadStream(call)).length, 1);
+  await handle.unmount();
 });
 
 test("focus transcript includes user and assistant response text but excludes diagnostics", async () => {
@@ -728,13 +827,29 @@ test("REQ-008: focus preference persists locally and focused header keeps toggle
   assert.ok(appSource.includes('const FOCUS_MODE_STORAGE_KEY = "seamus.chat.focusMode";'));
   assert.ok(appSource.includes("readBooleanStorage(FOCUS_MODE_STORAGE_KEY, false)"));
   assert.ok(appSource.includes("writeBooleanStorage(FOCUS_MODE_STORAGE_KEY, next)"));
+  assert.ok(appSource.includes('const FOCUS_PANEL_OPEN_STORAGE_KEY = "seamus.chat.focusPanelOpen";'));
+  assert.ok(appSource.includes("readBooleanStorage(FOCUS_PANEL_OPEN_STORAGE_KEY, true)"));
+  assert.ok(appSource.includes("writeBooleanStorage(FOCUS_PANEL_OPEN_STORAGE_KEY, next)"));
+  assert.match(appSource, /\{focusMode && \([\s\S]*?className=\{`focus-side-panel/);
+  assert.doesNotMatch(appSource, /\{!focusMode && \([\s\S]*?focus-side-panel/);
+  assert.match(appSource, /readBooleanStorage\(FOCUS_PANEL_OPEN_STORAGE_KEY, true\)/);
+  assert.match(appSource, /aria-expanded=\{focusPanelOpen\}[\s\S]*?onClick=\{toggleFocusPanel\}/);
+  assert.match(appSource, /focusPanelOpen && \([\s\S]*?Under construction/);
+  assert.ok(appSource.includes('className={focusMode ? "focused-chat-layout" : "chat-main-content"}'));
+  assert.ok(appCss.includes(".focus-side-panel {\n  display: none;"));
+  assert.ok(appCss.includes(".focus-mode .focus-side-panel {\n  display: flex;\n  flex: 0 0 300px;"));
   assert.ok(storageSource.includes("return fallback;"));
   assert.ok(storageSource.includes("catch {\n    // Ignore storage errors in restricted environments"));
   assert.equal(booleanStorage.readBooleanStorage("seamus.chat.focusMode", false), false);
+  assert.equal(booleanStorage.readBooleanStorage("seamus.chat.focusPanelOpen", true), true);
   localStorage.setItem("seamus.chat.focusMode", "true");
   assert.equal(booleanStorage.readBooleanStorage("seamus.chat.focusMode", false), true);
   booleanStorage.writeBooleanStorage("seamus.chat.focusMode", false);
   assert.equal(localStorage.getItem("seamus.chat.focusMode"), "false");
+  booleanStorage.writeBooleanStorage("seamus.chat.focusPanelOpen", false);
+  assert.equal(booleanStorage.readBooleanStorage("seamus.chat.focusPanelOpen", true), false);
+  booleanStorage.writeBooleanStorage("seamus.chat.focusPanelOpen", true);
+  assert.equal(localStorage.getItem("seamus.chat.focusPanelOpen"), "true");
 
   const storageDescriptor = Object.getOwnPropertyDescriptor(window, "localStorage");
   Object.defineProperty(window, "localStorage", {
@@ -1470,4 +1585,121 @@ test("REQ-080: archived chat offers no comment affordances or controls", async (
   assert.equal(container.querySelector("[aria-label='Delete comment']"), null);
 
   await unmount();
+});
+
+
+test("embedded questionnaire renders inline in focus mode and when artifacts resolve before messages", async () => {
+  const questionnaire = {
+    family: "questionnaires",
+    kind: "questionnaires",
+    uuid: "q-embedded-1",
+    name: "q-embedded-1",
+    title: "Decisions",
+    is_closed: false,
+    manifest: {
+      name: "Decisions",
+      exposition: "embedded",
+      blocking: true,
+      commentable: false,
+      buttons: [{ id: "submit_btn", clicks: "*", unblocking: true, closing: true }],
+    },
+    body: [
+      { id: "root", component: "Column", children: ["q_text", "submit_btn"] },
+      { id: "q_text", component: "Text", text: "Pick one option", variant: "body" },
+      { id: "submit_btn", component: "Button", child: "submit_lbl", variant: "primary" },
+      { id: "submit_lbl", component: "Text", text: "Submit" },
+    ],
+  };
+
+  // Standard mode: artifacts resolve before messages, and message has no artifact part yet
+  const standard = await renderChatArea({
+    artifacts: [questionnaire],
+    onMessages: async () => {
+      await new Promise((r) => setTimeout(r, 20));
+      return new Response(
+        JSON.stringify({
+          messages: [
+            {
+              id: "asst-q-1",
+              role: "assistant",
+              text: "Please choose:",
+              toolCalls: [
+                {
+                  id: "tc-q-1",
+                  name: "make_questionnaire",
+                  status: "done",
+                  result: "q-embedded-1",
+                },
+              ],
+              parts: [
+                { type: "text", id: "asst-q-1-text", content: "Please choose:" },
+                {
+                  type: "tool_call",
+                  id: "tc-q-1",
+                  toolCall: {
+                    id: "tc-q-1",
+                    name: "make_questionnaire",
+                    status: "done",
+                    result: "q-embedded-1",
+                  },
+                },
+              ],
+              timestamp: "2026-12-19T12:00:00Z",
+            },
+          ],
+          total_bubbles: 2,
+          has_more_before: false,
+          has_more_after: false,
+          oldest_bubble_id: "asst-q-1-text",
+          newest_bubble_id: "tc-q-1",
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    },
+  });
+  const waitForText = async (el, pattern, timeoutMs = 2000) => {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (pattern.test(el.textContent || "")) return;
+      await settleInAct(20);
+    }
+    assert.match(el.textContent, pattern);
+  };
+
+  await waitForText(standard.container, /Pick one option/);
+  await standard.unmount();
+
+  // Focus mode: embedded questionnaire renders inline
+  const focused = await renderChatArea({
+    focusMode: true,
+    artifacts: [questionnaire],
+    onMessages: () =>
+      new Response(
+        JSON.stringify({
+          messages: [
+            {
+              id: "asst-q-2",
+              role: "assistant",
+              text: "",
+              parts: [
+                {
+                  type: "artifact",
+                  id: "artifact-q-embedded-1",
+                  artifact: { uuid: "q-embedded-1", name: "q-embedded-1", kind: "questionnaires" },
+                },
+              ],
+              timestamp: "2026-12-19T12:00:00Z",
+            },
+          ],
+          total_bubbles: 1,
+          has_more_before: false,
+          has_more_after: false,
+          oldest_bubble_id: "artifact-q-embedded-1",
+          newest_bubble_id: "artifact-q-embedded-1",
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      ),
+  });
+  await waitForText(focused.container, /Pick one option/);
+  await focused.unmount();
 });

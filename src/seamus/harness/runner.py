@@ -4554,6 +4554,16 @@ class SessionAgentRunner:
         }
         await self.broadcaster.broadcast(transition_event)
 
+        naming_cfg = self.session.config.daemons.naming
+        if self.session.is_active and naming_cfg.enabled and naming_cfg.model:
+            if self.session.paused:
+                if new_thread.id not in self._pending_pause_naming_threads:
+                    self._pending_pause_naming_threads.append(new_thread.id)
+            else:
+                from seamus.harness.daemons.naming import execute_thread_naming
+
+                asyncio.create_task(execute_thread_naming(self, new_thread))
+
         if auto_wake:
             if self.session.paused:
                 self._pending_pause_wake = True
@@ -5145,7 +5155,7 @@ class SessionAgentRunner:
                 if thread.id not in self._pending_pause_naming_threads:
                     self._pending_pause_naming_threads.append(thread.id)
             if len(self.session.resolve_attempt_threads()) > 1 and is_stepback_trigger(
-                self.session.total_exchange_count
+                thread.exchange_count
             ):
                 self._pending_pause_session_naming = True
             return
@@ -5156,7 +5166,7 @@ class SessionAgentRunner:
                 asyncio.create_task(execute_thread_naming(self, thread))
 
             if len(self.session.resolve_attempt_threads()) > 1 and is_stepback_trigger(
-                self.session.total_exchange_count
+                thread.exchange_count
             ):
                 asyncio.create_task(execute_session_naming(self))
 

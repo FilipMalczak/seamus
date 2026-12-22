@@ -273,15 +273,21 @@ def _restore_databases(
     report: Callable[[str], None],
 ) -> None:
     user = installation.postgres_user
-    for database, archive in (
+    databases = (
         (installation.postgres_db, GITEA_DUMP),
         (installation.seamus_db, SEAMUS_DUMP),
-    ):
+    )
+    owners = {
+        database: read_database_owner(runner, invocation, user, database)
+        for database, _archive in databases
+    }
+    for database, archive in databases:
         report(f"restoring database {database!r}")
-        owner = read_database_owner(runner, invocation, user, database)
         drop_public_objects(runner, invocation, user, database)
         restore_database(runner, invocation, user, database, stage / archive)
-        reassign_ownership(runner, invocation, user, database, user, owner)
+    for database, _archive in databases:
+        report(f"reassigning database ownership for {database!r}")
+        reassign_ownership(runner, invocation, user, database, user, owners[database])
 
 
 def _verify_database_state(

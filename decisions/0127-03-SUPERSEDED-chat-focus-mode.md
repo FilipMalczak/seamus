@@ -1,3 +1,5 @@
+> Superseded by [0132-chat-focus-aware-pagination.md](./0132-chat-focus-aware-pagination.md).
+
 # 0127-03: Transient Chat Focus Mode
 
 ## Decision

@@ -13,13 +13,16 @@ import type {
   ConfigTemplateResponse,
   ConversationMapResponse,
   MapItem,
+  CreateMountedRepoPrResponse,
   CredentialImpactResponse,
   CredentialItem,
   CredentialListResponse,
   CredentialType,
   EntityMetadataUpdateRequest,
+  GeneratePrDescriptionResponse,
   HealthInspectInfo,
   HealthMode,
+  MountedRepoPullRequestInfo,
   PaginatedMessagesResponse,
   RetryAttemptRequest,
   RunErrorInfo,
@@ -702,6 +705,7 @@ export interface GetMessagesOptions {
   includeToolCalls?: boolean;
   includeHealth?: boolean;
   attemptId?: string;
+  focusOnly?: boolean;
 }
 
 function buildMessagesQuery(options?: GetMessagesOptions): string {
@@ -715,6 +719,7 @@ function buildMessagesQuery(options?: GetMessagesOptions): string {
   if (options?.includeToolCalls === false) params.set("include_tool_calls", "false");
   if (options?.includeHealth === false) params.set("include_health", "false");
   if (options?.attemptId) params.set("attempt_id", options.attemptId);
+  if (options?.focusOnly) params.set("focus_only", "true");
   return params.toString() ? `?${params.toString()}` : "";
 }
 
@@ -1583,6 +1588,60 @@ export async function syncMountedRepoMatrix(
 }> {
   const res = await fetch(
     `${BASE_URL}/agent/${encodeURIComponent(agentId)}/session/${encodeURIComponent(sessionId)}/repositories/${encodeURIComponent(repoId)}/matrix/sync`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }
+  );
+  return handleResponse(res);
+}
+
+export async function getMountedRepoPr(
+  agentId: string,
+  sessionId: string,
+  repoId: string,
+  refresh = false
+): Promise<MountedRepoPullRequestInfo | null> {
+  const qs = refresh ? "?refresh=true" : "";
+  const res = await fetch(
+    `${BASE_URL}/agent/${encodeURIComponent(agentId)}/session/${encodeURIComponent(sessionId)}/repositories/${encodeURIComponent(repoId)}/pr${qs}`
+  );
+  return handleResponse(res);
+}
+
+export async function generateMountedRepoPrDescription(
+  agentId: string,
+  sessionId: string,
+  repoId: string,
+  payload: { from_branch?: string; to_branch?: string }
+): Promise<GeneratePrDescriptionResponse> {
+  const res = await fetch(
+    `${BASE_URL}/agent/${encodeURIComponent(agentId)}/session/${encodeURIComponent(sessionId)}/repositories/${encodeURIComponent(repoId)}/pr/generate-description`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }
+  );
+  return handleResponse(res);
+}
+
+export async function createMountedRepoPr(
+  agentId: string,
+  sessionId: string,
+  repoId: string,
+  payload: {
+    from_branch?: string;
+    to_branch?: string;
+    title: string;
+    body?: string;
+    draft?: boolean;
+    add_session_details?: boolean;
+  }
+): Promise<CreateMountedRepoPrResponse> {
+  const res = await fetch(
+    `${BASE_URL}/agent/${encodeURIComponent(agentId)}/session/${encodeURIComponent(sessionId)}/repositories/${encodeURIComponent(repoId)}/pr`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },

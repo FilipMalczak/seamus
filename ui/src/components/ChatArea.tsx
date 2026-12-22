@@ -3,6 +3,7 @@ import {
   AlertCircle,
   AlertTriangle,
   ArrowDown,
+  ArrowRight,
   ArrowUp,
   Ban,
   Bot,
@@ -255,10 +256,12 @@ export function ChatArea({
     showReasoning: boolean;
     showToolCalls: boolean;
     showHealth: boolean;
+    focusMode: boolean;
   }>({
     showReasoning,
     showToolCalls,
     showHealth,
+    focusMode,
   });
 
   const isViewingHistoricalAttempt = Boolean(
@@ -306,6 +309,7 @@ export function ChatArea({
       showReasoning,
       showToolCalls,
       showHealth,
+      focusOnly: focusMode,
       attemptId: isSessionView ? selectedAttemptId : null,
       isHistoricalAttempt: isViewingHistoricalAttempt || archived,
       archived,
@@ -657,12 +661,35 @@ export function ChatArea({
         : message.text?.trim()
           ? message.text
           : textParts.map((part) => part.content).join("");
-      if (!text.trim()) return [];
+      const visibleParts =
+        message.role === "assistant" && message.parts
+          ? message.parts.filter(
+              (part) =>
+                (part.type === "text" && Boolean(part.content.trim())) ||
+                (part.type === "artifact" &&
+                  part.artifact?.manifest?.exposition !== "tabbed")
+            )
+          : [];
+      const artifactParts = visibleParts.filter((part) => part.type === "artifact");
+      if (!text.trim() && artifactParts.length === 0) return [];
+      const projectedParts =
+        artifactParts.length > 0
+          ? visibleParts.some((part) => part.type === "text") || !text.trim()
+            ? visibleParts
+            : [
+                {
+                  type: "text" as const,
+                  id: `${message.id}-text`,
+                  content: text,
+                },
+                ...artifactParts,
+              ]
+          : undefined;
       return [{
         ...message,
         role: message.role,
         text,
-        parts: undefined,
+        parts: projectedParts,
         toolCalls: undefined,
         reasoning: undefined,
         daemon: undefined,
@@ -864,11 +891,14 @@ export function ChatArea({
     if (
       prev.showReasoning === showReasoning &&
       prev.showToolCalls === showToolCalls &&
-      prev.showHealth === showHealth
+      prev.showHealth === showHealth &&
+      prev.focusMode === focusMode
     ) {
       return;
     }
-    prevVisibilityRef.current = { showReasoning, showToolCalls, showHealth };
+    const focusChanged = prev.focusMode !== focusMode;
+    prevVisibilityRef.current = { showReasoning, showToolCalls, showHealth, focusMode };
+    if (focusChanged) return;
 
     const el = viewportRef.current;
     if (!isAtBottomRef.current && el) {
@@ -903,7 +933,7 @@ export function ChatArea({
       showToolCalls,
       showHealth,
     });
-  }, [showReasoning, showToolCalls, showHealth, syncVisibilityWindow]);
+  }, [showReasoning, showToolCalls, showHealth, focusMode, syncVisibilityWindow]);
 
   // Auto-scroll to bottom ONLY when new messages or new tokens arrive, AND user was already at bottom
   useEffect(() => {
@@ -1484,7 +1514,7 @@ export function ChatArea({
           </div>
         ) : (
           <>
-            {!focusMode && loadingOlder && (
+            {loadingOlder && (
               <div
                 style={{
                   display: "flex",
@@ -1500,7 +1530,7 @@ export function ChatArea({
                 <span>Loading older messages...</span>
               </div>
             )}
-            {!focusMode && !loadingOlder && hasMoreBefore && (
+            {!loadingOlder && hasMoreBefore && (
               <div
                 style={{
                   display: "flex",
@@ -1795,6 +1825,31 @@ export function ChatArea({
             toolCount={trailingCompact.toolCount}
             pixels={[...trailingCompact.pixels]}
           />
+        )}
+        {focusMode && sessionStatus === "ACTIVE" && status !== "ERROR" && (status !== "AWAITING_USER" || sessionPaused) && (
+          <div
+            className="focus-wip-indicator"
+            role="status"
+            data-testid="focus-wip-indicator"
+          >
+            <span className="focus-wip-status-text">
+              {sessionPaused ? (isBusy ? "Pausing session" : "Session paused") : "Session working"}
+            </span>
+            {isBusy && (
+              <span className="focus-wip-dots" aria-hidden="true">
+                <span />
+                <span />
+                <span />
+              </span>
+            )}
+            {isBusy && sessionPaused && (
+              <>
+                <ArrowRight className="focus-wip-arrow" aria-hidden="true" />
+                <Pause className="focus-wip-pause" aria-hidden="true" />
+              </>
+            )}
+            {!isBusy && sessionPaused && <Pause className="focus-wip-pause" aria-hidden="true" />}
+          </div>
         )}
         <div ref={viewportEndRef} />
       </div>

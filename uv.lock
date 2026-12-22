@@ -1283,12 +1283,8 @@ wheels = [
 
 [[package]]
 name = "lmxml"
-version = "0.1.0"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/7c/04/a4a7c8477e2afa4a00b7811985dcdcf01b7d66003490cc356cc5f550e117/lmxml-0.1.0.tar.gz", hash = "sha256:4babbd5b0d019409fb0573b8099d7bf9dd0ccac343b8f82700ca2161d798db84", size = 7697, upload-time = "2026-02-06T17:43:11.56Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/ed/c1/2ce169b71a9290c26050b89ad117a265bde5bd6f0773b272ddbc9e370040/lmxml-0.1.0-py3-none-any.whl", hash = "sha256:818726edfa260b47898821eb6d19480144b5ec29ad26e91592396de0e23e4a8e", size = 6038, upload-time = "2026-02-06T17:43:10.513Z" },
-]
+version = "0.1.1.dev3+g1c1881ed7"
+source = { git = "https://github.com/filipmalczak/lmxml.git?rev=master#1c1881ed79f118d80696e038e6093adab1ea8f9e" }
 
 [[package]]
 name = "logfire"
@@ -2559,7 +2555,7 @@ requires-dist = [
     { name = "fastapi", specifier = ">=0.115.0" },
     { name = "langchain-openai", specifier = ">=0.3.0" },
     { name = "langchain-sandbox-opensandbox", specifier = ">=0.1.2" },
-    { name = "lmxml", specifier = ">=0.1.0" },
+    { name = "lmxml", git = "https://github.com/filipmalczak/lmxml.git?rev=master" },
     { name = "logfire", extras = ["fastapi"], specifier = ">=5.4.0" },
     { name = "psycopg", extras = ["binary", "pool"], specifier = ">=3.2" },
     { name = "python-avatars", specifier = "==1.4.1" },

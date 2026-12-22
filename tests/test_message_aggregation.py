@@ -111,6 +111,115 @@ def test_pagination_empty() -> None:
     assert res.has_more_after is False
 
 
+def test_focus_pagination_ignores_dense_non_text_bubbles_and_pages_by_eligible_text() -> None:
+    messages = aggregate_events_to_chat_messages(
+        [
+            {"type": "USER_MESSAGE", "id": "older-user", "content": "Earlier prompt"},
+            {"type": "TOOL_CALL_START", "tool_call_id": "tool-1", "tool_call_name": "tool"},
+            {"type": "TOOL_CALL_END", "tool_call_id": "tool-1"},
+            {"type": "REASONING_START", "message_id": "reason-1"},
+            {"type": "REASONING_MESSAGE_CONTENT", "message_id": "reason-1", "delta": "Thought"},
+            {"type": "REASONING_END", "message_id": "reason-1"},
+            {"type": "TEXT_MESSAGE_START", "message_id": "answer", "role": "assistant"},
+            {"type": "TEXT_MESSAGE_CONTENT", "message_id": "answer", "delta": "Answer"},
+            {"type": "TEXT_MESSAGE_END", "message_id": "answer"},
+        ]
+    )
+
+    # Standard pagination continues to count tools and reasoning.
+    standard = paginate_chat_messages(messages, limit=2, tail=True)
+    assert standard.total_bubbles > 2
+    assert standard.messages[0].role == "assistant"
+
+    focused = paginate_chat_messages(messages, limit=1, tail=True, focus_only=True)
+    assert focused.total_bubbles == 2
+    assert focused.messages[0].text == "Answer"
+    assert focused.oldest_bubble_id == "answer"
+    assert focused.has_more_before is True
+    assert focused.has_more_after is False
+
+    older = paginate_chat_messages(
+        messages, limit=1, before_id=focused.oldest_bubble_id, focus_only=True
+    )
+    assert [message.id for message in older.messages] == ["older-user"]
+    assert older.has_more_before is False
+    assert older.has_more_after is True
+
+
+def test_focus_pagination_filters_blank_and_synthetic_or_supervisory_text() -> None:
+    messages = [
+        ChatMessageResponse(id="blank-user", role="user", text="   ", timestamp="12:00:00"),
+        ChatMessageResponse(
+            id="synthetic-user",
+            role="user",
+            text="<SYNTHETIC MESSAGE INDICATOR> hidden",
+            timestamp="12:00:00",
+        ),
+        ChatMessageResponse(
+            id="supervisory-user",
+            role="user",
+            text=f"{SUPERVISORY_MESSAGE_INDICATOR} hidden",
+            timestamp="12:00:00",
+        ),
+        ChatMessageResponse(
+            id="hidden-part",
+            role="assistant",
+            text="visible assembled text",
+            parts=[
+                MessagePartSchema(
+                    type="text",
+                    id="hidden-part-text",
+                    content="<SYNTHETIC MESSAGE INDICATOR> hidden",
+                ),
+                MessagePartSchema(type="text", id="visible-part", content="visible assembled text"),
+            ],
+            timestamp="12:00:00",
+        ),
+        ChatMessageResponse(
+            id="ordinary-assistant",
+            role="assistant",
+            text="   ",
+            parts=[MessagePartSchema(type="text", id="ordinary-part", content=" reply ")],
+            timestamp="12:00:00",
+        ),
+    ]
+    focused = paginate_chat_messages(messages, limit=10, focus_only=True)
+    assert focused.total_bubbles == 1
+    assert focused.messages[0].id == "ordinary-assistant"
+    assert [part.id for part in focused.messages[0].parts or []] == ["ordinary-part"]
+    assert focused.oldest_bubble_id == "ordinary-part"
+    assert focused.newest_bubble_id == "ordinary-part"
+
+
+def test_focus_pagination_all_ineligible_has_no_cursors() -> None:
+    messages = [
+        ChatMessageResponse(id="blank", role="user", text="  ", timestamp="12:00:00"),
+        ChatMessageResponse(
+            id="assistant-tool",
+            role="assistant",
+            text="",
+            parts=[
+                MessagePartSchema(
+                    type="tool_call",
+                    id="tool-only",
+                    toolCall=ToolCallRecordSchema(id="tool-only", name="cmd"),
+                )
+            ],
+            timestamp="12:00:00",
+        ),
+    ]
+    standard = paginate_chat_messages(messages, limit=10, focus_only=False)
+    assert standard.total_bubbles == 2
+
+    focused = paginate_chat_messages(messages, limit=1, focus_only=True)
+    assert focused.messages == []
+    assert focused.total_bubbles == 0
+    assert focused.has_more_before is False
+    assert focused.has_more_after is False
+    assert focused.oldest_bubble_id is None
+    assert focused.newest_bubble_id is None
+
+
 def test_pagination_slices_parts_within_single_assistant_message() -> None:
     """A long turn with 100 tool calls in a single assistant message is paginated across parts."""
     parts = [
@@ -1202,3 +1311,54 @@ def test_daemon_events_do_not_become_branchable_bubbles() -> None:
     assert all("my-slug" not in b.user_text for b in bubbles)
     assert bubbles[1].end_idx < events.index(events[3])
     assert bubbles[2].start_idx > events.index(events[4])
+
+
+def test_artifact_created_after_daemon_attaches_to_last_assistant() -> None:
+    events = [
+        {"type": "USER_MESSAGE", "id": "u1", "content": "ask me"},
+        {"type": "TEXT_MESSAGE_START", "message_id": "a1", "role": "assistant"},
+        {"type": "TEXT_MESSAGE_CONTENT", "message_id": "a1", "delta": "Please answer:"},
+        {"type": "TEXT_MESSAGE_END", "message_id": "a1"},
+        {"type": "TOOL_CALL_START", "tool_call_id": "tc1", "tool_call_name": "make_questionnaire"},
+        *_daemon_events(),
+        {
+            "type": "ARTIFACT_CREATED",
+            "artifact_id": "q-uuid-1",
+            "kind": "questionnaires",
+            "uuid": "q-uuid-1",
+        },
+        {"type": "TOOL_CALL_RESULT", "tool_call_id": "tc1", "content": "q-uuid-1"},
+    ]
+    messages = aggregate_events_to_chat_messages(events)
+    asst = next(m for m in messages if m.id == "a1")
+    assert any(
+        part.type == "artifact" and part.id == "artifact-q-uuid-1" for part in (asst.parts or [])
+    )
+
+
+def test_focus_pagination_preserves_artifact_parts() -> None:
+    messages = [
+        ChatMessageResponse(
+            id="asst-q",
+            role="assistant",
+            text="",
+            parts=[
+                MessagePartSchema(
+                    type="tool_call",
+                    id="tc1",
+                    toolCall=ToolCallRecordSchema(id="tc1", name="make_questionnaire"),
+                ),
+                MessagePartSchema(
+                    type="artifact",
+                    id="artifact-q-1",
+                    artifact={"uuid": "q-1", "name": "q-1", "kind": "questionnaires"},
+                ),
+            ],
+            timestamp="12:00:00",
+        )
+    ]
+    focused = paginate_chat_messages(messages, limit=10, focus_only=True)
+    assert focused.total_bubbles == 1
+    assert [part.id for part in (focused.messages[0].parts or [])] == ["artifact-q-1"]
+    assert focused.oldest_bubble_id == "artifact-q-1"
+    assert focused.newest_bubble_id == "artifact-q-1"

@@ -17,10 +17,12 @@ ENV DEBIAN_FRONTEND=noninteractive \
 # The pyenv build dependencies stay installed even though CPython is fetched prebuilt, so an
 # in-session `pyenv install <version>` still compiles from source.
 #
-# No distribution Git package: the harness mounts an RPC-backed shim at /opt/seamus/bin, and
-# each manager is installed from an archive or release script rather than a checkout.
+# Native Git handles repositories outside Seamus-managed mounts; /opt/seamus/bin/git routes
+# managed working directories through the harness RPC. Other managers are installed from
+# archives or release scripts rather than checkouts.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
+    git \
     curl \
     wget \
     jq \

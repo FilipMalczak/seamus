@@ -10,13 +10,18 @@ import {
   ExternalLink,
   FolderGit2,
   GitCommitHorizontal,
+  GitPullRequest,
   KeyRound,
   Loader2,
   Minus,
   RefreshCw,
+  Sparkles,
 } from "lucide-react";
 import {
   commitMountedRepoAll,
+  createMountedRepoPr,
+  generateMountedRepoPrDescription,
+  getMountedRepoPr,
   getSessionGitDetails,
   fetchMountedRepoUpstream,
   pullMountedRepoFromGitea,
@@ -36,6 +41,36 @@ import { PushToGitPopover } from "./PushToGitPopover";
 interface GitDetailsViewProps {
   agentId: string | null;
   sessionId: string | null;
+}
+
+type PrDraftState = {
+  fromBranch: string;
+  toBranch: string;
+  title: string;
+  body: string;
+  draft: boolean;
+  addSessionDetails?: boolean;
+};
+
+function readSessionJson<T>(key: string | null, fallback: T): T {
+  if (!key || typeof window === "undefined") return fallback;
+  try {
+    const raw = window.sessionStorage.getItem(key);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? (parsed as T) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeSessionJson<T>(key: string | null, value: T): void {
+  if (!key || typeof window === "undefined") return;
+  try {
+    window.sessionStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Ignore storage quota / privacy mode errors
+  }
 }
 
 function fallbackPeerStatus(
@@ -116,9 +151,51 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
   const [actionMsg, setActionMsg] = useState<Record<string, { ok: boolean; text: string }>>({});
   const [commitMessages, setCommitMessages] = useState<Record<string, string>>({});
   const [showInternal, setShowInternal] = useState<Record<string, boolean>>({});
+  const [showExternal, setShowExternal] = useState<Record<string, boolean>>({});
   const [showMatrixInternal, setShowMatrixInternal] = useState<Record<string, boolean>>({});
+  const [showMatrixExternal, setShowMatrixExternal] = useState<Record<string, boolean>>({});
   const [collapsedRepos, setCollapsedRepos] = useState<Record<string, boolean>>({});
   const [collapsedMatrix, setCollapsedMatrix] = useState<Record<string, boolean>>({});
+  const prDraftsKey =
+    agentId && sessionId ? `seamus.gitDetails.prDrafts:${agentId}:${sessionId}` : null;
+  const prFormOpenKey =
+    agentId && sessionId ? `seamus.gitDetails.prFormOpen:${agentId}:${sessionId}` : null;
+
+  const [prFormOpen, setPrFormOpen] = useState<Record<string, boolean>>(() =>
+    readSessionJson(prFormOpenKey, {})
+  );
+  const [prError, setPrError] = useState<Record<string, string>>({});
+  const [prDrafts, setPrDrafts] = useState<Record<string, PrDraftState>>(() =>
+    readSessionJson(prDraftsKey, {})
+  );
+
+  useEffect(() => {
+    setPrFormOpen(readSessionJson(prFormOpenKey, {}));
+    setPrDrafts(readSessionJson(prDraftsKey, {}));
+    setPrError({});
+  }, [prFormOpenKey, prDraftsKey]);
+
+  const updatePrFormOpen = useCallback(
+    (updater: (prev: Record<string, boolean>) => Record<string, boolean>) => {
+      setPrFormOpen((prev) => {
+        const next = updater(prev);
+        writeSessionJson(prFormOpenKey, next);
+        return next;
+      });
+    },
+    [prFormOpenKey]
+  );
+
+  const updatePrDrafts = useCallback(
+    (updater: (prev: Record<string, PrDraftState>) => Record<string, PrDraftState>) => {
+      setPrDrafts((prev) => {
+        const next = updater(prev);
+        writeSessionJson(prDraftsKey, next);
+        return next;
+      });
+    },
+    [prDraftsKey]
+  );
 
   const loadDetails = useCallback(async () => {
     if (!agentId || !sessionId) {
@@ -295,6 +372,167 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
     }
   };
 
+  const getPrDraft = (repo: MountedRepoGitDetails) => {
+    const existing = prDrafts[repo.attachment_id];
+    if (existing) {
+      return {
+        ...existing,
+        addSessionDetails: existing.addSessionDetails ?? true,
+      };
+    }
+    return {
+      fromBranch: repo.current_branch,
+      toBranch: repo.configured_branch,
+      title: "",
+      body: "",
+      draft: false,
+      addSessionDetails: true,
+    };
+  };
+
+  const openPrCreator = (repo: MountedRepoGitDetails) => {
+    setPrError((prev) => {
+      const next = { ...prev };
+      delete next[repo.attachment_id];
+      return next;
+    });
+    updatePrDrafts((prev) => ({
+      ...prev,
+      [repo.attachment_id]: prev[repo.attachment_id] ?? {
+        fromBranch: repo.current_branch,
+        toBranch: repo.configured_branch,
+        title: "",
+        body: "",
+        draft: false,
+        addSessionDetails: true,
+      },
+    }));
+    updatePrFormOpen((prev) => ({ ...prev, [repo.attachment_id]: true }));
+  };
+
+  const handleGeneratePrDescription = async (repo: MountedRepoGitDetails) => {
+    if (!agentId || !sessionId) return;
+    const draft = getPrDraft(repo);
+    const key = `${repo.attachment_id}:pr-gen`;
+    setBusyKey(key);
+    setPrError((prev) => {
+      const next = { ...prev };
+      delete next[repo.attachment_id];
+      return next;
+    });
+    try {
+      const res = await generateMountedRepoPrDescription(
+        agentId,
+        sessionId,
+        repo.attachment_id,
+        {
+          from_branch: draft.fromBranch,
+          to_branch: draft.toBranch,
+        }
+      );
+      updatePrDrafts((prev) => ({
+        ...prev,
+        [repo.attachment_id]: {
+          ...draft,
+          fromBranch: res.from_branch,
+          toBranch: res.to_branch,
+          title: res.title,
+          body: res.description,
+        },
+      }));
+    } catch (err: any) {
+      const errText = err?.message || "Failed to generate PR description.";
+      setPrError((prev) => ({ ...prev, [repo.attachment_id]: errText }));
+      setActionMsg((prev) => ({
+        ...prev,
+        [repo.attachment_id]: {
+          ok: false,
+          text: errText,
+        },
+      }));
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleCreatePr = async (repo: MountedRepoGitDetails) => {
+    if (!agentId || !sessionId) return;
+    const draft = getPrDraft(repo);
+    if (!draft.title.trim()) {
+      setPrError((prev) => ({ ...prev, [repo.attachment_id]: "PR title is required." }));
+      return;
+    }
+    const key = `${repo.attachment_id}:pr-create`;
+    setBusyKey(key);
+    setPrError((prev) => {
+      const next = { ...prev };
+      delete next[repo.attachment_id];
+      return next;
+    });
+    setActionMsg((prev) => {
+      const next = { ...prev };
+      delete next[repo.attachment_id];
+      return next;
+    });
+    try {
+      const res = await createMountedRepoPr(agentId, sessionId, repo.attachment_id, {
+        from_branch: draft.fromBranch,
+        to_branch: draft.toBranch,
+        title: draft.title.trim(),
+        body: draft.body,
+        draft: draft.draft,
+        add_session_details: draft.addSessionDetails ?? true,
+      });
+      updatePrFormOpen((prev) => ({ ...prev, [repo.attachment_id]: false }));
+      updatePrDrafts((prev) => {
+        const next = { ...prev };
+        delete next[repo.attachment_id];
+        return next;
+      });
+      const warn = res.gitea_pr_error ? ` (Gitea PR warning: ${res.gitea_pr_error})` : "";
+      setActionMsg((prev) => ({
+        ...prev,
+        [repo.attachment_id]: {
+          ok: true,
+          text: `Created PR #${res.pr.number}${warn}`,
+        },
+      }));
+      await loadDetails();
+    } catch (err: any) {
+      const errText = err?.message || "Failed to create Pull Request.";
+      setPrError((prev) => ({ ...prev, [repo.attachment_id]: errText }));
+      setActionMsg((prev) => ({
+        ...prev,
+        [repo.attachment_id]: {
+          ok: false,
+          text: errText,
+        },
+      }));
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleRefreshPr = async (repo: MountedRepoGitDetails) => {
+    if (!agentId || !sessionId) return;
+    const key = `${repo.attachment_id}:pr-refresh`;
+    setBusyKey(key);
+    try {
+      await getMountedRepoPr(agentId, sessionId, repo.attachment_id, true);
+      await loadDetails();
+    } catch (err: any) {
+      setActionMsg((prev) => ({
+        ...prev,
+        [repo.attachment_id]: {
+          ok: false,
+          text: err?.message || "Failed to refresh PR status.",
+        },
+      }));
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
   const handleFetchAll = async () => {
     if (!agentId || !sessionId) return;
     setFetchingAll(true);
@@ -389,16 +627,28 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
         repos.map((repo) => {
           const msg = actionMsg[repo.attachment_id];
           const isInternalShown = Boolean(showInternal[repo.attachment_id]);
+          const isExternalShown = Boolean(showExternal[repo.attachment_id]);
           const isMatrixInternalShown = Boolean(showMatrixInternal[repo.attachment_id]);
+          const isMatrixExternalShown = Boolean(showMatrixExternal[repo.attachment_id]);
           const isRepoCollapsed = Boolean(collapsedRepos[repo.attachment_id]);
           const isMatrixCollapsed = Boolean(collapsedMatrix[repo.attachment_id]);
           const matrixRows = repo.branch_matrix || [];
+          const externalMatrixCount = matrixRows.filter(
+            (r) => !r.is_initial && !r.is_current
+          ).length;
           const internalMatrixCount = matrixRows.filter((r) => r.is_internal).length;
           const userGiteaBranches = repo.gitea_branches.filter((b) => !b.is_internal);
+          const externalGiteaBranches = repo.gitea_branches.filter(
+            (b) => b.name !== repo.configured_branch && b.name !== repo.current_branch
+          );
           const internalGiteaBranches = repo.gitea_branches.filter((b) => b.is_internal);
-          const displayedGiteaBranches = isInternalShown
-            ? repo.gitea_branches
-            : userGiteaBranches;
+          const displayedGiteaBranches = repo.gitea_branches.filter(
+            (b) =>
+              b.name === repo.configured_branch ||
+              b.name === repo.current_branch ||
+              (isExternalShown && b.name !== repo.configured_branch && b.name !== repo.current_branch) ||
+              (isInternalShown && b.is_internal)
+          );
           const commitEnabled =
             Boolean((commitMessages[repo.attachment_id] ?? "").trim()) &&
             repo.has_uncommitted_changes &&
@@ -763,6 +1013,20 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
                           : ""}
                         )
                       </div>
+                      {externalGiteaBranches.length > 0 && (
+                        <button
+                          type="button"
+                          className="git-internal-toggle-btn"
+                          onClick={() =>
+                            setShowExternal((prev) => ({
+                              ...prev,
+                              [repo.attachment_id]: !isExternalShown,
+                            }))
+                          }
+                        >
+                          {isExternalShown ? "Hide external" : "Show external"}
+                        </button>
+                      )}
                       {internalGiteaBranches.length > 0 && (
                         <button
                           type="button"
@@ -861,6 +1125,270 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
                   </div>
                 </div>
 
+                {/* External Forge Pull Request */}
+                {repo.forge_id && (
+                  <div className="git-matrix-card">
+                    <div className="git-branches-card-header">
+                      <div className="git-branches-card-title">
+                        Pull Request ({repo.forge_name || repo.forge_id})
+                      </div>
+                      {repo.open_pr && (
+                        <button
+                          type="button"
+                          className="git-internal-toggle-btn"
+                          disabled={busyKey !== null}
+                          onClick={() => void handleRefreshPr(repo)}
+                          title="Refresh Pull Request status from forge"
+                        >
+                          {busyKey === `${repo.attachment_id}:pr-refresh`
+                            ? "Refreshing..."
+                            : "Refresh PR"}
+                        </button>
+                      )}
+                    </div>
+
+                    {prError[repo.attachment_id] && (
+                      <div className="git-action-msg err">{prError[repo.attachment_id]}</div>
+                    )}
+
+                    {repo.open_pr ? (
+                      <div className="git-pr-card">
+                        <div className="git-pr-card-top">
+                          <a
+                            href={repo.open_pr.url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="git-remote-link git-pr-title-link"
+                          >
+                            <GitPullRequest className="git-icon-xs" />
+                            <span>
+                              #{repo.open_pr.number}: {repo.open_pr.title}
+                            </span>
+                            <ExternalLink className="git-icon-xs" />
+                          </a>
+                          <span className="git-pr-state-pill">{repo.open_pr.state}</span>
+                        </div>
+                        <div className="git-pr-card-meta">
+                          <BranchName name={repo.open_pr.head_branch} />
+                          <span>→</span>
+                          <BranchName name={repo.open_pr.base_branch} />
+                          {repo.open_pr.gitea_pr_url && (
+                            <>
+                              <span>·</span>
+                              <a
+                                href={repo.open_pr.gitea_pr_url}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="git-remote-link"
+                              >
+                                <span>
+                                  Gitea PR #{repo.open_pr.gitea_pr_number ?? "fork"}
+                                </span>
+                                <ExternalLink className="git-icon-xs" />
+                              </a>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    ) : !repo.has_forge_credential ? (
+                      <div className="git-muted-note">
+                        Configure a Forge API Token credential in Agent Config to create Pull
+                        Requests on {repo.forge_name || repo.forge_id}.
+                      </div>
+                    ) : !prFormOpen[repo.attachment_id] ? (
+                      <div className="git-sync-controls">
+                        <button
+                          type="button"
+                          className="changes-gitea-link-pill"
+                          disabled={busyKey !== null}
+                          onClick={() => openPrCreator(repo)}
+                          title={`Create Pull Request on ${repo.forge_name || repo.forge_id}`}
+                        >
+                          <GitPullRequest className="git-icon-xs" />
+                          <span>Create Pull Request</span>
+                        </button>
+                      </div>
+                    ) : (
+                      (() => {
+                        const prDraft = getPrDraft(repo);
+                        const branchOptions = Array.from(
+                          new Set([
+                            repo.current_branch,
+                            repo.configured_branch,
+                            ...repo.sandbox_branches.map((b) => b.name),
+                            ...repo.gitea_branches
+                              .filter((b) => !b.is_internal)
+                              .map((b) => b.name),
+                          ])
+                        ).filter(Boolean);
+                        return (
+                          <div className="git-pr-form">
+                            <div className="git-pr-branch-row">
+                              <label className="git-pr-branch-field">
+                                <span>From</span>
+                                <select
+                                  className="config-select"
+                                  value={prDraft.fromBranch}
+                                  onChange={(e) =>
+                                    updatePrDrafts((prev) => ({
+                                      ...prev,
+                                      [repo.attachment_id]: {
+                                        ...prDraft,
+                                        fromBranch: e.target.value,
+                                      },
+                                    }))
+                                  }
+                                >
+                                  {branchOptions.map((b) => (
+                                    <option key={`from-${b}`} value={b}>
+                                      {b}
+                                    </option>
+                                  ))}
+                                </select>
+                              </label>
+                              <label className="git-pr-branch-field">
+                                <span>To</span>
+                                <select
+                                  className="config-select"
+                                  value={prDraft.toBranch}
+                                  onChange={(e) =>
+                                    updatePrDrafts((prev) => ({
+                                      ...prev,
+                                      [repo.attachment_id]: {
+                                        ...prDraft,
+                                        toBranch: e.target.value,
+                                      },
+                                    }))
+                                  }
+                                >
+                                  {branchOptions.map((b) => (
+                                    <option key={`to-${b}`} value={b}>
+                                      {b}
+                                    </option>
+                                  ))}
+                                </select>
+                              </label>
+                              <button
+                                type="button"
+                                className="changes-gitea-link-pill"
+                                disabled={busyKey !== null}
+                                onClick={() => void handleGeneratePrDescription(repo)}
+                                title="Draft PR title and description using the PR daemon"
+                              >
+                                {busyKey === `${repo.attachment_id}:pr-gen` ? (
+                                  <Loader2 className="git-icon-xs animate-spin" />
+                                ) : (
+                                  <Sparkles className="git-icon-xs" />
+                                )}
+                                <span>Generate with AI</span>
+                              </button>
+                            </div>
+                            <input
+                              type="text"
+                              className="config-input"
+                              placeholder="Pull Request title"
+                              value={prDraft.title}
+                              onChange={(e) =>
+                                updatePrDrafts((prev) => ({
+                                  ...prev,
+                                  [repo.attachment_id]: {
+                                    ...prDraft,
+                                    title: e.target.value,
+                                  },
+                                }))
+                              }
+                            />
+                            <textarea
+                              className="config-textarea git-pr-body-input"
+                              rows={5}
+                              placeholder="Pull Request description (Markdown)"
+                              value={prDraft.body}
+                              onChange={(e) =>
+                                updatePrDrafts((prev) => ({
+                                  ...prev,
+                                  [repo.attachment_id]: {
+                                    ...prDraft,
+                                    body: e.target.value,
+                                  },
+                                }))
+                              }
+                            />
+                            <div className="git-pr-form-actions">
+                              <div className="git-pr-form-toggles">
+                                <label className="git-pr-draft-toggle">
+                                  <input
+                                    type="checkbox"
+                                    checked={prDraft.draft}
+                                    onChange={(e) =>
+                                      updatePrDrafts((prev) => ({
+                                        ...prev,
+                                        [repo.attachment_id]: {
+                                          ...prDraft,
+                                          draft: e.target.checked,
+                                        },
+                                      }))
+                                    }
+                                  />
+                                  <span>Create as draft</span>
+                                </label>
+                                <label className="git-pr-draft-toggle">
+                                  <input
+                                    type="checkbox"
+                                    checked={prDraft.addSessionDetails ?? true}
+                                    onChange={(e) =>
+                                      updatePrDrafts((prev) => ({
+                                        ...prev,
+                                        [repo.attachment_id]: {
+                                          ...prDraft,
+                                          addSessionDetails: e.target.checked,
+                                        },
+                                      }))
+                                    }
+                                  />
+                                  <span>Add session details</span>
+                                </label>
+                              </div>
+                              <div className="git-pr-form-buttons">
+                                <button
+                                  type="button"
+                                  className="git-internal-toggle-btn"
+                                  disabled={busyKey !== null}
+                                  onClick={() => {
+                                    updatePrFormOpen((prev) => ({
+                                      ...prev,
+                                      [repo.attachment_id]: false,
+                                    }));
+                                    updatePrDrafts((prev) => {
+                                      const next = { ...prev };
+                                      delete next[repo.attachment_id];
+                                      return next;
+                                    });
+                                  }}
+                                >
+                                  Cancel
+                                </button>
+                                <button
+                                  type="button"
+                                  className="changes-gitea-link-pill"
+                                  disabled={busyKey !== null || !prDraft.title.trim()}
+                                  onClick={() => void handleCreatePr(repo)}
+                                >
+                                  {busyKey === `${repo.attachment_id}:pr-create` ? (
+                                    <Loader2 className="git-icon-xs animate-spin" />
+                                  ) : (
+                                    <GitPullRequest className="git-icon-xs" />
+                                  )}
+                                  <span>Create Pull Request</span>
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })()
+                    )}
+                  </div>
+                )}
+
                 {/* Repo / Branch Matrix */}
                 <div className="git-matrix-card">
                   <div className="git-branches-card-header">
@@ -894,6 +1422,20 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
                       </button>
                       <div className="git-branches-card-title">Repo / Branch Matrix</div>
                     </div>
+                    {externalMatrixCount > 0 && (
+                      <button
+                        type="button"
+                        className="git-internal-toggle-btn"
+                        onClick={() =>
+                          setShowMatrixExternal((prev) => ({
+                            ...prev,
+                            [repo.attachment_id]: !isMatrixExternalShown,
+                          }))
+                        }
+                      >
+                        {isMatrixExternalShown ? "Hide external" : "Show external"}
+                      </button>
+                    )}
                     {internalMatrixCount > 0 && (
                       <button
                         type="button"
@@ -978,6 +1520,7 @@ export function GitDetailsView({ agentId, sessionId }: GitDetailsViewProps) {
                       <BranchSyncMatrix
                         rows={matrixRows}
                         showInternal={isMatrixInternalShown}
+                        showExternal={isMatrixExternalShown}
                         busyKey={busyKey}
                         attachmentId={repo.attachment_id}
                         onSync={(edge, direction, branch, force) =>

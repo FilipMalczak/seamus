@@ -1048,7 +1048,14 @@ def aggregate_events_to_chat_messages(
         elif ev_type in ("ARTIFACT_CREATED", "ARTIFACT_UPDATED"):
             saw_artifact_since_last_non_text = True
             art_id = str(ev.get("artifact_id") or ev.get("artifactId") or ev.get("name") or "")
-            if art_id and messages and messages[-1].role == "assistant":
+            target_asst: ChatMessageResponse | None = None
+            for m in reversed(messages):
+                if m.role == "assistant":
+                    target_asst = m
+                    break
+                if m.role == "user" or m.threadTransition or m.attemptTransition:
+                    break
+            if art_id and target_asst is not None:
                 art_dict = {"uuid": art_id, "name": art_id, "kind": ev.get("kind") or "artifacts"}
                 art_part = MessagePartSchema(
                     type="artifact",
@@ -1056,11 +1063,10 @@ def aggregate_events_to_chat_messages(
                     artifact=art_dict,
                     timestamp=ev_time,
                 )
-                last = messages[-1]
-                parts = list(last.parts or [])
+                parts = list(target_asst.parts or [])
                 if not any(p.id == f"artifact-{art_id}" for p in parts):
                     parts.append(art_part)
-                    last.parts = parts
+                    target_asst.parts = parts
 
         elif ev_type == "RUN_ERROR":
             active_tool_batch_id = None
@@ -1468,9 +1474,45 @@ def paginate_chat_messages(
     include_tool_calls: bool = True,
     include_health: bool = True,
     include_daemons: bool = True,
+    focus_only: bool = False,
 ) -> PaginatedMessagesResponse:
     """Slice chat messages based on bubble count, visibility filters, and cursor boundaries."""
     typed_bubbles = _extract_typed_bubbles(messages)
+    if focus_only:
+        hidden_prefixes = (SYNTHETIC_MESSAGE_INDICATOR, SUPERVISORY_MESSAGE_INDICATOR)
+        focus_bubbles: list[tuple[str, int, str]] = []
+        for bubble_id, message_index, kind in typed_bubbles:
+            message = messages[message_index]
+            message_text = message.text or ""
+            if (
+                kind not in {"user", "text", "artifact"}
+                or message.role not in {"user", "assistant"}
+                or message_text.startswith(hidden_prefixes)
+                or (
+                    message.role == "assistant"
+                    and message.parts
+                    and any(
+                        part.type == "text" and (part.content or "").startswith(hidden_prefixes)
+                        for part in message.parts
+                    )
+                )
+            ):
+                continue
+            if kind == "user" and not message_text.strip():
+                continue
+            if kind == "text":
+                content = next(
+                    (
+                        part.content or ""
+                        for part in (message.parts or [])
+                        if part.id == bubble_id and part.type == "text"
+                    ),
+                    message.text or "",
+                )
+                if not content.strip():
+                    continue
+            focus_bubbles.append((bubble_id, message_index, kind))
+        typed_bubbles = focus_bubbles
     filtered_bubbles: list[tuple[str, int]] = []
     prefix_included_count: list[int] = []
     included_so_far = 0
