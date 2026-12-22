@@ -14,7 +14,7 @@ dependencies = [
     "fastapi>=0.115.0",
     "langchain-openai>=0.3.0",
     "langchain-sandbox-opensandbox>=0.1.2",
-    "lmxml>=0.1.0",
+    "lmxml @ git+https://github.com/filipmalczak/lmxml.git@master",
     "logfire[fastapi]>=5.4.0",
     "psycopg[binary,pool]>=3.2",
     "python-avatars==1.4.1",
@@ -37,6 +37,9 @@ dev = [
     "ruff>=0.9.9",
     "types-pyyaml>=6.0.12.20261113",
 ]
+
+[tool.hatch.metadata]
+allow-direct-references = true
 
 [tool.ruff]
 line-length = 100

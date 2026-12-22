@@ -55,13 +55,18 @@ from seamus.server.schemas import (
     AttemptSummaryResponse,
     BranchSessionRequest,
     BudgetExtendRequest,
+    CreateMountedRepoPrRequest,
+    CreateMountedRepoPrResponse,
     EntityMetadataSchema,
     EntityMetadataUpdateRequest,
+    GeneratePrDescriptionRequest,
+    GeneratePrDescriptionResponse,
     InspectorToolToggleRequest,
     MountedRepoBranchInfo,
     MountedRepoCommitInfo,
     MountedRepoDiffInfo,
     MountedRepoGitDetails,
+    MountedRepoPullRequestInfo,
     MountedRepoUncommittedFile,
     PaginatedMessagesResponse,
     RetryAttemptRequest,
@@ -2140,8 +2145,31 @@ async def get_session_git_details(
                 for repo_cfg in session.config.repositories
             )
         )
+        session_prs: dict[str, dict[str, Any]] = {}
+        try:
+            from seamus.persistence.db.repository import SqlPersistenceRepository
+
+            session_prs = await SqlPersistenceRepository().list_session_mounted_repo_prs(session.id)
+        except Exception:
+            session_prs = {}
         for item in details_list:
             if item is not None:
+                repo_id = item["attachment_id"]
+                pr_rec = session_prs.get(repo_id)
+                if pr_rec is not None and pr_rec.get("state") == "open":
+                    repo_cfg = next(
+                        (r for r in session.config.repositories if r.id == repo_id), None
+                    )
+                    if repo_cfg is not None:
+                        pr_rec = await _reconcile_open_pr_record(
+                            ext_mgr,
+                            session,
+                            repo_cfg,
+                            item["mount_name"],
+                            pr_rec,
+                        )
+                    if pr_rec.get("state") == "open":
+                        item["open_pr"] = MountedRepoPullRequestInfo(**pr_rec)
                 repositories.append(MountedRepoGitDetails(**item))
 
     return SessionGitDetailsResponse(
@@ -2312,3 +2340,317 @@ async def sync_mounted_repo_matrix_edge(
         "branch": branch,
         "output": output,
     }
+
+
+def _resolve_mounted_repo_branches(
+    ext_mgr: Any,
+    agent_id: UUID,
+    session_id: UUID,
+    repo_cfg: Any,
+    mount_name: str,
+    from_branch: str | None,
+    to_branch: str | None,
+) -> tuple[str, str]:
+    """Resolve ``(from_branch, to_branch)`` defaulting to current and initial branches."""
+    resolved_to = (to_branch or "").strip() or repo_cfg.branch
+    resolved_from = (from_branch or "").strip()
+    if not resolved_from:
+        working_copy = ext_mgr.get_working_copy_path(agent_id, session_id, mount_name)
+        res = ext_mgr._run_git(working_copy, ["symbolic-ref", "--short", "HEAD"], check=False)
+        resolved_from = res.stdout.strip() if res.returncode == 0 else ""
+        if not resolved_from:
+            raise ValueError("Could not determine current branch for mounted repository.")
+    return resolved_from, resolved_to
+
+
+async def _reconcile_open_pr_record(
+    ext_mgr: Any,
+    session: Any,
+    repo_cfg: Any,
+    mount_name: str,
+    pr_rec: dict[str, Any],
+) -> dict[str, Any]:
+    """Reconcile an open PR record with external forge and Gitea twin, persisting changes."""
+    reconciled = await asyncio.to_thread(
+        ext_mgr.reconcile_forge_pr,
+        session.agent_id,
+        session.id,
+        repo_cfg,
+        mount_name,
+        pr_rec,
+    )
+    updated = dict(pr_rec)
+    new_state = reconciled["state"]
+    new_gitea_num = reconciled.get("gitea_pr_number")
+    new_gitea_url = reconciled.get("gitea_pr_url")
+
+    try:
+        from seamus.persistence.db.repository import SqlPersistenceRepository
+
+        sql_repo = SqlPersistenceRepository()
+        if new_state != pr_rec.get("state"):
+            await sql_repo.update_mounted_repo_pr_state(session.id, repo_cfg.id, new_state)
+            updated["state"] = new_state
+        if new_gitea_num != pr_rec.get("gitea_pr_number") or new_gitea_url != pr_rec.get(
+            "gitea_pr_url"
+        ):
+            await sql_repo.update_mounted_repo_pr_gitea(
+                session.id,
+                repo_cfg.id,
+                gitea_pr_number=new_gitea_num,
+                gitea_pr_url=new_gitea_url,
+            )
+            updated["gitea_pr_number"] = new_gitea_num
+            updated["gitea_pr_url"] = new_gitea_url
+    except Exception:
+        logger.debug("Best-effort DB update during PR reconcile failed", exc_info=True)
+    return updated
+
+
+@router.post(
+    "/{session_identifier}/repositories/{repo_id}/pr/generate-description",
+    response_model=GeneratePrDescriptionResponse,
+)
+async def generate_mounted_repo_pr_description(
+    agent_identifier: str,
+    session_identifier: str,
+    repo_id: str,
+    payload: GeneratePrDescriptionRequest | None = None,
+) -> GeneratePrDescriptionResponse:
+    """Invoke the ``pr_description`` daemon to draft a PR title and description."""
+    store = get_harness_store()
+    try:
+        agent = store.resolve_agent(agent_identifier)
+        session = resolve_session(agent, session_identifier)
+    except EntityNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    repo_cfg = next((r for r in session.config.repositories if r.id == repo_id), None)
+    if repo_cfg is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Mounted repository '{repo_id}' not found on session.",
+        )
+
+    from seamus.harness.daemons.pr_description import generate_pr_title_and_description
+    from seamus.persistence.external_repo import calculate_mount_paths, get_external_repo_manager
+
+    mounts = calculate_mount_paths(session.config.repositories)
+    mount_name = mounts[repo_id]
+    ext_mgr = get_external_repo_manager()
+
+    try:
+        from_branch, to_branch = await asyncio.to_thread(
+            _resolve_mounted_repo_branches,
+            ext_mgr,
+            session.agent_id,
+            session.id,
+            repo_cfg,
+            mount_name,
+            payload.from_branch if payload else None,
+            payload.to_branch if payload else None,
+        )
+        diff_text = await asyncio.to_thread(
+            ext_mgr.get_branch_diff,
+            session.agent_id,
+            session.id,
+            mount_name,
+            from_branch=from_branch,
+            to_branch=to_branch,
+        )
+        runner = get_runner_registry().get_runner(session, agent=agent)
+        title, description = await generate_pr_title_and_description(
+            session=session,
+            diff_text=diff_text,
+            from_branch=from_branch,
+            to_branch=to_branch,
+            repo_name=mount_name,
+            runner=runner,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"PR description generation failed: {exc}",
+        ) from exc
+
+    return GeneratePrDescriptionResponse(
+        title=title,
+        description=description,
+        from_branch=from_branch,
+        to_branch=to_branch,
+    )
+
+
+@router.get(
+    "/{session_identifier}/repositories/{repo_id}/pr",
+    response_model=MountedRepoPullRequestInfo | None,
+)
+async def get_mounted_repo_pr(
+    agent_identifier: str,
+    session_identifier: str,
+    repo_id: str,
+    refresh: bool = False,
+) -> MountedRepoPullRequestInfo | None:
+    """Return the tracked PR (if any) for a mounted repository in this session."""
+    store = get_harness_store()
+    try:
+        agent = store.resolve_agent(agent_identifier)
+        session = resolve_session(agent, session_identifier)
+    except EntityNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    repo_cfg = next((r for r in session.config.repositories if r.id == repo_id), None)
+    if repo_cfg is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Mounted repository '{repo_id}' not found on session.",
+        )
+
+    from seamus.persistence.db.repository import SqlPersistenceRepository
+
+    sql_repo = SqlPersistenceRepository()
+    record = await sql_repo.get_mounted_repo_pr(session.id, repo_id)
+    if record is None:
+        return None
+
+    if refresh and record.get("state") == "open":
+        from seamus.persistence.external_repo import (
+            calculate_mount_paths,
+            get_external_repo_manager,
+        )
+
+        ext_mgr = get_external_repo_manager()
+        mounts = calculate_mount_paths(session.config.repositories)
+        record = await _reconcile_open_pr_record(
+            ext_mgr, session, repo_cfg, mounts[repo_id], record
+        )
+        if record.get("state") != "open":
+            return None
+
+    return MountedRepoPullRequestInfo(**record)
+
+
+@router.post(
+    "/{session_identifier}/repositories/{repo_id}/pr",
+    response_model=CreateMountedRepoPrResponse,
+)
+async def create_mounted_repo_pr(
+    agent_identifier: str,
+    session_identifier: str,
+    repo_id: str,
+    payload: CreateMountedRepoPrRequest,
+) -> CreateMountedRepoPrResponse:
+    """Create a Pull Request on the external forge and in the Gitea session fork."""
+    store = get_harness_store()
+    try:
+        agent = store.resolve_agent(agent_identifier)
+        session = resolve_session(agent, session_identifier)
+    except EntityNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    repo_cfg = next((r for r in session.config.repositories if r.id == repo_id), None)
+    if repo_cfg is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Mounted repository '{repo_id}' not found on session.",
+        )
+
+    from seamus.forges import ForgeAPIError
+    from seamus.persistence.db.repository import SqlPersistenceRepository
+    from seamus.persistence.external_repo import calculate_mount_paths, get_external_repo_manager
+
+    sql_repo = SqlPersistenceRepository()
+    ext_mgr = get_external_repo_manager()
+    mounts = calculate_mount_paths(session.config.repositories)
+    mount_name = mounts[repo_id]
+
+    existing = await sql_repo.get_mounted_repo_pr(session.id, repo_id)
+    if existing is not None and existing.get("state") == "open":
+        reconciled = await _reconcile_open_pr_record(
+            ext_mgr, session, repo_cfg, mount_name, existing
+        )
+        if reconciled.get("state") == "open":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    f"An open Pull Request (#{existing['number']}) already exists for "
+                    "this mounted repository in this session."
+                ),
+            )
+
+    effective_body = payload.body
+    if payload.add_session_details:
+        from seamus.harness.usage import format_session_pr_usage_summary
+
+        usage_rows = await sql_repo.get_session_usage_rows(session.id)
+        thread_stages = {
+            str(t.id): (f"{t.mode}/{t.phase}" if t.phase else t.mode)
+            for t in session.resolve_attempt_threads()
+        }
+        prefix = format_session_pr_usage_summary(usage_rows, thread_stages=thread_stages)
+        trimmed_body = payload.body.strip()
+        effective_body = f"{prefix}\n\n---\n\n{trimmed_body}" if trimmed_body else prefix
+
+    try:
+        from_branch, to_branch = await asyncio.to_thread(
+            _resolve_mounted_repo_branches,
+            ext_mgr,
+            session.agent_id,
+            session.id,
+            repo_cfg,
+            mount_name,
+            payload.from_branch,
+            payload.to_branch,
+        )
+        result = await asyncio.to_thread(
+            ext_mgr.create_forge_pull_request,
+            session.agent_id,
+            session.id,
+            repo_cfg,
+            mount_name,
+            from_branch=from_branch,
+            to_branch=to_branch,
+            title=payload.title,
+            body=effective_body,
+            draft=payload.draft,
+        )
+    except ValueError as exc:
+        logger.warning("PR creation validation error for %s/%s: %s", session.id, repo_id, exc)
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except ForgeAPIError as exc:
+        logger.warning(
+            "Forge API error creating PR for %s/%s (status=%s): %s",
+            session.id,
+            repo_id,
+            exc.status_code,
+            exc,
+        )
+        status_code = exc.status_code if exc.status_code in (400, 401, 403, 404, 422) else 502
+        raise HTTPException(status_code=status_code, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Unexpected error creating PR for %s/%s", session.id, repo_id)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Pull Request creation failed: {exc}",
+        ) from exc
+
+    saved = await sql_repo.upsert_mounted_repo_pr(
+        session_id=session.id,
+        repo_id=repo_id,
+        forge_id=result["forge_id"],
+        pr_number=result["number"],
+        pr_url=result["url"],
+        title=result["title"],
+        body=result["body"],
+        head_branch=result["head_branch"],
+        base_branch=result["base_branch"],
+        state=result["state"],
+        gitea_pr_number=result.get("gitea_pr_number"),
+        gitea_pr_url=result.get("gitea_pr_url"),
+    )
+    return CreateMountedRepoPrResponse(
+        pr=MountedRepoPullRequestInfo(**saved),
+        gitea_pr_error=result.get("gitea_pr_error"),
+    )

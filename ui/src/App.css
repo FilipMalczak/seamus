@@ -8698,6 +8698,106 @@ a.changes-pr-badge:hover {
   background: #090f1d;
 }
 
+.git-pr-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  padding: 0.55rem 0.65rem;
+  border-radius: 0.35rem;
+  border: 1px solid rgba(51, 65, 85, 0.7);
+  background: rgba(15, 23, 42, 0.5);
+}
+
+.git-pr-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.git-pr-title-link {
+  font-weight: 500;
+}
+
+.git-pr-state-pill {
+  padding: 0.1rem 0.45rem;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  background: rgba(16, 185, 129, 0.16);
+  color: #6ee7b7;
+  border: 1px solid rgba(16, 185, 129, 0.35);
+}
+
+.git-pr-card-meta {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+}
+
+.git-pr-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.git-pr-branch-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+}
+
+.git-pr-branch-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  font-size: 0.72rem;
+  color: var(--text-secondary);
+  min-width: 9rem;
+}
+
+.git-pr-body-input {
+  resize: vertical;
+  min-height: 5.5rem;
+  font-family: inherit;
+}
+
+.git-pr-form-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+}
+
+.git-pr-form-toggles {
+  display: flex;
+  align-items: center;
+  gap: 0.9rem;
+  flex-wrap: wrap;
+}
+
+.git-pr-draft-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.git-pr-form-buttons {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
 .git-matrix-header-group {
   display: flex;
   align-items: center;

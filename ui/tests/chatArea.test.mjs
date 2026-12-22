@@ -1657,8 +1657,16 @@ test("embedded questionnaire renders inline in focus mode and when artifacts res
       );
     },
   });
-  await new Promise((r) => setTimeout(r, 50));
-  assert.match(standard.container.textContent, /Pick one option/);
+  const waitForText = async (el, pattern, timeoutMs = 2000) => {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (pattern.test(el.textContent || "")) return;
+      await settleInAct(20);
+    }
+    assert.match(el.textContent, pattern);
+  };
+
+  await waitForText(standard.container, /Pick one option/);
   await standard.unmount();
 
   // Focus mode: embedded questionnaire renders inline
@@ -1692,7 +1700,6 @@ test("embedded questionnaire renders inline in focus mode and when artifacts res
         { status: 200, headers: { "Content-Type": "application/json" } }
       ),
   });
-  await new Promise((r) => setTimeout(r, 20));
-  assert.match(focused.container.textContent, /Pick one option/);
+  await waitForText(focused.container, /Pick one option/);
   await focused.unmount();
 });

@@ -26,6 +26,7 @@ from seamus.persistence.db.tables import (
     lg_checkpoint_writes_table,
     lg_checkpoints_table,
     llm_usage_table,
+    mounted_repo_prs_table,
     sessions_table,
     system_state_table,
     thread_comments_table,
@@ -2090,3 +2091,185 @@ class SqlPersistenceRepository:
                 tid = row[0] if isinstance(row[0], UUID) else UUID(str(row[0]))
                 costs[tid] = self._to_decimal_8dp(row[1])
             return costs
+
+    async def get_session_usage_rows(self, session_id: UUID) -> list[dict[str, Any]]:
+        """Return ordered ``llm_usage`` rows for ``session_id`` joined with thread mode/phase."""
+        u = llm_usage_table
+        t = threads_table
+        async with self.db.connection() as conn:
+            res = await conn.execute(
+                select(
+                    u.c.thread_id,
+                    u.c.role,
+                    u.c.daemon_kind,
+                    u.c.model,
+                    u.c.input_tokens,
+                    u.c.output_tokens,
+                    u.c.cached_input_tokens,
+                    u.c.cost_usd,
+                    t.c.mode,
+                    t.c.phase,
+                )
+                .select_from(u.outerjoin(t, u.c.thread_id == t.c.id))
+                .where(u.c.session_id == session_id)
+                .order_by(u.c.created_at.asc(), u.c.id.asc())
+            )
+            rows: list[dict[str, Any]] = []
+            for r in res.all():
+                rows.append(
+                    {
+                        "thread_id": r[0],
+                        "role": str(r[1]),
+                        "daemon_kind": str(r[2]) if r[2] is not None else None,
+                        "model": str(r[3]),
+                        "input_tokens": int(r[4] or 0),
+                        "output_tokens": int(r[5] or 0),
+                        "cached_input_tokens": int(r[6] or 0),
+                        "cost_usd": self._to_decimal_8dp(r[7]),
+                        "thread_mode": str(r[8]) if r[8] is not None else None,
+                        "thread_phase": str(r[9]) if r[9] is not None else None,
+                    }
+                )
+            return rows
+
+    @staticmethod
+    def _row_to_mounted_repo_pr(row: Any) -> dict[str, Any]:
+        return {
+            "session_id": row.session_id,
+            "repo_id": row.repo_id,
+            "forge_id": row.forge_id,
+            "number": int(row.pr_number),
+            "url": row.pr_url,
+            "title": row.title,
+            "body": row.body,
+            "head_branch": row.head_branch,
+            "base_branch": row.base_branch,
+            "state": row.state,
+            "gitea_pr_number": int(row.gitea_pr_number)
+            if row.gitea_pr_number is not None
+            else None,
+            "gitea_pr_url": row.gitea_pr_url,
+            "created_at": row.created_at,
+            "updated_at": row.updated_at,
+        }
+
+    async def get_mounted_repo_pr(self, session_id: UUID, repo_id: str) -> dict[str, Any] | None:
+        """Return the tracked PR record for ``(session_id, repo_id)``, if any."""
+        t = mounted_repo_prs_table
+        async with self.db.connection() as conn:
+            res = await conn.execute(
+                select(t).where(and_(t.c.session_id == session_id, t.c.repo_id == repo_id))
+            )
+            row = res.first()
+            return self._row_to_mounted_repo_pr(row) if row is not None else None
+
+    async def list_session_mounted_repo_prs(self, session_id: UUID) -> dict[str, dict[str, Any]]:
+        """Return ``{repo_id: pr_record}`` for all mounted repo PRs in ``session_id``."""
+        t = mounted_repo_prs_table
+        async with self.db.connection() as conn:
+            res = await conn.execute(select(t).where(t.c.session_id == session_id))
+            return {row.repo_id: self._row_to_mounted_repo_pr(row) for row in res.all()}
+
+    async def upsert_mounted_repo_pr(
+        self,
+        *,
+        session_id: UUID,
+        repo_id: str,
+        forge_id: str,
+        pr_number: int,
+        pr_url: str,
+        title: str,
+        body: str,
+        head_branch: str,
+        base_branch: str,
+        state: str = "open",
+        gitea_pr_number: int | None = None,
+        gitea_pr_url: str | None = None,
+    ) -> dict[str, Any]:
+        """Insert or replace the tracked PR record for ``(session_id, repo_id)``."""
+        t = mounted_repo_prs_table
+        now = datetime.now(UTC)
+        values = {
+            "session_id": session_id,
+            "repo_id": repo_id,
+            "forge_id": forge_id,
+            "pr_number": int(pr_number),
+            "pr_url": pr_url,
+            "title": title,
+            "body": body,
+            "head_branch": head_branch,
+            "base_branch": base_branch,
+            "state": state,
+            "gitea_pr_number": int(gitea_pr_number) if gitea_pr_number is not None else None,
+            "gitea_pr_url": gitea_pr_url,
+            "created_at": now,
+            "updated_at": now,
+        }
+        async with self.db.transaction() as conn:
+            stmt = _dialect_upsert(conn, t).values(**values)
+            stmt = stmt.on_conflict_do_update(
+                index_elements=["session_id", "repo_id"],
+                set_={
+                    "forge_id": stmt.excluded.forge_id,
+                    "pr_number": stmt.excluded.pr_number,
+                    "pr_url": stmt.excluded.pr_url,
+                    "title": stmt.excluded.title,
+                    "body": stmt.excluded.body,
+                    "head_branch": stmt.excluded.head_branch,
+                    "base_branch": stmt.excluded.base_branch,
+                    "state": stmt.excluded.state,
+                    "gitea_pr_number": stmt.excluded.gitea_pr_number,
+                    "gitea_pr_url": stmt.excluded.gitea_pr_url,
+                    "updated_at": stmt.excluded.updated_at,
+                },
+            )
+            await conn.execute(stmt)
+        return {
+            "session_id": session_id,
+            "repo_id": repo_id,
+            "forge_id": forge_id,
+            "number": int(pr_number),
+            "url": pr_url,
+            "title": title,
+            "body": body,
+            "head_branch": head_branch,
+            "base_branch": base_branch,
+            "state": state,
+            "gitea_pr_number": int(gitea_pr_number) if gitea_pr_number is not None else None,
+            "gitea_pr_url": gitea_pr_url,
+            "created_at": now,
+            "updated_at": now,
+        }
+
+    async def update_mounted_repo_pr_state(
+        self, session_id: UUID, repo_id: str, state: str
+    ) -> None:
+        """Update the cached ``state`` of a tracked mounted repo PR."""
+        t = mounted_repo_prs_table
+        async with self.db.transaction() as conn:
+            await conn.execute(
+                update(t)
+                .where(and_(t.c.session_id == session_id, t.c.repo_id == repo_id))
+                .values(state=state, updated_at=datetime.now(UTC))
+            )
+
+    async def update_mounted_repo_pr_gitea(
+        self,
+        session_id: UUID,
+        repo_id: str,
+        *,
+        gitea_pr_number: int | None,
+        gitea_pr_url: str | None,
+    ) -> None:
+        """Update the paired Gitea fork PR number and URL for a tracked mounted repo PR."""
+        t = mounted_repo_prs_table
+        async with self.db.transaction() as conn:
+            await conn.execute(
+                update(t)
+                .where(and_(t.c.session_id == session_id, t.c.repo_id == repo_id))
+                .values(
+                    gitea_pr_number=gitea_pr_number,
+                    gitea_pr_url=gitea_pr_url,
+                    updated_at=datetime.now(UTC),
+                )
+            )

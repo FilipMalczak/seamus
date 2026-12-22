@@ -696,16 +696,16 @@ class ExternalRepositoryManager:
                 cleaned = cleaned.replace(sec, "***")
         return cleaned
 
-    def _run_git_with_credential(
+    def _run_git_with_credential_result(
         self,
         cwd: Path,
         args: list[str],
         credential_id: str,
-    ) -> str:
-        """Execute a host-side git command using a resolved `login_password` or `ssh_key`.
+    ) -> tuple[int, str, str]:
+        """Execute a host-side git command with a resolved credential.
 
-        Secrets are resolved strictly in memory on the host, never written to `.git/config`,
-        and scrubbed from any returned output or raised error message.
+        Returns `(returncode, stdout, stderr)`. Secrets are resolved strictly in memory on the host,
+        never written to `.git/config`, and scrubbed from both `stdout` and `stderr`.
         """
         import base64
         import tempfile
@@ -765,20 +765,31 @@ class ExternalRepositoryManager:
                 check=False,
                 env=env,
             )
-            combined = self._scrub_secrets(
-                "\n".join(part for part in (proc.stdout.strip(), proc.stderr.strip()) if part),
-                secrets_to_scrub,
-            )
-            if proc.returncode != 0:
-                raise RuntimeError(
-                    combined or f"git {args[0]} failed with exit code {proc.returncode}"
-                )
-            return combined
+            stdout = self._scrub_secrets(proc.stdout, secrets_to_scrub)
+            stderr = self._scrub_secrets(proc.stderr, secrets_to_scrub)
+            return proc.returncode, stdout, stderr
         finally:
             if temp_key_path is not None and temp_key_path.exists():
                 temp_key_path.unlink(missing_ok=True)
             if temp_askpass_path is not None and temp_askpass_path.exists():
                 temp_askpass_path.unlink(missing_ok=True)
+
+    def _run_git_with_credential(
+        self,
+        cwd: Path,
+        args: list[str],
+        credential_id: str,
+    ) -> str:
+        """Execute a host-side git command using a resolved `login_password` or `ssh_key`.
+
+        Secrets are resolved strictly in memory on the host, never written to `.git/config`,
+        and scrubbed from any returned output or raised error message.
+        """
+        returncode, stdout, stderr = self._run_git_with_credential_result(cwd, args, credential_id)
+        combined = "\n".join(part for part in (stdout.strip(), stderr.strip()) if part)
+        if returncode != 0:
+            raise RuntimeError(combined or f"git {args[0]} failed with exit code {returncode}")
+        return combined
 
     def list_local_branches(self, agent_id: UUID, session_id: UUID, mount_name: str) -> list[str]:
         """List pushable branch names across the sandbox working copy and Gitea session fork."""
@@ -1653,6 +1664,13 @@ class ExternalRepositoryManager:
             gitea_base = f"{ext_base}/{agent_org}/{fork_name}"
             gitea_mirror_url = f"{ext_base}/mirrors/{mirror_name}"
 
+        from seamus.forges import detect_forge
+
+        detected = detect_forge(repo_config.url)
+        forge_id = detected[0].forge_id if detected else None
+        forge_name = detected[0].display_name if detected else None
+        forge_repo_url = detected[1].web_url if detected else None
+
         return {
             "attachment_id": repo_config.id,
             "mount_name": mount_name,
@@ -1667,6 +1685,11 @@ class ExternalRepositoryManager:
             "uncommitted_files_count": len(dirty_lines),
             "has_credential": bool(repo_config.credential),
             "credential_id": repo_config.credential,
+            "forge_id": forge_id,
+            "forge_name": forge_name,
+            "forge_repo_url": forge_repo_url,
+            "has_forge_credential": bool(repo_config.forge_credential),
+            "forge_credential_id": repo_config.forge_credential,
             "upstream_fetch_error": upstream_fetch_error,
             "gitea_enabled": bool(self.settings.enabled),
             "gitea_repo_url": gitea_base,
@@ -1690,6 +1713,414 @@ class ExternalRepositoryManager:
             "gitea_branches": gitea_branches,
             "branch_matrix": branch_matrix,
         }
+
+    def _resolve_branch_git_ref(
+        self,
+        working_copy: Path,
+        branch: str,
+        *,
+        prefer_remote: bool = False,
+    ) -> str | None:
+        candidates = (
+            [
+                f"refs/remotes/seamus_upstream/{branch}",
+                f"refs/remotes/origin/{branch}",
+                f"refs/heads/{branch}",
+            ]
+            if prefer_remote
+            else [
+                f"refs/heads/{branch}",
+                f"refs/remotes/origin/{branch}",
+                f"refs/remotes/seamus_upstream/{branch}",
+            ]
+        )
+        for ref in candidates:
+            if self._ref_exists(working_copy, ref):
+                return ref
+        return None
+
+    def get_branch_diff(
+        self,
+        agent_id: UUID,
+        session_id: UUID,
+        mount_name: str,
+        *,
+        from_branch: str,
+        to_branch: str,
+        max_chars: int = 24000,
+    ) -> str:
+        """Return unified diff for ``to_branch...from_branch`` in the mounted working copy."""
+        from_b = self._validate_branch_name(from_branch)
+        to_b = self._validate_branch_name(to_branch)
+        working_copy = self.get_working_copy_path(agent_id, session_id, mount_name)
+        if not (working_copy / ".git").exists():
+            raise ValueError(f"Mounted repository '{mount_name}' is not provisioned.")
+
+        from seamus.persistence.git_lock import get_repo_lock
+
+        with get_repo_lock(working_copy):
+            from_ref = self._resolve_branch_git_ref(working_copy, from_b, prefer_remote=False)
+            to_ref = self._resolve_branch_git_ref(working_copy, to_b, prefer_remote=True)
+            if not from_ref:
+                raise ValueError(f"Source branch '{from_b}' was not found in '{mount_name}'.")
+            if not to_ref:
+                raise ValueError(f"Target branch '{to_b}' was not found in '{mount_name}'.")
+
+            res = self._run_git(
+                working_copy,
+                ["diff", f"{to_ref}...{from_ref}"],
+                check=False,
+            )
+            if res.returncode != 0:
+                res = self._run_git(
+                    working_copy,
+                    ["diff", to_ref, from_ref],
+                    check=True,
+                )
+            diff_text = res.stdout or ""
+            if len(diff_text) > max_chars:
+                diff_text = (
+                    diff_text[:max_chars]
+                    + f"\n\n[... diff truncated at {max_chars} characters ...]"
+                )
+            return diff_text
+
+    def _resolve_forge_token(self, forge_credential_id: str | None) -> str:
+        if not forge_credential_id:
+            raise ValueError(
+                "No forge API token credential is configured for this repository. "
+                "Configure a Forge API Token credential in Agent Config."
+            )
+        from seamus.credentials import get_credential_resolver
+
+        token, _versions = get_credential_resolver().resolve_api_token_sync(forge_credential_id)
+        return token
+
+    def create_forge_pull_request(
+        self,
+        agent_id: UUID,
+        session_id: UUID,
+        repo_config: ExternalRepositoryConfig,
+        mount_name: str,
+        *,
+        from_branch: str,
+        to_branch: str,
+        title: str,
+        body: str = "",
+        draft: bool = False,
+    ) -> dict[str, Any]:
+        """Create a Pull Request on the external forge and a paired PR in the Gitea session fork."""
+        from seamus.forges import detect_forge
+
+        detected = detect_forge(repo_config.url)
+        if detected is None:
+            raise ValueError(
+                f"Upstream URL '{repo_config.url}' is not on a supported external forge."
+            )
+        forge_client, repo_ref = detected
+
+        from_b = self._validate_branch_name(from_branch)
+        to_b = self._validate_branch_name(to_branch)
+        if from_b == to_b:
+            raise ValueError("Source branch and target branch must be different.")
+        clean_title = title.strip()
+        if not clean_title:
+            raise ValueError("Pull Request title cannot be empty.")
+
+        token = self._resolve_forge_token(repo_config.forge_credential)
+        working_copy = self.get_working_copy_path(agent_id, session_id, mount_name)
+        if not (working_copy / ".git").exists():
+            raise ValueError(f"Mounted repository '{mount_name}' is not provisioned.")
+
+        from seamus.persistence.git_lock import get_repo_lock
+
+        with get_repo_lock(working_copy):
+            # Push head branch to upstream/Gitea if it exists locally
+            if self._ref_exists(working_copy, f"refs/heads/{from_b}"):
+                if repo_config.credential:
+                    self._run_git_with_credential(
+                        working_copy,
+                        ["push", repo_config.url, f"refs/heads/{from_b}:refs/heads/{from_b}"],
+                        repo_config.credential,
+                    )
+                if self.settings.enabled:
+                    self._run_git_with_gitea_auth(
+                        working_copy,
+                        ["push", "origin", f"refs/heads/{from_b}:refs/heads/{from_b}"],
+                    )
+            if self.settings.enabled and self._ref_exists(working_copy, f"refs/heads/{to_b}"):
+                self._run_git_with_gitea_auth(
+                    working_copy,
+                    ["push", "origin", f"refs/heads/{to_b}:refs/heads/{to_b}"],
+                    check=False,
+                )
+
+        ext_pr = forge_client.create_pull_request(
+            repo_ref,
+            title=clean_title,
+            body=body,
+            head=from_b,
+            base=to_b,
+            token=token,
+            draft=draft,
+        )
+
+        gitea_pr_number: int | None = None
+        gitea_pr_url: str | None = None
+        gitea_pr_error: str | None = None
+        if self.settings.enabled:
+            try:
+                gitea_pr_number, gitea_pr_url = self._create_gitea_twin_pr(
+                    agent_id,
+                    session_id,
+                    repo_config,
+                    title=clean_title,
+                    head_branch=from_b,
+                    base_branch=to_b,
+                    body=body,
+                )
+            except Exception as exc:
+                gitea_pr_error = str(exc)
+                logger.warning(
+                    "External PR #%s created, but paired Gitea fork PR creation failed: %s",
+                    ext_pr.number,
+                    exc,
+                )
+
+        return {
+            "forge_id": ext_pr.forge_id,
+            "number": ext_pr.number,
+            "url": ext_pr.url,
+            "title": ext_pr.title,
+            "body": ext_pr.body,
+            "head_branch": ext_pr.head or from_b,
+            "base_branch": ext_pr.base or to_b,
+            "state": ext_pr.state,
+            "gitea_pr_number": gitea_pr_number,
+            "gitea_pr_url": gitea_pr_url,
+            "gitea_pr_error": gitea_pr_error,
+        }
+
+    def _create_gitea_twin_pr(
+        self,
+        agent_id: UUID,
+        session_id: UUID,
+        repo_config: ExternalRepositoryConfig,
+        *,
+        title: str,
+        head_branch: str,
+        base_branch: str,
+        body: str = "",
+    ) -> tuple[int | None, str | None]:
+        """Create a paired Pull Request in the session's Gitea fork."""
+        fork_name = self.ensure_session_fork_in_gitea(agent_id, session_id, repo_config)
+        agent_org = f"agent-{agent_id.hex}"
+        gitea_pr = self.client.create_pull_request(
+            fork_name,
+            title=title,
+            head=head_branch,
+            base=base_branch,
+            body=body,
+            owner=agent_org,
+        )
+        gitea_pr_number = int(gitea_pr["number"]) if gitea_pr.get("number") is not None else None
+        raw_gitea_url = gitea_pr.get("html_url") or gitea_pr.get("url")
+        if raw_gitea_url:
+            gitea_pr_url = str(raw_gitea_url)
+        elif gitea_pr_number is not None and self.settings.gitea_external_url:
+            ext_base = self.settings.gitea_external_url.rstrip("/")
+            gitea_pr_url = f"{ext_base}/{agent_org}/{fork_name}/pulls/{gitea_pr_number}"
+        else:
+            gitea_pr_url = None
+        return gitea_pr_number, gitea_pr_url
+
+    def reconcile_forge_pr(
+        self,
+        agent_id: UUID,
+        session_id: UUID,
+        repo_config: ExternalRepositoryConfig,
+        mount_name: str,
+        pr_record: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Reconcile an open tracked PR with the external forge and its Gitea session-fork twin.
+
+        - If the external forge PR is closed/merged, auto-close the Gitea twin (if still open).
+        - If the external forge PR is still open but the Gitea twin was closed/deleted, recreate
+          a new Gitea twin PR.
+        """
+        from seamus.forges import detect_forge
+
+        state = str(pr_record.get("state") or "open")
+        gitea_pr_number = pr_record.get("gitea_pr_number")
+        gitea_pr_url = pr_record.get("gitea_pr_url")
+
+        detected = detect_forge(repo_config.url)
+        if detected is None or not repo_config.forge_credential:
+            return {
+                "state": state,
+                "gitea_pr_number": gitea_pr_number,
+                "gitea_pr_url": gitea_pr_url,
+            }
+
+        forge_client, repo_ref = detected
+        try:
+            token = self._resolve_forge_token(repo_config.forge_credential)
+            ext_pr = forge_client.get_pull_request(repo_ref, int(pr_record["number"]), token=token)
+        except Exception as exc:
+            logger.debug(
+                "Best-effort forge PR #%s lookup failed during reconcile: %s",
+                pr_record.get("number"),
+                exc,
+            )
+            return {
+                "state": state,
+                "gitea_pr_number": gitea_pr_number,
+                "gitea_pr_url": gitea_pr_url,
+            }
+
+        if ext_pr is None:
+            return {
+                "state": state,
+                "gitea_pr_number": gitea_pr_number,
+                "gitea_pr_url": gitea_pr_url,
+            }
+
+        agent_org = f"agent-{agent_id.hex}"
+        fork_name = self.get_session_fork_repo_name(repo_config.url, session_id)
+
+        if ext_pr.state != "open":
+            if self.settings.enabled and gitea_pr_number is not None:
+                try:
+                    gitea_pr = self.client.get_pull_request(
+                        fork_name, int(gitea_pr_number), owner=agent_org
+                    )
+                    if str(gitea_pr.get("state") or "").lower() == "open":
+                        self.client.close_pull_request(
+                            fork_name, int(gitea_pr_number), owner=agent_org
+                        )
+                except Exception as exc:
+                    logger.debug(
+                        "Best-effort auto-close of Gitea twin PR #%s failed: %s",
+                        gitea_pr_number,
+                        exc,
+                    )
+            return {
+                "state": ext_pr.state,
+                "gitea_pr_number": gitea_pr_number,
+                "gitea_pr_url": gitea_pr_url,
+            }
+
+        if self.settings.enabled:
+            gitea_needs_recreate = False
+            if gitea_pr_number is None:
+                gitea_needs_recreate = True
+            else:
+                try:
+                    gitea_pr = self.client.get_pull_request(
+                        fork_name, int(gitea_pr_number), owner=agent_org
+                    )
+                    if str(gitea_pr.get("state") or "").lower() != "open":
+                        gitea_needs_recreate = True
+                except Exception:
+                    gitea_needs_recreate = True
+
+            if gitea_needs_recreate:
+                try:
+                    working_copy = self.get_working_copy_path(agent_id, session_id, mount_name)
+                    head_b = str(pr_record.get("head_branch") or "")
+                    base_b = str(pr_record.get("base_branch") or "")
+                    if (working_copy / ".git").exists():
+                        from seamus.persistence.git_lock import get_repo_lock
+
+                        with get_repo_lock(working_copy):
+                            for br in (head_b, base_b):
+                                if br and self._ref_exists(working_copy, f"refs/heads/{br}"):
+                                    self._run_git_with_gitea_auth(
+                                        working_copy,
+                                        ["push", "origin", f"refs/heads/{br}:refs/heads/{br}"],
+                                        check=False,
+                                    )
+                    new_num, new_url = self._create_gitea_twin_pr(
+                        agent_id,
+                        session_id,
+                        repo_config,
+                        title=str(pr_record.get("title") or ext_pr.title),
+                        head_branch=head_b,
+                        base_branch=base_b,
+                        body=str(pr_record.get("body") or ext_pr.body or ""),
+                    )
+                    if new_num is not None:
+                        gitea_pr_number = new_num
+                    if new_url is not None:
+                        gitea_pr_url = new_url
+                except Exception as exc:
+                    logger.warning(
+                        "Failed to recreate Gitea twin PR for external PR #%s: %s",
+                        pr_record.get("number"),
+                        exc,
+                    )
+
+        return {
+            "state": ext_pr.state,
+            "gitea_pr_number": gitea_pr_number,
+            "gitea_pr_url": gitea_pr_url,
+        }
+
+    def close_forge_pull_request(
+        self,
+        agent_id: UUID,
+        session_id: UUID,
+        repo_config: ExternalRepositoryConfig,
+        pr_record: dict[str, Any],
+    ) -> str | None:
+        """Close an open PR on the external forge and its paired Gitea session-fork twin."""
+        from seamus.forges import detect_forge
+
+        detected = detect_forge(repo_config.url)
+        if detected is None or not repo_config.forge_credential:
+            return None
+
+        forge_client, repo_ref = detected
+        token = self._resolve_forge_token(repo_config.forge_credential)
+        closed_pr = forge_client.close_pull_request(repo_ref, int(pr_record["number"]), token=token)
+
+        gitea_pr_number = pr_record.get("gitea_pr_number")
+        if self.settings.enabled and gitea_pr_number is not None:
+            agent_org = f"agent-{agent_id.hex}"
+            fork_name = self.get_session_fork_repo_name(repo_config.url, session_id)
+            try:
+                gitea_pr = self.client.get_pull_request(
+                    fork_name, int(gitea_pr_number), owner=agent_org
+                )
+                if str(gitea_pr.get("state") or "").lower() == "open":
+                    self.client.close_pull_request(fork_name, int(gitea_pr_number), owner=agent_org)
+            except Exception as exc:
+                logger.debug(
+                    "Best-effort close of Gitea twin PR #%s during archive failed: %s",
+                    gitea_pr_number,
+                    exc,
+                )
+        return closed_pr.state
+
+    def refresh_forge_pr_state(
+        self,
+        repo_config: ExternalRepositoryConfig,
+        pr_number: int,
+    ) -> str | None:
+        """Best-effort refresh of an external forge PR's state ('open', 'closed', 'merged')."""
+        from seamus.forges import detect_forge
+
+        detected = detect_forge(repo_config.url)
+        if detected is None or not repo_config.forge_credential:
+            return None
+        forge_client, repo_ref = detected
+        try:
+            token = self._resolve_forge_token(repo_config.forge_credential)
+            pr = forge_client.get_pull_request(repo_ref, pr_number, token=token)
+            return pr.state if pr is not None else None
+        except Exception as exc:
+            logger.debug("Best-effort forge PR #%s state check failed: %s", pr_number, exc)
+            return None
 
     def _get_base_commit_file(
         self,

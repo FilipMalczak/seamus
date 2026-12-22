@@ -139,6 +139,19 @@ export function EnvironmentContextSection({
                       }
                     />
                   </div>
+                  <div className="config-item-subdivider">
+                    <CredentialPicker
+                      credential={repo.forge_credential ?? null}
+                      allowedTypes={["api_token"]}
+                      label="Forge API Token Credential (optional)"
+                      placeholder="-- None (PR creation disabled) --"
+                      onChangeCredential={(val) =>
+                        updateDraft((d) => {
+                          d.repositories[idx].forge_credential = val;
+                        })
+                      }
+                    />
+                  </div>
                 </div>
               );
             })}
@@ -146,6 +159,25 @@ export function EnvironmentContextSection({
         ) : (
           <div className="config-empty-note">No external repositories mounted.</div>
         )}
+
+        <div className="config-field" style={{ marginTop: "0.75rem" }}>
+          <label className="config-checkbox-row">
+            <input
+              type="checkbox"
+              checked={(draft.close_prs_on_archive ?? true) === true}
+              onChange={(e) =>
+                updateDraft((d) => {
+                  d.close_prs_on_archive = e.target.checked;
+                })
+              }
+            />
+            <span>Auto-close open external PRs when archiving session</span>
+          </label>
+          <div className="config-help-text">
+            When enabled, archiving a session automatically closes any open external forge PRs (and
+            their Gitea session-fork twins).
+          </div>
+        </div>
       </div>
 
       <div className="config-field config-section-divider">

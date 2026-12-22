@@ -37,8 +37,8 @@ DEFAULT_OPERATIONAL_DIR = "/workspace"
 DEFAULT_RULES_PATTERNS: list[str] = ["AGENTS.md", ".seamus/rules/**"]
 PLAN_CONTEXT_FILENAMES: tuple[str, ...] = ("plan.md", "plan.txt")
 GIT_SHIM_DISCLOSURE = (
-    "`git` in the sandbox is a harness-mediated RPC shim, not a native client; "
-    "a real Git client will never be present there, so never install one."
+    "Git calls in Seamus-managed directories use the governed "
+    "harness-mediated RPC shim; Git elsewhere uses the sandbox's native client."
 )
 
 
@@ -244,9 +244,10 @@ def build_operating_environment(
                 f"codebase files in `{workdir}`."
             ),
             (
-                f"Inside `/projects/<name>`, {GIT_SHIM_DISCLOSURE} `git push` updates the "
-                "harness session repo (external upstream push is user-triggered in the UI). "
-                "Never configure Git remotes, tokens, or credentials."
+                f"Inside `/projects/<name>`, {GIT_SHIM_DISCLOSURE} `git pull` and `git push` "
+                "synchronize across upstream, mirror, fork, and sandbox. "
+                "Remote inspection (`git remote`, `git remote get-url`, `git ls-remote`) is "
+                "permitted; never modify Git remotes, tokens, or credentials."
             ),
         ]
     else:
@@ -685,9 +686,10 @@ def build_tool_usage(
             "tests, linters, type checks, and `git`."
         ),
         (
-            "Git is shim-only: Never install a Git client (`apt`/`apt-get`, tarball, source "
-            "build, or copied binary); the sandbox `git` is a harness-mediated shim limited to "
-            "the verbs listed in `toolchain_catalog`."
+            "Managed Git governance: In Seamus-managed directories, "
+            "`git` is routed through the harness shim and limited to the verbs listed in "
+            "`toolchain_catalog`; elsewhere the shim executes the sandbox's native Git client. "
+            "Do not use Git path options to cross the managed-directory boundary."
         ),
         (
             "Batch & avoid redundant calls: Issue independent calls in parallel rather than "
