@@ -696,16 +696,16 @@ class ExternalRepositoryManager:
                 cleaned = cleaned.replace(sec, "***")
         return cleaned
 
-    def _run_git_with_credential(
+    def _run_git_with_credential_result(
         self,
         cwd: Path,
         args: list[str],
         credential_id: str,
-    ) -> str:
-        """Execute a host-side git command using a resolved `login_password` or `ssh_key`.
+    ) -> tuple[int, str, str]:
+        """Execute a host-side git command with a resolved credential.
 
-        Secrets are resolved strictly in memory on the host, never written to `.git/config`,
-        and scrubbed from any returned output or raised error message.
+        Returns `(returncode, stdout, stderr)`. Secrets are resolved strictly in memory on the host,
+        never written to `.git/config`, and scrubbed from both `stdout` and `stderr`.
         """
         import base64
         import tempfile
@@ -765,20 +765,31 @@ class ExternalRepositoryManager:
                 check=False,
                 env=env,
             )
-            combined = self._scrub_secrets(
-                "\n".join(part for part in (proc.stdout.strip(), proc.stderr.strip()) if part),
-                secrets_to_scrub,
-            )
-            if proc.returncode != 0:
-                raise RuntimeError(
-                    combined or f"git {args[0]} failed with exit code {proc.returncode}"
-                )
-            return combined
+            stdout = self._scrub_secrets(proc.stdout, secrets_to_scrub)
+            stderr = self._scrub_secrets(proc.stderr, secrets_to_scrub)
+            return proc.returncode, stdout, stderr
         finally:
             if temp_key_path is not None and temp_key_path.exists():
                 temp_key_path.unlink(missing_ok=True)
             if temp_askpass_path is not None and temp_askpass_path.exists():
                 temp_askpass_path.unlink(missing_ok=True)
+
+    def _run_git_with_credential(
+        self,
+        cwd: Path,
+        args: list[str],
+        credential_id: str,
+    ) -> str:
+        """Execute a host-side git command using a resolved `login_password` or `ssh_key`.
+
+        Secrets are resolved strictly in memory on the host, never written to `.git/config`,
+        and scrubbed from any returned output or raised error message.
+        """
+        returncode, stdout, stderr = self._run_git_with_credential_result(cwd, args, credential_id)
+        combined = "\n".join(part for part in (stdout.strip(), stderr.strip()) if part)
+        if returncode != 0:
+            raise RuntimeError(combined or f"git {args[0]} failed with exit code {returncode}")
+        return combined
 
     def list_local_branches(self, agent_id: UUID, session_id: UUID, mount_name: str) -> list[str]:
         """List pushable branch names across the sandbox working copy and Gitea session fork."""

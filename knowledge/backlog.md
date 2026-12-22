@@ -32,6 +32,12 @@ Persistent record of work intentionally left outstanding across the project, mai
 
 ## Deferred
 
+### Configurable Git Shim Remote URL Policies (Asymmetric Pull/Push Targets)
+- **Description**: Add higher configurability for how the in-sandbox Git RPC shim maps `origin` for read/pull vs. push operations in managed directories (e.g., allowing a repository or agent to pull from upstream while pushing only to the Gitea session fork/mirror instead of chaining all the way to upstream, or configuring distinct fetch/push URLs).
+- **Why Deferred**: [0139-git-shim-upstream-remotes-and-chained-sync.md](../decisions/0139-git-shim-upstream-remotes-and-chained-sync.md) standardizes on exposing the actual upstream as `origin` and chaining `git pull` (`Upstream → Mirror → Fork → Sandbox`) and `git push` (`Sandbox → Fork → Mirror → Upstream`) behind a single `git` command. Per-repo or per-direction URL policy overrides add configuration surface that is not yet needed.
+- **Revisit Trigger**: When workflows require agents to push autonomously to Gitea only while still pulling from upstream, or require asymmetric pull/push remote policies per mounted repository.
+- **Provenance**: [0139-git-shim-upstream-remotes-and-chained-sync.md](../decisions/0139-git-shim-upstream-remotes-and-chained-sync.md), `src/seamus/harness/git_shim.py`.
+
 ### Search and Filtering over User Metadata and Comments
 - **Description**: Provide a way to find annotated work by its own annotations: query/filter agents, sessions, and threads by `labels` and `properties`, free-text search over `notes`, and jump-to-hit over thread comments from the sidebar and the merged session view. Would need a SQL-side query surface (JSONB/GIN indexes on `metadata_json` in PostgreSQL, with a degraded fallback on SQLite) plus matching UI affordances.
 - **Why Deferred**: [0124-user-metadata-and-comments.md](../decisions/0124-user-metadata-and-comments.md) ships metadata and comments as *read and write* annotation only. The tree is small enough that indicators and pills are sufficient for discovery, and designing the query surface before real annotation habits exist risks indexing the wrong thing. The JSON representation and the slug/property validation are already in place, so the storage work stays additive.
