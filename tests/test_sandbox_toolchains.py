@@ -169,8 +169,8 @@ def test_git_shim_entry_lists_every_allowed_verb() -> None:
     permitted = re.search(r"permitted verbs: ([^)]*)", entry.usage)
     assert permitted is not None
     assert set(permitted.group(1).split()) == set(_LOCAL_ALLOWED_VERBS)
-    for blocked in ("clone", "fetch", "pull", "ls-remote", "push"):
-        assert blocked not in _LOCAL_ALLOWED_VERBS
+    assert "clone" not in _LOCAL_ALLOWED_VERBS
+    assert {"fetch", "ls-remote", "pull", "push", "remote"}.issubset(_LOCAL_ALLOWED_VERBS)
 
 
 def test_toolchains_json_matches_model_defaults() -> None:

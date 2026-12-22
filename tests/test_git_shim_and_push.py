@@ -1364,3 +1364,389 @@ def test_git_shim_routes_by_cwd_and_protects_boundaries(tmp_path: Path) -> None:
         reset_workspace_manager(None)
         reset_external_repo_manager(None)
         reset_harness_store(None)
+
+
+def test_git_shim_remote_inspection_lists_upstream_not_gitea_fork(tmp_path: Path) -> None:
+    """Verify remote inspection exposes actual upstream (not Gitea fork) and blocks mutations."""
+    ws_root = tmp_path / "ws"
+    ws_root.mkdir()
+    upstream_bare = tmp_path / "upstream-repo.git"
+    fork_bare = tmp_path / "gitea-fork.git"
+    for bare in (upstream_bare, fork_bare):
+        subprocess.run(["git", "init", "--bare", "-b", "main", str(bare)], check=True)
+
+    # Seed upstream with main + tag + feature branch
+    seed = tmp_path / "seed"
+    subprocess.run(["git", "clone", str(upstream_bare), str(seed)], check=True)
+    subprocess.run(["git", "checkout", "-b", "main"], cwd=seed, check=True)
+    subprocess.run(["git", "config", "user.name", "Seed"], cwd=seed, check=True)
+    subprocess.run(["git", "config", "user.email", "s@t.local"], cwd=seed, check=True)
+    (seed / "README.md").write_text("v1\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=seed, check=True)
+    subprocess.run(["git", "commit", "-m", "v1"], cwd=seed, check=True)
+    subprocess.run(["git", "tag", "v1.0"], cwd=seed, check=True)
+    subprocess.run(["git", "push", "origin", "main", "--tags"], cwd=seed, check=True)
+
+    # Fork only has main (no upstream-only branch)
+    subprocess.run(["git", "push", str(fork_bare), "main:refs/heads/main"], cwd=seed, check=True)
+
+    # Advance upstream with an upstream-only branch so ls-remote proves it queries upstream
+    subprocess.run(["git", "checkout", "-b", "upstream-only"], cwd=seed, check=True)
+    (seed / "UP.txt").write_text("up\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=seed, check=True)
+    subprocess.run(["git", "commit", "-m", "up"], cwd=seed, check=True)
+    subprocess.run(["git", "push", "origin", "upstream-only"], cwd=seed, check=True)
+
+    ws_settings = PersistenceSettings(enabled=False, workspace_dir=ws_root)
+    settings = PersistenceSettings(
+        enabled=True,
+        workspace_dir=ws_root,
+        gitea_url="http://gitea.local:3000",
+        gitea_external_url="http://localhost:3001",
+    )
+    reset_workspace_manager(GitWorkspaceManager(settings=ws_settings))
+    ext_mgr = ExternalRepositoryManager(workspace_root=ws_root, settings=settings)
+    reset_external_repo_manager(ext_mgr)
+
+    store = CredentialStore(initial_file=CredentialsFile())
+    store.upsert(ApiTokenCredential(id="test-key", token=LiteralLeaf(literal="test-key")))
+    reset_credential_store(store)
+    harness = HarnessStore()
+    reset_harness_store(harness)
+
+    try:
+        repo_cfg = ExternalRepositoryConfig(
+            id="repo-inspect",
+            url=str(upstream_bare),
+            branch="main",
+        )
+        agent = harness.create_agent(
+            name="inspect-agent",
+            config=AgentConfig(
+                inference=InferenceConfig(credential="test-key"),
+                repositories=[repo_cfg],
+            ),
+        )
+        session = list(agent.sessions.values())[0]
+
+        working_copy = ext_mgr.get_working_copy_path(agent.id, session.id, "upstream-repo")
+        working_copy.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(
+            ["git", "clone", str(fork_bare), str(working_copy)],
+            check=True,
+            capture_output=True,
+        )
+        # Add internal seamus_* remotes to ensure `git remote` never exposes them
+        subprocess.run(
+            ["git", "remote", "add", "seamus_upstream", str(upstream_bare)],
+            cwd=working_copy,
+            check=True,
+            capture_output=True,
+        )
+
+        # 1. `git remote` lists only `origin`
+        r_list = execute_git_rpc(agent.id, session.id, "/projects/upstream-repo", ["remote"])
+        assert r_list["returncode"] == 0
+        assert r_list["stdout"] == "origin\n"
+
+        # 2. `git remote -v` lists actual upstream URL, NOT fork_bare
+        r_verb = execute_git_rpc(agent.id, session.id, "/projects/upstream-repo", ["remote", "-v"])
+        assert r_verb["returncode"] == 0
+        assert str(upstream_bare) in r_verb["stdout"]
+        assert str(fork_bare) not in r_verb["stdout"]
+        assert r_verb["stdout"].splitlines() == [
+            f"origin\t{upstream_bare} (fetch)",
+            f"origin\t{upstream_bare} (push)",
+        ]
+
+        # 3. `git remote get-url` returns actual upstream URL for origin, rejects others
+        for get_args in (
+            ["remote", "get-url", "origin"],
+            ["remote", "get-url", "--push", "origin"],
+            ["remote", "get-url", "--all", "origin"],
+        ):
+            r_url = execute_git_rpc(agent.id, session.id, "/projects/upstream-repo", get_args)
+            assert r_url["returncode"] == 0
+            assert r_url["stdout"] == f"{upstream_bare}\n"
+
+        r_missing = execute_git_rpc(
+            agent.id,
+            session.id,
+            "/projects/upstream-repo",
+            ["remote", "get-url", "seamus_upstream"],
+        )
+        assert r_missing["returncode"] == 2
+        assert "No such remote" in r_missing["stderr"]
+
+        # 4. `git remote show -n origin` exposes upstream URL, not fork_bare
+        r_show = execute_git_rpc(
+            agent.id, session.id, "/projects/upstream-repo", ["remote", "show", "-n", "origin"]
+        )
+        assert r_show["returncode"] == 0
+        assert str(upstream_bare) in r_show["stdout"]
+        assert str(fork_bare) not in r_show["stdout"]
+
+        # 5. Remote modifications remain blocked
+        for blocked_args in (
+            ["remote", "add", "evil", "https://evil.com/x.git"],
+            ["remote", "set-url", "origin", "https://evil.com/x.git"],
+            ["remote", "remove", "origin"],
+            ["remote", "rm", "origin"],
+            ["remote", "rename", "origin", "upstream"],
+            ["remote", "set-head", "origin", "main"],
+            ["remote", "set-branches", "origin", "main"],
+            ["remote", "prune", "origin"],
+            ["remote", "update"],
+        ):
+            r_blk = execute_git_rpc(agent.id, session.id, "/projects/upstream-repo", blocked_args)
+            assert r_blk["returncode"] == 1
+
+        # 6. `git config --get remote.origin.url` returns upstream; writes & auth config blocked
+        r_cfg_get = execute_git_rpc(
+            agent.id,
+            session.id,
+            "/projects/upstream-repo",
+            ["config", "--get", "remote.origin.url"],
+        )
+        assert r_cfg_get["returncode"] == 0
+        assert r_cfg_get["stdout"] == f"{upstream_bare}\n"
+
+        r_cfg_list = execute_git_rpc(
+            agent.id, session.id, "/projects/upstream-repo", ["config", "--list"]
+        )
+        assert r_cfg_list["returncode"] == 0
+        assert f"remote.origin.url={upstream_bare}" in r_cfg_list["stdout"]
+        assert str(fork_bare) not in r_cfg_list["stdout"]
+        assert "remote.seamus_upstream" not in r_cfg_list["stdout"]
+
+        r_cfg_set = execute_git_rpc(
+            agent.id,
+            session.id,
+            "/projects/upstream-repo",
+            ["config", "remote.origin.url", "https://evil.com/x.git"],
+        )
+        assert r_cfg_set["returncode"] == 1
+
+        r_cfg_cred = execute_git_rpc(
+            agent.id,
+            session.id,
+            "/projects/upstream-repo",
+            ["config", "--get", "credential.helper"],
+        )
+        assert r_cfg_cred["returncode"] == 1
+
+        # 7. `git ls-remote` queries actual upstream (sees upstream-only branch)
+        r_ls = execute_git_rpc(agent.id, session.id, "/projects/upstream-repo", ["ls-remote"])
+        assert r_ls["returncode"] == 0, r_ls["stderr"]
+        assert "refs/heads/upstream-only" in r_ls["stdout"]
+        assert "refs/tags/v1.0" in r_ls["stdout"]
+
+        r_ls_heads = execute_git_rpc(
+            agent.id,
+            session.id,
+            "/projects/upstream-repo",
+            ["ls-remote", "--heads", "origin", "upstream-only"],
+        )
+        assert r_ls_heads["returncode"] == 0, r_ls_heads["stderr"]
+        assert "refs/heads/upstream-only" in r_ls_heads["stdout"]
+
+        r_ls_url = execute_git_rpc(
+            agent.id, session.id, "/projects/upstream-repo", ["ls-remote", "--get-url", "origin"]
+        )
+        assert r_ls_url["returncode"] == 0
+        assert r_ls_url["stdout"] == f"{upstream_bare}\n"
+
+        other_bare = tmp_path / "other-external.git"
+        subprocess.run(["git", "init", "--bare", "-b", "main", str(other_bare)], check=True)
+        subprocess.run(
+            ["git", "push", str(other_bare), "main:refs/heads/other-branch"],
+            cwd=seed,
+            check=True,
+        )
+        other_file_url = f"file://{other_bare}"
+        r_ls_other = execute_git_rpc(
+            agent.id,
+            session.id,
+            "/projects/upstream-repo",
+            ["ls-remote", "--heads", other_file_url],
+        )
+        assert r_ls_other["returncode"] == 0, r_ls_other["stderr"]
+        assert "refs/heads/other-branch" in r_ls_other["stdout"]
+
+        r_ls_other_url = execute_git_rpc(
+            agent.id,
+            session.id,
+            "/projects/upstream-repo",
+            ["ls-remote", "--get-url", other_file_url],
+        )
+        assert r_ls_other_url["returncode"] == 0
+        assert r_ls_other_url["stdout"] == f"{other_file_url}\n"
+
+        r_ls_gitea = execute_git_rpc(
+            agent.id,
+            session.id,
+            "/projects/upstream-repo",
+            ["ls-remote", "http://gitea.local:3000/org/fork.git"],
+        )
+        assert r_ls_gitea["returncode"] == 1
+        assert "internal Gitea URLs" in r_ls_gitea["stderr"]
+    finally:
+        reset_workspace_manager(None)
+        reset_external_repo_manager(None)
+        reset_harness_store(None)
+        reset_credential_store(None)
+
+
+def test_git_shim_chained_pull_and_push_across_all_four_layers(tmp_path: Path) -> None:
+    """Verify `git pull` (Upstream->Mirror->Fork->Sandbox) and `git push` (reversed)."""
+    ws_root = tmp_path / "ws"
+    ws_root.mkdir()
+    upstream_bare = tmp_path / "upstream.git"
+    mirror_bare = tmp_path / "mirror.git"
+    fork_bare = tmp_path / "fork.git"
+    for bare in (upstream_bare, mirror_bare, fork_bare):
+        subprocess.run(["git", "init", "--bare", "-b", "main", str(bare)], check=True)
+
+    # Seed upstream with v1 and mirror/fork at v1
+    seed = tmp_path / "seed"
+    subprocess.run(["git", "clone", str(upstream_bare), str(seed)], check=True)
+    subprocess.run(["git", "checkout", "-b", "main"], cwd=seed, check=True)
+    subprocess.run(["git", "config", "user.name", "Seed"], cwd=seed, check=True)
+    subprocess.run(["git", "config", "user.email", "s@t.local"], cwd=seed, check=True)
+    (seed / "README.md").write_text("v1\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=seed, check=True)
+    subprocess.run(["git", "commit", "-m", "v1"], cwd=seed, check=True)
+    subprocess.run(["git", "push", "origin", "main"], cwd=seed, check=True)
+    subprocess.run(["git", "push", str(mirror_bare), "main:refs/heads/main"], cwd=seed, check=True)
+    subprocess.run(["git", "push", str(fork_bare), "main:refs/heads/main"], cwd=seed, check=True)
+
+    # Advance upstream to v2 (so mirror, fork, and sandbox are all behind upstream)
+    (seed / "README.md").write_text("v2\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=seed, check=True)
+    subprocess.run(["git", "commit", "-m", "v2"], cwd=seed, check=True)
+    subprocess.run(["git", "push", "origin", "main"], cwd=seed, check=True)
+    v2_sha = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=seed, check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+    ws_settings = PersistenceSettings(enabled=False, workspace_dir=ws_root)
+    settings = PersistenceSettings(
+        enabled=True,
+        workspace_dir=ws_root,
+        gitea_url="http://gitea.local:3000",
+        gitea_external_url="http://localhost:3001",
+    )
+    reset_workspace_manager(GitWorkspaceManager(settings=ws_settings))
+    ext_mgr = ExternalRepositoryManager(workspace_root=ws_root, settings=settings)
+    reset_external_repo_manager(ext_mgr)
+
+    store = CredentialStore(initial_file=CredentialsFile())
+    store.upsert(ApiTokenCredential(id="test-key", token=LiteralLeaf(literal="test-key")))
+    reset_credential_store(store)
+    harness = HarnessStore()
+    reset_harness_store(harness)
+
+    try:
+        repo_cfg = ExternalRepositoryConfig(id="repo-c", url=str(upstream_bare), branch="main")
+        agent = harness.create_agent(
+            name="chain-agent",
+            config=AgentConfig(
+                inference=InferenceConfig(credential="test-key"),
+                repositories=[repo_cfg],
+            ),
+        )
+        session = list(agent.sessions.values())[0]
+
+        working_copy = ext_mgr.get_working_copy_path(agent.id, session.id, "upstream")
+        working_copy.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(
+            ["git", "clone", str(fork_bare), str(working_copy)],
+            check=True,
+            capture_output=True,
+        )
+        subprocess.run(
+            ["git", "config", "user.name", "Agent"],
+            cwd=working_copy,
+            check=True,
+            capture_output=True,
+        )
+        subprocess.run(
+            ["git", "config", "user.email", "a@t.local"],
+            cwd=working_copy,
+            check=True,
+            capture_output=True,
+        )
+
+        with patch.object(
+            ext_mgr.client, "get_authenticated_clone_url", return_value=str(mirror_bare)
+        ):
+            # 1. Single `git pull` pulls Upstream -> Mirror -> Fork -> Sandbox
+            res_pull = execute_git_rpc(agent.id, session.id, "/projects/upstream", ["pull"])
+            assert res_pull["returncode"] == 0, res_pull["stderr"]
+            assert (working_copy / "README.md").read_text(encoding="utf-8") == "v2\n"
+            for bare in (mirror_bare, fork_bare, upstream_bare):
+                sha = subprocess.run(
+                    ["git", "rev-parse", "refs/heads/main"],
+                    cwd=bare,
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                ).stdout.strip()
+                assert sha == v2_sha
+
+            # 2. Agent commits v3 in sandbox and runs single `git push`:
+            #    Sandbox -> Fork -> Mirror -> Upstream
+            (working_copy / "README.md").write_text("v3\n", encoding="utf-8")
+            subprocess.run(["git", "add", "README.md"], cwd=working_copy, check=True)
+            subprocess.run(["git", "commit", "-m", "v3"], cwd=working_copy, check=True)
+            v3_sha = subprocess.run(
+                ["git", "rev-parse", "HEAD"],
+                cwd=working_copy,
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.strip()
+
+            res_push = execute_git_rpc(agent.id, session.id, "/projects/upstream", ["push"])
+            assert res_push["returncode"] == 0, res_push["stderr"]
+            for bare in (fork_bare, mirror_bare, upstream_bare):
+                sha = subprocess.run(
+                    ["git", "rev-parse", "refs/heads/main"],
+                    cwd=bare,
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                ).stdout.strip()
+                assert sha == v3_sha
+
+            # 3. Feature branch push (`git push -u origin feat/x`) propagates to all layers
+            subprocess.run(["git", "checkout", "-b", "feat/x"], cwd=working_copy, check=True)
+            (working_copy / "FEAT.txt").write_text("feat\n", encoding="utf-8")
+            subprocess.run(["git", "add", "FEAT.txt"], cwd=working_copy, check=True)
+            subprocess.run(["git", "commit", "-m", "feat"], cwd=working_copy, check=True)
+            feat_sha = subprocess.run(
+                ["git", "rev-parse", "HEAD"],
+                cwd=working_copy,
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.strip()
+
+            res_feat = execute_git_rpc(
+                agent.id, session.id, "/projects/upstream", ["push", "-u", "origin", "feat/x"]
+            )
+            assert res_feat["returncode"] == 0, res_feat["stderr"]
+            for bare in (fork_bare, mirror_bare, upstream_bare):
+                sha = subprocess.run(
+                    ["git", "rev-parse", "refs/heads/feat/x"],
+                    cwd=bare,
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                ).stdout.strip()
+                assert sha == feat_sha
+    finally:
+        reset_workspace_manager(None)
+        reset_external_repo_manager(None)
+        reset_harness_store(None)
+        reset_credential_store(None)

@@ -244,9 +244,10 @@ def build_operating_environment(
                 f"codebase files in `{workdir}`."
             ),
             (
-                f"Inside `/projects/<name>`, {GIT_SHIM_DISCLOSURE} `git push` updates the "
-                "harness session repo (external upstream push is user-triggered in the UI). "
-                "Never configure Git remotes, tokens, or credentials."
+                f"Inside `/projects/<name>`, {GIT_SHIM_DISCLOSURE} `git pull` and `git push` "
+                "synchronize across upstream, mirror, fork, and sandbox. "
+                "Remote inspection (`git remote`, `git remote get-url`, `git ls-remote`) is "
+                "permitted; never modify Git remotes, tokens, or credentials."
             ),
         ]
     else:
