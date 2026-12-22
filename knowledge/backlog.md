@@ -471,16 +471,16 @@ Persistent record of work intentionally left outstanding across the project, mai
 
 ### Auto-Sync Between External Forge PR and Gitea Session Fork PR
 - **Description**: Automatically synchronize state, title, description, and branch/head updates between the external forge Pull Request (e.g. GitHub) and the paired Pull Request in the session's Gitea fork (`agent-<hex>/project-<name>-<hash8>-<session_hash>`).
-- **Why Deferred**: [0138-forges-and-pull-requests.md](../decisions/0138-forges-and-pull-requests.md) establishes creation-time pairing (0/1 open PR per mounted repo per session, created on both the external forge and the Gitea session fork). Keeping both PRs continuously synchronized requires webhook/polling infrastructure and conflict-resolution rules for edits made outside Seamus.
+- **Why Deferred**: [0138-01-forges-and-pull-requests.md](../decisions/0138-01-forges-and-pull-requests.md) establishes creation-time pairing (0/1 open PR per mounted repo per session, created on both the external forge and the Gitea session fork). Keeping both PRs continuously synchronized requires webhook/polling infrastructure and conflict-resolution rules for edits made outside Seamus.
 - **Revisit Trigger**: When operators routinely edit PR metadata or merge/close PRs externally and want Gitea fork PRs (and Seamus's local PR state) to stay automatically in sync.
-- **Provenance**: [0138-forges-and-pull-requests.md](../decisions/0138-forges-and-pull-requests.md), `src/seamus/forges/`, `src/seamus/persistence/external_repo.py`.
+- **Provenance**: [0138-01-forges-and-pull-requests.md](../decisions/0138-01-forges-and-pull-requests.md), `src/seamus/forges/`, `src/seamus/persistence/external_repo.py`.
 
 
 ### Reading and Writing External Forge PR Comments and Review Threads
 - **Description**: Support fetching, displaying, and posting PR comments and inline code review threads between Seamus and external forges (starting with GitHub), including surfacing reviewer feedback in the session UI or to the agent.
-- **Why Deferred**: Initial forge integration ([0138-forges-and-pull-requests.md](../decisions/0138-forges-and-pull-requests.md)) scopes to PR creation, branch selection, and AI-assisted title/description generation. Review-thread ingestion and reply workflows require dedicated UI surfaces, forge API pagination/mutation methods, and clear rules for whether/when comments become agent-visible.
+- **Why Deferred**: Initial forge integration ([0138-01-forges-and-pull-requests.md](../decisions/0138-01-forges-and-pull-requests.md)) scopes to PR creation, branch selection, and AI-assisted title/description generation. Review-thread ingestion and reply workflows require dedicated UI surfaces, forge API pagination/mutation methods, and clear rules for whether/when comments become agent-visible.
 - **Revisit Trigger**: When operators want to review and respond to external PR feedback or feed PR review comments directly into an agent session from Seamus.
-- **Provenance**: [0138-forges-and-pull-requests.md](../decisions/0138-forges-and-pull-requests.md), `src/seamus/forges/`.
+- **Provenance**: [0138-01-forges-and-pull-requests.md](../decisions/0138-01-forges-and-pull-requests.md), `src/seamus/forges/`.
 
 
 ## Technical debt
@@ -785,9 +785,9 @@ Persistent record of work intentionally left outstanding across the project, mai
 - **Provenance**: [design.md](./design.md), [0119-ui-design-rules-and-branch-name-copy.md](../decisions/0119-ui-design-rules-and-branch-name-copy.md), [conventions.md](./conventions.md#ui-design-rules), `ui/src/utils/clipboard.ts`.
 
 ### Automatically Add Timing Details and Labels to Created PRs
-- **Description**: Extend the PR session-details prefix ([0138-forges-and-pull-requests.md](../decisions/0138-forges-and-pull-requests.md), which already prepends total and per-stage/role/model cost and token usage when `add_session_details` is enabled) to also include timing details (e.g. elapsed wall-clock / active duration such as `"took 2h"`) and automatically apply relevant labels (models, modes/phases, or cost/duration tags) on the external forge PR and Gitea twin.
+- **Description**: Extend the PR session-details prefix ([0138-01-forges-and-pull-requests.md](../decisions/0138-01-forges-and-pull-requests.md), which already prepends total and per-stage/role/model cost and token usage when `add_session_details` is enabled) to also include timing details (e.g. elapsed wall-clock / active duration such as `"took 2h"`) and automatically apply relevant labels (models, modes/phases, or cost/duration tags) on the external forge PR and Gitea twin.
 - **Rationale**: Completes full operational provenance on created PRs without manual tagging or timing lookups.
-- **Provenance**: [0138-forges-and-pull-requests.md](../decisions/0138-forges-and-pull-requests.md), [0097-llm-usage-and-cost-tracking.md](../decisions/0097-llm-usage-and-cost-tracking.md), `src/seamus/forges/`, `src/seamus/harness/usage.py`.
+- **Provenance**: [0138-01-forges-and-pull-requests.md](../decisions/0138-01-forges-and-pull-requests.md), [0097-llm-usage-and-cost-tracking.md](../decisions/0097-llm-usage-and-cost-tracking.md), `src/seamus/forges/`, `src/seamus/harness/usage.py`.
 
 ## Not formalized
 

@@ -1,4 +1,4 @@
-# 0132. Reset Naming Cadence on Execution-Thread Transitions
+# 0132-01. Reset Naming Cadence on Execution-Thread Transitions
 
 Date: 2026-12-17
 
@@ -26,4 +26,4 @@ Naming daemons use a geometric message-count schedule. Thread naming already eva
 
 - [0046-daemons-naming.md](./0046-daemons-naming.md)
 - [0085-naming-daemon-message-stepback.md](./0085-naming-daemon-message-stepback.md)
-- [0127-stable-topic-naming-and-no-change.md](./0127-stable-topic-naming-and-no-change.md)
+- [0127-stable-topic-naming-and-no-change.md](./0127-01-stable-topic-naming-and-no-change.md)

@@ -1,4 +1,4 @@
-# 0134. Follow LMXML Master for the Seamus Dependency
+# 0134-02. Follow LMXML Master for the Seamus Dependency
 
 Date: 2026-12-22
 

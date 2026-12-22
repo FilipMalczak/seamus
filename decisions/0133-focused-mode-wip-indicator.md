@@ -19,5 +19,5 @@ The focused transcript benefits from an at-a-glance activity cue at its bottom e
 ## Related
 
 - [0130-focus-header-and-paused-resume.md](./0130-focus-header-and-paused-resume.md)
-- [0132-chat-focus-aware-pagination.md](./0132-chat-focus-aware-pagination.md)
+- [0132-03-chat-focus-aware-pagination.md](./0132-03-chat-focus-aware-pagination.md)
 - [INV-096](../knowledge/invariants.md#inv-096-focus-mode-preserves-selection-mounts-and-transcript-projection)
