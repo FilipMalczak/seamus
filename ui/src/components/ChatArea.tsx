@@ -1583,27 +1583,29 @@ export function ChatArea({
                     <div className="separator-content">
                       <Sparkles className="size-3 text-sky-400" />
                       <span className="separator-text">Thread switched to</span>
-                      {onSelectThread && agentId && sessionId ? (
-                        <button
-                          type="button"
-                          className="separator-link-btn"
-                          onClick={() =>
-                            onSelectThread(
-                              agentId,
-                              sessionId,
-                              msg.threadTransition!.threadId
-                            )
-                          }
-                          title={`Isolate and open thread: ${msg.threadTransition.threadName || msg.threadTransition.threadId}`}
-                        >
-                          {msg.threadTransition.threadName ||
-                            msg.threadTransition.threadId.slice(0, 8)}
-                        </button>
-                      ) : (
-                        <span className="separator-name">
-                          {msg.threadTransition.threadName ||
-                            msg.threadTransition.threadId.slice(0, 8)}
-                        </span>
+                      {!focusMode && (
+                        onSelectThread && agentId && sessionId ? (
+                          <button
+                            type="button"
+                            className="separator-link-btn"
+                            onClick={() =>
+                              onSelectThread(
+                                agentId,
+                                sessionId,
+                                msg.threadTransition!.threadId
+                              )
+                            }
+                            title={`Isolate and open thread: ${msg.threadTransition.threadName || msg.threadTransition.threadId}`}
+                          >
+                            {msg.threadTransition.threadName ||
+                              msg.threadTransition.threadId.slice(0, 8)}
+                          </button>
+                        ) : (
+                          <span className="separator-name">
+                            {msg.threadTransition.threadName ||
+                              msg.threadTransition.threadId.slice(0, 8)}
+                          </span>
+                        )
                       )}
                       <span
                         className={`badge-mode badge-mode-${msg.threadTransition.mode || "chat"}`}

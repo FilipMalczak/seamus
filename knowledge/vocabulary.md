@@ -54,6 +54,11 @@ The active execution posture and behavioral style governing an agent during a th
 ### Thread
 A sub-conversation segment inside an `Attempt` (`attempt_id` FK) representing a discrete operational mode and phase boundary. Within an active `Attempt`, at most one open thread exists; earlier threads are closed (`INV-005`). A thread records AG-UI streaming events, tracks execution status, and executes within a specific operational mode (`chat` or `plan` phase). Switching operational modes or accepting a Sync PR closes the active thread and spawns a fresh thread inside the head `Attempt`.
 
+### Focus Mode (vs. Developer Mode)
+Two complementary UI presentation postures over the same underlying session execution:
+- **Focus Mode**: The everyday working surface for users developing multiple features across multiple repositories at once without technical noise. Standard text messages (and, in the future, media) are first-class citizens; user-facing concepts such as operational modes, personas, and artifacts remain visible. Reasoning and tool calls *may* be recognized at specific design sites as part of working with the agent (but are not required to be shown), whereas harness-mediated internals (supervisor or budgeting messages, session threads, etc.) are hidden—for example, thread-switch separators show only the target mode/phase badge without exposing thread names or links.
+- **Developer Mode** (non-focused / standard mode): The full-fidelity diagnostic surface for inspecting *exactly* what happened in an agent run, including threads, raw tool/reasoning streams, daemon/supervisor bubbles, and inspector/git details. Users who want a higher-level view inside Developer Mode can enable compact stream mode or toggle off specific bubble categories. See [architecture.md](./architecture.md) and [INV-096](./invariants.md#inv-096-focus-mode-preserves-selection-mounts-and-transcript-projection).
+
 ### Slug (Name)
 A human-readable, URL-safe identifier formatted as lowercase words separated by hyphens (e.g. `foo-bar-baz`, regex: `^[a-z0-9]+(?:-[a-z0-9]+)*$`). Slugs can be assigned to agents, sessions, and threads as alternative identifiers to UUIDs (`resolve_agent`, `resolve_session`, `resolve_attempt` by UUID or 1-based index, `resolve_thread`).
 

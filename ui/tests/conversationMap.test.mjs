@@ -263,9 +263,18 @@ test("ConversationMap renders in focus session view with messages, transitions, 
   assert.match(buttons[1].getAttribute("aria-label") || "", /Check this step/);
   assert.match(buttons[2].getAttribute("aria-label") || "", /Implement map/);
 
-  // Thread-switch separator is rendered in focus chat area too
+  // Thread-switch separator is rendered in focus chat area without thread name/link
   const transitionSep = view.container.querySelector('[data-bubble-id="transition-t2"].thread-transition-separator');
   assert.ok(transitionSep, "Expected thread-transition separator in focus chat area");
+  assert.equal(transitionSep.querySelector(".separator-link-btn"), null);
+  assert.equal(transitionSep.querySelector(".separator-name"), null);
+  assert.ok(transitionSep.querySelector(".badge-mode"));
+
+  // Map message items use User/Bot icons instead of bars
+  assert.equal(mapEl.querySelector(".conversation-map-bar"), null);
+  assert.ok(buttons[0].querySelector(".conversation-map-role-icon"));
+  assert.ok(buttons[4].querySelector(".conversation-map-role-icon"));
+  assert.ok(buttons[2].querySelector(".conversation-map-icon"));
 
   // Assistant text part without artifacts preserves its part.id data-bubble-id for map sync
   const partBubble = view.container.querySelector('[data-bubble-id="a2-text"]');
@@ -332,6 +341,32 @@ test("ConversationMap renders in focus session view with messages, transitions, 
   assert.equal(mapEl.classList.contains("is-open"), true);
   assert.ok(mapEl.querySelector(".conversation-map-track"));
   assert.equal(localStorage.getItem("seamus.chat.conversationMapOpen"), "true");
+
+  // Border resize handle updates flexBasis via click-and-drag and hides when collapsed
+  const resizeHandle = mapEl.querySelector(".panel-resize-handle");
+  assert.ok(resizeHandle, "Expected map panel resize handle when open");
+  assert.equal(mapEl.style.flexBasis, "156px");
+
+  await React.act(async () => {
+    resizeHandle.dispatchEvent(new window.MouseEvent("mousedown", { bubbles: true, clientX: 500 }));
+  });
+  await React.act(async () => {
+    window.dispatchEvent(new window.MouseEvent("mousemove", { bubbles: true, clientX: 440 }));
+  });
+  await React.act(async () => {
+    window.dispatchEvent(new window.MouseEvent("mouseup", { bubbles: true, clientX: 440 }));
+  });
+  assert.equal(mapEl.style.flexBasis, "216px");
+  assert.equal(localStorage.getItem("seamus.chat.conversationMapWidth"), "216");
+
+  await React.act(async () => {
+    resizeHandle.dispatchEvent(new window.MouseEvent("dblclick", { bubbles: true }));
+  });
+  assert.equal(mapEl.style.flexBasis, "156px");
+
+  await click(toggleBtn);
+  assert.equal(mapEl.querySelector(".panel-resize-handle"), null);
+  assert.equal(mapEl.style.flexBasis, "");
 
   await view.unmount();
 });

@@ -1,10 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Bookmark, ChevronLeft, ChevronRight, GitBranch, MessageSquare } from "lucide-react";
+import { Bookmark, Bot, ChevronLeft, ChevronRight, MessageCircleText, MessageSquare, User } from "lucide-react";
 import {
   getArchivedSessionConversationMap,
   getSessionConversationMap,
 } from "../api/client";
 import type { ConversationMapItem } from "../api/types";
+import { useResizablePanel } from "../hooks/useResizablePanel";
 import { readBooleanStorage, writeBooleanStorage } from "../utils/booleanStorage";
 
 export interface ConversationMapProps {
@@ -21,6 +22,7 @@ export interface ConversationMapProps {
 
 const DRAG_UNLOADED_THROTTLE_MS = 150;
 const CONVERSATION_MAP_OPEN_STORAGE_KEY = "seamus.chat.conversationMapOpen";
+const CONVERSATION_MAP_WIDTH_STORAGE_KEY = "seamus.chat.conversationMapWidth";
 
 export const ConversationMap: React.FC<ConversationMapProps> = ({
   agentId,
@@ -46,6 +48,18 @@ export const ConversationMap: React.FC<ConversationMapProps> = ({
       return next;
     });
   }, []);
+  const {
+    width: mapWidth,
+    isResizing: isMapResizing,
+    startResize: startMapResize,
+    resetWidth: resetMapWidth,
+  } = useResizablePanel({
+    storageKey: CONVERSATION_MAP_WIDTH_STORAGE_KEY,
+    defaultWidth: 156,
+    minWidth: 100,
+    maxWidth: 480,
+    enabled: mapOpen,
+  });
 
   const trackRef = useRef<HTMLDivElement>(null);
   const itemRefs = useRef<(HTMLButtonElement | null)[]>([]);
@@ -325,9 +339,21 @@ export const ConversationMap: React.FC<ConversationMapProps> = ({
   return (
     <nav
       className={`conversation-map${mapOpen ? " is-open" : " is-closed"}${isDragging ? " is-dragging" : ""}`}
+      style={mapOpen ? { flexBasis: `${mapWidth}px` } : undefined}
       aria-label="Session conversation map"
       data-testid="conversation-map"
     >
+      {mapOpen && (
+        <div
+          className={`panel-resize-handle${isMapResizing ? " is-resizing" : ""}`}
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize conversation map"
+          title="Drag to resize (Double-click to reset)"
+          onMouseDown={startMapResize}
+          onDoubleClick={resetMapWidth}
+        />
+      )}
       <div className="conversation-map-header">
         <button
           type="button"
@@ -394,7 +420,7 @@ export const ConversationMap: React.FC<ConversationMapProps> = ({
               >
                 {item.kind === "thread_transition" ? (
                   <span className="conversation-map-transition-inner">
-                    <GitBranch className="conversation-map-icon" aria-hidden="true" />
+                    <MessageCircleText className="conversation-map-icon" aria-hidden="true" />
                     <span className="conversation-map-label">{item.label}</span>
                   </span>
                 ) : item.kind === "comment" ? (
@@ -409,7 +435,11 @@ export const ConversationMap: React.FC<ConversationMapProps> = ({
                   </span>
                 ) : (
                   <span className="conversation-map-message-inner">
-                    <span className="conversation-map-bar" aria-hidden="true" />
+                    {item.role === "user" ? (
+                      <User className="conversation-map-icon conversation-map-role-icon" aria-hidden="true" />
+                    ) : (
+                      <Bot className="conversation-map-icon conversation-map-role-icon" aria-hidden="true" />
+                    )}
                     <span className="conversation-map-label">{item.label}</span>
                   </span>
                 )}

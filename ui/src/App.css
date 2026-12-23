@@ -3224,6 +3224,7 @@ body {
 .focus-mode .focus-side-panel {
   display: flex;
   flex: 0 0 300px;
+  position: relative;
   flex-direction: column;
   gap: 0.75rem;
   min-width: 0;
@@ -3245,6 +3246,28 @@ body {
   flex-shrink: 0;
 }
 
+.focus-mode .focus-side-panel.is-open .focus-side-panel-toggle {
+  width: 100%;
+  justify-content: center;
+}
+
+.panel-resize-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 6px;
+  cursor: col-resize;
+  z-index: 10;
+  transition: background-color 0.15s ease, opacity 0.15s ease;
+}
+
+.panel-resize-handle:hover,
+.panel-resize-handle.is-resizing {
+  background: var(--accent-primary, #38bdf8);
+  opacity: 0.55;
+}
+
 .focus-side-panel-content {
   color: var(--text-muted);
   font-size: 0.9rem;
@@ -3256,6 +3279,7 @@ body {
 
 .conversation-map {
   display: flex;
+  position: relative;
   flex-direction: column;
   flex: 0 0 156px;
   min-width: 0;
@@ -3277,9 +3301,9 @@ body {
 
 .conversation-map-header {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.375rem;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.25rem;
   padding: 0.45rem 0.6rem;
   border-bottom: 1px solid var(--border-color);
   flex-shrink: 0;
@@ -3294,7 +3318,13 @@ body {
   flex-shrink: 0;
 }
 
+.conversation-map.is-open .conversation-map-toggle {
+  width: 100%;
+  justify-content: center;
+}
+
 .conversation-map-count {
+  align-self: flex-end;
   font-family: var(--font-mono);
   font-size: 0.68rem;
   color: var(--text-muted);
@@ -3367,20 +3397,12 @@ body {
   min-width: 0;
 }
 
-.conversation-map-bar {
-  flex-shrink: 0;
-  width: 3px;
-  height: 10px;
-  border-radius: 2px;
-  background: var(--text-muted);
+.conversation-map-item--user .conversation-map-role-icon {
+  color: var(--accent-primary, #38bdf8);
 }
 
-.conversation-map-item--user .conversation-map-bar {
-  background: var(--accent-primary, #38bdf8);
-}
-
-.conversation-map-item--assistant .conversation-map-bar {
-  background: var(--success-color, #10b981);
+.conversation-map-item--assistant .conversation-map-role-icon {
+  color: var(--success-color, #10b981);
 }
 
 .conversation-map-item--thread_transition {
