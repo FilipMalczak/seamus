@@ -1,0 +1,77 @@
+{
+  "instance_id": "session:demo-map-overflow-viewport:agent",
+  "exported_at": "2026-12-23T10:30:00.000Z",
+  "strategy": "wait",
+  "responses": [
+    {
+      "text": "### Turn 1: Detailed Checkpoint\n\nThis is assistant response **1** of 14. It intentionally spans several lines so the chat viewport cannot display the entire conversation at once.\n\n- Item 1.1: Verified layout spacing and viewport intersection.\n- Item 1.2: Confirmed non-visible bubbles stay unhighlighted in the map.\n- Item 1.3: Ready for the next prompt.",
+      "reasoning": "Preparing detailed turn 1 (should be omitted from focused view and map).",
+      "tool_calls": []
+    },
+    {
+      "text": "### Turn 2: Detailed Checkpoint\n\nThis is assistant response **2** of 14. It intentionally spans several lines so the chat viewport cannot display the entire conversation at once.\n\n- Item 2.1: Verified layout spacing and viewport intersection.\n- Item 2.2: Confirmed non-visible bubbles stay unhighlighted in the map.\n- Item 2.3: Ready for the next prompt.",
+      "reasoning": "Preparing detailed turn 2 (should be omitted from focused view and map).",
+      "tool_calls": []
+    },
+    {
+      "text": "### Turn 3: Detailed Checkpoint\n\nThis is assistant response **3** of 14. It intentionally spans several lines so the chat viewport cannot display the entire conversation at once.\n\n- Item 3.1: Verified layout spacing and viewport intersection.\n- Item 3.2: Confirmed non-visible bubbles stay unhighlighted in the map.\n- Item 3.3: Ready for the next prompt.",
+      "reasoning": "Preparing detailed turn 3 (should be omitted from focused view and map).",
+      "tool_calls": []
+    },
+    {
+      "text": "### Turn 4: Detailed Checkpoint\n\nThis is assistant response **4** of 14. It intentionally spans several lines so the chat viewport cannot display the entire conversation at once.\n\n- Item 4.1: Verified layout spacing and viewport intersection.\n- Item 4.2: Confirmed non-visible bubbles stay unhighlighted in the map.\n- Item 4.3: Ready for the next prompt.",
+      "reasoning": "Preparing detailed turn 4 (should be omitted from focused view and map).",
+      "tool_calls": []
+    },
+    {
+      "text": "### Turn 5: Detailed Checkpoint\n\nThis is assistant response **5** of 14. It intentionally spans several lines so the chat viewport cannot display the entire conversation at once.\n\n- Item 5.1: Verified layout spacing and viewport intersection.\n- Item 5.2: Confirmed non-visible bubbles stay unhighlighted in the map.\n- Item 5.3: Ready for the next prompt.",
+      "reasoning": "Preparing detailed turn 5 (should be omitted from focused view and map).",
+      "tool_calls": []
+    },
+    {
+      "text": "### Turn 6: Detailed Checkpoint\n\nThis is assistant response **6** of 14. It intentionally spans several lines so the chat viewport cannot display the entire conversation at once.\n\n- Item 6.1: Verified layout spacing and viewport intersection.\n- Item 6.2: Confirmed non-visible bubbles stay unhighlighted in the map.\n- Item 6.3: Ready for the next prompt.",
+      "reasoning": "Preparing detailed turn 6 (should be omitted from focused view and map).",
+      "tool_calls": []
+    },
+    {
+      "text": "### Turn 7: Detailed Checkpoint\n\nThis is assistant response **7** of 14. It intentionally spans several lines so the chat viewport cannot display the entire conversation at once.\n\n- Item 7.1: Verified layout spacing and viewport intersection.\n- Item 7.2: Confirmed non-visible bubbles stay unhighlighted in the map.\n- Item 7.3: Ready for the next prompt.",
+      "reasoning": "Preparing detailed turn 7 (should be omitted from focused view and map).",
+      "tool_calls": []
+    },
+    {
+      "text": "### Turn 8: Detailed Checkpoint\n\nThis is assistant response **8** of 14. It intentionally spans several lines so the chat viewport cannot display the entire conversation at once.\n\n- Item 8.1: Verified layout spacing and viewport intersection.\n- Item 8.2: Confirmed non-visible bubbles stay unhighlighted in the map.\n- Item 8.3: Ready for the next prompt.",
+      "reasoning": "Preparing detailed turn 8 (should be omitted from focused view and map).",
+      "tool_calls": []
+    },
+    {
+      "text": "### Turn 9: Detailed Checkpoint\n\nThis is assistant response **9** of 14. It intentionally spans several lines so the chat viewport cannot display the entire conversation at once.\n\n- Item 9.1: Verified layout spacing and viewport intersection.\n- Item 9.2: Confirmed non-visible bubbles stay unhighlighted in the map.\n- Item 9.3: Ready for the next prompt.",
+      "reasoning": "Preparing detailed turn 9 (should be omitted from focused view and map).",
+      "tool_calls": []
+    },
+    {
+      "text": "### Turn 10: Detailed Checkpoint\n\nThis is assistant response **10** of 14. It intentionally spans several lines so the chat viewport cannot display the entire conversation at once.\n\n- Item 10.1: Verified layout spacing and viewport intersection.\n- Item 10.2: Confirmed non-visible bubbles stay unhighlighted in the map.\n- Item 10.3: Ready for the next prompt.",
+      "reasoning": "Preparing detailed turn 10 (should be omitted from focused view and map).",
+      "tool_calls": []
+    },
+    {
+      "text": "### Turn 11: Detailed Checkpoint\n\nThis is assistant response **11** of 14. It intentionally spans several lines so the chat viewport cannot display the entire conversation at once.\n\n- Item 11.1: Verified layout spacing and viewport intersection.\n- Item 11.2: Confirmed non-visible bubbles stay unhighlighted in the map.\n- Item 11.3: Ready for the next prompt.",
+      "reasoning": "Preparing detailed turn 11 (should be omitted from focused view and map).",
+      "tool_calls": []
+    },
+    {
+      "text": "### Turn 12: Detailed Checkpoint\n\nThis is assistant response **12** of 14. It intentionally spans several lines so the chat viewport cannot display the entire conversation at once.\n\n- Item 12.1: Verified layout spacing and viewport intersection.\n- Item 12.2: Confirmed non-visible bubbles stay unhighlighted in the map.\n- Item 12.3: Ready for the next prompt.",
+      "reasoning": "Preparing detailed turn 12 (should be omitted from focused view and map).",
+      "tool_calls": []
+    },
+    {
+      "text": "### Turn 13: Detailed Checkpoint\n\nThis is assistant response **13** of 14. It intentionally spans several lines so the chat viewport cannot display the entire conversation at once.\n\n- Item 13.1: Verified layout spacing and viewport intersection.\n- Item 13.2: Confirmed non-visible bubbles stay unhighlighted in the map.\n- Item 13.3: Ready for the next prompt.",
+      "reasoning": "Preparing detailed turn 13 (should be omitted from focused view and map).",
+      "tool_calls": []
+    },
+    {
+      "text": "### Turn 14: Detailed Checkpoint\n\nThis is assistant response **14** of 14. It intentionally spans several lines so the chat viewport cannot display the entire conversation at once.\n\n- Item 14.1: Verified layout spacing and viewport intersection.\n- Item 14.2: Confirmed non-visible bubbles stay unhighlighted in the map.\n- Item 14.3: Ready for the next prompt.",
+      "reasoning": "Preparing detailed turn 14 (should be omitted from focused view and map).",
+      "tool_calls": []
+    }
+  ]
+}

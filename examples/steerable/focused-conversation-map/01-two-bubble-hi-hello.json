@@ -1,0 +1,12 @@
+{
+  "instance_id": "session:demo-map-two-bubble:agent",
+  "exported_at": "2026-12-23T10:30:00.000Z",
+  "strategy": "wait",
+  "responses": [
+    {
+      "text": "Hello! Everything is ready — this is a minimal 2-bubble conversation.",
+      "reasoning": null,
+      "tool_calls": []
+    }
+  ]
+}

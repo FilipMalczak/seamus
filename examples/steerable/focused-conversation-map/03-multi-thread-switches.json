@@ -1,0 +1,39 @@
+{
+  "instance_id": "session:demo-map-multi-switch:agent",
+  "exported_at": "2026-12-23T10:30:00.000Z",
+  "strategy": "wait",
+  "responses": [
+    {
+      "text": "Thread 1 (Chat): initial question answered. Switch to Plan mode next.",
+      "reasoning": "Hidden reasoning in thread 1.",
+      "tool_calls": []
+    },
+    {
+      "text": "Thread 2 (Plan): outlined the approach. Switch back to Chat (or another mode) next.",
+      "reasoning": null,
+      "tool_calls": [
+        {
+          "name": "read_file",
+          "args": {
+            "file_path": "/workspace/README.md"
+          }
+        }
+      ]
+    },
+    {
+      "text": "Thread 2 continued: finished reading files for the plan.",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": "Thread 3: second thread switch recorded. Switch one more time if you want a third boundary.",
+      "reasoning": "Hidden reasoning in thread 3.",
+      "tool_calls": []
+    },
+    {
+      "text": "Thread 4: third thread switch recorded — all transitions should appear in both chat and map.",
+      "reasoning": null,
+      "tool_calls": []
+    }
+  ]
+}
