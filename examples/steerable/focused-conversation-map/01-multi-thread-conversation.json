@@ -1,0 +1,29 @@
+{
+  "instance_id": "session:demo-focused-conversation-map:agent",
+  "exported_at": "2026-12-23T09:00:00.000Z",
+  "strategy": "wait",
+  "responses": [
+    {
+      "text": null,
+      "reasoning": "Inspecting the workspace before replying.",
+      "tool_calls": [
+        {
+          "name": "list_dir",
+          "args": {
+            "path": "/workspace"
+          }
+        }
+      ]
+    },
+    {
+      "text": "I checked the workspace and confirmed the initial setup is ready.",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": "Second turn complete: I've drafted the implementation outline for the conversation map.",
+      "reasoning": "Thinking through the second turn in detail.",
+      "tool_calls": []
+    }
+  ]
+}

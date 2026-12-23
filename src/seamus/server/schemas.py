@@ -1034,3 +1034,28 @@ class PaginatedMessagesResponse(BaseModel):
     attempt_id: UUID | None = None
     attempt_index: int | None = None
     trailingHidden: HiddenContentSummarySchema | None = None
+
+
+ConversationMapItemKind = Literal["message", "thread_transition", "comment", "anchor"]
+
+
+class ConversationMapItemSchema(BaseModel):
+    """Lightweight editorial projection entry for the focused session conversation map."""
+
+    id: str
+    kind: ConversationMapItemKind
+    role: Literal["user", "assistant"] | None = None
+    label: str = ""
+    timestamp: str
+    target_bubble_id: str | None = None
+    thread_id: str | None = None
+    thread_name: str | None = None
+    mode_label: str | None = None
+
+
+class ConversationMapResponse(BaseModel):
+    """Session-wide editorial conversation map for focused session view."""
+
+    items: list[ConversationMapItemSchema] = Field(default_factory=list)
+    attempt_id: UUID | None = None
+    attempt_index: int | None = None

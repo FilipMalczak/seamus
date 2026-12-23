@@ -11,6 +11,7 @@ import type {
   BudgetInspectInfo,
   ClickResult,
   ConfigTemplateResponse,
+  ConversationMapResponse,
   CreateMountedRepoPrResponse,
   CredentialImpactResponse,
   CredentialItem,
@@ -732,6 +733,20 @@ export async function getSessionMessages(
     `${BASE_URL}/agent/${encodeURIComponent(agentId)}/session/${encodeURIComponent(sessionId)}/messages${qs}`
   );
   return handleResponse<PaginatedMessagesResponse>(res);
+}
+
+export async function getSessionConversationMap(
+  agentId: string,
+  sessionId: string,
+  options?: { attemptId?: string }
+): Promise<ConversationMapResponse> {
+  const params = new URLSearchParams();
+  if (options?.attemptId) params.set("attempt_id", options.attemptId);
+  const qs = params.toString() ? `?${params.toString()}` : "";
+  const res = await fetch(
+    `${BASE_URL}/agent/${encodeURIComponent(agentId)}/session/${encodeURIComponent(sessionId)}/conversation-map${qs}`
+  );
+  return handleResponse<ConversationMapResponse>(res);
 }
 
 export async function getThreadMessages(
@@ -1676,6 +1691,18 @@ export async function getArchivedSessionMessages(
   const qs = buildMessagesQuery(options);
   const res = await fetch(`${archiveBase(agentId, sessionId)}/messages${qs}`);
   return handleResponse<PaginatedMessagesResponse>(res);
+}
+
+export async function getArchivedSessionConversationMap(
+  agentId: string,
+  sessionId: string,
+  options?: { attemptId?: string }
+): Promise<ConversationMapResponse> {
+  const params = new URLSearchParams();
+  if (options?.attemptId) params.set("attempt_id", options.attemptId);
+  const qs = params.toString() ? `?${params.toString()}` : "";
+  const res = await fetch(`${archiveBase(agentId, sessionId)}/conversation-map${qs}`);
+  return handleResponse<ConversationMapResponse>(res);
 }
 
 export async function getArchivedThreadMessages(

@@ -1533,8 +1533,17 @@ body {
 }
 
 /* Chat Viewport & Messages */
+.chat-viewport-row {
+  display: flex;
+  flex: 1 1 0%;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
 .chat-viewport {
   flex: 1;
+  min-width: 0;
   overflow-y: auto;
   padding: 1.25rem 1rem;
   display: flex;
@@ -3236,6 +3245,169 @@ body {
 .focus-side-panel-content {
   color: var(--text-muted);
   font-size: 0.9rem;
+}
+
+/* ==========================================================================
+   Conversation Map (Focused Session View)
+   ========================================================================== */
+
+.conversation-map {
+  display: flex;
+  flex-direction: column;
+  flex: 0 0 156px;
+  min-width: 0;
+  height: 100%;
+  border-left: 1px solid var(--border-color);
+  background: var(--bg-secondary);
+  user-select: none;
+  overflow: hidden;
+}
+
+.conversation-map.is-dragging {
+  cursor: grabbing;
+}
+
+.conversation-map-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.375rem;
+  padding: 0.45rem 0.6rem;
+  border-bottom: 1px solid var(--border-color);
+  flex-shrink: 0;
+}
+
+.conversation-map-title {
+  font-size: 0.68rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+}
+
+.conversation-map-count {
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  color: var(--text-muted);
+}
+
+.conversation-map-track {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1 1 0%;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0.35rem 0.35rem;
+  touch-action: none;
+}
+
+.conversation-map-empty {
+  padding: 0.75rem 0.4rem;
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  text-align: center;
+}
+
+.conversation-map-item {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  padding: 0.22rem 0.35rem;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 0.7rem;
+  line-height: 1.25;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.conversation-map-item:hover,
+.conversation-map-item:focus-visible {
+  background: var(--bg-tertiary, rgba(148, 163, 184, 0.12));
+  color: var(--text-primary);
+  outline: none;
+}
+
+.conversation-map-item:focus-visible {
+  border-color: var(--accent-primary, #38bdf8);
+}
+
+.conversation-map-item.is-in-viewport {
+  background: rgba(56, 189, 248, 0.12);
+  border-color: rgba(56, 189, 248, 0.35);
+  color: var(--text-primary);
+}
+
+.conversation-map-item.is-drag-target {
+  border-color: var(--accent-primary, #38bdf8);
+}
+
+.conversation-map-message-inner,
+.conversation-map-transition-inner,
+.conversation-map-comment-inner,
+.conversation-map-anchor-inner {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  width: 100%;
+  min-width: 0;
+}
+
+.conversation-map-bar {
+  flex-shrink: 0;
+  width: 3px;
+  height: 10px;
+  border-radius: 2px;
+  background: var(--text-muted);
+}
+
+.conversation-map-item--user .conversation-map-bar {
+  background: var(--accent-primary, #38bdf8);
+}
+
+.conversation-map-item--assistant .conversation-map-bar {
+  background: var(--success-color, #10b981);
+}
+
+.conversation-map-item--thread_transition {
+  margin: 0.15rem 0;
+  padding-top: 0.25rem;
+  padding-bottom: 0.25rem;
+  border-top: 1px dashed var(--border-color);
+  color: var(--text-muted);
+}
+
+.conversation-map-item--comment {
+  color: #fde68a;
+  background: rgba(245, 158, 11, 0.08);
+}
+
+.conversation-map-item--anchor {
+  color: #7dd3fc;
+  background: rgba(56, 189, 248, 0.08);
+}
+
+.conversation-map-icon {
+  flex-shrink: 0;
+  width: 11px;
+  height: 11px;
+}
+
+.conversation-map-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 720px) {
+  .conversation-map {
+    flex-basis: 112px;
+  }
 }
 
 @media (max-width: 720px) {
