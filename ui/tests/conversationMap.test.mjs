@@ -313,5 +313,25 @@ test("ConversationMap renders in focus session view with messages, transitions, 
   );
   assert.ok(view.container.querySelector('[data-bubble-id="u1"]'));
 
+  // Map caption is removed and show/hide toggle collapses/expands the map
+  assert.equal(mapEl.querySelector(".conversation-map-title"), null);
+  const toggleBtn = mapEl.querySelector("button.conversation-map-toggle");
+  assert.ok(toggleBtn, "Expected conversation map toggle button");
+  assert.equal(toggleBtn.getAttribute("aria-expanded"), "true");
+  assert.equal(mapEl.classList.contains("is-open"), true);
+
+  await click(toggleBtn);
+  assert.equal(toggleBtn.getAttribute("aria-expanded"), "false");
+  assert.equal(mapEl.classList.contains("is-closed"), true);
+  assert.equal(mapEl.querySelector(".conversation-map-track"), null);
+  assert.equal(mapEl.querySelector(".conversation-map-count"), null);
+  assert.equal(localStorage.getItem("seamus.chat.conversationMapOpen"), "false");
+
+  await click(toggleBtn);
+  assert.equal(toggleBtn.getAttribute("aria-expanded"), "true");
+  assert.equal(mapEl.classList.contains("is-open"), true);
+  assert.ok(mapEl.querySelector(".conversation-map-track"));
+  assert.equal(localStorage.getItem("seamus.chat.conversationMapOpen"), "true");
+
   await view.unmount();
 });

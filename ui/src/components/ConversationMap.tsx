@@ -1,10 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { GitBranch, MessageSquare, Bookmark } from "lucide-react";
+import { Bookmark, ChevronLeft, ChevronRight, GitBranch, MessageSquare } from "lucide-react";
 import {
   getArchivedSessionConversationMap,
   getSessionConversationMap,
 } from "../api/client";
 import type { ConversationMapItem } from "../api/types";
+import { readBooleanStorage, writeBooleanStorage } from "../utils/booleanStorage";
 
 export interface ConversationMapProps {
   agentId: string | null;
@@ -19,6 +20,7 @@ export interface ConversationMapProps {
 }
 
 const DRAG_UNLOADED_THROTTLE_MS = 150;
+const CONVERSATION_MAP_OPEN_STORAGE_KEY = "seamus.chat.conversationMapOpen";
 
 export const ConversationMap: React.FC<ConversationMapProps> = ({
   agentId,
@@ -34,6 +36,16 @@ export const ConversationMap: React.FC<ConversationMapProps> = ({
   const [visibleRange, setVisibleRange] = useState<[number, number] | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [activeDragIndex, setActiveDragIndex] = useState<number | null>(null);
+  const [mapOpen, setMapOpen] = useState<boolean>(() =>
+    readBooleanStorage(CONVERSATION_MAP_OPEN_STORAGE_KEY, true)
+  );
+  const toggleMapOpen = useCallback(() => {
+    setMapOpen((open) => {
+      const next = !open;
+      writeBooleanStorage(CONVERSATION_MAP_OPEN_STORAGE_KEY, next);
+      return next;
+    });
+  }, []);
 
   const trackRef = useRef<HTMLDivElement>(null);
   const itemRefs = useRef<(HTMLButtonElement | null)[]>([]);
@@ -312,19 +324,29 @@ export const ConversationMap: React.FC<ConversationMapProps> = ({
 
   return (
     <nav
-      className={`conversation-map${isDragging ? " is-dragging" : ""}`}
+      className={`conversation-map${mapOpen ? " is-open" : " is-closed"}${isDragging ? " is-dragging" : ""}`}
       aria-label="Session conversation map"
       data-testid="conversation-map"
     >
       <div className="conversation-map-header">
-        <span className="conversation-map-title">Map</span>
-        {items.length > 0 && (
+        <button
+          type="button"
+          className="btn-secondary conversation-map-toggle"
+          title={mapOpen ? "Hide conversation map" : "Show conversation map"}
+          aria-label={mapOpen ? "Hide conversation map" : "Show conversation map"}
+          aria-expanded={mapOpen}
+          onClick={toggleMapOpen}
+        >
+          {mapOpen ? <ChevronRight /> : <ChevronLeft />}
+        </button>
+        {mapOpen && items.length > 0 && (
           <span className="conversation-map-count" title={`${items.length} map entries`}>
             {items.length}
           </span>
         )}
       </div>
 
+      {mapOpen && (
       <div
         ref={trackRef}
         className="conversation-map-track"
@@ -396,6 +418,7 @@ export const ConversationMap: React.FC<ConversationMapProps> = ({
           })
         )}
       </div>
+      )}
     </nav>
   );
 };

@@ -3234,7 +3234,10 @@ body {
 }
 
 .focus-mode .focus-side-panel.is-closed {
-  flex-basis: 132px;
+  flex: 0 0 auto;
+  width: fit-content;
+  padding: 0;
+  overflow: hidden;
 }
 
 .focus-side-panel-toggle {
@@ -3263,6 +3266,11 @@ body {
   overflow: hidden;
 }
 
+.conversation-map.is-closed {
+  flex: 0 0 auto;
+  width: fit-content;
+}
+
 .conversation-map.is-dragging {
   cursor: grabbing;
 }
@@ -3277,12 +3285,13 @@ body {
   flex-shrink: 0;
 }
 
-.conversation-map-title {
-  font-size: 0.68rem;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  color: var(--text-muted);
+.conversation-map.is-closed .conversation-map-header {
+  padding: 0;
+  border-bottom: none;
+}
+
+.conversation-map-toggle {
+  flex-shrink: 0;
 }
 
 .conversation-map-count {
@@ -3405,18 +3414,14 @@ body {
 }
 
 @media (max-width: 720px) {
-  .conversation-map {
+  .conversation-map:not(.is-closed) {
     flex-basis: 112px;
   }
 }
 
 @media (max-width: 720px) {
-  .focus-mode .focus-side-panel {
+  .focus-mode .focus-side-panel:not(.is-closed) {
     flex-basis: min(42vw, 300px);
-  }
-
-  .focus-mode .focus-side-panel.is-closed {
-    flex-basis: 112px;
   }
 }
 
