@@ -1465,7 +1465,7 @@ def paginate_chat_messages(
         focus_bubbles: list[tuple[str, int, str]] = []
         for bubble_id, message_index, kind in typed_bubbles:
             message = messages[message_index]
-            if kind == "thread_transition" and message.threadTransition is not None:
+            if kind == "transition" and message.threadTransition is not None:
                 focus_bubbles.append((bubble_id, message_index, kind))
                 continue
             message_text = message.text or ""

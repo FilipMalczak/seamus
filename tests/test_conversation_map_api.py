@@ -215,3 +215,10 @@ def test_session_conversation_map_endpoint_spans_threads_and_comments(
     assert items[3]["label"] == "follow-up-thread"
     assert items[3]["target_bubble_id"] == f"transition-{t2.id}"
     assert items[4]["id"] == "u-2"
+
+    focus_res = client.get(
+        f"/api/v-alpha/agent/{agent.id}/session/{session.id}/messages?focus_only=true"
+    )
+    assert focus_res.status_code == 200
+    focus_ids = [m["id"] for m in focus_res.json()["messages"]]
+    assert f"transition-{t2.id}" in focus_ids
