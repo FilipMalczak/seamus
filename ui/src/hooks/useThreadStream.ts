@@ -2595,6 +2595,55 @@ export function useThreadStream(
     }
   }, [agentId, sessionId, threadId, apiBatchSize]);
 
+  const loadAroundBubble = useCallback(
+    async (bubbleId: string): Promise<boolean> => {
+      if (!agentId || !sessionId || !bubbleId) return false;
+      try {
+        const queryOpts = {
+          aroundId: bubbleId,
+          limit: apiBatchSize,
+          includeReasoning: showReasoningRef.current,
+          includeToolCalls: showToolCallsRef.current,
+          includeHealth: showHealthRef.current,
+          focusOnly: focusOnlyRef.current,
+          ...(attemptId && !threadId ? { attemptId } : {}),
+        };
+        const res = threadId
+          ? archived
+            ? await getArchivedThreadMessages(agentId, sessionId, threadId, queryOpts)
+            : await getThreadMessages(agentId, sessionId, threadId, queryOpts)
+          : archived
+            ? await getArchivedSessionMessages(agentId, sessionId, queryOpts)
+            : await getSessionMessages(agentId, sessionId, queryOpts);
+
+        hasOmittedReasoningRef.current = !queryOpts.includeReasoning;
+        hasOmittedToolCallsRef.current = !queryOpts.includeToolCalls;
+        hasOmittedHealthRef.current = !queryOpts.includeHealth;
+        setMessages(res.messages || []);
+        setHasMoreBefore(Boolean(res.has_more_before));
+        hasMoreBeforeRef.current = Boolean(res.has_more_before);
+        setHasMoreAfter(Boolean(res.has_more_after));
+        hasMoreAfterRef.current = Boolean(res.has_more_after);
+        setOldestBubbleId(res.oldest_bubble_id || null);
+        oldestBubbleIdRef.current = res.oldest_bubble_id || null;
+        setNewestBubbleId(res.newest_bubble_id || null);
+        newestBubbleIdRef.current = res.newest_bubble_id || null;
+        if (typeof res.total_bubbles === "number") {
+          setTotalBubbles(res.total_bubbles);
+        }
+        trailingHiddenRef.current =
+          (!queryOpts.includeReasoning || !queryOpts.includeToolCalls) && res.has_more_after
+            ? null
+            : (res.trailingHidden ?? null);
+        return true;
+      } catch (err) {
+        console.error("Failed to load messages around bubble:", err);
+        return false;
+      }
+    },
+    [agentId, sessionId, threadId, apiBatchSize, attemptId, archived]
+  );
+
   const jumpToLatest = useCallback(async () => {
     if (!agentId || !sessionId) return;
     try {
@@ -3000,6 +3049,7 @@ export function useThreadStream(
     totalBubbles,
     loadOlderMessages,
     loadNewerMessages,
+    loadAroundBubble,
     jumpToLatest,
     syncVisibilityWindow,
     pruneMemory,

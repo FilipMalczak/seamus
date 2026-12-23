@@ -1,0 +1,307 @@
+{
+  "instance_id": "session:demo-map-scrollable:agent",
+  "exported_at": "2026-12-23T10:30:00.000Z",
+  "strategy": "wait",
+  "responses": [
+    {
+      "text": "Turn 1/60: Acknowledged. Continuing the long session so the conversation map rail overflows and scrolls.",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": "Turn 2/60: Acknowledged. Continuing the long session so the conversation map rail overflows and scrolls.",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": "Turn 3/60: Acknowledged. Continuing the long session so the conversation map rail overflows and scrolls.",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": "Turn 4/60: Acknowledged. Continuing the long session so the conversation map rail overflows and scrolls.",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": "Turn 5/60: Acknowledged. Continuing the long session so the conversation map rail overflows and scrolls.",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": "Turn 6/60: Acknowledged. Continuing the long session so the conversation map rail overflows and scrolls.",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": "Turn 7/60: Acknowledged. Continuing the long session so the conversation map rail overflows and scrolls.",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": "Turn 8/60: Acknowledged. Continuing the long session so the conversation map rail overflows and scrolls.",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": "Turn 9/60: Acknowledged. Continuing the long session so the conversation map rail overflows and scrolls.",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": "Turn 10/60: Acknowledged. Continuing the long session so the conversation map rail overflows and scrolls.",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": "Turn 11/60: Acknowledged. Continuing the long session so the conversation map rail overflows and scrolls.",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": "Turn 12/60: Acknowledged. Continuing the long session so the conversation map rail overflows and scrolls.",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": "Turn 13/60: Acknowledged. Continuing the long session so the conversation map rail overflows and scrolls.",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": "Turn 14/60: Acknowledged. Continuing the long session so the conversation map rail overflows and scrolls.",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": "Turn 15/60: Acknowledged. Continuing the long session so the conversation map rail overflows and scrolls.",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": "Turn 16/60: Acknowledged. Continuing the long session so the conversation map rail overflows and scrolls.",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": "Turn 17/60: Acknowledged. Continuing the long session so the conversation map rail overflows and scrolls.",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": "Turn 18/60: Acknowledged. Continuing the long session so the conversation map rail overflows and scrolls.",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": "Turn 19/60: Acknowledged. Continuing the long session so the conversation map rail overflows and scrolls.",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": "Turn 20/60: Acknowledged. Continuing the long session so the conversation map rail overflows and scrolls.",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": "Turn 21/60: Acknowledged. Continuing the long session so the conversation map rail overflows and scrolls.",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": "Turn 22/60: Acknowledged. Continuing the long session so the conversation map rail overflows and scrolls.",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": "Turn 23/60: Acknowledged. Continuing the long session so the conversation map rail overflows and scrolls.",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": "Turn 24/60: Acknowledged. Continuing the long session so the conversation map rail overflows and scrolls.",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": "Turn 25/60: Acknowledged. Continuing the long session so the conversation map rail overflows and scrolls.",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": "Turn 26/60: Acknowledged. Continuing the long session so the conversation map rail overflows and scrolls.",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": "Turn 27/60: Acknowledged. Continuing the long session so the conversation map rail overflows and scrolls.",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": "Turn 28/60: Acknowledged. Continuing the long session so the conversation map rail overflows and scrolls.",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": "Turn 29/60: Acknowledged. Continuing the long session so the conversation map rail overflows and scrolls.",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": "Turn 30/60: Acknowledged. Continuing the long session so the conversation map rail overflows and scrolls.",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": "Turn 31/60: Acknowledged. Continuing the long session so the conversation map rail overflows and scrolls.",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": "Turn 32/60: Acknowledged. Continuing the long session so the conversation map rail overflows and scrolls.",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": "Turn 33/60: Acknowledged. Continuing the long session so the conversation map rail overflows and scrolls.",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": "Turn 34/60: Acknowledged. Continuing the long session so the conversation map rail overflows and scrolls.",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": "Turn 35/60: Acknowledged. Continuing the long session so the conversation map rail overflows and scrolls.",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": "Turn 36/60: Acknowledged. Continuing the long session so the conversation map rail overflows and scrolls.",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": "Turn 37/60: Acknowledged. Continuing the long session so the conversation map rail overflows and scrolls.",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": "Turn 38/60: Acknowledged. Continuing the long session so the conversation map rail overflows and scrolls.",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": "Turn 39/60: Acknowledged. Continuing the long session so the conversation map rail overflows and scrolls.",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": "Turn 40/60: Acknowledged. Continuing the long session so the conversation map rail overflows and scrolls.",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": "Turn 41/60: Acknowledged. Continuing the long session so the conversation map rail overflows and scrolls.",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": "Turn 42/60: Acknowledged. Continuing the long session so the conversation map rail overflows and scrolls.",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": "Turn 43/60: Acknowledged. Continuing the long session so the conversation map rail overflows and scrolls.",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": "Turn 44/60: Acknowledged. Continuing the long session so the conversation map rail overflows and scrolls.",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": "Turn 45/60: Acknowledged. Continuing the long session so the conversation map rail overflows and scrolls.",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": "Turn 46/60: Acknowledged. Continuing the long session so the conversation map rail overflows and scrolls.",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": "Turn 47/60: Acknowledged. Continuing the long session so the conversation map rail overflows and scrolls.",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": "Turn 48/60: Acknowledged. Continuing the long session so the conversation map rail overflows and scrolls.",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": "Turn 49/60: Acknowledged. Continuing the long session so the conversation map rail overflows and scrolls.",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": "Turn 50/60: Acknowledged. Continuing the long session so the conversation map rail overflows and scrolls.",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": "Turn 51/60: Acknowledged. Continuing the long session so the conversation map rail overflows and scrolls.",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": "Turn 52/60: Acknowledged. Continuing the long session so the conversation map rail overflows and scrolls.",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": "Turn 53/60: Acknowledged. Continuing the long session so the conversation map rail overflows and scrolls.",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": "Turn 54/60: Acknowledged. Continuing the long session so the conversation map rail overflows and scrolls.",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": "Turn 55/60: Acknowledged. Continuing the long session so the conversation map rail overflows and scrolls.",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": "Turn 56/60: Acknowledged. Continuing the long session so the conversation map rail overflows and scrolls.",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": "Turn 57/60: Acknowledged. Continuing the long session so the conversation map rail overflows and scrolls.",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": "Turn 58/60: Acknowledged. Continuing the long session so the conversation map rail overflows and scrolls.",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": "Turn 59/60: Acknowledged. Continuing the long session so the conversation map rail overflows and scrolls.",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": "Turn 60/60: Acknowledged. Continuing the long session so the conversation map rail overflows and scrolls.",
+      "reasoning": null,
+      "tool_calls": []
+    }
+  ]
+}

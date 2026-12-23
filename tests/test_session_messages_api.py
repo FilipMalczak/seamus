@@ -111,7 +111,7 @@ def test_session_and_thread_messages_pagination(client: TestClient) -> None:
         "?focus_only=true&limit=1&tail=true"
     )
     assert focused_session.status_code == 200
-    assert focused_session.json()["total_bubbles"] == 70
+    assert focused_session.json()["total_bubbles"] == 71
 
     # Backward pagination from oldest in current batch
     oldest_in_tail = data_session["oldest_bubble_id"]

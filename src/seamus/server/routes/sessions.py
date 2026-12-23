@@ -44,6 +44,7 @@ from seamus.harness.inspector import (
 )
 from seamus.harness.messages import (
     build_attempt_chat_messages,
+    build_conversation_map,
     paginate_chat_messages,
 )
 from seamus.harness.runner import SessionBusyError, get_runner_registry
@@ -55,6 +56,7 @@ from seamus.server.schemas import (
     AttemptSummaryResponse,
     BranchSessionRequest,
     BudgetExtendRequest,
+    ConversationMapResponse,
     CreateMountedRepoPrRequest,
     CreateMountedRepoPrResponse,
     EntityMetadataSchema,
@@ -422,6 +424,37 @@ async def get_session_messages(
     page.attempt_id = target_attempt.id
     page.attempt_index = target_attempt.index
     return page
+
+
+@router.get("/{session_identifier}/conversation-map", response_model=ConversationMapResponse)
+async def get_session_conversation_map(
+    agent_identifier: str,
+    session_identifier: str,
+    attempt_id: str | None = None,
+) -> ConversationMapResponse:
+    """Retrieve the session-wide editorial conversation map for focused session view."""
+    store = get_harness_store()
+    try:
+        agent = store.resolve_agent(agent_identifier)
+        session = resolve_session(agent, session_identifier)
+        target_attempt = (
+            resolve_attempt(session, attempt_id) if attempt_id is not None else session.head_attempt
+        )
+    except EntityNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    for th in session.resolve_attempt_threads(target_attempt):
+        await store.ensure_thread_events_loaded(session, th.id)
+
+    attempts_by_id = {str(a.id): a for a in session.attempts.values()}
+    chat_messages = build_attempt_chat_messages(
+        target_attempt, attempts_by_id=attempts_by_id, session=session
+    )
+    return ConversationMapResponse(
+        items=build_conversation_map(chat_messages),
+        attempt_id=target_attempt.id,
+        attempt_index=target_attempt.index,
+    )
 
 
 @router.get(

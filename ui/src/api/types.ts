@@ -673,6 +673,26 @@ export interface PaginatedMessagesResponse {
   trailingHidden?: HiddenContentSummary | null;
 }
 
+export type ConversationMapItemKind = "message" | "thread_transition" | "comment" | "anchor";
+
+export interface ConversationMapItem {
+  id: string;
+  kind: ConversationMapItemKind;
+  role?: "user" | "assistant" | null;
+  label: string;
+  timestamp: string;
+  target_bubble_id?: string | null;
+  thread_id?: string | null;
+  thread_name?: string | null;
+  mode_label?: string | null;
+}
+
+export interface ConversationMapResponse {
+  items: ConversationMapItem[];
+  attempt_id?: string | null;
+  attempt_index?: number | null;
+}
+
 export interface SystemLogfireInfo {
   enabled: boolean;
   service_name: string;

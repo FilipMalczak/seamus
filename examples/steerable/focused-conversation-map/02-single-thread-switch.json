@@ -1,0 +1,29 @@
+{
+  "instance_id": "session:demo-map-single-switch:agent",
+  "exported_at": "2026-12-23T10:30:00.000Z",
+  "strategy": "wait",
+  "responses": [
+    {
+      "text": null,
+      "reasoning": "Checking workspace files before replying in thread 1.",
+      "tool_calls": [
+        {
+          "name": "list_dir",
+          "args": {
+            "path": "/workspace"
+          }
+        }
+      ]
+    },
+    {
+      "text": "Thread 1 complete: initial exploration is done. Switch mode (e.g. to Plan) before sending your next prompt.",
+      "reasoning": null,
+      "tool_calls": []
+    },
+    {
+      "text": "Thread 2 response: we are now in the new thread, and the thread-switch separator should appear both between bubbles and on the map.",
+      "reasoning": "Drafting response in the second thread.",
+      "tool_calls": []
+    }
+  ]
+}

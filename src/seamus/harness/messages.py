@@ -14,6 +14,7 @@ from seamus.server.schemas import (
     AttemptTransitionInfoSchema,
     ChatMessageResponse,
     CommentInfoSchema,
+    ConversationMapItemSchema,
     DaemonMessageInfoSchema,
     HealthEventInfoSchema,
     HiddenContentSummarySchema,
@@ -1464,6 +1465,9 @@ def paginate_chat_messages(
         focus_bubbles: list[tuple[str, int, str]] = []
         for bubble_id, message_index, kind in typed_bubbles:
             message = messages[message_index]
+            if kind == "transition" and message.threadTransition is not None:
+                focus_bubbles.append((bubble_id, message_index, kind))
+                continue
             message_text = message.text or ""
             if (
                 kind not in {"user", "text", "artifact"}
@@ -2134,3 +2138,136 @@ def extract_branchable_bubbles(
 
     _flush()
     return bubbles
+
+
+def _truncate_map_label(text: str, max_chars: int = 80) -> str:
+    """Collapse whitespace and truncate a message preview for the conversation map."""
+    collapsed = " ".join(text.split())
+    if len(collapsed) <= max_chars:
+        return collapsed
+    return f"{collapsed[: max_chars - 1].rstrip()}…"
+
+
+def build_conversation_map(
+    messages: list[ChatMessageResponse],
+    *,
+    preview_max_chars: int = 80,
+) -> list[ConversationMapItemSchema]:
+    """Build a lightweight session-wide editorial map from assembled session messages.
+
+    Keeps normal user/assistant text messages, thread-transition boundaries, and
+    positional comments while omitting reasoning, tool calls, supervisory/synthetic
+    cards, daemons, budgeting/health events, and empty turns.
+    """
+    hidden_prefixes = (SYNTHETIC_MESSAGE_INDICATOR, SUPERVISORY_MESSAGE_INDICATOR)
+    items: list[ConversationMapItemSchema] = []
+
+    for msg in messages:
+        if msg.threadTransition is not None:
+            tr = msg.threadTransition
+            label = (
+                (tr.threadName or "").strip() or (tr.modeLabel or "").strip() or "Thread switched"
+            )
+            items.append(
+                ConversationMapItemSchema(
+                    id=msg.id,
+                    kind="thread_transition",
+                    label=_truncate_map_label(label, preview_max_chars),
+                    timestamp=msg.timestamp,
+                    target_bubble_id=msg.id,
+                    thread_id=tr.threadId,
+                    thread_name=tr.threadName,
+                    mode_label=tr.modeLabel,
+                )
+            )
+            continue
+
+        if msg.comment is not None:
+            items.append(
+                ConversationMapItemSchema(
+                    id=msg.id,
+                    kind="comment",
+                    label=_truncate_map_label(msg.comment.text or "Comment", preview_max_chars),
+                    timestamp=msg.timestamp,
+                )
+            )
+            continue
+
+        if (
+            msg.role not in {"user", "assistant"}
+            or msg.daemon is not None
+            or msg.runError is not None
+            or msg.inferenceStopped is not None
+            or msg.healthEvent is not None
+            or msg.attemptTransition is not None
+        ):
+            continue
+
+        raw_text = msg.text or ""
+        if raw_text.startswith(hidden_prefixes):
+            continue
+
+        if msg.role == "user":
+            if raw_text.strip():
+                items.append(
+                    ConversationMapItemSchema(
+                        id=msg.id,
+                        kind="message",
+                        role="user",
+                        label=_truncate_map_label(raw_text, preview_max_chars),
+                        timestamp=msg.timestamp,
+                        target_bubble_id=msg.id,
+                    )
+                )
+            continue
+
+        # Assistant message: preserve normal text parts (excluding hidden prefixes).
+        if msg.parts:
+            if any(
+                part.type == "text" and (part.content or "").startswith(hidden_prefixes)
+                for part in msg.parts
+            ):
+                continue
+            for part in msg.parts:
+                if part.type == "text" and part.content and part.content.strip():
+                    items.append(
+                        ConversationMapItemSchema(
+                            id=part.id,
+                            kind="message",
+                            role="assistant",
+                            label=_truncate_map_label(part.content, preview_max_chars),
+                            timestamp=msg.timestamp,
+                            target_bubble_id=part.id,
+                        )
+                    )
+        elif raw_text.strip():
+            bubble_id = f"{msg.id}-text"
+            items.append(
+                ConversationMapItemSchema(
+                    id=bubble_id,
+                    kind="message",
+                    role="assistant",
+                    label=_truncate_map_label(raw_text, preview_max_chars),
+                    timestamp=msg.timestamp,
+                    target_bubble_id=bubble_id,
+                )
+            )
+
+    # Resolve target_bubble_id for non-message markers so clicking them can navigate
+    # to the nearest visible focus-mode bubble.
+    prev_target: str | None = None
+    prev_targets: list[str | None] = []
+    for item in items:
+        prev_targets.append(prev_target)
+        if item.kind == "message" and item.target_bubble_id:
+            prev_target = item.target_bubble_id
+
+    next_target: str | None = None
+    for idx in range(len(items) - 1, -1, -1):
+        item = items[idx]
+        if item.kind == "message" and item.target_bubble_id:
+            next_target = item.target_bubble_id
+        elif item.kind == "comment":
+            item.target_bubble_id = prev_targets[idx] or next_target
+
+    return items

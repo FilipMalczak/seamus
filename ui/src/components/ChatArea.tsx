@@ -41,6 +41,7 @@ import {
   type UsageUpdatedEvent,
 } from "../api/types";
 import { formatCost } from "../utils/formatCost";
+import { ConversationMap } from "./ConversationMap";
 import {
   composerDraftKey,
   pruneExpiredDrafts,
@@ -242,6 +243,7 @@ export function ChatArea({
   const anchorBubbleIdRef = useRef<string | null>(null);
   anchorBubbleIdRef.current = anchorBubbleId;
   const pendingScrollAdjustRef = useRef<{ oldScrollTop: number; oldScrollHeight: number } | null>(null);
+  const pendingMapTargetRef = useRef<{ id: string; behavior: ScrollBehavior } | null>(null);
   const pendingAnchorRestoreRef = useRef<Array<{ id: string; topOffset: number }> | null>(null);
   const [healthMenuOpen, setHealthMenuOpen] = useState<boolean>(false);
   const [transcriptOpen, setTranscriptOpen] = useState<boolean>(false);
@@ -285,6 +287,7 @@ export function ChatArea({
     syncingVisibility,
     loadOlderMessages,
     loadNewerMessages,
+    loadAroundBubble,
     jumpToLatest,
     syncVisibilityWindow,
     pruneMemory,
@@ -633,11 +636,13 @@ export function ChatArea({
   const focusMessages = useMemo(() => {
     const hiddenPrefixes = [SUPERVISORY_MESSAGE_INDICATOR, SYNTHETIC_MESSAGE_INDICATOR];
     return messages.flatMap((message) => {
+      if (message.threadTransition) {
+        return [message];
+      }
       if (
         message.role === "system" ||
         message.daemon ||
         message.comment ||
-        message.threadTransition ||
         message.attemptTransition ||
         message.runError ||
         message.inferenceStopped ||
@@ -666,7 +671,7 @@ export function ChatArea({
       const artifactParts = visibleParts.filter((part) => part.type === "artifact");
       if (!text.trim() && artifactParts.length === 0) return [];
       const projectedParts =
-        artifactParts.length > 0
+        visibleParts.length > 0
           ? visibleParts.some((part) => part.type === "text") || !text.trim()
             ? visibleParts
             : [
@@ -824,7 +829,53 @@ export function ChatArea({
       }
       pendingAnchorRestoreRef.current = null;
     }
+    if (pendingMapTargetRef.current && viewportRef.current) {
+      const { id, behavior } = pendingMapTargetRef.current;
+      const escaped =
+        typeof CSS !== "undefined" && typeof CSS.escape === "function"
+          ? CSS.escape(id)
+          : id.replace(/"/g, '\\"');
+      const targetNode = viewportRef.current.querySelector(`[data-bubble-id="${escaped}"]`);
+      if (targetNode) {
+        pendingMapTargetRef.current = null;
+        if (typeof targetNode.scrollIntoView === "function") {
+          targetNode.scrollIntoView({ block: "center", behavior });
+        }
+      }
+    }
   }, [messages, renderedMessages, loadingOlder, syncingVisibility, showReasoning, showToolCalls, showHealth, showDaemons]);
+
+  const navigateToMapBubble = useCallback(
+    async (targetBubbleId: string, behavior: ScrollBehavior = "smooth") => {
+      const vp = viewportRef.current;
+      if (!vp || !targetBubbleId) return;
+      isAtBottomRef.current = false;
+      setIsAtBottom(false);
+
+      const escaped =
+        typeof CSS !== "undefined" && typeof CSS.escape === "function"
+          ? CSS.escape(targetBubbleId)
+          : targetBubbleId.replace(/"/g, '\\"');
+      const existing = vp.querySelector(`[data-bubble-id="${escaped}"]`);
+      if (existing) {
+        pendingMapTargetRef.current = null;
+        if (typeof existing.scrollIntoView === "function") {
+          existing.scrollIntoView({ block: "center", behavior });
+        }
+        return;
+      }
+
+      pendingMapTargetRef.current = { id: targetBubbleId, behavior: "auto" };
+      const loaded = await loadAroundBubble(targetBubbleId);
+      if (!loaded) {
+        pendingMapTargetRef.current = null;
+      }
+    },
+    [loadAroundBubble]
+  );
+
+  const showConversationMap = Boolean(focusMode && isSessionView && agentId && sessionId);
+  const mapRefreshKey = `${messages.length}:${messages[messages.length - 1]?.id ?? ""}:${status}`;
 
   // When reasoning/tool/health visibility toggles change, refetch around the current anchor or tail
   useEffect(() => {
@@ -1406,11 +1457,12 @@ export function ChatArea({
         </div>
       )}
 
-      <div
-        className="chat-viewport"
-        ref={viewportRef}
-        onScroll={handleScroll}
-      >
+      <div className="chat-viewport-row">
+        <div
+          className="chat-viewport"
+          ref={viewportRef}
+          onScroll={handleScroll}
+        >
         {(focusMode ? focusMessages.length === 0 : messages.length === 0) ? (
           <div className="empty-state">
             {unmatchedProvenance.map((prov, pIdx) => (
@@ -1499,7 +1551,19 @@ export function ChatArea({
               </div>
             )}
             {(focusMode ? focusMessages : renderedMessages).map((msg, mIdx) => {
-              if (focusMode && (msg.role === "system" || msg.daemon || msg.comment || msg.runError || msg.healthEvent || msg.inferenceStopped || msg.threadTransition || msg.attemptTransition)) return null;
+              if (
+                focusMode &&
+                !msg.threadTransition &&
+                (msg.role === "system" ||
+                  msg.daemon ||
+                  msg.comment ||
+                  msg.runError ||
+                  msg.healthEvent ||
+                  msg.inferenceStopped ||
+                  msg.attemptTransition)
+              ) {
+                return null;
+              }
               if (msg.attemptTransition) {
                 return (
                   <div key={msg.id} data-bubble-id={msg.id}>
@@ -1793,6 +1857,18 @@ export function ChatArea({
           </div>
         )}
         <div ref={viewportEndRef} />
+        </div>
+        {showConversationMap && (
+          <ConversationMap
+            agentId={agentId}
+            sessionId={sessionId}
+            attemptId={selectedAttemptId}
+            archived={archived}
+            refreshKey={mapRefreshKey}
+            viewportRef={viewportRef}
+            onNavigateToBubble={navigateToMapBubble}
+          />
+        )}
       </div>
 
       {(!isAtBottom || hasMoreAfter) && messages.length > 0 && (

@@ -44,6 +44,7 @@ from seamus.harness.artifacts import ArtifactResolver
 from seamus.harness.inspector import AgentInspectReport, InspectDirs, build_inspect_report
 from seamus.harness.messages import (
     build_attempt_chat_messages,
+    build_conversation_map,
     build_thread_chat_messages,
     paginate_chat_messages,
 )
@@ -64,6 +65,7 @@ from seamus.server.schemas import (
     ArchiveWorkspaceState,
     AttemptDetailResponse,
     AttemptSummaryResponse,
+    ConversationMapResponse,
     EntityMetadataSchema,
     PaginatedMessagesResponse,
     SessionDiffResponse,
@@ -310,6 +312,40 @@ async def get_archived_session_messages(
     page.attempt_id = target_attempt.id
     page.attempt_index = target_attempt.index
     return page
+
+
+@router.get(f"{_PREFIX}/conversation-map", response_model=ConversationMapResponse)
+async def get_archived_session_conversation_map(
+    agent_identifier: str,
+    session_identifier: str,
+    attempt_id: str | None = None,
+) -> ConversationMapResponse:
+    """Retrieve the session-wide editorial conversation map for an archived session."""
+    index = await _archive_index()
+    try:
+        _, session = _load_session(index, agent_identifier, session_identifier)
+        target_attempt: Attempt = (
+            resolve_archived_attempt(session, attempt_id)
+            if attempt_id is not None
+            else session.head_attempt
+        )
+    except AmbiguousArchiveIdentifier as exc:
+        raise _conflict(exc) from exc
+    except EntityNotFoundError as exc:
+        raise _not_found(exc) from exc
+
+    for thread in session.resolve_attempt_threads(target_attempt):
+        await load_thread_events(session, thread.id)
+
+    attempts_by_id = {str(a.id): a for a in session.attempts.values()}
+    chat_messages = build_attempt_chat_messages(
+        target_attempt, attempts_by_id=attempts_by_id, session=session
+    )
+    return ConversationMapResponse(
+        items=build_conversation_map(chat_messages),
+        attempt_id=target_attempt.id,
+        attempt_index=target_attempt.index,
+    )
 
 
 @router.get(
