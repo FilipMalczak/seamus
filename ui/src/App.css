@@ -3321,7 +3321,26 @@ body {
 
 .conversation-map.is-closed .conversation-map-header {
   padding: 0;
-  border-bottom: none;
+  gap: 0;
+  align-items: center;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.conversation-map.is-closed .conversation-map-count {
+  align-self: center;
+  padding: 0.2rem 0;
+}
+
+.conversation-map.is-closed .conversation-map-item {
+  justify-content: center;
+  padding: 0.22rem 0.25rem;
+}
+
+.conversation-map.is-closed .conversation-map-message-inner,
+.conversation-map.is-closed .conversation-map-transition-inner,
+.conversation-map.is-closed .conversation-map-comment-inner,
+.conversation-map.is-closed .conversation-map-anchor-inner {
+  justify-content: center;
 }
 
 .conversation-map-toggle {

@@ -325,7 +325,8 @@ export const ConversationMap: React.FC<ConversationMapProps> = ({
 
   const buildItemAccessibleLabel = (item: ConversationMapItem): string => {
     if (item.kind === "thread_transition") {
-      return `Thread switch: ${item.label || "Thread switched"}`;
+      const modeText = (item.mode_label || "").trim() || item.label;
+      return `Thread switch: ${modeText || "Thread switched"}`;
     }
     if (item.kind === "comment") {
       return `Comment: ${item.label || "Comment"}`;
@@ -375,14 +376,13 @@ export const ConversationMap: React.FC<ConversationMapProps> = ({
             <ChevronLeft aria-hidden="true" />
           )}
         </button>
-        {mapOpen && items.length > 0 && (
+        {items.length > 0 && (
           <span className="conversation-map-count" title={`${items.length} map entries`}>
             {items.length}
           </span>
         )}
       </div>
 
-      {mapOpen && (
       <div
         ref={trackRef}
         className="conversation-map-track"
@@ -392,9 +392,11 @@ export const ConversationMap: React.FC<ConversationMapProps> = ({
         onPointerCancel={finishDrag}
       >
         {items.length === 0 ? (
-          <div className="conversation-map-empty">
-            {loading ? "Loading…" : "No messages yet"}
-          </div>
+          mapOpen ? (
+            <div className="conversation-map-empty">
+              {loading ? "Loading…" : "No messages yet"}
+            </div>
+          ) : null
         ) : (
           items.map((item, idx) => {
             const inViewport =
@@ -431,17 +433,21 @@ export const ConversationMap: React.FC<ConversationMapProps> = ({
                 {item.kind === "thread_transition" ? (
                   <span className="conversation-map-transition-inner">
                     <MessageCircleText className="conversation-map-icon" aria-hidden="true" />
-                    <span className="conversation-map-label">{item.label}</span>
+                    {mapOpen && (
+                      <span className="conversation-map-label">
+                        {item.mode_label?.trim() || item.label}
+                      </span>
+                    )}
                   </span>
                 ) : item.kind === "comment" ? (
                   <span className="conversation-map-comment-inner">
                     <MessageSquare className="conversation-map-icon" aria-hidden="true" />
-                    <span className="conversation-map-label">{item.label}</span>
+                    {mapOpen && <span className="conversation-map-label">{item.label}</span>}
                   </span>
                 ) : item.kind === "anchor" ? (
                   <span className="conversation-map-anchor-inner">
                     <Bookmark className="conversation-map-icon" aria-hidden="true" />
-                    <span className="conversation-map-label">{item.label}</span>
+                    {mapOpen && <span className="conversation-map-label">{item.label}</span>}
                   </span>
                 ) : (
                   <span className="conversation-map-message-inner">
@@ -450,7 +456,7 @@ export const ConversationMap: React.FC<ConversationMapProps> = ({
                     ) : (
                       <Bot className="conversation-map-icon conversation-map-role-icon" aria-hidden="true" />
                     )}
-                    <span className="conversation-map-label">{item.label}</span>
+                    {mapOpen && <span className="conversation-map-label">{item.label}</span>}
                   </span>
                 )}
               </button>
@@ -458,7 +464,6 @@ export const ConversationMap: React.FC<ConversationMapProps> = ({
           })
         )}
       </div>
-      )}
     </nav>
   );
 };

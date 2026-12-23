@@ -146,7 +146,7 @@ def test_build_conversation_map_filters_noise_and_resolves_targets() -> None:
     assert items[2].target_bubble_id == "a1-text"
     assert items[2].label == "Review this answer"
     assert items[3].target_bubble_id == "transition-t2"
-    assert items[3].label == "Implement map"
+    assert items[3].label == "act"
     assert items[4].target_bubble_id == "u2"
 
 
@@ -212,7 +212,7 @@ def test_session_conversation_map_endpoint_spans_threads_and_comments(
     assert items[2]["role"] == "assistant"
     assert items[2]["label"] == "Visible assistant response"
     assert items[3]["thread_id"] == str(t2.id)
-    assert items[3]["label"] == "follow-up-thread"
+    assert items[3]["label"] == "plan/discuss"
     assert items[3]["target_bubble_id"] == f"transition-{t2.id}"
     assert items[4]["id"] == "u-2"
 

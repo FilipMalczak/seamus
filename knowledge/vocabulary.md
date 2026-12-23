@@ -60,7 +60,13 @@ Two complementary UI presentation postures over the same underlying session exec
 - **Developer Mode** (non-focused / standard mode): The full-fidelity diagnostic surface for inspecting *exactly* what happened in an agent run, including threads, raw tool/reasoning streams, daemon/supervisor bubbles, and inspector/git details. Users who want a higher-level view inside Developer Mode can enable compact stream mode or toggle off specific bubble categories. See [architecture.md](./architecture.md) and [INV-096](./invariants.md#inv-096-focus-mode-preserves-selection-mounts-and-transcript-projection).
 
 ### Map Panel
-The right-docked navigation panel (`ConversationMap`) shown in Focus Mode session view to the right of the chat viewport and left of the Details Panel. Displays `<User />` / `<Bot />` message icons, `<MessageCircleText />` thread-switch markers, comments, and anchors; supports click/drag viewport navigation, show/hide toggling (`[>] | MAP` when expanded and wide enough, `[<]` when collapsed), and click-and-drag left-border resizing persisted in `localStorage`.
+The right-docked navigation panel (`ConversationMap`) shown in Focus Mode session view to the right of the chat viewport and left of the Details Panel. Displays **Map Entries** with click/drag viewport navigation and show/hide toggling (`[>] | MAP` when expanded and wide enough; `[<]` above the entry count, separator, and icon-only entry column when collapsed), plus click-and-drag left-border resizing persisted in `localStorage`.
+
+### Map Entry
+An individual item in the **Map Panel** (`ConversationMapItem`) pointing into the session transcript and lighting up when overlapping the chat viewport:
+- **Message Bubble** entry (`<User />` / `<Bot />`) with a text preview when expanded.
+- **Thread Switch Separator** entry (`<MessageCircleText />`) showing only the target operational mode (and phase if available), without the thread name.
+- Comment (`<MessageSquare />`) or future anchor (`<Bookmark />`) entry.
 
 ### Details Panel
 The right-docked contextual panel (`focus-side-panel`) shown in Focus Mode to the right of the chat viewport / Map Panel (currently "Under construction"). Supports show/hide toggling (`[[>]] | DETAILS` when expanded and wide enough, `[[<]]` when collapsed) and click-and-drag left-border resizing persisted in `localStorage`.

@@ -223,8 +223,10 @@ test("ConversationMap renders in focus session view with messages, transitions, 
       {
         id: "transition-t2",
         kind: "thread_transition",
-        label: "Implement map",
+        label: "plan / execute",
         thread_id: "t2",
+        thread_name: "Implement map",
+        mode_label: "plan / execute",
         timestamp: "2026-12-23T09:04:00Z",
         target_bubble_id: "transition-t2",
       },
@@ -261,7 +263,8 @@ test("ConversationMap renders in focus session view with messages, transitions, 
   assert.equal(buttons[1].getAttribute("data-map-kind"), "comment");
   assert.equal(buttons[2].getAttribute("data-map-kind"), "thread_transition");
   assert.match(buttons[1].getAttribute("aria-label") || "", /Check this step/);
-  assert.match(buttons[2].getAttribute("aria-label") || "", /Implement map/);
+  assert.match(buttons[2].getAttribute("aria-label") || "", /plan \/ execute/);
+  assert.doesNotMatch(buttons[2].getAttribute("aria-label") || "", /Implement map/);
 
   // Thread-switch separator is rendered in focus chat area without thread name/link
   const transitionSep = view.container.querySelector('[data-bubble-id="transition-t2"].thread-transition-separator');
@@ -332,8 +335,9 @@ test("ConversationMap renders in focus session view with messages, transitions, 
   await click(toggleBtn);
   assert.equal(toggleBtn.getAttribute("aria-expanded"), "false");
   assert.equal(mapEl.classList.contains("is-closed"), true);
-  assert.equal(mapEl.querySelector(".conversation-map-track"), null);
-  assert.equal(mapEl.querySelector(".conversation-map-count"), null);
+  assert.ok(mapEl.querySelector(".conversation-map-track"));
+  assert.ok(mapEl.querySelector(".conversation-map-count"));
+  assert.equal(mapEl.querySelector(".conversation-map-label"), null);
   assert.equal(localStorage.getItem("seamus.chat.conversationMapOpen"), "false");
 
   await click(toggleBtn);
@@ -381,6 +385,17 @@ test("ConversationMap renders in focus session view with messages, transitions, 
   await click(toggleBtn);
   assert.equal(mapEl.querySelector(".panel-resize-handle"), null);
   assert.equal(mapEl.style.flexBasis, "");
+  assert.ok(mapEl.querySelector(".conversation-map-count"), "Expected map entry count when collapsed");
+  assert.ok(mapEl.querySelector(".conversation-map-track"), "Expected icon-only track when collapsed");
+  assert.equal(mapEl.querySelector(".conversation-map-label"), null);
+  const collapsedButtons = Array.from(mapEl.querySelectorAll("button.conversation-map-item"));
+  assert.equal(collapsedButtons.length, 5);
+  const u1Node = view.container.querySelector('[data-bubble-id="u1"]');
+  assert.ok(u1Node);
+  u1Node.getBoundingClientRect = () => ({ top: 100, bottom: 200, left: 0, right: 400, width: 400, height: 100 });
+  vp.dispatchEvent(new window.Event("scroll"));
+  await settleInAct(20);
+  assert.ok(collapsedButtons[0].classList.contains("is-in-viewport"), "Expected lit-up icon when collapsed");
 
   await view.unmount();
 });
