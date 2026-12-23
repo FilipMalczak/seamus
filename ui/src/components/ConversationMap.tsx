@@ -82,7 +82,10 @@ export const ConversationMap: React.FC<ConversationMapProps> = ({
   const bubbleIdToIndices = useMemo(() => {
     const map = new Map<string, number[]>();
     items.forEach((item, idx) => {
-      if (item.kind === "message" && item.target_bubble_id) {
+      if (
+        (item.kind === "message" || item.kind === "thread_transition") &&
+        item.target_bubble_id
+      ) {
         const list = map.get(item.target_bubble_id);
         if (list) list.push(idx);
         else map.set(item.target_bubble_id, [idx]);

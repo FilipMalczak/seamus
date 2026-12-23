@@ -164,6 +164,18 @@ test("ConversationMap renders in focus session view with messages, transitions, 
     messagesPages: {
       initial: {
         messages: [
+          {
+            id: "transition-t2",
+            role: "system",
+            text: "",
+            timestamp: "2026-12-23T09:04:00Z",
+            threadTransition: {
+              threadId: "t2",
+              threadName: "Implement map",
+              mode: "act",
+              modeLabel: "act",
+            },
+          },
           { id: "u2", role: "user", text: "Recent question", timestamp: "2026-12-23T09:05:00Z" },
           {
             id: "a2",
@@ -214,7 +226,7 @@ test("ConversationMap renders in focus session view with messages, transitions, 
         label: "Implement map",
         thread_id: "t2",
         timestamp: "2026-12-23T09:04:00Z",
-        target_bubble_id: "u2",
+        target_bubble_id: "transition-t2",
       },
       {
         id: "u2",
@@ -251,6 +263,10 @@ test("ConversationMap renders in focus session view with messages, transitions, 
   assert.match(buttons[1].getAttribute("aria-label") || "", /Check this step/);
   assert.match(buttons[2].getAttribute("aria-label") || "", /Implement map/);
 
+  // Thread-switch separator is rendered in focus chat area too
+  const transitionSep = view.container.querySelector('[data-bubble-id="transition-t2"].thread-transition-separator');
+  assert.ok(transitionSep, "Expected thread-transition separator in focus chat area");
+
   // Loaded item click scrolls into view without fetching around_id
   let scrolledId = null;
   const loadedNode = view.container.querySelector('[data-bubble-id="u2"]');
@@ -260,6 +276,13 @@ test("ConversationMap renders in focus session view with messages, transitions, 
   };
   await click(buttons[3]);
   assert.equal(scrolledId, "u2");
+
+  // Clicking thread-switch item in map scrolls directly to the separator
+  transitionSep.scrollIntoView = () => {
+    scrolledId = "transition-t2";
+  };
+  await click(buttons[2]);
+  assert.equal(scrolledId, "transition-t2");
 
   // Unloaded item click triggers around_id=u1 fetch and renders u1
   await click(buttons[0]);

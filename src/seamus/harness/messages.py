@@ -1465,6 +1465,9 @@ def paginate_chat_messages(
         focus_bubbles: list[tuple[str, int, str]] = []
         for bubble_id, message_index, kind in typed_bubbles:
             message = messages[message_index]
+            if kind == "thread_transition" and message.threadTransition is not None:
+                focus_bubbles.append((bubble_id, message_index, kind))
+                continue
             message_text = message.text or ""
             if (
                 kind not in {"user", "text", "artifact"}
@@ -2171,6 +2174,7 @@ def build_conversation_map(
                     kind="thread_transition",
                     label=_truncate_map_label(label, preview_max_chars),
                     timestamp=msg.timestamp,
+                    target_bubble_id=msg.id,
                     thread_id=tr.threadId,
                     thread_name=tr.threadName,
                     mode_label=tr.modeLabel,
@@ -2263,8 +2267,6 @@ def build_conversation_map(
         item = items[idx]
         if item.kind == "message" and item.target_bubble_id:
             next_target = item.target_bubble_id
-        elif item.kind == "thread_transition":
-            item.target_bubble_id = next_target or prev_targets[idx]
         elif item.kind == "comment":
             item.target_bubble_id = prev_targets[idx] or next_target
 

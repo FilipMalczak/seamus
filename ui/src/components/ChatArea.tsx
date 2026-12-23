@@ -636,11 +636,13 @@ export function ChatArea({
   const focusMessages = useMemo(() => {
     const hiddenPrefixes = [SUPERVISORY_MESSAGE_INDICATOR, SYNTHETIC_MESSAGE_INDICATOR];
     return messages.flatMap((message) => {
+      if (message.threadTransition) {
+        return [message];
+      }
       if (
         message.role === "system" ||
         message.daemon ||
         message.comment ||
-        message.threadTransition ||
         message.attemptTransition ||
         message.runError ||
         message.inferenceStopped ||
@@ -1549,7 +1551,19 @@ export function ChatArea({
               </div>
             )}
             {(focusMode ? focusMessages : renderedMessages).map((msg, mIdx) => {
-              if (focusMode && (msg.role === "system" || msg.daemon || msg.comment || msg.runError || msg.healthEvent || msg.inferenceStopped || msg.threadTransition || msg.attemptTransition)) return null;
+              if (
+                focusMode &&
+                !msg.threadTransition &&
+                (msg.role === "system" ||
+                  msg.daemon ||
+                  msg.comment ||
+                  msg.runError ||
+                  msg.healthEvent ||
+                  msg.inferenceStopped ||
+                  msg.attemptTransition)
+              ) {
+                return null;
+              }
               if (msg.attemptTransition) {
                 return (
                   <div key={msg.id} data-bubble-id={msg.id}>
