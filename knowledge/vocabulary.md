@@ -59,6 +59,24 @@ Two complementary UI presentation postures over the same underlying session exec
 - **Focus Mode**: The everyday working surface for users developing multiple features across multiple repositories at once without technical noise. Standard text messages (and, in the future, media) are first-class citizens; user-facing concepts such as operational modes, personas, and artifacts remain visible. Reasoning and tool calls *may* be recognized at specific design sites as part of working with the agent (but are not required to be shown), whereas harness-mediated internals (supervisor or budgeting messages, session threads, etc.) are hidden—for example, thread-switch separators show only the target mode/phase badge without exposing thread names or links.
 - **Developer Mode** (non-focused / standard mode): The full-fidelity diagnostic surface for inspecting *exactly* what happened in an agent run, including threads, raw tool/reasoning streams, daemon/supervisor bubbles, and inspector/git details. Users who want a higher-level view inside Developer Mode can enable compact stream mode or toggle off specific bubble categories. See [architecture.md](./architecture.md) and [INV-096](./invariants.md#inv-096-focus-mode-preserves-selection-mounts-and-transcript-projection).
 
+### Map Panel
+The right-docked navigation panel (`ConversationMap`) shown in Focus Mode session view to the right of the chat viewport and left of the Details Panel. Displays `<User />` / `<Bot />` message icons, `<MessageCircleText />` thread-switch markers, comments, and anchors; supports click/drag viewport navigation, show/hide toggling (`[>] | MAP` when expanded and wide enough, `[<]` when collapsed), and click-and-drag left-border resizing persisted in `localStorage`.
+
+### Details Panel
+The right-docked contextual panel (`focus-side-panel`) shown in Focus Mode to the right of the chat viewport / Map Panel (currently "Under construction"). Supports show/hide toggling (`[[>]] | DETAILS` when expanded and wide enough, `[[<]]` when collapsed) and click-and-drag left-border resizing persisted in `localStorage`.
+
+### Bubble
+The atomic rendered unit in the chat transcript (`MessageItem` or specialized inline card), ordered by sequence index:
+- **Message Bubble**: A user input or assistant response text bubble (and, in the future, media), treated as a first-class citizen in both Focus Mode and Developer Mode.
+- **Reasoning Bubble**: An assistant thinking/reasoning block (`bot_thinking`), visible in Developer Mode when reasoning display is enabled and summarized by **Compacted Section Separators** when compacted.
+- **Tool [Call] Bubble**: A tool invocation and its lifecycle/output (`ToolCallItem`: `Pending`, `WIP`, `Done`, `Failed`), visible in Developer Mode when tool-call display is enabled and summarized by **Compacted Section Separators** when compacted.
+
+### Thread Switch Separator
+The horizontal inline separator (`thread-transition-separator`) rendered in the chat transcript when execution transitions to a new thread (due to an operational mode/phase switch or Sync PR acceptance). Its detail level depends on the active UI mode: in **Developer Mode** it shows the target thread name/link alongside the mode/phase badge; in **Focus Mode** it omits the thread name and link, showing only the target mode/phase badge.
+
+### Compacted Section Separator
+The full-width inline separator (`CompactStreamSeparator`) representing one or more consecutive hidden **reasoning bubbles** and **tool [call] bubbles** in compact mode of **Developer Mode**, displaying a bounded colored pixel trace and per-category hidden counts.
+
 ### Slug (Name)
 A human-readable, URL-safe identifier formatted as lowercase words separated by hyphens (e.g. `foo-bar-baz`, regex: `^[a-z0-9]+(?:-[a-z0-9]+)*$`). Slugs can be assigned to agents, sessions, and threads as alternative identifiers to UUIDs (`resolve_agent`, `resolve_session`, `resolve_attempt` by UUID or 1-based index, `resolve_thread`).
 

@@ -58,6 +58,7 @@ const COMPACT_MODE_STORAGE_KEY = "seamus.chat.compactMode";
 const FOCUS_MODE_STORAGE_KEY = "seamus.chat.focusMode";
 const FOCUS_PANEL_OPEN_STORAGE_KEY = "seamus.chat.focusPanelOpen";
 const FOCUS_PANEL_WIDTH_STORAGE_KEY = "seamus.chat.focusPanelWidth";
+const DETAILS_LABEL_MIN_WIDTH_PX = 180;
 
 /**
  * Tabs that remain meaningful for archived entities. Terminal and GIT details are live-only
@@ -1150,7 +1151,16 @@ export function App() {
                     aria-expanded={focusPanelOpen}
                     onClick={toggleFocusPanel}
                   >
-                    {focusPanelOpen ? <SquareChevronRight /> : <SquareChevronLeft />}
+                    {focusPanelOpen ? (
+                      <>
+                        <SquareChevronRight aria-hidden="true" />
+                        {focusPanelWidth >= DETAILS_LABEL_MIN_WIDTH_PX && (
+                          <span className="panel-toggle-label">DETAILS</span>
+                        )}
+                      </>
+                    ) : (
+                      <SquareChevronLeft aria-hidden="true" />
+                    )}
                   </button>
                   {focusPanelOpen && (
                     <div className="focus-side-panel-content">Under construction</div>

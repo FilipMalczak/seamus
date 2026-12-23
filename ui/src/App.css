@@ -3251,6 +3251,16 @@ body {
   justify-content: center;
 }
 
+.panel-toggle-label {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  padding-left: 0.45rem;
+  border-left: 1px solid var(--border-color);
+  line-height: 1;
+  white-space: nowrap;
+}
+
 .panel-resize-handle {
   position: absolute;
   top: 0;

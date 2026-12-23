@@ -23,6 +23,7 @@ export interface ConversationMapProps {
 const DRAG_UNLOADED_THROTTLE_MS = 150;
 const CONVERSATION_MAP_OPEN_STORAGE_KEY = "seamus.chat.conversationMapOpen";
 const CONVERSATION_MAP_WIDTH_STORAGE_KEY = "seamus.chat.conversationMapWidth";
+const MAP_LABEL_MIN_WIDTH_PX = 128;
 
 export const ConversationMap: React.FC<ConversationMapProps> = ({
   agentId,
@@ -363,7 +364,16 @@ export const ConversationMap: React.FC<ConversationMapProps> = ({
           aria-expanded={mapOpen}
           onClick={toggleMapOpen}
         >
-          {mapOpen ? <ChevronRight /> : <ChevronLeft />}
+          {mapOpen ? (
+            <>
+              <ChevronRight aria-hidden="true" />
+              {mapWidth >= MAP_LABEL_MIN_WIDTH_PX && (
+                <span className="panel-toggle-label">MAP</span>
+              )}
+            </>
+          ) : (
+            <ChevronLeft aria-hidden="true" />
+          )}
         </button>
         {mapOpen && items.length > 0 && (
           <span className="conversation-map-count" title={`${items.length} map entries`}>

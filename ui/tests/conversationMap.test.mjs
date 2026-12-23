@@ -346,6 +346,19 @@ test("ConversationMap renders in focus session view with messages, transitions, 
   const resizeHandle = mapEl.querySelector(".panel-resize-handle");
   assert.ok(resizeHandle, "Expected map panel resize handle when open");
   assert.equal(mapEl.style.flexBasis, "156px");
+  assert.equal(toggleBtn.querySelector(".panel-toggle-label")?.textContent, "MAP");
+
+  await React.act(async () => {
+    resizeHandle.dispatchEvent(new window.MouseEvent("mousedown", { bubbles: true, clientX: 500 }));
+  });
+  await React.act(async () => {
+    window.dispatchEvent(new window.MouseEvent("mousemove", { bubbles: true, clientX: 550 }));
+  });
+  await React.act(async () => {
+    window.dispatchEvent(new window.MouseEvent("mouseup", { bubbles: true, clientX: 550 }));
+  });
+  assert.equal(mapEl.style.flexBasis, "106px");
+  assert.equal(toggleBtn.querySelector(".panel-toggle-label"), null);
 
   await React.act(async () => {
     resizeHandle.dispatchEvent(new window.MouseEvent("mousedown", { bubbles: true, clientX: 500 }));
@@ -356,8 +369,9 @@ test("ConversationMap renders in focus session view with messages, transitions, 
   await React.act(async () => {
     window.dispatchEvent(new window.MouseEvent("mouseup", { bubbles: true, clientX: 440 }));
   });
-  assert.equal(mapEl.style.flexBasis, "216px");
-  assert.equal(localStorage.getItem("seamus.chat.conversationMapWidth"), "216");
+  assert.equal(mapEl.style.flexBasis, "166px");
+  assert.equal(toggleBtn.querySelector(".panel-toggle-label")?.textContent, "MAP");
+  assert.equal(localStorage.getItem("seamus.chat.conversationMapWidth"), "166");
 
   await React.act(async () => {
     resizeHandle.dispatchEvent(new window.MouseEvent("dblclick", { bubbles: true }));
