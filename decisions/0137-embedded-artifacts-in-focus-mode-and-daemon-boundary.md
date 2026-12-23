@@ -18,5 +18,5 @@
 
 ## Related
 
-- [0132-chat-focus-aware-pagination.md](./0132-chat-focus-aware-pagination.md)
+- [0132-03-chat-focus-aware-pagination.md](./0132-03-chat-focus-aware-pagination.md)
 - [INV-096](../knowledge/invariants.md#inv-096-focus-mode-preserves-selection-mounts-and-transcript-projection)

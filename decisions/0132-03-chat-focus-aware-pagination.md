@@ -1,4 +1,4 @@
-# Chat Focus-Aware Pagination
+# 0132-03. Chat Focus-Aware Pagination
 
 ## Decision
 

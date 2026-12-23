@@ -1,4 +1,4 @@
-# 0132: External Branch Visibility in GIT Details
+# 0132-02: External Branch Visibility in GIT Details
 
 ## Context
 
