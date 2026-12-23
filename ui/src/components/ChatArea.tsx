@@ -671,7 +671,7 @@ export function ChatArea({
       const artifactParts = visibleParts.filter((part) => part.type === "artifact");
       if (!text.trim() && artifactParts.length === 0) return [];
       const projectedParts =
-        artifactParts.length > 0
+        visibleParts.length > 0
           ? visibleParts.some((part) => part.type === "text") || !text.trim()
             ? visibleParts
             : [

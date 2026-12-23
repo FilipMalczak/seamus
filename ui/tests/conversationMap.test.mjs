@@ -267,6 +267,19 @@ test("ConversationMap renders in focus session view with messages, transitions, 
   const transitionSep = view.container.querySelector('[data-bubble-id="transition-t2"].thread-transition-separator');
   assert.ok(transitionSep, "Expected thread-transition separator in focus chat area");
 
+  // Assistant text part without artifacts preserves its part.id data-bubble-id for map sync
+  const partBubble = view.container.querySelector('[data-bubble-id="a2-text"]');
+  assert.ok(partBubble, "Expected assistant part bubble with data-bubble-id=a2-text");
+
+  // Simulate viewport intersection on a2-text and verify map item lights up
+  const vp = view.container.querySelector(".chat-viewport");
+  assert.ok(vp);
+  vp.getBoundingClientRect = () => ({ top: 0, bottom: 500, left: 0, right: 500, width: 500, height: 500 });
+  partBubble.getBoundingClientRect = () => ({ top: 100, bottom: 200, left: 0, right: 400, width: 400, height: 100 });
+  vp.dispatchEvent(new window.Event("scroll"));
+  await settleInAct(20);
+  assert.ok(buttons[4].classList.contains("is-in-viewport"), "Expected a2-text map item to light up");
+
   // Loaded item click scrolls into view without fetching around_id
   let scrolledId = null;
   const loadedNode = view.container.querySelector('[data-bubble-id="u2"]');
