@@ -103,6 +103,7 @@ async function renderSidebar(options = {}) {
       selectedAgentId: options.selectedAgentId ?? AGENT_ID,
       selectedSessionId: options.selectedSessionId ?? SESSION_ID,
       selectedThreadId: options.selectedThreadId ?? null,
+      focusMode: options.focusMode ?? false,
       activeStatus: options.activeStatus,
       mode: options.mode ?? "active",
       onChangeMode: options.onChangeMode,
@@ -1802,6 +1803,75 @@ function statusFilterItem(container, group) {
     (item) => item.textContent.trim() === group
   );
 }
+
+
+test("focus mode renders selectable session leaves in every sidebar mode", async () => {
+  const secondThreadId = "44444444-4444-4444-8444-444444444444";
+  const focusSession = session({
+    name: "focus-session",
+    pinned: true,
+    threads: [thread(), thread({ id: secondThreadId, name: "other-thread", is_open: false })],
+  });
+  const focusAgent = agent({
+    sessionsMap: { [SESSION_ID]: focusSession },
+  });
+
+  for (const mode of ["active", "pinned", "archived"]) {
+    const { container, calls, unmount } = await renderSidebar({
+      agents: [focusAgent],
+      focusMode: true,
+      mode,
+      readOnly: mode === "archived",
+      selectedSessionId: SESSION_ID,
+      selectedThreadId: THREAD_ID,
+    });
+    const row = container.querySelector(".tree-session-node");
+    assert.ok(row, `${mode} mode should render a session row`);
+    assert.equal(row.classList.contains("selected-session"), true);
+    assert.equal(row.classList.contains("session-active-parent"), false);
+    assert.equal(row.querySelector(".tree-expand-btn"), null);
+    assert.equal(container.querySelector(".tree-threads-container"), null);
+    assert.equal(container.querySelector(".tree-thread-node"), null);
+
+    await click(row);
+    assert.deepEqual(calls.selectSession, [[AGENT_ID, SESSION_ID]]);
+    await unmount();
+  }
+});
+
+
+test("focus mode preserves session expansion preferences for standard mode", async () => {
+  const storedExpansion = { [SESSION_ID]: false };
+  localStorage.setItem(
+    treeExpansion.TREE_EXPANDED_SESSIONS_KEY,
+    JSON.stringify(storedExpansion)
+  );
+  const options = {
+    agents: [agent()],
+    focusMode: true,
+    selectedSessionId: SESSION_ID,
+    selectedThreadId: THREAD_ID,
+  };
+
+  const focused = await renderSidebar(options);
+  const focusedRow = focused.container.querySelector(".tree-session-node");
+  assert.ok(focusedRow);
+  assert.equal(focusedRow.querySelector(".tree-expand-btn"), null);
+  assert.equal(focused.container.querySelector(".tree-threads-container"), null);
+  assert.deepEqual(
+    JSON.parse(localStorage.getItem(treeExpansion.TREE_EXPANDED_SESSIONS_KEY)),
+    storedExpansion
+  );
+  await focused.unmount();
+
+  const standard = await renderSidebar({ ...options, focusMode: false });
+  const standardRow = standard.container.querySelector(".tree-session-node");
+  assert.ok(standardRow?.querySelector(".tree-expand-btn"));
+  assert.equal(standardRow?.querySelector(".tree-threads-container"), null);
+  await click(standardRow.querySelector(".tree-expand-btn"));
+  assert.ok(standard.container.querySelector(".tree-threads-container"));
+  await standard.unmount();
+});
 
 
 test("REQ-081: sidebar exposes Pinned first in [Pinned | Active | Archived]", async () => {
