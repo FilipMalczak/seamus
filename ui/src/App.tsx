@@ -1,5 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Eye, FileText, GitBranch, GitPullRequest, MessageSquare, Terminal as TerminalIcon, X } from "lucide-react";
+import {
+  Eye,
+  FileText,
+  GitBranch,
+  GitPullRequest,
+  MessageSquare,
+  Terminal as TerminalIcon,
+  X,
+  SquareChevronRight,
+  SquareChevronLeft
+} from "lucide-react";
 import {
   getConfigTemplate,
   getSystemInfo,
@@ -1112,7 +1122,7 @@ export function App() {
                     aria-expanded={focusPanelOpen}
                     onClick={toggleFocusPanel}
                   >
-                    {focusPanelOpen ? "Hide panel" : "Show panel"}
+                    {focusPanelOpen ? <SquareChevronRight /> : <SquareChevronLeft />}
                   </button>
                   {focusPanelOpen && (
                     <div className="focus-side-panel-content">Under construction</div>
