@@ -145,6 +145,30 @@ export const ConversationMap: React.FC<ConversationMapProps> = ({
     };
   }, [computeVisibleRange, viewportRef, refreshKey]);
 
+  // Keep the lit-up range visible inside the map track when scrolling the chat
+  useEffect(() => {
+    if (!visibleRange || dragActiveRef.current) return;
+    const track = trackRef.current;
+    if (!track) return;
+    const [minIdx, maxIdx] = visibleRange;
+    const firstEl = itemRefs.current[minIdx];
+    const lastEl = itemRefs.current[maxIdx] ?? firstEl;
+    if (!firstEl || !lastEl) return;
+
+    const trackRect = track.getBoundingClientRect();
+    if (trackRect.height <= 0) return;
+    const firstRect = firstEl.getBoundingClientRect();
+    const lastRect = lastEl.getBoundingClientRect();
+
+    if (firstRect.top < trackRect.top) {
+      track.scrollTop -= trackRect.top - firstRect.top + 6;
+    } else if (lastRect.bottom > trackRect.bottom) {
+      const shift = lastRect.bottom - trackRect.bottom + 6;
+      const maxTopShift = Math.max(0, firstRect.top - trackRect.top - 6);
+      track.scrollTop += Math.min(shift, maxTopShift);
+    }
+  }, [visibleRange]);
+
   const resolveItemIndexAtClientY = useCallback(
     (clientY: number): number | null => {
       if (items.length === 0) return null;

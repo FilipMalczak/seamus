@@ -274,11 +274,18 @@ test("ConversationMap renders in focus session view with messages, transitions, 
   // Simulate viewport intersection on a2-text and verify map item lights up
   const vp = view.container.querySelector(".chat-viewport");
   assert.ok(vp);
+  const track = mapEl.querySelector(".conversation-map-track");
+  assert.ok(track);
+  track.scrollTop = 0;
+  track.getBoundingClientRect = () => ({ top: 0, bottom: 100, left: 0, right: 150, width: 150, height: 100 });
+  buttons[4].getBoundingClientRect = () => ({ top: 240, bottom: 264, left: 0, right: 150, width: 150, height: 24 });
+
   vp.getBoundingClientRect = () => ({ top: 0, bottom: 500, left: 0, right: 500, width: 500, height: 500 });
   partBubble.getBoundingClientRect = () => ({ top: 100, bottom: 200, left: 0, right: 400, width: 400, height: 100 });
   vp.dispatchEvent(new window.Event("scroll"));
   await settleInAct(20);
   assert.ok(buttons[4].classList.contains("is-in-viewport"), "Expected a2-text map item to light up");
+  assert.ok(track.scrollTop > 0, "Expected map track to auto-scroll to keep lit item visible");
 
   // Loaded item click scrolls into view without fetching around_id
   let scrolledId = null;
