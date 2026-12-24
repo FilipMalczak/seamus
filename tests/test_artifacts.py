@@ -1866,7 +1866,10 @@ async def test_wait_for_click_validates_button_and_unblocks_on_close(
     wait_task = asyncio.create_task(
         runner.handle_wait_for_click(q_uuid, button_id="submit-btn", fresh=True)
     )
-    await asyncio.sleep(0.05)
+    for _ in range(40):
+        if (q_uuid, "submit_btn") in runner._pending_clicks:
+            break
+        await asyncio.sleep(0.025)
     assert (q_uuid, "submit_btn") in runner._pending_clicks
 
     await runner.dispatch_artifact_click("questionnaires", q_uuid, "submit_btn", data={"q": "Yes"})
