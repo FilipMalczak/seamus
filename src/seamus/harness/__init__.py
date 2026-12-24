@@ -133,3 +133,16 @@ __all__ = [
     "reset_runner_registry",
     "sync_bundled_skills",
 ]
+
+from seamus.harness import (  # noqa: E402
+    daemons as daemons,
+)
+from seamus.harness import (  # noqa: E402
+    execution_context as execution_context,
+)
+from seamus.harness import (  # noqa: E402
+    health_judge as health_judge,
+)
+from seamus.harness import (  # noqa: E402
+    sandbox as sandbox,
+)

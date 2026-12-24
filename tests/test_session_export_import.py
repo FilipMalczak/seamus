@@ -72,7 +72,7 @@ async def _setup_env(
     ws_mgr = GitWorkspaceManager(
         settings=PersistenceSettings(
             enabled=False,
-            workspace_root=tmp_path / "workspaces",
+            workspace_dir=tmp_path / "workspaces",
         )
     )
     cred_store = CredentialStore(workspace_manager=ws_mgr)
@@ -207,7 +207,7 @@ async def _seed_agent_and_session(
             conn,
             agent_id=agent.id,
             custom_name=agent.custom_name,
-            generated_name=agent.generated_name,
+            generated_name=agent.generated_name or "source-agent",
             config_json=agent.config.model_dump(mode="json"),
             archived=False,
             created_at=agent.created_at,
@@ -322,7 +322,7 @@ async def test_export_import_roundtrip_and_collision_provenance(tmp_path: Path) 
                 conn,
                 agent_id=target_agent.id,
                 custom_name=target_agent.custom_name,
-                generated_name=target_agent.generated_name,
+                generated_name=target_agent.generated_name or "landing-agent",
                 config_json=target_agent.config.model_dump(mode="json"),
                 archived=False,
                 created_at=target_agent.created_at,
@@ -411,7 +411,7 @@ async def test_import_recoverable_external_repo_failure_and_mid_turn_safety(tmp_
                 conn,
                 agent_id=target_agent.id,
                 custom_name=target_agent.custom_name,
-                generated_name=target_agent.generated_name,
+                generated_name=target_agent.generated_name or "landing-agent",
                 config_json=target_agent.config.model_dump(mode="json"),
                 archived=False,
                 created_at=target_agent.created_at,

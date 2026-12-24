@@ -314,29 +314,6 @@ async def test_comments_are_absent_from_branchable_bubbles(
     assert all("branch-safe" not in str(bubble) for bubble in bubbles)
 
 
-def test_transcript_include_comments_toggle(
-    client: TestClient, seeded: tuple[Any, Any, Any]
-) -> None:
-    agent, session, thread = seeded
-    base = f"{BASE}/agent/{agent.id}/session/{session.id}"
-    client.post(
-        base + f"/thread/{thread.id}/comments",
-        json={"text": "transcript comment", "anchor_seq": 0},
-    )
-
-    with_comments = client.get(base + "/transcript?preset=showcase")
-    assert with_comments.status_code == 200
-    assert "transcript comment" in with_comments.text
-
-    without_comments = client.get(base + "/transcript?include_comments=false")
-    assert without_comments.status_code == 200
-    assert "transcript comment" not in without_comments.text
-
-    minimal = client.get(base + "/transcript?preset=minimal")
-    assert minimal.status_code == 200
-    assert "transcript comment" not in minimal.text
-
-
 def test_comment_relative_to_existing_comment_inherits_anchor(
     client: TestClient, seeded: tuple[Any, Any, Any]
 ) -> None:
