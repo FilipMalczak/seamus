@@ -483,6 +483,13 @@ Persistent record of work intentionally left outstanding across the project, mai
 - **Provenance**: [0138-01-forges-and-pull-requests.md](../decisions/0138-01-forges-and-pull-requests.md), `src/seamus/forges/`.
 
 
+### Standalone Session Archive Replay Tool
+- **Description**: Build a standalone replay tool that loads an exported `.seamus.tar.gz` session archive without requiring a full Seamus backend/database/sandbox stack and animates a Seamus-like UI to mimic the conversation, tool calls, daemon answers, and thread transitions happening over time (e.g., for attaching interactive session replays to PRs for documentation and review).
+- **Why Deferred**: [0143-session-export-import.md](../decisions/0143-session-export-import.md) establishes the portable `.seamus.tar.gz` archive format, export/import endpoints, and Markdown transcript derivation first. The standalone animated player is a separate presentation layer out of scope for the initial export/import milestone.
+- **Revisit Trigger**: Next priority in the session export/import subdomain once archive export and import are landed.
+- **Provenance**: [0143-session-export-import.md](../decisions/0143-session-export-import.md), `src/seamus/export/archive.py`.
+
+
 ## Technical debt
 
 ### Whole Plan Document Rides on Every Inspect Response

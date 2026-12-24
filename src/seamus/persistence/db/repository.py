@@ -146,6 +146,7 @@ class SqlPersistenceRepository:
         pinned: bool = False,
         position: int | None = None,
         metadata_json: dict[str, Any] | None = None,
+        past_ids_json: list[str] | None = None,
     ) -> None:
         stmt = _dialect_upsert(conn, sessions_table).values(
             id=session_id,
@@ -160,6 +161,7 @@ class SqlPersistenceRepository:
             active_plan_id=active_plan_id,
             provenance_json=provenance_json,
             lineage_json=lineage_json,
+            past_ids_json=past_ids_json,
             head_attempt_id=head_attempt_id,
             total_exchange_count=total_exchange_count,
             archived=archived,
@@ -181,6 +183,9 @@ class SqlPersistenceRepository:
             "active_plan_id": stmt.excluded.active_plan_id,
             "provenance_json": stmt.excluded.provenance_json,
             "lineage_json": stmt.excluded.lineage_json,
+            "past_ids_json": func.coalesce(
+                stmt.excluded.past_ids_json, sessions_table.c.past_ids_json
+            ),
             "head_attempt_id": func.coalesce(
                 stmt.excluded.head_attempt_id, sessions_table.c.head_attempt_id
             ),
@@ -2273,3 +2278,224 @@ class SqlPersistenceRepository:
                     updated_at=datetime.now(UTC),
                 )
             )
+
+    # ------------------------------------------------------------------
+    # Session Archive Export / Import
+    # ------------------------------------------------------------------
+
+    async def session_exists_sql(self, session_id: UUID) -> bool:
+        """Return True if a session with ``session_id`` exists in SQL (active or archived)."""
+        async with self.db.connection() as conn:
+            row = (
+                await conn.execute(
+                    select(sessions_table.c.id).where(sessions_table.c.id == session_id)
+                )
+            ).first()
+            return row is not None
+
+    async def any_attempt_or_thread_exists_sql(
+        self, attempt_ids: Sequence[UUID], thread_ids: Sequence[UUID]
+    ) -> bool:
+        """Return True if any attempt or thread ID already exists in SQL."""
+        async with self.db.connection() as conn:
+            if attempt_ids:
+                a_row = (
+                    await conn.execute(
+                        select(attempts_table.c.id)
+                        .where(attempts_table.c.id.in_(list(attempt_ids)))
+                        .limit(1)
+                    )
+                ).first()
+                if a_row is not None:
+                    return True
+            if thread_ids:
+                t_row = (
+                    await conn.execute(
+                        select(threads_table.c.id)
+                        .where(threads_table.c.id.in_(list(thread_ids)))
+                        .limit(1)
+                    )
+                ).first()
+                if t_row is not None:
+                    return True
+        return False
+
+    async def export_session_sql_data(
+        self, session_id: UUID, thread_ids: Sequence[UUID]
+    ) -> dict[str, Any]:
+        """Collect all SQL-persisted auxiliary rows for a session export."""
+        t_ids = list(thread_ids)
+        t_key_variants: list[str] = []
+        for tid in t_ids:
+            t_key_variants.append(str(tid))
+            t_key_variants.append(tid.hex)
+
+        async with self.db.connection() as conn:
+            events_rows: list[dict[str, Any]] = []
+            comments_rows: list[dict[str, Any]] = []
+            ext_cp_rows: list[dict[str, Any]] = []
+            if t_ids:
+                events_rows = [
+                    dict(r._mapping)
+                    for r in await conn.execute(
+                        select(thread_events_table)
+                        .where(thread_events_table.c.thread_id.in_(t_ids))
+                        .order_by(thread_events_table.c.thread_id, thread_events_table.c.seq)
+                    )
+                ]
+                comments_rows = [
+                    dict(r._mapping)
+                    for r in await conn.execute(
+                        select(thread_comments_table)
+                        .where(thread_comments_table.c.thread_id.in_(t_ids))
+                        .order_by(
+                            thread_comments_table.c.thread_id,
+                            thread_comments_table.c.anchor_seq,
+                            thread_comments_table.c.sort_order,
+                            thread_comments_table.c.created_at,
+                            thread_comments_table.c.id,
+                        )
+                    )
+                ]
+                ext_cp_rows = [
+                    dict(r._mapping)
+                    for r in await conn.execute(
+                        select(thread_external_checkpoints_table)
+                        .where(thread_external_checkpoints_table.c.thread_id.in_(t_ids))
+                        .order_by(thread_external_checkpoints_table.c.created_at)
+                    )
+                ]
+
+            prs_rows = [
+                dict(r._mapping)
+                for r in await conn.execute(
+                    select(mounted_repo_prs_table).where(
+                        mounted_repo_prs_table.c.session_id == session_id
+                    )
+                )
+            ]
+            usage_rows = [
+                dict(r._mapping)
+                for r in await conn.execute(
+                    select(llm_usage_table)
+                    .where(llm_usage_table.c.session_id == session_id)
+                    .order_by(llm_usage_table.c.created_at, llm_usage_table.c.id)
+                )
+            ]
+
+            cp_rows: list[dict[str, Any]] = []
+            cp_write_rows: list[dict[str, Any]] = []
+            cp_blob_rows: list[dict[str, Any]] = []
+            blob_data_rows: list[dict[str, Any]] = []
+            if t_key_variants:
+                cp_rows = [
+                    dict(r._mapping)
+                    for r in await conn.execute(
+                        select(lg_checkpoints_table).where(
+                            lg_checkpoints_table.c.thread_id.in_(t_key_variants)
+                        )
+                    )
+                ]
+                cp_write_rows = [
+                    dict(r._mapping)
+                    for r in await conn.execute(
+                        select(lg_checkpoint_writes_table).where(
+                            lg_checkpoint_writes_table.c.thread_id.in_(t_key_variants)
+                        )
+                    )
+                ]
+                cp_blob_rows = [
+                    dict(r._mapping)
+                    for r in await conn.execute(
+                        select(lg_checkpoint_blobs_table).where(
+                            lg_checkpoint_blobs_table.c.thread_id.in_(t_key_variants)
+                        )
+                    )
+                ]
+                blob_hashes = sorted(
+                    {str(r["blob_hash"]) for r in cp_blob_rows if r.get("blob_hash") is not None}
+                )
+                if blob_hashes:
+                    blob_data_rows = [
+                        dict(r._mapping)
+                        for r in await conn.execute(
+                            select(lg_blob_data_table).where(
+                                lg_blob_data_table.c.blob_hash.in_(blob_hashes)
+                            )
+                        )
+                    ]
+
+        return {
+            "thread_events": events_rows,
+            "thread_comments": comments_rows,
+            "thread_external_checkpoints": ext_cp_rows,
+            "mounted_repo_prs": prs_rows,
+            "llm_usage": usage_rows,
+            "lg_checkpoints": cp_rows,
+            "lg_checkpoint_writes": cp_write_rows,
+            "lg_checkpoint_blobs": cp_blob_rows,
+            "lg_blob_data": blob_data_rows,
+        }
+
+    async def import_session_sql_data(
+        self,
+        *,
+        session_row: dict[str, Any],
+        attempt_rows: Sequence[dict[str, Any]],
+        thread_rows: Sequence[dict[str, Any]],
+        event_rows: Sequence[dict[str, Any]],
+        comment_rows: Sequence[dict[str, Any]],
+        ext_checkpoint_rows: Sequence[dict[str, Any]],
+        mounted_pr_rows: Sequence[dict[str, Any]],
+        usage_rows: Sequence[dict[str, Any]],
+        lg_blob_data_rows: Sequence[dict[str, Any]],
+        lg_checkpoint_rows: Sequence[dict[str, Any]],
+        lg_checkpoint_write_rows: Sequence[dict[str, Any]],
+        lg_checkpoint_blob_rows: Sequence[dict[str, Any]],
+    ) -> None:
+        """Atomically insert an imported session and all associated SQL records."""
+        async with self.db.transaction() as conn:
+            await self.upsert_session(conn, **session_row)
+            for att_row in attempt_rows:
+                await self.upsert_attempt(conn, **att_row)
+            for th_row in thread_rows:
+                await self.upsert_thread(conn, **th_row)
+
+            if event_rows:
+                await conn.execute(
+                    insert(thread_events_table),
+                    [
+                        {
+                            **row,
+                            "payload_json": _strip_nul_bytes(row["payload_json"]),
+                        }
+                        for row in event_rows
+                    ],
+                )
+            if comment_rows:
+                await conn.execute(insert(thread_comments_table), list(comment_rows))
+            if ext_checkpoint_rows:
+                await conn.execute(
+                    insert(thread_external_checkpoints_table), list(ext_checkpoint_rows)
+                )
+            if mounted_pr_rows:
+                await conn.execute(insert(mounted_repo_prs_table), list(mounted_pr_rows))
+            if usage_rows:
+                await conn.execute(insert(llm_usage_table), list(usage_rows))
+
+            for bd in lg_blob_data_rows:
+                bd_stmt = (
+                    _dialect_upsert(conn, lg_blob_data_table)
+                    .values(**bd)
+                    .on_conflict_do_nothing(index_elements=[lg_blob_data_table.c.blob_hash])
+                )
+                await conn.execute(bd_stmt)
+
+            if lg_checkpoint_rows:
+                await conn.execute(insert(lg_checkpoints_table), list(lg_checkpoint_rows))
+            if lg_checkpoint_write_rows:
+                await conn.execute(
+                    insert(lg_checkpoint_writes_table), list(lg_checkpoint_write_rows)
+                )
+            if lg_checkpoint_blob_rows:
+                await conn.execute(insert(lg_checkpoint_blobs_table), list(lg_checkpoint_blob_rows))

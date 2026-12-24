@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
-import { Check, Copy, Download, X } from "lucide-react";
+import { Archive, Check, Copy, Download, X } from "lucide-react";
 
 import {
+  downloadSessionArchive,
   getArchivedTranscript,
   getSessionTranscript,
   type TranscriptExportOptions,
@@ -187,6 +188,7 @@ export function TranscriptExportModal({
   const [options, setOptions] = useState<TranscriptOptionsState>(readStoredOptions);
   const [transcript, setTranscript] = useState<string>("");
   const [generating, setGenerating] = useState<boolean>(false);
+  const [downloadingArchive, setDownloadingArchive] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState<boolean>(false);
   const [showOptions, setShowOptions] = useState<boolean>(false);
@@ -247,6 +249,28 @@ export function TranscriptExportModal({
     downloadTranscript(name, transcript);
   };
 
+  const handleDownloadArchive = useCallback(async () => {
+    setDownloadingArchive(true);
+    setError(null);
+    try {
+      const { blob, filename } = await downloadSessionArchive(agentId, sessionId, {
+        archived: source === "archive",
+      });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDownloadingArchive(false);
+    }
+  }, [agentId, sessionId, source]);
+
   return (
     <div className="modal-backdrop" onClick={onClose} role="dialog" aria-modal="true">
       <div
@@ -256,7 +280,7 @@ export function TranscriptExportModal({
       >
         <div className="modal-header">
           <div className="modal-title">
-            <h3>Export Session Transcript</h3>
+            <h3>Export Session</h3>
           </div>
           <button type="button" className="icon-btn" onClick={onClose} aria-label="Close modal">
             <X size={18} />
@@ -264,6 +288,28 @@ export function TranscriptExportModal({
         </div>
 
         <div className="modal-body transcript-modal-body">
+          <div className="session-archive-export-box" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px", padding: "10px 12px", borderRadius: "8px", border: "1px solid var(--border-subtle, #27272a)", background: "var(--surface-elevated, rgba(255,255,255,0.03))", marginBottom: "12px" }}>
+            <div style={{ fontSize: "0.82rem", color: "var(--text-secondary, #a1a1aa)" }}>
+              <div style={{ fontWeight: 600, color: "var(--text-primary, #f4f4f5)", marginBottom: "2px" }}>
+                Full Session Archive (.seamus.tar.gz)
+              </div>
+              <div>
+                Events, daemon calls, config, credentials, checkpoints &amp; workspace Git history.
+              </div>
+            </div>
+            <button
+              type="button"
+              className="btn-primary"
+              data-testid="session-archive-download"
+              disabled={downloadingArchive}
+              onClick={() => void handleDownloadArchive()}
+              style={{ display: "inline-flex", alignItems: "center", gap: "6px", whiteSpace: "nowrap" }}
+            >
+              <Archive size={14} />
+              <span>{downloadingArchive ? "Exporting..." : "Download Archive"}</span>
+            </button>
+          </div>
+
           <div className="transcript-preset-row">
             {PRESETS.map((preset) => (
               <button

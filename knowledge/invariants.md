@@ -667,6 +667,18 @@ Properties and rules that must always hold across the repository.
 - **Enforcement**: `src/seamus/config/models.py` (`AgentConfig.close_prs_on_archive`), `src/seamus/persistence/external_repo.py` (`create_forge_pull_request`, `reconcile_forge_pr`, `close_forge_pull_request`), `src/seamus/harness/store.py` (`archive_session_async`), `src/seamus/server/routes/sessions.py`, `tests/test_forges_and_prs.py`.
 
 
+### INV-098: Session Archive Integrity, Secret Non-Resolution, and Import Provenance
+- **Statement**:
+  1. **No secret resolution on export**: Session archives must never contain resolved OpenBao secret values; `AgentConfig` retains raw `${secret(...)}` references and `credentials.json` retains `$secret` leaves verbatim.
+  2. **SHA-256 & path-safety verification**: Every archive member is listed with its SHA-256 digest in `manifest.json`, and unpacking rejects path traversal, missing members, or checksum mismatches before any target state is mutated.
+  3. **Provenance on UUID collision**: Importing preserves original UUIDs when unused on the target; on any collision, fresh UUIDs are minted for the session, attempts, threads, and comments, all internal references (including LangGraph checkpoint `thread_id`s and `refs/seamus/attempts/*/tip`) are remapped, and the original `session_id` is appended to `Session.past_ids`.
+  4. **Target credential preservation**: Existing credentials on the target instance are never overwritten by an import; only missing credentials are created.
+  5. **Recoverable external repo failures & no auto-run**: External repository provisioning failures during import never discard the imported session (the session is persisted as `SessionStatus.FAILED` so credentials/secrets can be fixed and revived), and mid-turn open threads are normalized to `AWAITING_USER` with `paused=True`.
+- **Rationale**: Ensures exported archives are safe to share (no leaked secrets), tamper-evident, idempotent to import repeatedly without corrupting target state or losing provenance, and recoverable when imported into environments with different credentials.
+- **Justification**: [REQ-083](./requirements.md#req-083-portable-session-export-and-import), [0143-session-export-import.md](../decisions/0143-session-export-import.md).
+- **Enforcement**: `src/seamus/export/archive.py`, `src/seamus/persistence/db/repository.py`, `src/seamus/domain/entities.py` (`Session.past_ids`), `tests/test_session_export_import.py`.
+
+
 ## Cross-References
 - [backlog.md](./backlog.md)
 - [requirements.md](./requirements.md)

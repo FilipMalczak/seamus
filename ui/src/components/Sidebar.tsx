@@ -25,6 +25,7 @@ import {
   StickyNote,
   Tag,
   Trash2,
+  Upload,
   Wrench,
 } from "lucide-react";
 import { getAgent, getSession } from "../api/client";
@@ -107,6 +108,7 @@ interface SidebarProps {
     sessionId?: string | null,
     threadId?: string | null
   ) => void;
+  onOpenImportSession?: (agentId: string) => void;
   onTogglePin?: (agentId: string, sessionId: string, pinned: boolean) => Promise<void>;
 }
 
@@ -143,6 +145,7 @@ export function Sidebar({
   onReorderSessions,
   onReorderAgents,
   onOpenMetadata,
+  onOpenImportSession,
   onTogglePin,
 }: SidebarProps) {
   const expandedAgentsKey =
@@ -1473,6 +1476,21 @@ export function Sidebar({
                     <RowActionGroup
                       actions={
                         <>
+                          {!readOnly && onOpenImportSession && (
+                            <button
+                              type="button"
+                              className="icon-action-btn"
+                              data-testid={`agent-import-session-${agent.id}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onOpenImportSession(agent.id);
+                              }}
+                              title="Import Session Archive"
+                              aria-label="Import Session Archive"
+                            >
+                              <Upload className="size-3" />
+                            </button>
+                          )}
                           {!readOnly && (
                             <button
                               type="button"

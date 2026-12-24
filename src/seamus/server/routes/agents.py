@@ -3,14 +3,17 @@
 import asyncio
 import logging
 from decimal import Decimal
+from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, File, HTTPException, UploadFile, status
 
 from seamus.config.template import get_config_template_store
 from seamus.domain.entities import Agent
 from seamus.domain.resolution import EntityNotFoundError
+from seamus.export.archive import SessionArchiveError, import_session_archive
 from seamus.harness.store import SlugConflictError, get_harness_store
+from seamus.persistence.db.repository import SqlPersistenceRepository
 from seamus.server.routes.sessions import attempt_to_summary, thread_to_response
 from seamus.server.schemas import (
     AgentCreateRequest,
@@ -21,6 +24,7 @@ from seamus.server.schemas import (
     AgentUpdateRequest,
     EntityMetadataSchema,
     EntityMetadataUpdateRequest,
+    SessionImportResponse,
     SessionOrderRequest,
     SessionSummaryResponse,
     TreeSessionResponse,
@@ -253,6 +257,61 @@ async def reorder_sessions(agent_identifier: str, payload: SessionOrderRequest) 
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
+@router.post("/agent/{agent_identifier}/sessions/import", response_model=SessionImportResponse)
+async def import_session(
+    agent_identifier: str,
+    file: Annotated[UploadFile, File(...)],
+) -> SessionImportResponse:
+    """Import a session archive (``.tar.gz``) under the specified landing agent."""
+    store = get_harness_store()
+    try:
+        target_agent = store.resolve_agent(agent_identifier)
+    except EntityNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    archive_bytes = await file.read()
+    if not archive_bytes:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Uploaded session archive is empty.",
+        )
+
+    sql_repo = SqlPersistenceRepository()
+    try:
+        result = await import_session_archive(
+            archive_bytes=archive_bytes,
+            target_agent=target_agent,
+            sql_repo=sql_repo,
+        )
+    except SessionArchiveError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    target_agent.sessions[result.session.id] = result.session
+    sess = result.session
+    return SessionImportResponse(
+        session=SessionSummaryResponse(
+            id=sess.id,
+            agent_id=sess.agent_id,
+            name=sess.custom_name or sess.daemon_name,
+            created_at=sess.created_at,
+            last_touched_at=sess.last_touched_at,
+            config=sess.config,
+            status=sess.status,
+            paused=sess.paused,
+            position=sess.position,
+            head_attempt_id=sess.head_attempt_id,
+            attempt_count=len(sess.attempts),
+            metadata=EntityMetadataSchema.model_validate(sess.metadata.model_dump()),
+            pinned=sess.pinned,
+        ),
+        uuid_remapped=result.uuid_remapped,
+        past_ids=list(sess.past_ids),
+        credentials_created=result.credentials_created,
+        credentials_reused=result.credentials_reused,
+        warnings=result.warnings,
+    )
 
 
 @router.patch("/agent/{agent_identifier}/metadata", response_model=AgentDetailResponse)

@@ -19,6 +19,10 @@ from seamus.config.settings import get_system_settings_store
 from seamus.domain.artifacts import ArtifactInfo
 from seamus.domain.entities import Agent, Attempt, Session, Thread
 from seamus.domain.resolution import EntityNotFoundError
+from seamus.export.archive import (
+    SessionArchiveError,
+    export_session_archive_bytes,
+)
 from seamus.export.transcript import (
     BranchMarker,
     TranscriptContext,
@@ -48,6 +52,7 @@ from seamus.harness.messages import (
     build_thread_chat_messages,
     paginate_chat_messages,
 )
+from seamus.persistence.db.repository import SqlPersistenceRepository
 from seamus.persistence.workspace import get_workspace_manager
 from seamus.server.routes.sessions import (
     _format_transcript_time,
@@ -397,6 +402,46 @@ async def get_archived_thread_messages(
         include_tool_calls=include_tool_calls,
         include_health=include_health,
         focus_only=focus_only,
+    )
+
+
+@router.get(
+    f"{_PREFIX}/export",
+    responses={200: {"content": {"application/gzip": {}}}},
+)
+async def export_archived_session_archive(
+    agent_identifier: str,
+    session_identifier: str,
+) -> Response:
+    """Export an archived session into a single portable ``.tar.gz`` archive."""
+    index = await _archive_index()
+    try:
+        agent, session = _load_session(index, agent_identifier, session_identifier)
+    except AmbiguousArchiveIdentifier as exc:
+        raise _conflict(exc) from exc
+    except EntityNotFoundError as exc:
+        raise _not_found(exc) from exc
+
+    sql_repo = SqlPersistenceRepository()
+    cache = get_archive_workspace_cache()
+    dirs = await cache.ensure(agent, session, agent_archived=index.is_agent_archived(agent))
+    session_dir_override = dirs.session_dir if dirs.available else None
+
+    try:
+        archive_bytes, filename = await export_session_archive_bytes(
+            agent=agent,
+            session=session,
+            sql_repo=sql_repo,
+            session_dir_override=session_dir_override,
+            archived=True,
+        )
+    except SessionArchiveError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    return Response(
+        content=archive_bytes,
+        media_type="application/gzip",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
 
 

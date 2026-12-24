@@ -221,6 +221,7 @@ def build_archive_graph(
                 pinned=bool(session_row.get("pinned", False)),
                 provenance=provenance,
                 lineage=lineage,
+                past_ids=[UUID(str(pid)) for pid in (session_row.get("past_ids_json") or [])],
                 attempts=attempts,
                 head_attempt_id=head_attempt_id,
                 created_at=session_row["created_at"],

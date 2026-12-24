@@ -21,6 +21,10 @@ from seamus.domain.resolution import (
     resolve_session,
     resolve_thread,
 )
+from seamus.export.archive import (
+    SessionArchiveError,
+    export_session_archive_bytes,
+)
 from seamus.export.transcript import (
     DEFAULT_PRESET,
     PRESETS,
@@ -50,6 +54,7 @@ from seamus.harness.messages import (
 from seamus.harness.runner import SessionBusyError, get_runner_registry
 from seamus.harness.steerable import get_steerable_registry
 from seamus.harness.store import SlugConflictError, get_harness_store
+from seamus.persistence.db.repository import SqlPersistenceRepository
 from seamus.persistence.workspace import get_workspace_manager
 from seamus.server.schemas import (
     AttemptDetailResponse,
@@ -454,6 +459,44 @@ async def get_session_conversation_map(
         items=build_conversation_map(chat_messages),
         attempt_id=target_attempt.id,
         attempt_index=target_attempt.index,
+    )
+
+
+@router.get(
+    "/{session_identifier}/export",
+    responses={200: {"content": {"application/gzip": {}}}},
+)
+async def export_session_archive(
+    agent_identifier: str,
+    session_identifier: str,
+) -> Response:
+    """Export the full session into a single portable ``.tar.gz`` archive."""
+    store = get_harness_store()
+    try:
+        agent = store.resolve_agent(agent_identifier)
+        session = resolve_session(agent, session_identifier)
+    except EntityNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    sql_repo = SqlPersistenceRepository()
+    for att in session.ordered_attempts():
+        for th in att.threads.values():
+            await store.ensure_thread_events_loaded(session, th.id)
+
+    try:
+        archive_bytes, filename = await export_session_archive_bytes(
+            agent=agent,
+            session=session,
+            sql_repo=sql_repo,
+            archived=False,
+        )
+    except SessionArchiveError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    return Response(
+        content=archive_bytes,
+        media_type="application/gzip",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
 
 

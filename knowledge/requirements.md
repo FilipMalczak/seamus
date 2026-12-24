@@ -522,6 +522,13 @@ Requirements, rationale, provenance, and stable IDs.
 - **Linked Invariants**: [INV-095](./invariants.md#inv-095-pinned-visibility-resolution-and-filter-only-semantics).
 
 
+### REQ-083: Portable Session Export and Import
+- **Description**: Operators can export any active or archived session into a single checksum-verified `.seamus.tar.gz` archive containing all session/attempt/thread metadata (`past_ids`, provenance, lineage, todos, skills, pending waits), events (including daemon answers, health events, and supervisory directives), comments, external-repo checkpoints, mounted-PR metadata, LLM usage rows, LangGraph checkpoints/blobs, un-resolved configurations, referenced `Credential` definitions, and the session's workspace Git repository (`workspace.bundle` + uncommitted `data/`/`artifacts/` overlay) — without bundling external repositories or resolving `${secret(...)}` values. Markdown transcripts are derivable directly from the archive. Operators can import an archive under any chosen active landing agent via `POST /api/v-alpha/agent/{agent}/sessions/import` (and the agent-level `RowActionGroup` in the sidebar), preserving unused UUIDs or minting fresh UUIDs on collision while recording the source ID in `Session.past_ids`, keeping existing target credentials on ID collision, and leaving external repository provisioning failures as a recoverable `SessionStatus.FAILED` state.
+- **Rationale**: Enables portable Seamus tutorials, enterprise proof-of-work bundles, and selective per-session backup/migration without full-installation dumps.
+- **Provenance**: [0143-session-export-import.md](../decisions/0143-session-export-import.md), `src/seamus/export/archive.py`, `src/seamus/domain/entities.py`, `src/seamus/persistence/db/repository.py`, `src/seamus/server/routes/sessions.py`, `src/seamus/server/routes/archive.py`, `src/seamus/server/routes/agents.py`, `ui/src/components/TranscriptExportModal.tsx`, `ui/src/components/ImportSessionModal.tsx`, `ui/src/components/Sidebar.tsx`, `ui/src/components/ChatArea.tsx`, `tests/test_session_export_import.py`.
+- **Linked Invariants**: [INV-098](./invariants.md#inv-098-session-archive-integrity-secret-non-resolution-and-import-provenance).
+
+
 ## Cross-References
 - [backlog.md](./backlog.md)
 - [invariants.md](./invariants.md)

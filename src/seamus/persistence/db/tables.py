@@ -69,6 +69,7 @@ sessions_table = Table(
     Column("active_plan_id", Text, nullable=True),
     Column("provenance_json", JSONVariant, nullable=True),
     Column("lineage_json", JSONVariant, nullable=False),
+    Column("past_ids_json", JSONVariant, nullable=True),
     Column("head_attempt_id", Uuid(as_uuid=True), nullable=True),
     Column("total_exchange_count", Integer, nullable=False, server_default="0"),
     Column("archived", Boolean, nullable=False, server_default=sql.false()),

@@ -1289,9 +1289,9 @@ export function ChatArea({
           )}
           {!focusMode && <button
             type="button"
-            className="btn-secondary transcript-export-btn"
-            data-testid="chat-transcript-export"
-            title="Export session transcript as Markdown"
+            className="btn-secondary session-export-btn"
+            data-testid="chat-session-export"
+            title="Export session"
             disabled={!agentId || !sessionId}
             onClick={() => setTranscriptOpen(true)}
           >

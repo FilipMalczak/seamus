@@ -799,6 +799,66 @@ function buildTranscriptQuery(options?: TranscriptExportOptions): string {
 }
 
 
+export interface SessionImportResponse {
+  session: {
+    id: string;
+    agent_id: string;
+    name: string | null;
+    status: string;
+    paused: boolean;
+  };
+  uuid_remapped: boolean;
+  past_ids: string[];
+  credentials_created: string[];
+  credentials_reused: string[];
+  warnings: string[];
+}
+
+export async function downloadSessionArchive(
+  agentId: string,
+  sessionId: string,
+  options?: { archived?: boolean }
+): Promise<{ blob: Blob; filename: string }> {
+  const base = options?.archived
+    ? archiveBase(agentId, sessionId)
+    : `${BASE_URL}/agent/${encodeURIComponent(agentId)}/session/${encodeURIComponent(sessionId)}`;
+  const res = await fetch(`${base}/export`);
+  if (!res.ok) {
+    let detail = `Export failed: ${res.status}`;
+    try {
+      const text = await res.text();
+      if (text) {
+        const parsed = JSON.parse(text);
+        detail = typeof parsed?.detail === "string" ? parsed.detail : text;
+      }
+    } catch {
+      // Non-JSON error body
+    }
+    throw new Error(detail);
+  }
+  const cd = res.headers.get("Content-Disposition") ?? "";
+  const match = cd.match(/filename="?([^"]+)"?/i);
+  const filename = match?.[1] ?? `session-${sessionId}.seamus.tar.gz`;
+  const blob = await res.blob();
+  return { blob, filename };
+}
+
+export async function importSessionArchive(
+  agentId: string,
+  file: File
+): Promise<SessionImportResponse> {
+  const form = new FormData();
+  form.append("file", file);
+  const res = await fetch(
+    `${BASE_URL}/agent/${encodeURIComponent(agentId)}/sessions/import`,
+    {
+      method: "POST",
+      body: form,
+    }
+  );
+  return handleResponse<SessionImportResponse>(res);
+}
+
 /**
  * Fetch the session transcript as Markdown.
  *
