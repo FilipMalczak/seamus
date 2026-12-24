@@ -200,25 +200,30 @@ def test_session_conversation_map_endpoint_spans_threads_and_comments(
     data = res.json()
     items = data["items"]
     assert [item["kind"] for item in items] == [
+        "thread_transition",
         "message",
         "comment",
         "message",
         "thread_transition",
         "message",
     ]
-    assert items[0]["id"] == "u-1"
-    assert items[1]["label"] == "Important note"
-    assert items[1]["target_bubble_id"] == "u-1"
-    assert items[2]["role"] == "assistant"
-    assert items[2]["label"] == "Visible assistant response"
-    assert items[3]["thread_id"] == str(t2.id)
-    assert items[3]["label"] == "plan/discuss"
-    assert items[3]["target_bubble_id"] == f"transition-{t2.id}"
-    assert items[4]["id"] == "u-2"
+    assert items[0]["thread_id"] == str(t1.id)
+    assert items[0]["label"] == "plan/discuss"
+    assert items[0]["target_bubble_id"] == f"transition-{t1.id}"
+    assert items[1]["id"] == "u-1"
+    assert items[2]["label"] == "Important note"
+    assert items[2]["target_bubble_id"] == "u-1"
+    assert items[3]["role"] == "assistant"
+    assert items[3]["label"] == "Visible assistant response"
+    assert items[4]["thread_id"] == str(t2.id)
+    assert items[4]["label"] == "plan/discuss"
+    assert items[4]["target_bubble_id"] == f"transition-{t2.id}"
+    assert items[5]["id"] == "u-2"
 
     focus_res = client.get(
         f"/api/v-alpha/agent/{agent.id}/session/{session.id}/messages?focus_only=true"
     )
     assert focus_res.status_code == 200
     focus_ids = [m["id"] for m in focus_res.json()["messages"]]
+    assert f"transition-{t1.id}" in focus_ids
     assert f"transition-{t2.id}" in focus_ids

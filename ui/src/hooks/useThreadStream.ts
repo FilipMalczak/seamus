@@ -1092,36 +1092,34 @@ export function useThreadStream(
             event.thread_id ||
             event.threadId;
           if (toThreadId) {
-            if (!event.is_first) {
-              setMessages((prev) => {
-                const alreadyPresent = prev.some(
-                  (m) => m.threadTransition?.threadId === toThreadId
-                );
-                if (alreadyPresent) return prev;
-                const trimmed =
-                  prev.length > 0 && prev[prev.length - 1].inferenceStopped
-                    ? prev.slice(0, -1)
-                    : prev;
-                return [
-                  ...trimmed,
-                  {
-                    id: `transition-${toThreadId}`,
-                    role: "system",
-                    text: "",
-                    timestamp: getEventTimestamp(event),
-                    threadTransition: {
-                      threadId: toThreadId,
-                      threadName: event.thread_name || event.name || null,
-                      mode: event.mode,
-                      phase: event.phase,
-                      modeLabel:
-                        event.mode_label ||
-                        (event.phase ? `${event.mode}/${event.phase}` : event.mode),
-                    },
+            setMessages((prev) => {
+              const alreadyPresent = prev.some(
+                (m) => m.threadTransition?.threadId === toThreadId
+              );
+              if (alreadyPresent) return prev;
+              const trimmed =
+                prev.length > 0 && prev[prev.length - 1].inferenceStopped
+                  ? prev.slice(0, -1)
+                  : prev;
+              return [
+                ...trimmed,
+                {
+                  id: `transition-${toThreadId}`,
+                  role: "system",
+                  text: "",
+                  timestamp: getEventTimestamp(event),
+                  threadTransition: {
+                    threadId: toThreadId,
+                    threadName: event.thread_name || event.name || null,
+                    mode: event.mode,
+                    phase: event.phase,
+                    modeLabel:
+                      event.mode_label ||
+                      (event.phase ? `${event.mode}/${event.phase}` : event.mode),
                   },
-                ];
-              });
-            }
+                },
+              ];
+            });
             onThreadTransitionRef.current?.(toThreadId, event.mode, event.phase);
           }
         } else if (type === "THREAD_NAMED" || type === "SESSION_NAMED") {

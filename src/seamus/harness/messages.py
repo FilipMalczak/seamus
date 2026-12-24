@@ -438,8 +438,7 @@ def aggregate_events_to_chat_messages(
                 or ev.get("threadId")
                 or ""
             )
-            is_first = bool(ev.get("is_first"))
-            if to_thread_id and not is_first:
+            if to_thread_id:
                 if messages and messages[-1].inferenceStopped is not None:
                     messages.pop()
                 # Add system transition marker if not already present

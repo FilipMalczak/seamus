@@ -490,7 +490,7 @@ def test_attempt_transition_aggregation_and_build_attempt_chat_messages() -> Non
     assert any(m.attemptTransition is not None for m in att_msgs)
     assert any(m.role == "user" and m.text == "Run deploy" for m in att_msgs)
     page = paginate_chat_messages(att_msgs, limit=10, tail=True)
-    assert page.total_bubbles == 4  # u1, a1, attemptTransition, a2
+    assert page.total_bubbles == 5  # transition-t2, u1, a1, attemptTransition, a2
 
 
 def test_run_error_aggregates_inline_marks_wip_tools_and_survives_filters() -> None:

@@ -598,10 +598,12 @@ def _bubble_ids(items: list[Any]) -> list[str]:
 
 
 def test_merge_reproduces_the_shared_prefix_exactly_once() -> None:
-    session, _att1, _att2 = _build_session_chain()
+    session, att1, _att2 = _build_session_chain()
+    first_tid = next(iter(att1.threads))
     timeline = build_session_timeline(session)
     ids = _bubble_ids(timeline)
     assert ids == [
+        f"transition-{first_tid}",
         "u11",
         "a-u11",
         "u12",

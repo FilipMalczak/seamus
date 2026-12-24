@@ -917,6 +917,29 @@ test("ChatArea hides Session View breadcrumb in focus mode while keeping it in d
   await focusedThread.unmount();
 });
 
+test("ChatArea renders initial THREAD_TRANSITION (is_first: true) from SSE stream in both focus and developer modes", async () => {
+  for (const focusMode of [true, false]) {
+    const handle = await renderChatArea({ focusMode, isSessionView: true });
+    await pushEvent(handle.stream, {
+      type: "THREAD_TRANSITION",
+      thread_id: THREAD_ID,
+      thread_name: "Initial Thread",
+      mode: "plan",
+      phase: "discuss",
+      mode_label: "plan/discuss",
+      is_first: true,
+      timestamp: "2026-01-01T00:00:00Z",
+    });
+
+    const sep = handle.container.querySelector(
+      `[data-bubble-id="transition-${THREAD_ID}"].thread-transition-separator`
+    );
+    assert.ok(sep, `Expected initial thread transition separator for focusMode=${focusMode}`);
+    assert.ok(sep.textContent.includes("plan/discuss"));
+    await handle.unmount();
+  }
+});
+
 test("App renders reasoning and tool toggles once inside the top main-panel-tabs bar", async () => {
   const fs = await import("node:fs");
   const path = await import("node:path");

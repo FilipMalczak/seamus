@@ -88,11 +88,11 @@ def test_session_and_thread_messages_pagination(client: TestClient) -> None:
     assert data_t2["oldest_bubble_id"] == "t2-msg-0"
     assert data_t2["newest_bubble_id"] == "t2-msg-39"
 
-    # 3. Session messages: spans t1 + transition + t2 = 30 + 1 + 40 = 71 bubbles
+    # 3. Session messages: t1 transition + t1 + t2 transition + t2 = 72 bubbles
     res_session = client.get(f"/api/v-alpha/agent/{agent.id}/session/{session.id}/messages")
     assert res_session.status_code == 200
     data_session = res_session.json()
-    assert data_session["total_bubbles"] == 71
+    assert data_session["total_bubbles"] == 72
     # By default limit is 50, so tail 50 bubbles
     assert len(data_session["messages"]) <= 50
     assert data_session["has_more_before"] is True
@@ -111,7 +111,7 @@ def test_session_and_thread_messages_pagination(client: TestClient) -> None:
         "?focus_only=true&limit=1&tail=true"
     )
     assert focused_session.status_code == 200
-    assert focused_session.json()["total_bubbles"] == 71
+    assert focused_session.json()["total_bubbles"] == 72
 
     # Backward pagination from oldest in current batch
     oldest_in_tail = data_session["oldest_bubble_id"]
@@ -121,7 +121,7 @@ def test_session_and_thread_messages_pagination(client: TestClient) -> None:
     assert res_older.status_code == 200
     data_older = res_older.json()
     assert data_older["has_more_after"] is True
-    assert data_older["oldest_bubble_id"] == "t1-msg-0"
+    assert data_older["oldest_bubble_id"] == f"transition-{t1.id}"
 
 
 def test_session_stream_replay_false(client: TestClient) -> None:
@@ -231,7 +231,7 @@ def test_messages_endpoints_visibility_filters_and_around_id(client: TestClient)
     )
     assert res_around.status_code == 200
     data_a = res_around.json()
-    assert data_a["total_bubbles"] == 4
+    assert data_a["total_bubbles"] == 5
     part_ids = [p["id"] for p in data_a["messages"][0]["parts"]]
     assert part_ids == ["c-1", "t-1"]
 
@@ -451,7 +451,7 @@ def test_messages_expose_nested_subagent_block_without_extra_bubbles(client: Tes
         "?include_reasoning=false&include_tool_calls=true"
     )
     assert control_res.status_code == 200
-    assert data["total_bubbles"] == control_res.json()["total_bubbles"] == 3
+    assert data["total_bubbles"] == control_res.json()["total_bubbles"] == 4
 
     tool_parts = [
         part
@@ -521,5 +521,5 @@ def test_daemon_bubbles_are_returned_and_counted(client: TestClient) -> None:
     session_res = client.get(f"/api/v-alpha/agent/{agent.id}/session/{session.id}/messages")
     assert session_res.status_code == 200
     session_data = session_res.json()
-    assert session_data["total_bubbles"] == 2
+    assert session_data["total_bubbles"] == 3
     assert any(m.get("daemon") for m in session_data["messages"])
