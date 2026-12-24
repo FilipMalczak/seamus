@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import subprocess
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -13,6 +12,7 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMe
 
 from seamus.config.models import ArtifactsImplementation, ExternalRepositoryConfig
 from seamus.domain.entities import Thread
+from seamus.git import get_git_client
 from seamus.harness.artifacts import PlanBuilder
 from seamus.persistence.external_repo import calculate_mount_paths, get_external_repo_manager
 from seamus.persistence.workspace import get_workspace_manager
@@ -69,36 +69,22 @@ def read_active_plan_text(
     return None, None
 
 
-def _run_git_readonly(repo_dir: Path, args: Sequence[str]) -> str | None:
-    """Run a bounded read-only local git command, returning stdout or None on failure."""
-    if not (repo_dir / ".git").exists():
-        return None
-    try:
-        proc = subprocess.run(
-            ["git", *args],
-            cwd=str(repo_dir),
-            capture_output=True,
-            text=True,
-            timeout=_GIT_TIMEOUT_SECONDS,
-            check=False,
-        )
-        if proc.returncode != 0:
-            return None
-        return proc.stdout.strip()
-    except Exception:
-        return None
-
-
 def _format_single_repo_snapshot(label: str, repo_dir: Path, *, max_lines: int) -> str | None:
-    if not repo_dir.is_dir() or not (repo_dir / ".git").exists():
+    git = get_git_client()
+    if not repo_dir.is_dir() or not git.is_repo(repo_dir):
         return None
 
-    branch = _run_git_readonly(repo_dir, ["branch", "--show-current"])
+    branch = git.current_branch(repo_dir, timeout=_GIT_TIMEOUT_SECONDS)
     if not branch:
-        branch = _run_git_readonly(repo_dir, ["rev-parse", "--short", "HEAD"]) or "detached"
-    status_raw = _run_git_readonly(repo_dir, ["status", "--short"]) or ""
-    diff_stat = _run_git_readonly(repo_dir, ["diff", "--stat"]) or ""
-    staged_stat = _run_git_readonly(repo_dir, ["diff", "--cached", "--stat"]) or ""
+        branch = (
+            git.rev_parse(repo_dir, "HEAD", short=True, timeout=_GIT_TIMEOUT_SECONDS) or "detached"
+        )
+    try:
+        status_raw = git.status(repo_dir, short=True, timeout=_GIT_TIMEOUT_SECONDS).strip()
+    except Exception:
+        status_raw = ""
+    diff_stat = git.diff_stat(repo_dir, timeout=_GIT_TIMEOUT_SECONDS)
+    staged_stat = git.diff_stat(repo_dir, cached=True, timeout=_GIT_TIMEOUT_SECONDS)
 
     lines = [f"Repo `{label}` (branch: `{branch}`):"]
     if status_raw:

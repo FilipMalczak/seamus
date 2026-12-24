@@ -450,8 +450,8 @@ async def test_archived_messages_and_thread_messages(
     payload = messages.json()
     assert payload["attempt_id"] == str(fixture.archived_attempt_id)
     assert payload["attempt_index"] == 1
-    assert payload["total_bubbles"] == 2
-    assert payload["oldest_bubble_id"] == "a-1"
+    assert payload["total_bubbles"] == 3
+    assert payload["oldest_bubble_id"] == f"transition-{fixture.archived_thread_id}"
     assert payload["newest_bubble_id"] == "a-2"
 
     thread_messages = await client.get(f"{base}/thread/{fixture.archived_thread_id}/messages")
@@ -461,7 +461,7 @@ async def test_archived_messages_and_thread_messages(
         f"{base}/messages", params={"focus_only": "true", "limit": 1, "tail": "true"}
     )
     assert focused_session.status_code == 200
-    assert focused_session.json()["total_bubbles"] == 2
+    assert focused_session.json()["total_bubbles"] == 3
     assert focused_session.json()["oldest_bubble_id"] == "a-2"
     focused_thread = await client.get(
         f"{base}/thread/{fixture.archived_thread_id}/messages",
@@ -485,7 +485,7 @@ async def test_archived_messages_and_thread_messages(
     tail = await client.get(f"{base}/messages", params={"tail": "true", "limit": 1})
     assert tail.status_code == 200
     # ``total_bubbles`` always reports the whole conversation, not the page length.
-    assert tail.json()["total_bubbles"] == 2
+    assert tail.json()["total_bubbles"] == 3
     assert tail.json()["has_more_before"] is True
     assert [m["id"] for m in tail.json()["messages"]] == ["a-2"]
 

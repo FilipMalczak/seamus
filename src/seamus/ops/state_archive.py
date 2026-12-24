@@ -26,6 +26,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol, cast
 
+from seamus.git import GitError, GitResult, SubprocessGitClient
+
 FORMAT_NAME = "seamus-state"
 FORMAT_VERSION = 1
 MANIFEST_NAME = "manifest.json"
@@ -1149,23 +1151,45 @@ def wait_http_ok(url: str, *, timeout: float = 120.0, interval: float = 0.5) -> 
 # --------------------------------------------------------------------------------------
 
 
-def _git(runner: CommandRunner, repo_dir: Path, *args: str, check: bool = True) -> str:
-    argv = ["git", "-C", str(repo_dir), *args]
-    result = runner.run(argv, check=False)
-    if check and result.returncode != 0:
-        raise CommandError(
-            argv=argv,
-            returncode=result.returncode,
-            stderr=result.stderr.decode("utf-8", errors="replace"),
-        )
-    return result.stdout.decode("utf-8", errors="replace").rstrip("\n")
+class _CommandRunnerGitClient(SubprocessGitClient):
+    """``GitClient`` adapter delegating execution to an injected ``CommandRunner``."""
+
+    def __init__(self, runner: CommandRunner) -> None:
+        self._runner = runner
+
+    def run(
+        self,
+        cwd: Path,
+        args: Sequence[str],
+        *,
+        check: bool = True,
+        env: Mapping[str, str] | None = None,
+        auth: object = None,
+        timeout: float | None = None,
+        lock_repo: bool = False,
+        max_retries: int = 0,
+    ) -> GitResult:
+        argv = ["git", "-C", str(cwd), *args]
+        result = self._runner.run(argv, check=False)
+        stdout = result.stdout.decode("utf-8", errors="replace")
+        stderr = result.stderr.decode("utf-8", errors="replace")
+        if check and result.returncode != 0:
+            raise CommandError(argv=argv, returncode=result.returncode, stderr=stderr)
+        return GitResult(returncode=result.returncode, stdout=stdout, stderr=stderr)
+
+
+def _git_client(runner: CommandRunner) -> _CommandRunnerGitClient:
+    return _CommandRunnerGitClient(runner)
 
 
 def read_repo_state(runner: CommandRunner, repo_dir: Path) -> SeamusRepoState:
-    commit = _git(runner, repo_dir, "rev-parse", "HEAD")
-    branch = _git(runner, repo_dir, "symbolic-ref", "--short", "-q", "HEAD", check=False) or "HEAD"
-    describe = _git(runner, repo_dir, "describe", "--tags", "--always", "--dirty")
-    status = _git(runner, repo_dir, "status", "--porcelain")
+    git = _git_client(runner)
+    commit = git.rev_parse(repo_dir, "HEAD")
+    if commit is None:
+        raise StateArchiveError(f"could not resolve HEAD commit in {repo_dir}")
+    branch = git.current_branch(repo_dir, symbolic=True) or "HEAD"
+    describe = git.describe(repo_dir, tags=True, always=True, dirty=True)
+    status = git.status(repo_dir, porcelain=True)
     changed = tuple(line[3:] for line in status.splitlines() if line.strip())
     return SeamusRepoState(
         commit=commit,
@@ -1177,14 +1201,12 @@ def read_repo_state(runner: CommandRunner, repo_dir: Path) -> SeamusRepoState:
 
 
 def has_commit(runner: CommandRunner, repo_dir: Path, commit: str) -> bool:
-    result = runner.run(
-        ["git", "-C", str(repo_dir), "cat-file", "-e", f"{commit}^{{commit}}"], check=False
-    )
-    return result.returncode == 0
+    return _git_client(runner).cat_file_exists(repo_dir, f"{commit}^{{commit}}")
 
 
 def checkout_commit(runner: CommandRunner, repo_dir: Path, commit: str) -> None:
     """Detach the Seamus clone at the archived commit, refusing to clobber local changes."""
+    git = _git_client(runner)
     state = read_repo_state(runner, repo_dir)
     if state.dirty:
         raise StateArchiveError(
@@ -1192,12 +1214,19 @@ def checkout_commit(runner: CommandRunner, repo_dir: Path, commit: str) -> None:
             "changes (" + ", ".join(state.changed_paths) + "); commit or stash them first"
         )
     if not has_commit(runner, repo_dir, commit):
-        runner.run(["git", "-C", str(repo_dir), "fetch", "--all", "--tags"])
+        try:
+            git.fetch(repo_dir, all_remotes=True, tags=True)
+        except GitError as exc:
+            raise CommandError(
+                argv=["git", "-C", str(repo_dir), "fetch", "--all", "--tags"],
+                returncode=exc.returncode,
+                stderr=exc.stderr,
+            ) from exc
         if not has_commit(runner, repo_dir, commit):
             raise StateArchiveError(
                 f"archived Seamus commit {commit} is not available in the local clone"
             )
-    runner.run(["git", "-C", str(repo_dir), "switch", "--detach", commit])
+    git.switch_detach(repo_dir, commit)
 
 
 # --------------------------------------------------------------------------------------

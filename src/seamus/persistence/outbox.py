@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-import subprocess
 import tempfile
 from collections.abc import Awaitable, Callable
 from enum import StrEnum
@@ -16,6 +15,7 @@ from uuid import UUID
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncConnection
 
+from seamus.git import get_git_client
 from seamus.persistence.config import DatabaseSettings, get_database_settings
 from seamus.persistence.db.repository import SqlPersistenceRepository
 from seamus.persistence.git_lock import clean_stale_locks, get_repo_lock
@@ -48,30 +48,17 @@ def create_delta_bundle(
     max_bytes: int = 50 * 1024 * 1024,
 ) -> bytes | None:
     """Create a compact git bundle of unpushed commits for SQL WAL recovery."""
-    if not (repo_dir / ".git").exists():
+    git = get_git_client()
+    if not git.is_repo(repo_dir):
         return None
     rev_spec = f"{remote_head_sha}..HEAD" if remote_head_sha else "HEAD"
     try:
-        count_res = subprocess.run(
-            ["git", "rev-list", "--count", rev_spec],
-            cwd=repo_dir,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if count_res.returncode != 0 or int(count_res.stdout.strip() or "0") == 0:
+        if git.rev_list_count(repo_dir, rev_spec) == 0:
             return None
 
         with tempfile.NamedTemporaryFile(suffix=".bundle", delete=True) as tmp:
             tmp_path = Path(tmp.name)
-            res = subprocess.run(
-                ["git", "bundle", "create", str(tmp_path), rev_spec],
-                cwd=repo_dir,
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            if res.returncode != 0 or not tmp_path.exists():
+            if not git.bundle_create(repo_dir, tmp_path, rev_spec):
                 return None
             if tmp_path.stat().st_size > max_bytes:
                 logger.warning(
@@ -89,7 +76,8 @@ def create_delta_bundle(
 
 def apply_bundle_if_needed(repo_dir: Path, bundle_bytes: bytes) -> bool:
     """Restore unpushed commits from a SQL WAL bundle into a local repo."""
-    if not (repo_dir / ".git").exists() or not bundle_bytes:
+    git = get_git_client()
+    if not git.is_repo(repo_dir) or not bundle_bytes:
         return False
     try:
         with get_repo_lock(repo_dir):
@@ -97,14 +85,14 @@ def apply_bundle_if_needed(repo_dir: Path, bundle_bytes: bytes) -> bool:
             with tempfile.NamedTemporaryFile(suffix=".bundle", delete=True) as tmp:
                 tmp_path = Path(tmp.name)
                 tmp_path.write_bytes(bundle_bytes)
-                res = subprocess.run(
-                    ["git", "pull", "--rebase", str(tmp_path), "HEAD"],
-                    cwd=repo_dir,
-                    capture_output=True,
-                    text=True,
+                res = git.pull(
+                    repo_dir,
+                    str(tmp_path),
+                    "HEAD",
+                    rebase=True,
                     check=False,
                 )
-                return res.returncode == 0
+                return res.ok
     except Exception:
         logger.exception("Failed applying WAL bundle to %s", repo_dir)
         return False
@@ -112,32 +100,19 @@ def apply_bundle_if_needed(repo_dir: Path, bundle_bytes: bytes) -> bool:
 
 def find_commit_by_op_key(repo_dir: Path, idempotency_key: str) -> str | None:
     """Return existing commit SHA if Seamus-Op trailer was already committed locally."""
-    if not (repo_dir / ".git").exists():
+    git = get_git_client()
+    if not git.is_repo(repo_dir):
         return None
-    res = subprocess.run(
-        ["git", "log", "-n", "25", "--grep", f"Seamus-Op: {idempotency_key}", "--format=%H"],
-        cwd=repo_dir,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if res.returncode == 0 and res.stdout.strip():
-        return res.stdout.strip().splitlines()[0].strip()
-    return None
+    hashes = git.log_grep_hashes(repo_dir, grep=f"Seamus-Op: {idempotency_key}", max_count=25)
+    return hashes[0] if hashes else None
 
 
 def get_local_head_sha(repo_dir: Path) -> str | None:
     """Return current HEAD commit SHA of a local git repository."""
-    if not (repo_dir / ".git").exists():
+    git = get_git_client()
+    if not git.is_repo(repo_dir):
         return None
-    res = subprocess.run(
-        ["git", "rev-parse", "HEAD"],
-        cwd=repo_dir,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    return res.stdout.strip() if res.returncode == 0 and res.stdout.strip() else None
+    return git.rev_parse(repo_dir, "HEAD")
 
 
 class GitOutboxWorker:
@@ -294,17 +269,14 @@ class GitReconciler:
 
     @staticmethod
     def _ls_remote_main(repo_dir: Path) -> str | None:
-        if not (repo_dir / ".git").exists():
+        git = get_git_client()
+        if not git.is_repo(repo_dir):
             return None
-        res = subprocess.run(
-            ["git", "ls-remote", "origin", "refs/heads/main"],
-            cwd=repo_dir,
-            capture_output=True,
-            text=True,
-            timeout=5.0,
-            check=False,
-        )
-        if res.returncode != 0 or not res.stdout.strip():
+        try:
+            res = git.ls_remote(repo_dir, "origin", "refs/heads/main", timeout=5.0)
+        except Exception:
+            return None
+        if not res.ok or not res.stdout.strip():
             return None
         return res.stdout.strip().split()[0]
 
@@ -325,29 +297,15 @@ class GitReconciler:
             return False
 
         def _pull_and_inspect() -> tuple[str | None, list[str]]:
+            git = get_git_client()
             with get_repo_lock(repo_dir):
                 clean_stale_locks(repo_dir)
                 old_head = get_local_head_sha(repo_dir)
-                subprocess.run(
-                    ["git", "pull", "--rebase", "--autostash", "origin", "main"],
-                    cwd=repo_dir,
-                    capture_output=True,
-                    text=True,
-                    check=True,
-                )
+                git.pull(repo_dir, "origin", "main", rebase=True, autostash=True, check=True)
                 new_head = get_local_head_sha(repo_dir)
                 changed: list[str] = []
                 if old_head and new_head and old_head != new_head:
-                    diff_res = subprocess.run(
-                        ["git", "diff", "--name-only", f"{old_head}..{new_head}"],
-                        cwd=repo_dir,
-                        capture_output=True,
-                        text=True,
-                        check=False,
-                    )
-                    changed = [
-                        line.strip() for line in diff_res.stdout.splitlines() if line.strip()
-                    ]
+                    changed = git.diff_names(repo_dir, f"{old_head}..{new_head}")
                 return new_head, changed
 
         try:

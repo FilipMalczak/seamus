@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 
 from seamus.config.models import AgentConfig, InferenceConfig, InferenceFormat
 from seamus.domain.entities import Agent, Session
+from seamus.git import GitResult
 from seamus.persistence.config import PersistenceSettings
 from seamus.persistence.git_lock import (
     clean_stale_locks,
@@ -479,7 +480,7 @@ def test_checkpoint_working_copy_recovers_from_git_add_failure(
         env: dict[str, str] | None = None,
         check: bool = True,
         max_retries: int = 2,
-    ) -> subprocess.CompletedProcess[str]:
+    ) -> GitResult:
         nonlocal add_attempts
         if args[:2] == ["add", "-A"]:
             add_attempts += 1

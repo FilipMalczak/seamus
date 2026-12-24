@@ -5,7 +5,6 @@ import json
 import logging
 import re
 import shutil
-import subprocess
 import time
 from collections.abc import Mapping
 from pathlib import Path
@@ -17,14 +16,13 @@ from pydantic import TypeAdapter
 
 from seamus.domain.avatars import render_agent_avatar
 from seamus.domain.entities import Agent, Session
+from seamus.git import GitClient, GitError, GitResult, get_git_client
 from seamus.persistence.atomic import atomic_write_json, atomic_write_text
 from seamus.persistence.client import GiteaClient
 from seamus.persistence.config import PersistenceSettings, get_persistence_settings
 from seamus.persistence.git_lock import (
     clean_stale_locks,
-    extract_lock_paths_from_stderr,
     get_repo_lock,
-    is_git_process_running_in_repo,
     sweep_workspace_stale_locks,
 )
 
@@ -117,9 +115,11 @@ class GitWorkspaceManager:
         self,
         settings: PersistenceSettings | None = None,
         client: GiteaClient | None = None,
+        git: GitClient | None = None,
     ) -> None:
         self.settings = settings or get_persistence_settings()
         self.client = client or GiteaClient(self.settings)
+        self.git = git or get_git_client()
         self.workspace_root = self.settings.workspace_dir
         self.workspace_root.mkdir(parents=True, exist_ok=True)
         try:
@@ -143,71 +143,19 @@ class GitWorkspaceManager:
         args: list[str],
         check: bool = True,
         max_retries: int = 2,
-    ) -> subprocess.CompletedProcess[str]:
+    ) -> GitResult:
         """Execute a git command within the specified working directory with stale lock recovery."""
-        repo_lock = get_repo_lock(cwd)
-        with repo_lock:
-            cmd = ["git", *args]
-            for attempt in range(max_retries + 1):
-                try:
-                    res = subprocess.run(
-                        cmd,
-                        cwd=cwd,
-                        check=check,
-                        text=True,
-                        capture_output=True,
-                    )
-                    return res
-                except subprocess.CalledProcessError as exc:
-                    stderr = exc.stderr or ""
-                    lower_stderr = stderr.lower()
-                    is_lock_error = (
-                        (
-                            "unable to create" in lower_stderr
-                            and ".lock': file exists" in lower_stderr
-                        )
-                        or ("another git process seems to be running" in lower_stderr)
-                        or ("index.lock': file exists" in lower_stderr)
-                    )
-
-                    if is_lock_error and attempt < max_retries:
-                        # Extract any specific lock path mentioned in error message
-                        extracted = extract_lock_paths_from_stderr(stderr)
-                        for p in extracted:
-                            try:
-                                p.unlink(missing_ok=True)
-                                logger.warning(
-                                    "Removed stale lock file mentioned in git error: %s", p
-                                )
-                            except OSError:
-                                pass
-
-                        # Clean any other stale locks in cwd
-                        removed = clean_stale_locks(cwd, force=False)
-                        if not removed and not is_git_process_running_in_repo(cwd):
-                            removed = clean_stale_locks(cwd, force=True)
-
-                        logger.warning(
-                            "Recovered from git lock error in %s; retrying (attempt %d/%d): %s",
-                            cwd,
-                            attempt + 1,
-                            max_retries,
-                            " ".join(cmd),
-                        )
-                        time.sleep(0.05)
-                        continue
-
-                    msg = (
-                        f"Git command failed: '{' '.join(cmd)}' in {cwd}\n"
-                        f"Exit code: {exc.returncode}\n"
-                        f"Stdout: {exc.stdout}\n"
-                        f"Stderr: {exc.stderr}"
-                    )
-                    logger.error(msg)
-                    raise GitWorkspaceError(msg) from exc
-            raise GitWorkspaceError(
-                f"Git command unexpectedly terminated without result: {' '.join(cmd)}"
+        try:
+            return self.git.run(
+                cwd,
+                args,
+                check=check,
+                lock_repo=True,
+                max_retries=max_retries,
             )
+        except GitError as exc:
+            logger.error(str(exc))
+            raise GitWorkspaceError(str(exc)) from exc
 
     def _configure_git_identity(self, repo_dir: Path) -> None:
         """Configure local repository author name and email."""
@@ -298,14 +246,7 @@ class GitWorkspaceManager:
                     continue
                 valid_head = False
                 try:
-                    probe = subprocess.run(
-                        ["git", "rev-parse", "--verify", "HEAD"],
-                        cwd=sub_dir,
-                        check=False,
-                        text=True,
-                        capture_output=True,
-                    )
-                    valid_head = probe.returncode == 0 and bool(probe.stdout.strip())
+                    valid_head = self.git.rev_parse(sub_dir, "HEAD", verify=True) is not None
                 except OSError:
                     valid_head = False
                 if not valid_head:
