@@ -6,11 +6,11 @@ import logging
 import os
 import re
 import secrets
-import subprocess
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
+from seamus.git import get_git_client
 from seamus.harness.toolchains import SandboxToolInfo
 from seamus.persistence.external_repo import (
     calculate_mount_paths,
@@ -566,15 +566,9 @@ def _resolve_display_url(
     """Return the sanitized remote URL to expose to the sandbox (actual upstream for mounts)."""
     if repo_config is not None:
         return _strip_url_userinfo(repo_config.url)
-    proc = subprocess.run(
-        ["git", "config", "--get", "remote.origin.url"],
-        cwd=repo_root,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if proc.returncode == 0 and proc.stdout.strip():
-        return _strip_url_userinfo(proc.stdout.strip())
+    origin_url = get_git_client().config_get(repo_root, "remote.origin.url")
+    if origin_url:
+        return _strip_url_userinfo(origin_url)
     return None
 
 
@@ -595,15 +589,8 @@ def _hidden_internal_urls(
                 )
             except Exception:
                 pass
-    proc = subprocess.run(
-        ["git", "config", "--get", "remote.origin.url"],
-        cwd=repo_root,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if proc.returncode == 0 and proc.stdout.strip():
-        origin_url = proc.stdout.strip()
+    origin_url = get_git_client().config_get(repo_root, "remote.origin.url")
+    if origin_url:
         if repo_config is not None or "@" in origin_url:
             urls.append(origin_url)
             urls.append(_strip_url_userinfo(origin_url))
@@ -640,16 +627,7 @@ def _run_upstream_git_result(
     """Run a git command against upstream using `repo_config.credential` when configured."""
     if repo_config.credential:
         return ext_mgr._run_git_with_credential_result(host_cwd, args, repo_config.credential)
-    env = os.environ.copy()
-    env["GIT_TERMINAL_PROMPT"] = "0"
-    proc = subprocess.run(
-        ["git", *args],
-        cwd=host_cwd,
-        capture_output=True,
-        text=True,
-        check=False,
-        env=env,
-    )
+    proc = get_git_client().run(host_cwd, args, check=False)
     return proc.returncode, proc.stdout, proc.stderr
 
 
@@ -746,13 +724,10 @@ def _handle_remote(
             }
         no_query = "-n" in flags
         if no_query:
-            proc = subprocess.run(
-                ["git", "-c", f"remote.origin.url={display_url}", "remote", "show", "-n", "origin"],
-                cwd=host_cwd,
-                capture_output=True,
-                text=True,
+            proc = get_git_client().run(
+                host_cwd,
+                ["-c", f"remote.origin.url={display_url}", "remote", "show", "-n", "origin"],
                 check=False,
-                env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
             )
             rc, out, err = proc.returncode, proc.stdout, proc.stderr
         elif repo_config is not None:
@@ -768,14 +743,7 @@ def _handle_remote(
             )
             rc, out, err = proc.returncode, proc.stdout, proc.stderr
         else:
-            proc = subprocess.run(
-                ["git", "remote", "show", "origin"],
-                cwd=host_cwd,
-                capture_output=True,
-                text=True,
-                check=False,
-                env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
-            )
+            proc = get_git_client().run(host_cwd, ["remote", "show", "origin"], check=False)
             rc, out, err = proc.returncode, proc.stdout, proc.stderr
         return {
             "returncode": rc,
@@ -858,14 +826,7 @@ def _handle_config(
         }
 
     if any(f in ("-l", "--list") for f in rest):
-        proc = subprocess.run(
-            ["git", "config", *rest],
-            cwd=host_cwd,
-            capture_output=True,
-            text=True,
-            check=False,
-            env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
-        )
+        proc = get_git_client().run(host_cwd, ["config", *rest], check=False)
         filtered_lines: list[str] = []
         for line in proc.stdout.splitlines(keepends=True):
             lower = line.lower()
@@ -961,13 +922,10 @@ def _handle_ls_remote(
         return {"returncode": 0, "stdout": f"{display_url}\n", "stderr": ""}
 
     if explicit_external_url is not None:
-        proc = subprocess.run(
-            ["git", "ls-remote", *flags, explicit_external_url, *refs],
-            cwd=host_cwd,
-            capture_output=True,
-            text=True,
+        proc = get_git_client().run(
+            host_cwd,
+            ["ls-remote", *flags, explicit_external_url, *refs],
             check=False,
-            env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
         )
         return {
             "returncode": proc.returncode,
@@ -985,14 +943,7 @@ def _handle_ls_remote(
         )
         rc, out, err = proc.returncode, proc.stdout, proc.stderr
     else:
-        proc = subprocess.run(
-            ["git", "ls-remote", *flags, "origin", *refs],
-            cwd=host_cwd,
-            capture_output=True,
-            text=True,
-            check=False,
-            env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
-        )
+        proc = get_git_client().run(host_cwd, ["ls-remote", *flags, "origin", *refs], check=False)
         rc, out, err = proc.returncode, proc.stdout, proc.stderr
 
     return {
@@ -1013,16 +964,7 @@ def _handle_ls_remote(
 
 
 def _current_branch_name(host_cwd: Path) -> str | None:
-    proc = subprocess.run(
-        ["git", "symbolic-ref", "--short", "HEAD"],
-        cwd=host_cwd,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if proc.returncode == 0 and proc.stdout.strip():
-        return proc.stdout.strip()
-    return None
+    return get_git_client().current_branch(host_cwd, symbolic=True)
 
 
 def _handle_fetch_or_pull(
@@ -1057,14 +999,7 @@ def _handle_fetch_or_pull(
             proc = ext_mgr._run_git_with_gitea_auth(host_cwd, [verb, *rest], check=False)
             rc, out, err = proc.returncode, proc.stdout, proc.stderr
         else:
-            proc = subprocess.run(
-                ["git", verb, *rest],
-                cwd=host_cwd,
-                capture_output=True,
-                text=True,
-                check=False,
-                env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
-            )
+            proc = get_git_client().run(host_cwd, [verb, *rest], check=False)
             rc, out, err = proc.returncode, proc.stdout, proc.stderr
         return {
             "returncode": rc,
@@ -1231,13 +1166,7 @@ def _handle_fetch_or_pull(
                             if rebase
                             else ["merge", "--ff-only", f"origin/{branch}"]
                         )
-                        upd = subprocess.run(
-                            ["git", *cmd],
-                            cwd=host_cwd,
-                            capture_output=True,
-                            text=True,
-                            check=False,
-                        )
+                        upd = get_git_client().run(host_cwd, cmd, check=False)
                         if upd.returncode != 0:
                             return {
                                 "returncode": upd.returncode,
@@ -1335,9 +1264,7 @@ def _handle_fetch_or_pull(
                     if "--ff-only" in flags
                     else ["merge", "--no-edit", f"origin/{branch}"]
                 )
-                upd = subprocess.run(
-                    ["git", *cmd], cwd=host_cwd, capture_output=True, text=True, check=False
-                )
+                upd = get_git_client().run(host_cwd, cmd, check=False)
                 if upd.returncode != 0:
                     return {
                         "returncode": upd.returncode,
@@ -1406,14 +1333,7 @@ def _handle_push(
             proc = ext_mgr._run_git_with_gitea_auth(host_cwd, ["push", *rest], check=False)
             rc, out, err = proc.returncode, proc.stdout, proc.stderr
         else:
-            proc = subprocess.run(
-                ["git", "push", *rest],
-                cwd=host_cwd,
-                capture_output=True,
-                text=True,
-                check=False,
-                env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
-            )
+            proc = get_git_client().run(host_cwd, ["push", *rest], check=False)
             rc, out, err = proc.returncode, proc.stdout, proc.stderr
         return {
             "returncode": rc,
@@ -1773,17 +1693,8 @@ def execute_git_rpc(
             ),
         }
 
-    env = os.environ.copy()
-    env["GIT_TERMINAL_PROMPT"] = "0"
     with get_repo_lock(repo_root):
-        proc = subprocess.run(
-            ["git", *args],
-            cwd=host_cwd,
-            capture_output=True,
-            text=True,
-            check=False,
-            env=env,
-        )
+        proc = get_git_client().run(host_cwd, args, check=False)
     return {
         "returncode": proc.returncode,
         "stdout": _sanitize_output(

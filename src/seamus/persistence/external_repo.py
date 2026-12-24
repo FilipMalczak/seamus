@@ -4,12 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import logging
-import os
 import re
 import shutil
 import subprocess
 import tarfile
-import time
 from collections import Counter, defaultdict
 from collections.abc import Sequence
 from io import BytesIO
@@ -19,6 +17,17 @@ from uuid import UUID
 
 from seamus.config.models import ExternalRepositoryConfig
 from seamus.domain.repositories import MountedRepositoryCheckpointRecord
+from seamus.git import (
+    GitAuth,
+    GitClient,
+    GitError,
+    GitHttpHeaderAuth,
+    GitLoginPasswordAuth,
+    GitResult,
+    GitSshKeyAuth,
+    get_git_client,
+    scrub_secrets,
+)
 from seamus.persistence.atomic import atomic_write_text
 from seamus.persistence.config import PersistenceSettings
 
@@ -157,11 +166,13 @@ class ExternalRepositoryManager:
         settings: PersistenceSettings | None = None,
         client: GiteaClient | None = None,
         vault_client: VaultClient | None = None,
+        git: GitClient | None = None,
     ) -> None:
         self.workspace_root = workspace_root
         self.settings = settings or PersistenceSettings()
         self._client = client
         self._vault_client = vault_client
+        self.git = git or get_git_client()
         try:
             from seamus.persistence.git_lock import sweep_workspace_stale_locks
 
@@ -198,104 +209,30 @@ class ExternalRepositoryManager:
         env: dict[str, str] | None = None,
         check: bool = True,
         max_retries: int = 2,
-    ) -> subprocess.CompletedProcess[str]:
-        from seamus.persistence.git_lock import (
-            clean_stale_locks,
-            extract_lock_paths_from_stderr,
-            get_repo_lock,
-            is_git_process_running_in_repo,
-        )
-
-        repo_lock = get_repo_lock(cwd)
-        with repo_lock:
-            full_env = os.environ.copy()
-            if env:
-                full_env.update(env)
-            # Prevent prompt hangs
-            full_env["GIT_TERMINAL_PROMPT"] = "0"
-            cmd = ["git", *args]
-
-            for attempt in range(max_retries + 1):
-                try:
-                    res = subprocess.run(
-                        cmd,
-                        cwd=cwd,
-                        env=full_env,
-                        check=check,
-                        capture_output=True,
-                        text=True,
-                    )
-                    if not check and res.returncode == 128:
-                        stderr = res.stderr or ""
-                        lower_stderr = stderr.lower()
-                        is_lock_error = (
-                            (
-                                "unable to create" in lower_stderr
-                                and ".lock': file exists" in lower_stderr
-                            )
-                            or ("another git process seems to be running" in lower_stderr)
-                            or ("index.lock': file exists" in lower_stderr)
-                        )
-                        if is_lock_error and attempt < max_retries:
-                            extracted = extract_lock_paths_from_stderr(stderr)
-                            for p in extracted:
-                                try:
-                                    p.unlink(missing_ok=True)
-                                except OSError:
-                                    pass
-                            clean_stale_locks(cwd, force=True)
-                            logger.warning(
-                                "Recovered from git lock error (check=False) in %s; "
-                                "retrying (attempt %d/%d): %s",
-                                cwd,
-                                attempt + 1,
-                                max_retries,
-                                " ".join(cmd),
-                            )
-                            time.sleep(0.05)
-                            continue
-                    return res
-                except subprocess.CalledProcessError as exc:
-                    stderr = exc.stderr or ""
-                    lower_stderr = stderr.lower()
-                    is_lock_error = (
-                        (
-                            "unable to create" in lower_stderr
-                            and ".lock': file exists" in lower_stderr
-                        )
-                        or ("another git process seems to be running" in lower_stderr)
-                        or ("index.lock': file exists" in lower_stderr)
-                    )
-                    if is_lock_error and attempt < max_retries:
-                        extracted = extract_lock_paths_from_stderr(stderr)
-                        for p in extracted:
-                            try:
-                                p.unlink(missing_ok=True)
-                            except OSError:
-                                pass
-                        removed = clean_stale_locks(cwd, force=False)
-                        if not removed and not is_git_process_running_in_repo(cwd):
-                            clean_stale_locks(cwd, force=True)
-                        logger.warning(
-                            "Recovered from git lock error in %s; retrying (attempt %d/%d): %s",
-                            cwd,
-                            attempt + 1,
-                            max_retries,
-                            " ".join(cmd),
-                        )
-                        time.sleep(0.05)
-                        continue
-                    logger.error(
-                        "Git command failed in %s (rc=%d): %s%s",
-                        cwd,
-                        exc.returncode,
-                        " ".join(cmd),
-                        f"\nstderr: {stderr.strip()}" if stderr.strip() else "",
-                    )
-                    raise
-            raise RuntimeError(
-                f"Git command unexpectedly terminated without result: {' '.join(cmd)}"
+    ) -> GitResult:
+        try:
+            return self.git.run(
+                cwd,
+                args,
+                check=check,
+                env=env,
+                lock_repo=True,
+                max_retries=max_retries,
             )
+        except GitError as exc:
+            logger.error(
+                "Git command failed in %s (rc=%d): git %s%s",
+                cwd,
+                exc.returncode,
+                " ".join(args),
+                f"\nstderr: {exc.stderr.strip()}" if exc.stderr.strip() else "",
+            )
+            raise subprocess.CalledProcessError(
+                exc.returncode,
+                ["git", *args],
+                output=exc.stdout,
+                stderr=exc.stderr,
+            ) from exc
 
     def _configure_git_identity(self, repo_dir: Path) -> None:
         self._run_git(repo_dir, ["config", "user.name", "Seamus Agent"])
@@ -664,37 +601,40 @@ class ExternalRepositoryManager:
         args: list[str],
         *,
         check: bool = True,
-    ) -> subprocess.CompletedProcess[str]:
+    ) -> GitResult:
         """Execute a git command against Gitea using ephemeral in-memory Basic auth."""
         if not self.settings.enabled:
             return self._run_git(cwd, args, check=check)
         auth_header = self.client.get_gitea_basic_auth_header()
-        env = os.environ.copy()
-        env.update(
-            {
-                "GIT_TERMINAL_PROMPT": "0",
-                "GIT_CONFIG_COUNT": "1",
-                "GIT_CONFIG_KEY_0": "http.extraHeader",
-                "GIT_CONFIG_VALUE_0": auth_header,
-            }
-        )
-        return subprocess.run(
-            ["git", *args],
-            cwd=cwd,
-            capture_output=True,
-            text=True,
-            check=check,
-            env=env,
-        )
+        auth = GitHttpHeaderAuth(header=auth_header)
+        try:
+            return self.git.run(cwd, args, check=check, auth=auth)
+        except GitError as exc:
+            raise subprocess.CalledProcessError(
+                exc.returncode,
+                ["git", *args],
+                output=exc.stdout,
+                stderr=exc.stderr,
+            ) from exc
 
     @staticmethod
     def _scrub_secrets(text: str, secrets_to_scrub: list[str]) -> str:
         """Remove any resolved secret material from command output or error strings."""
-        cleaned = text
-        for sec in secrets_to_scrub:
-            if sec and len(sec) >= 3:
-                cleaned = cleaned.replace(sec, "***")
-        return cleaned
+        return scrub_secrets(text, secrets_to_scrub)
+
+    def _resolve_git_auth(self, credential_id: str) -> GitAuth:
+        from seamus.credentials import get_credential_resolver
+
+        resolved, _ = get_credential_resolver().resolve_git_credential_sync(credential_id)
+        if resolved["type"] == "login_password":
+            return GitLoginPasswordAuth(
+                username=resolved["username"],
+                password=resolved["password"],
+            )
+        return GitSshKeyAuth(
+            private_key=resolved["private_key"],
+            passphrase=resolved.get("passphrase"),
+        )
 
     def _run_git_with_credential_result(
         self,
@@ -707,72 +647,9 @@ class ExternalRepositoryManager:
         Returns `(returncode, stdout, stderr)`. Secrets are resolved strictly in memory on the host,
         never written to `.git/config`, and scrubbed from both `stdout` and `stderr`.
         """
-        import base64
-        import tempfile
-
-        from seamus.credentials import get_credential_resolver
-
-        resolved, _ = get_credential_resolver().resolve_git_credential_sync(credential_id)
-        secrets_to_scrub: list[str] = []
-        env = os.environ.copy()
-        env["GIT_TERMINAL_PROMPT"] = "0"
-        temp_key_path: Path | None = None
-        temp_askpass_path: Path | None = None
-
-        try:
-            if resolved["type"] == "login_password":
-                user = resolved["username"]
-                password = resolved["password"]
-                secrets_to_scrub.append(password)
-                raw_token = base64.b64encode(f"{user}:{password}".encode()).decode("ascii")
-                secrets_to_scrub.append(raw_token)
-                env["GIT_CONFIG_COUNT"] = "1"
-                env["GIT_CONFIG_KEY_0"] = "http.extraHeader"
-                env["GIT_CONFIG_VALUE_0"] = f"Authorization: Basic {raw_token}"
-            else:
-                private_key = resolved["private_key"]
-                secrets_to_scrub.append(private_key)
-                fd, key_name = tempfile.mkstemp(prefix="seamus-ssh-", suffix=".key")
-                os.close(fd)
-                temp_key_path = Path(key_name)
-                temp_key_path.chmod(0o600)
-                key_content = private_key if private_key.endswith("\n") else f"{private_key}\n"
-                temp_key_path.write_text(key_content, encoding="utf-8")
-                env["GIT_SSH_COMMAND"] = (
-                    f"ssh -i {temp_key_path} -o IdentitiesOnly=yes "
-                    "-o StrictHostKeyChecking=accept-new"
-                )
-                passphrase = resolved.get("passphrase")
-                if passphrase:
-                    secrets_to_scrub.append(passphrase)
-                    afd, askpass_name = tempfile.mkstemp(prefix="seamus-askpass-", suffix=".sh")
-                    os.close(afd)
-                    temp_askpass_path = Path(askpass_name)
-                    temp_askpass_path.chmod(0o700)
-                    temp_askpass_path.write_text(
-                        "#!/bin/sh\nprintf '%s\\n' \"$SEAMUS_SSH_PASSPHRASE\"\n",
-                        encoding="utf-8",
-                    )
-                    env["SEAMUS_SSH_PASSPHRASE"] = passphrase
-                    env["SSH_ASKPASS"] = str(temp_askpass_path)
-                    env["SSH_ASKPASS_REQUIRE"] = "force"
-
-            proc = subprocess.run(
-                ["git", *args],
-                cwd=cwd,
-                capture_output=True,
-                text=True,
-                check=False,
-                env=env,
-            )
-            stdout = self._scrub_secrets(proc.stdout, secrets_to_scrub)
-            stderr = self._scrub_secrets(proc.stderr, secrets_to_scrub)
-            return proc.returncode, stdout, stderr
-        finally:
-            if temp_key_path is not None and temp_key_path.exists():
-                temp_key_path.unlink(missing_ok=True)
-            if temp_askpass_path is not None and temp_askpass_path.exists():
-                temp_askpass_path.unlink(missing_ok=True)
+        auth = self._resolve_git_auth(credential_id)
+        res = self.git.run(cwd, args, check=False, auth=auth)
+        return res.returncode, res.stdout, res.stderr
 
     def _run_git_with_credential(
         self,
@@ -2512,13 +2389,8 @@ class ExternalRepositoryManager:
         )
 
         # 2. Extract snapshot tree files to working copy without altering git index
-        archive_res = subprocess.run(
-            ["git", "archive", record.snapshot_tree],
-            cwd=working_copy,
-            check=True,
-            capture_output=True,
-        )
-        with tarfile.open(fileobj=BytesIO(archive_res.stdout)) as tar:
+        archive_bytes = self.git.archive_tree(working_copy, record.snapshot_tree)
+        with tarfile.open(fileobj=BytesIO(archive_bytes)) as tar:
             tar.extractall(path=working_copy, filter="data")
 
         # 3. Restore the ordinary index from staged_tree

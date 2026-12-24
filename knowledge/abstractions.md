@@ -16,6 +16,13 @@ Interfaces, protocols, abstract base classes, implementations, package boundarie
 - `components/ChatArea` / `components/MessageItem`: Conversational UI consuming live and replayed AG-UI events, including inline comment cards rendered in stream order, per-bubble `+ comment` (after) and first-bubble `+ comment before` affordances with an inline composer placed above/below the target row (save errors shown inline), and comment creation/editing/deletion through the thread or merged-session comment routes; after each comment mutation it refreshes a message window around the affected bubble rather than patching local state. ChatArea passes the selected agent's local avatar URL to assistant bubbles; MessageItem uses bundled user and Seamus/bot SVGs for user and assistant bubbles while preserving daemon, supervisory, and synthetic role icons.
 - `components/ConfigModal`: Interactive in-browser JSON editor for config templates and entity configs.
 
+### `seamus.git` (`src/seamus/git`)
+- Standard-library-only Git client abstraction encapsulating all Git CLI and repository operations ([0142-git-abstraction.md](../decisions/0142-git-abstraction.md)).
+- `GitClient` (`Protocol`): Runtime-checkable contract covering repository inspection (`is_repo`, `rev_parse`, `current_branch`, `cat_file_exists`, `rev_list_count`, `merge_base`), status/diff/log (`status`, `diff_names`, `diff_stat`, `log_grep_hashes`, `describe`), config/remotes (`config_get`, `config_set`, `list_remotes`, `remote_add`, `remote_set_url`, `ls_remote`), lifecycle/sync (`init`, `clone`, `checkout`, `switch_detach`, `fetch`, `pull`, `push`, `rebase_abort`), index/trees/bundles (`add`, `commit`, `archive_tree`, `read_tree`, `write_tree`, `bundle_create`), and low-level command pass-through (`run`, `run_bytes`).
+- `GitResult` / `GitBytesResult` / `GitError`: Typed text/binary command results and checked-execution error.
+- `GitHttpHeaderAuth` / `GitLoginPasswordAuth` / `GitSshKeyAuth` (`GitAuth`): Ephemeral in-memory credential descriptors with automatic output/error secret scrubbing (`scrub_secrets`).
+- `SubprocessGitClient` / `get_git_client` / `set_git_client` / `reset_git_client`: Default `subprocess.run(["git", ...])` implementation with `GIT_TERMINAL_PROMPT=0`, optional repository locking (`get_repo_lock`), and stale-lock retry recovery.
+
 ### `seamus.config` (`src/seamus/config`)
 - Configuration abstractions and stores.
 - `InferenceFormat`: Supported inference protocol shapes (`openrouter`, `openai`, `ollama`, `steerable`).
