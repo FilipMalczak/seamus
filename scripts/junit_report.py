@@ -150,17 +150,57 @@ def _append_restart_scenarios(
     return bool(planned) and all(name in completed for name in planned)
 
 
+def merge_reports(report: Path, suite: str, inputs: list[Path]) -> int:
+    """Merge multiple JUnit XML batch reports into a single JUnit XML file."""
+    report.parent.mkdir(parents=True, exist_ok=True)
+    cases: list[ET.Element] = []
+    source_count = 0
+    for path in sorted(inputs):
+        if not path.exists() or path.stat().st_size == 0:
+            continue
+        source_count += 1
+        src_root = ET.parse(path).getroot()
+        cases.extend(src_root.iter("testcase"))
+
+    testsuite = ET.Element("testsuite", {"name": suite})
+    for case in cases:
+        testsuite.append(case)
+
+    failures = sum(case.find("failure") is not None for case in cases)
+    errors = sum(case.find("error") is not None for case in cases)
+    skipped = sum(case.find("skipped") is not None for case in cases)
+    total_time = sum(float(case.get("time", "0")) for case in cases)
+
+    testsuite.set("tests", str(len(cases)))
+    testsuite.set("failures", str(failures))
+    testsuite.set("errors", str(errors))
+    testsuite.set("skipped", str(skipped))
+    testsuite.set("time", f"{total_time:.3f}")
+    testsuite.set("hostname", socket.gethostname())
+    testsuite.set("timestamp", time.strftime("%Y-%m-%dT%H:%M:%S"))
+
+    wrapper = ET.Element("testsuites", {"name": f"{suite} tests"})
+    wrapper.append(testsuite)
+    ET.indent(wrapper)
+    xml = ET.tostring(wrapper, encoding="unicode", xml_declaration=True)
+    report.write_text(xml + "\n", encoding="utf-8")
+    return 0 if source_count > 0 else 1
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--report", type=Path, required=True)
     parser.add_argument("--suite", required=True)
     parser.add_argument("--normalize-node", action="store_true")
     parser.add_argument("--restart-scenarios", action="store_true")
+    parser.add_argument("--merge", nargs="+", type=Path, metavar="INPUT")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     if args.normalize_node:
         normalize_node_report(args.report, args.suite)
         return 0
+    if args.merge is not None:
+        return merge_reports(args.report, args.suite, args.merge)
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
     if not command:
         parser.error("a command is required after --")

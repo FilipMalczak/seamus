@@ -146,10 +146,14 @@ jobs:
           if-no-files-found: ignore
 
   test-docker:
-    name: Pytest (Ubuntu, Docker)
+    name: Pytest (Ubuntu, Docker) [${{ matrix.batch }}]
     runs-on: ubuntu-latest
     needs: gate
     if: needs.gate.outputs.should_run == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        batch: [0, 1, 2, 3, 4, 5]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -165,8 +169,44 @@ jobs:
       - name: Install dependencies
         run: uv sync --frozen
 
-      - name: Run unit and integration tests (docker persistence enabled)
-        run: ./test.sh --backend --docker --parallel true
+      - name: Run unit and integration tests (docker persistence enabled, batch ${{ matrix.batch }}/6)
+        run: |
+          mapfile -t targets < <(python3 scripts/test_batches.py --suite backend --batch "${{ matrix.batch }}" --total 6 --newline)
+          ./test.sh --backend --docker --parallel false "${targets[@]}"
+
+      - name: Upload Docker JUnit batch report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit-docker-batch-${{ matrix.batch }}
+          path: test-results/backend.xml
+          if-no-files-found: ignore
+
+  report-docker:
+    name: Publish Docker JUnit Report
+    runs-on: ubuntu-latest
+    needs: [gate, test-docker]
+    if: always() && needs.gate.outputs.should_run == 'true' && needs.test-docker.result != 'skipped'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download Docker JUnit batch reports
+        uses: actions/download-artifact@v4
+        with:
+          pattern: junit-docker-batch-*
+          path: test-results/batches
+          merge-multiple: false
+
+      - name: Merge Docker JUnit batch reports
+        run: |
+          shopt -s nullglob
+          inputs=(test-results/batches/junit-docker-batch-*/backend.xml)
+          if [ "${#inputs[@]}" -eq 0 ]; then
+            echo "No batch JUnit reports found." >&2
+            exit 1
+          fi
+          python3 scripts/junit_report.py --merge "${inputs[@]}" --report test-results/backend.xml --suite pytest
 
       - name: Publish Docker test results
         if: always()
@@ -226,10 +266,14 @@ jobs:
           if-no-files-found: ignore
 
   test-e2e:
-    name: Pytest (End-to-End, Steerable LLM)
+    name: Pytest (End-to-End, Steerable LLM) [${{ matrix.batch }}]
     runs-on: ubuntu-latest
     needs: gate
     if: needs.gate.outputs.should_run == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        batch: [0, 1, 2, 3, 4, 5, 6, 7]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -248,8 +292,44 @@ jobs:
       # The end-to-end suite drives the real harness with the scripted
       # `steerable` inference provider and an in-process sandbox stub, so it
       # needs neither an API key nor a live container.
-      - name: Run end-to-end tests
-        run: ./test.sh --e2e --docker --parallel true
+      - name: Run end-to-end tests (batch ${{ matrix.batch }}/8)
+        run: |
+          mapfile -t targets < <(python3 scripts/test_batches.py --suite e2e --batch "${{ matrix.batch }}" --total 8 --newline)
+          ./test.sh --e2e --docker --parallel false "${targets[@]}"
+
+      - name: Upload end-to-end JUnit batch report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit-e2e-batch-${{ matrix.batch }}
+          path: test-results/e2e.xml
+          if-no-files-found: ignore
+
+  report-e2e:
+    name: Publish End-to-End JUnit Report
+    runs-on: ubuntu-latest
+    needs: [gate, test-e2e]
+    if: always() && needs.gate.outputs.should_run == 'true' && needs.test-e2e.result != 'skipped'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download end-to-end JUnit batch reports
+        uses: actions/download-artifact@v4
+        with:
+          pattern: junit-e2e-batch-*
+          path: test-results/batches
+          merge-multiple: false
+
+      - name: Merge end-to-end JUnit batch reports
+        run: |
+          shopt -s nullglob
+          inputs=(test-results/batches/junit-e2e-batch-*/e2e.xml)
+          if [ "${#inputs[@]}" -eq 0 ]; then
+            echo "No batch JUnit reports found." >&2
+            exit 1
+          fi
+          python3 scripts/junit_report.py --merge "${inputs[@]}" --report test-results/e2e.xml --suite pytest
 
       - name: Publish end-to-end test results
         if: always()

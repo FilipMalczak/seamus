@@ -20,10 +20,11 @@ PERSISTENCE_EXPLICIT=false
 PARALLEL="true"
 PARALLEL_EXPLICIT=false
 BENCHMARK_REPEAT="${SEAMUS_BENCHMARK_REPEAT:-1}"
+PYTEST_TARGETS=()
 
 usage() {
   cat <<EOF
-Usage: $0 [[--ui] [--backend] [--e2e] [--restart] [--benchmark] [--static] | --all] [--docker | --in-memory] [--parallel true|false|N] [--repeat N]
+Usage: $0 [[--ui] [--backend] [--e2e] [--restart] [--benchmark] [--static] | --all] [--docker | --in-memory] [--parallel true|false|N] [--repeat N] [--] [PYTEST_TARGET ...]
 
 Run Seamus test suites. With no suite flags, defaults to --backend.
 With no persistence flag, defaults to --docker.
@@ -139,10 +140,19 @@ while [ "$#" -gt 0 ]; do
       usage
       exit 0
       ;;
-    *)
+    --)
+      shift
+      PYTEST_TARGETS+=("$@")
+      break
+      ;;
+    -*)
       echo "Unknown option: $1" >&2
       usage >&2
       exit 1
+      ;;
+    *)
+      PYTEST_TARGETS+=("$1")
+      shift
       ;;
   esac
 done
@@ -180,7 +190,7 @@ case "$PARALLEL" in
     PARALLEL_DISPLAY="auto"
     ;;
   false|False|FALSE)
-    PYTEST_PARALLEL_ARGS=()
+    PYTEST_PARALLEL_ARGS=("-n" "0")
     PARALLEL_DISPLAY="sequential"
     ;;
   *)
@@ -233,7 +243,8 @@ fi
 if [ "$RUN_BACKEND" = true ]; then
   rm -f "$REPORT_DIR/backend.xml"
   echo "==> Running backend tests (persistence: $PERSISTENCE_MODE, parallel: $PARALLEL_DISPLAY)..."
-  if ! uv run pytest ${PYTEST_PARALLEL_ARGS[@]+"${PYTEST_PARALLEL_ARGS[@]}"} --junitxml="$REPORT_DIR/backend.xml"; then
+  BACKEND_ARGS=(${PYTEST_TARGETS[@]+"${PYTEST_TARGETS[@]}"} ${PYTEST_PARALLEL_ARGS[@]+"${PYTEST_PARALLEL_ARGS[@]}"})
+  if ! uv run pytest ${BACKEND_ARGS[@]+"${BACKEND_ARGS[@]}"} --junitxml="$REPORT_DIR/backend.xml"; then
     RUN_FAILURE=1
   fi
 fi
@@ -241,10 +252,15 @@ fi
 if [ "$RUN_E2E" = true ]; then
   rm -f "$REPORT_DIR/e2e.xml"
   echo "==> Running end-to-end tests (persistence: $PERSISTENCE_MODE, parallel: $PARALLEL_DISPLAY)..."
-  if [ "$PERSISTENCE_MODE" = "in-memory" ]; then
-    E2E_ARGS=(tests/e2e --e2e ${PYTEST_PARALLEL_ARGS[@]+"${PYTEST_PARALLEL_ARGS[@]}"} -m "not gitea")
+  if [ "${#PYTEST_TARGETS[@]}" -gt 0 ]; then
+    E2E_TARGETS=("${PYTEST_TARGETS[@]}")
   else
-    E2E_ARGS=(tests/e2e --e2e ${PYTEST_PARALLEL_ARGS[@]+"${PYTEST_PARALLEL_ARGS[@]}"})
+    E2E_TARGETS=(tests/e2e)
+  fi
+  if [ "$PERSISTENCE_MODE" = "in-memory" ]; then
+    E2E_ARGS=("${E2E_TARGETS[@]}" --e2e ${PYTEST_PARALLEL_ARGS[@]+"${PYTEST_PARALLEL_ARGS[@]}"} -m "not gitea")
+  else
+    E2E_ARGS=("${E2E_TARGETS[@]}" --e2e ${PYTEST_PARALLEL_ARGS[@]+"${PYTEST_PARALLEL_ARGS[@]}"})
   fi
   if ! uv run pytest "${E2E_ARGS[@]}" --junitxml="$REPORT_DIR/e2e.xml"; then
     RUN_FAILURE=1
