@@ -892,6 +892,31 @@ test("REQ-008: focus preference persists locally and focused header keeps toggle
   await standard.unmount();
 });
 
+test("ChatArea hides Session View breadcrumb in focus mode while keeping it in developer view and keeping thread details", async () => {
+  const focusedSession = await renderChatArea({ focusMode: true, isSessionView: true });
+  const focusedCrumbs = focusedSession.container.querySelector(".chat-breadcrumbs");
+  assert.ok(focusedCrumbs);
+  assert.equal(focusedCrumbs.querySelector(".crumb-item-session-view"), null);
+  assert.equal(focusedCrumbs.querySelectorAll(".crumb-sep").length, 1);
+  assert.ok(!focusedCrumbs.textContent.includes("Session View"));
+  await focusedSession.unmount();
+
+  const developerSession = await renderChatArea({ focusMode: false, isSessionView: true });
+  const developerCrumbs = developerSession.container.querySelector(".chat-breadcrumbs");
+  assert.ok(developerCrumbs);
+  assert.ok(developerCrumbs.querySelector(".crumb-item-session-view"));
+  assert.equal(developerCrumbs.querySelectorAll(".crumb-sep").length, 2);
+  assert.ok(developerCrumbs.textContent.includes("Session View"));
+  await developerSession.unmount();
+
+  const focusedThread = await renderChatArea({ focusMode: true, isSessionView: false });
+  const threadCrumbs = focusedThread.container.querySelector(".chat-breadcrumbs");
+  assert.ok(threadCrumbs);
+  assert.equal(threadCrumbs.querySelectorAll(".crumb-sep").length, 2);
+  assert.equal(threadCrumbs.querySelector(".crumb-thread")?.textContent, "thread");
+  await focusedThread.unmount();
+});
+
 test("App renders reasoning and tool toggles once inside the top main-panel-tabs bar", async () => {
   const fs = await import("node:fs");
   const path = await import("node:path");

@@ -1161,22 +1161,20 @@ export function ChatArea({
           </span>
           <span className="crumb-item">
             <span className="crumb-session">{sessionName || sessionId || "Session"}</span>
-            <span className="crumb-sep">/</span>
+            {(!focusMode || !isSessionView) && <span className="crumb-sep">/</span>}
           </span>
           {isSessionView ? (
-            <span className="crumb-item crumb-item-thread crumb-item-session-view">
-              <span className="crumb-thread">Session View</span>
-              {!focusMode && (
-                <>
-                  <span className={`thread-mode-badge mode-${currentThreadMode}`}>
-                    {currentModeLabel}
-                  </span>
-                  <span className={`thread-state-badge ${isOpen ? "state-open" : "state-closed"}`}>
-                    {isOpen ? "Active Open Thread" : "Closed Thread"}
-                  </span>
-                </>
-              )}
-            </span>
+            !focusMode && (
+              <span className="crumb-item crumb-item-thread crumb-item-session-view">
+                <span className="crumb-thread">Session View</span>
+                <span className={`thread-mode-badge mode-${currentThreadMode}`}>
+                  {currentModeLabel}
+                </span>
+                <span className={`thread-state-badge ${isOpen ? "state-open" : "state-closed"}`}>
+                  {isOpen ? "Active Open Thread" : "Closed Thread"}
+                </span>
+              </span>
+            )
           ) : (
             <span className="crumb-item crumb-item-thread">
               <span className="crumb-thread">
