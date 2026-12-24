@@ -10,6 +10,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Download,
   Flame,
   GitBranch,
   KeyRound,
@@ -25,9 +26,10 @@ import {
   StickyNote,
   Tag,
   Trash2,
+  Upload,
   Wrench,
 } from "lucide-react";
-import { getAgent, getSession } from "../api/client";
+import { downloadSessionArchive, getAgent, getSession } from "../api/client";
 import type {
   AgentConfig,
   AgentStatus,
@@ -107,6 +109,7 @@ interface SidebarProps {
     sessionId?: string | null,
     threadId?: string | null
   ) => void;
+  onOpenImportSession?: (agentId: string) => void;
   onTogglePin?: (agentId: string, sessionId: string, pinned: boolean) => Promise<void>;
 }
 
@@ -143,6 +146,7 @@ export function Sidebar({
   onReorderSessions,
   onReorderAgents,
   onOpenMetadata,
+  onOpenImportSession,
   onTogglePin,
 }: SidebarProps) {
   const expandedAgentsKey =
@@ -499,6 +503,32 @@ export function Sidebar({
                 <RowActionGroup
                   actions={
                     <>
+                      <button
+                        type="button"
+                        className="icon-action-btn"
+                        data-testid={`session-export-archive-${session.id}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void downloadSessionArchive(agent.id, session.id, {
+                            archived: readOnly,
+                          }).then(({ blob, filename }) => {
+                            const url = URL.createObjectURL(blob);
+                            const link = document.createElement("a");
+                            link.href = url;
+                            link.download = filename;
+                            document.body.appendChild(link);
+                            link.click();
+                            link.remove();
+                            URL.revokeObjectURL(url);
+                          }).catch((err) => {
+                            console.error("Failed to export session archive", err);
+                          });
+                        }}
+                        title="Export Session Archive"
+                        aria-label="Export Session Archive"
+                      >
+                        <Download className="size-3" />
+                      </button>
                       {!readOnly && (
                         <button
                           type="button"
@@ -1473,6 +1503,21 @@ export function Sidebar({
                     <RowActionGroup
                       actions={
                         <>
+                          {!readOnly && onOpenImportSession && (
+                            <button
+                              type="button"
+                              className="icon-action-btn"
+                              data-testid={`agent-import-session-${agent.id}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onOpenImportSession(agent.id);
+                              }}
+                              title="Import Session Archive"
+                              aria-label="Import Session Archive"
+                            >
+                              <Upload className="size-3" />
+                            </button>
+                          )}
                           {!readOnly && (
                             <button
                               type="button"

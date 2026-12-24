@@ -447,6 +447,7 @@ class HarnessStore:
                     position=int(sr.get("position") or 0),
                     provenance=prov,
                     lineage=lineage,
+                    past_ids=[UUID(str(pid)) for pid in (sr.get("past_ids_json") or [])],
                     attempts=hydrated_attempts,
                     head_attempt_id=head_attempt_id,
                     created_at=sr["created_at"],

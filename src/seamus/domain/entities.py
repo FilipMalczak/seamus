@@ -537,6 +537,7 @@ class Session(BaseModel):
     position: int = 0
     provenance: SessionBranchProvenance | None = None
     lineage: list[SessionBranchProvenance] = Field(default_factory=list)
+    past_ids: list[UUID] = Field(default_factory=list)
     attempts: dict[UUID, Attempt] = Field(default_factory=dict)
     head_attempt_id: UUID | None = None
     metadata: EntityMetadata = Field(default_factory=EntityMetadata)

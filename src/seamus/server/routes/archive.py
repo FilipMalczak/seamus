@@ -19,11 +19,9 @@ from seamus.config.settings import get_system_settings_store
 from seamus.domain.artifacts import ArtifactInfo
 from seamus.domain.entities import Agent, Attempt, Session, Thread
 from seamus.domain.resolution import EntityNotFoundError
-from seamus.export.transcript import (
-    BranchMarker,
-    TranscriptContext,
-    build_session_timeline,
-    render_transcript,
+from seamus.export.archive import (
+    SessionArchiveError,
+    export_session_archive_bytes,
 )
 from seamus.harness.archive import (
     AmbiguousArchiveIdentifier,
@@ -31,7 +29,6 @@ from seamus.harness.archive import (
     ArchiveIndex,
     archive_org_name,
     get_archive_workspace_cache,
-    load_all_session_events,
     load_archive_index,
     load_thread_events,
     resolve_archived_agent,
@@ -48,12 +45,10 @@ from seamus.harness.messages import (
     build_thread_chat_messages,
     paginate_chat_messages,
 )
+from seamus.persistence.db.repository import SqlPersistenceRepository
 from seamus.persistence.workspace import get_workspace_manager
 from seamus.server.routes.sessions import (
-    _format_transcript_time,
     _load_usage_inspect_info,
-    _normalize_transcript_usage,
-    _resolve_transcript_options,
     _to_session_detail,
     attempt_to_detail,
     attempt_to_summary,
@@ -401,30 +396,14 @@ async def get_archived_thread_messages(
 
 
 @router.get(
-    f"{_PREFIX}/transcript",
-    responses={200: {"content": {"text/markdown": {}}}},
+    f"{_PREFIX}/export",
+    responses={200: {"content": {"application/gzip": {}}}},
 )
-async def get_archived_transcript(
+async def export_archived_session_archive(
     agent_identifier: str,
     session_identifier: str,
-    preset: str | None = None,
-    include_header: bool | None = None,
-    include_synthetic: bool | None = None,
-    include_supervisory: bool | None = None,
-    include_artifacts: bool | None = None,
-    include_health: bool | None = None,
-    include_errors: bool | None = None,
-    include_inference_stopped: bool | None = None,
-    include_daemons: bool | None = None,
-    include_comments: bool | None = None,
-    include_reasoning: bool | None = None,
-    include_tool_calls: bool | None = None,
-    include_timestamps: bool | None = None,
-    include_hidden_summaries: bool | None = None,
-    include_rewound: bool | None = None,
-    max_message_chars: int | None = None,
 ) -> Response:
-    """Render an archived session's merged timeline as Markdown."""
+    """Export an archived session into a single portable ``.tar.gz`` archive."""
     index = await _archive_index()
     try:
         agent, session = _load_session(index, agent_identifier, session_identifier)
@@ -433,83 +412,27 @@ async def get_archived_transcript(
     except EntityNotFoundError as exc:
         raise _not_found(exc) from exc
 
-    options = _resolve_transcript_options(
-        preset=preset,
-        overrides={
-            "include_header": include_header,
-            "include_synthetic": include_synthetic,
-            "include_supervisory": include_supervisory,
-            "include_artifacts": include_artifacts,
-            "include_health": include_health,
-            "include_errors": include_errors,
-            "include_inference_stopped": include_inference_stopped,
-            "include_daemons": include_daemons,
-            "include_comments": include_comments,
-            "include_reasoning": include_reasoning,
-            "include_tool_calls": include_tool_calls,
-            "include_timestamps": include_timestamps,
-            "include_hidden_summaries": include_hidden_summaries,
-            "include_rewound": include_rewound,
-            "max_message_chars": max_message_chars,
-        },
-    )
-    if options is None:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=f"Unknown transcript preset: {preset}"
+    sql_repo = SqlPersistenceRepository()
+    cache = get_archive_workspace_cache()
+    dirs = await cache.ensure(agent, session, agent_archived=index.is_agent_archived(agent))
+    session_dir_override = dirs.session_dir if dirs.available else None
+
+    try:
+        archive_bytes, filename = await export_session_archive_bytes(
+            agent=agent,
+            session=session,
+            sql_repo=sql_repo,
+            session_dir_override=session_dir_override,
+            archived=True,
         )
-
-    await load_all_session_events(session)
-    attempts_by_id = {str(a.id): a for a in session.attempts.values()}
-    timeline = build_session_timeline(session, attempts_by_id=attempts_by_id, options=options)
-
-    dirs = await _ensure_dirs(agent, session, index)
-    artifact_titles = _archive_artifact_title_map(dirs.artifacts_dir) if dirs.available else {}
-    ctx = TranscriptContext(
-        agent_name=agent.name,
-        session_name=session.name,
-        session_id=str(session.id),
-        attempt_index=session.head_attempt.index,
-        attempt_count=len(session.attempts),
-        attempt_status=session.head_attempt.status.value,
-        thread_count=len(session.all_threads()),
-        model_name=session.config.model_name,
-        provider_format=session.config.inference.format.value,
-        created_at=_format_transcript_time(session.created_at),
-        last_touched_at=_format_transcript_time(session.last_touched_at),
-        usage=_normalize_transcript_usage(
-            await _load_usage_inspect_info(
-                agent_id=agent.id,
-                session_id=session.id,
-                attempt_id=session.head_attempt_id,
-                thread_id=None,
-            )
-        ),
-        artifact_titles=artifact_titles,
-        branches=tuple(
-            BranchMarker(
-                anchor_bubble_id=prov.parent_message_id,
-                parent_session_name=prov.parent_session_name,
-                position=prov.branch_position,
-            )
-            for prov in (session.lineage or ([session.provenance] if session.provenance else []))
-        ),
-    )
+    except SessionArchiveError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
     return Response(
-        content=render_transcript(timeline, options, ctx),
-        media_type="text/markdown; charset=utf-8",
+        content=archive_bytes,
+        media_type="application/gzip",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
-
-
-def _archive_artifact_title_map(artifacts_dir: Any) -> dict[str, str]:
-    """Best-effort uuid -> display title map from restored archived artifacts."""
-    try:
-        return {
-            artifact.uuid: artifact.title or artifact.manifest.name
-            for artifact in ArtifactResolver(artifacts_dir).list_artifacts()
-        }
-    except Exception:
-        return {}
 
 
 @router.get(f"{_PREFIX}/inspect", response_model=AgentInspectReport)

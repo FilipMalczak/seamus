@@ -1,3 +1,5 @@
+> **SUPERSEDED** by [0143: Portable Session Export and Import](./0143-session-export-import.md). Markdown transcript export was removed in favor of full `.seamus.tar.gz` session archive export and import.
+
 # 0111: Session Transcript Export as PR-Pasteable Markdown
 
 

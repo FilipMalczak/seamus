@@ -433,6 +433,7 @@ class SessionDetailResponse(BaseModel):
     active_plan_id: str | None = None
     provenance: SessionBranchProvenance | None = None
     lineage: list[SessionBranchProvenance] = Field(default_factory=list)
+    past_ids: list[UUID] = Field(default_factory=list)
     head_attempt_id: UUID | None = None
     attempt_count: int = 1
     attempts: list[AttemptSummaryResponse] = Field(default_factory=list)
@@ -440,6 +441,17 @@ class SessionDetailResponse(BaseModel):
     runnability: RunnabilityStatus = Field(default_factory=RunnabilityStatus)
     metadata: EntityMetadataSchema = Field(default_factory=EntityMetadataSchema)
     pinned: bool = False
+
+
+class SessionImportResponse(BaseModel):
+    """Response returned after importing a session archive under a target agent."""
+
+    session: SessionSummaryResponse
+    uuid_remapped: bool = False
+    past_ids: list[UUID] = Field(default_factory=list)
+    credentials_created: list[str] = Field(default_factory=list)
+    credentials_reused: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
 
 
 class ArchiveWorkspaceState(BaseModel):

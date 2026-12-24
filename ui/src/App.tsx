@@ -40,6 +40,7 @@ import { ConfigModal } from "./components/ConfigModal";
 import { GitDetailsView } from "./components/GitDetailsView";
 import { Header } from "./components/Header";
 import { MetadataModal, type MetadataScope } from "./components/MetadataModal";
+import { ImportSessionModal } from "./components/ImportSessionModal";
 import { SettingsModal } from "./components/SettingsModal";
 import { Sidebar, type SidebarMode } from "./components/Sidebar";
 import { TerminalView } from "./components/TerminalView";
@@ -393,6 +394,8 @@ export function App() {
     setSessionPinned,
     refreshTree,
   } = useAgentsTree(sidebarMode);
+
+  const [importSessionAgentId, setImportSessionAgentId] = useState<string | null>(null);
 
   const [liveCostDeltas, setLiveCostDeltas] = useState<{
     agents: Record<string, number>;
@@ -792,6 +795,7 @@ export function App() {
           onReorderSessions={reorderSessions}
           onReorderAgents={reorderAgents}
           onOpenMetadata={handleOpenMetadata}
+          onOpenImportSession={(agentId) => setImportSessionAgentId(agentId)}
         />
 
         <div
@@ -1287,6 +1291,18 @@ export function App() {
         initialSettings={systemSettings}
         onClose={() => setIsSettingsModalOpen(false)}
         onSave={handleSaveSystemSettings}
+      />
+
+      <ImportSessionModal
+        key={importSessionAgentId ?? "closed"}
+        isOpen={Boolean(importSessionAgentId)}
+        agents={agents}
+        initialAgentId={importSessionAgentId}
+        onClose={() => setImportSessionAgentId(null)}
+        onImported={async (res, targetAgentId) => {
+          await refreshTree();
+          selectSession(targetAgentId, res.session.id);
+        }}
       />
     </div>
   );

@@ -99,6 +99,10 @@ def _apply_additive_migrations(sync_conn: Any) -> None:
             sync_conn.exec_driver_sql(
                 f"ALTER TABLE sessions ADD COLUMN metadata_json {json_col_ddl}"
             )
+        if "past_ids_json" not in session_cols:
+            sync_conn.exec_driver_sql(
+                f"ALTER TABLE sessions ADD COLUMN past_ids_json {json_col_ddl}"
+            )
 
     if "attempts" in existing_tables:
         attempt_cols = {col["name"] for col in inspector.get_columns("attempts")}

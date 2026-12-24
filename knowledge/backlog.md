@@ -131,20 +131,6 @@ Persistent record of work intentionally left outstanding across the project, mai
 - **Provenance**: [0107-composer-drafts-and-tree-expansion-persistence.md](../decisions/0107-composer-drafts-and-tree-expansion-persistence.md), [0120-collapsible-status-groups.md](../decisions/0120-collapsible-status-groups.md), `ui/src/utils/treeExpansion.ts`.
 
 
-### Redaction and Normalization of Exported Session Transcripts
-- **Description**: The exported transcript ([REQ-072](./requirements.md#req-072-session-transcript-export-as-pr-pasteable-markdown)) is emitted verbatim: it can contain absolute host paths, workspace-internal identifiers, credential *references* (never resolved secrets), and session-specific noise that is meaningless in a public PR description. A future pass should offer opt-in normalization — rewriting absolute paths to repository-relative ones, collapsing long ids, and applying an explicit deny-list — before the Markdown is generated.
-- **Why Deferred**: The export is a manual, operator-reviewed copy-to-PR action, and secret values never reach the transcript (credentials resolve to opaque references). Heuristic rewriting risks mangling legitimate content, so a wrong normalization is worse than none.
-- **Revisit Trigger**: The first time a transcript has to be scrubbed by hand before pasting, or when exports start being shared outside the operator's own PRs.
-- **Provenance**: [0111-session-transcript-export.md](../decisions/0111-session-transcript-export.md), `src/seamus/export/transcript.py`.
-
-
-### Automated PR-Body Attachment of Session Transcripts
-- **Description**: After a merged `dogfood` PR, its description currently has to be edited by hand with the exported transcript. A future capability could attach the rendered Markdown to the Sync PR body (or a dedicated comment) automatically on accept/merge, keyed by the accepting session.
-- **Why Deferred**: Writing to a PR description is a mutation of the deliverable surface and needs its own review/idempotency semantics (re-merge, re-export, manual edits) plus a decision about which preset is authoritative. The manual Export → Copy → paste path has none of those hazards.
-- **Revisit Trigger**: Once the export is used routinely for every dogfood PR, or when the operator asks for the transcript to be part of the delivered artifact rather than a copy-paste step.
-- **Provenance**: [0111-session-transcript-export.md](../decisions/0111-session-transcript-export.md), [REQ-072](./requirements.md#req-072-session-transcript-export-as-pr-pasteable-markdown).
-
-
 ### Time-Window Budget Rules (Spend per Clock Interval)
 - **Description**: `when_over_budget: "complain"` counts inferences since the last complaint (`complaint_interval_inferences`), not elapsed time, so an operator cannot express "tell me if a session burns more than \$5 per hour" or cap a rolling hourly window. A future extension would add a clock-window dimension to `BudgetRule` (window duration + sliding/fixed semantics) alongside the existing cumulative allowance.
 - **Why Deferred**: Per-clause time windows need their own reset semantics, a wall-clock source that survives restarts, and rehydration from events; the inference-counted cadence covers the "this run is drifting" case that motivated [REQ-079](./requirements.md#req-079-spend-budgets-and-exhaustion-policies) at a fraction of the complexity.
@@ -481,6 +467,13 @@ Persistent record of work intentionally left outstanding across the project, mai
 - **Why Deferred**: Initial forge integration ([0138-01-forges-and-pull-requests.md](../decisions/0138-01-forges-and-pull-requests.md)) scopes to PR creation, branch selection, and AI-assisted title/description generation. Review-thread ingestion and reply workflows require dedicated UI surfaces, forge API pagination/mutation methods, and clear rules for whether/when comments become agent-visible.
 - **Revisit Trigger**: When operators want to review and respond to external PR feedback or feed PR review comments directly into an agent session from Seamus.
 - **Provenance**: [0138-01-forges-and-pull-requests.md](../decisions/0138-01-forges-and-pull-requests.md), `src/seamus/forges/`.
+
+
+### Standalone Session Archive Replay Tool
+- **Description**: Build a standalone replay tool that loads an exported `.seamus.tar.gz` session archive without requiring a full Seamus backend/database/sandbox stack and animates a Seamus-like UI to mimic the conversation, tool calls, daemon answers, and thread transitions happening over time (e.g., for attaching interactive session replays to PRs for documentation and review).
+- **Why Deferred**: [0143-session-export-import.md](../decisions/0143-session-export-import.md) establishes the portable `.seamus.tar.gz` archive format, export/import endpoints, and Markdown transcript derivation first. The standalone animated player is a separate presentation layer out of scope for the initial export/import milestone.
+- **Revisit Trigger**: Next priority in the session export/import subdomain once archive export and import are landed.
+- **Provenance**: [0143-session-export-import.md](../decisions/0143-session-export-import.md), `src/seamus/export/archive.py`.
 
 
 ## Technical debt

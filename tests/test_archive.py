@@ -577,17 +577,6 @@ async def test_archived_unavailable_artifacts_and_diff(
     assert payload["note"]
 
 
-async def test_archived_transcript_includes_messages(
-    archive_env: tuple[ArchivedFixture, AsyncClient],
-) -> None:
-    fixture, client = archive_env
-    res = await client.get(f"{_archived_base(fixture)}/transcript")
-    assert res.status_code == 200
-    assert res.headers["content-type"].startswith("text/markdown")
-    assert "first" in res.text
-    assert "second" in res.text
-
-
 async def test_archive_router_has_no_entity_mutations(
     archive_env: tuple[ArchivedFixture, AsyncClient],
 ) -> None:
