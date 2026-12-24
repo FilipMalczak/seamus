@@ -1,4 +1,4 @@
-# 0142. Explicit Git Client Abstraction
+# 0142. Explicit Git Encapsulation
 
 ## Decision
 

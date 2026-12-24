@@ -17,7 +17,7 @@ Interfaces, protocols, abstract base classes, implementations, package boundarie
 - `components/ConfigModal`: Interactive in-browser JSON editor for config templates and entity configs.
 
 ### `seamus.git` (`src/seamus/git`)
-- Standard-library-only Git client abstraction encapsulating all Git CLI and repository operations ([0142-git-abstraction.md](../decisions/0142-git-abstraction.md)).
+- Standard-library-only Git client abstraction encapsulating all Git CLI and repository operations ([0142-git-encapsulation.md](../decisions/0142-git-encapsulation.md)).
 - `GitClient` (`Protocol`): Runtime-checkable contract covering repository inspection (`is_repo`, `rev_parse`, `current_branch`, `cat_file_exists`, `rev_list_count`, `merge_base`), status/diff/log (`status`, `diff_names`, `diff_stat`, `log_grep_hashes`, `describe`), config/remotes (`config_get`, `config_set`, `list_remotes`, `remote_add`, `remote_set_url`, `ls_remote`), lifecycle/sync (`init`, `clone`, `checkout`, `switch_detach`, `fetch`, `pull`, `push`, `rebase_abort`), index/trees/bundles (`add`, `commit`, `archive_tree`, `read_tree`, `write_tree`, `bundle_create`), and low-level command pass-through (`run`, `run_bytes`).
 - `GitResult` / `GitBytesResult` / `GitError`: Typed text/binary command results and checked-execution error.
 - `GitHttpHeaderAuth` / `GitLoginPasswordAuth` / `GitSshKeyAuth` (`GitAuth`): Ephemeral in-memory credential descriptors with automatic output/error secret scrubbing (`scrub_secrets`).
