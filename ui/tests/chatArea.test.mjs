@@ -940,6 +940,85 @@ test("ChatArea renders initial THREAD_TRANSITION (is_first: true) from SSE strea
   }
 });
 
+test("ChatArea suppresses compact stream separators in focus mode even when compactMode is enabled", async () => {
+  const messagesPayload = {
+    messages: [
+      {
+        id: "transition-t1",
+        role: "system",
+        text: "",
+        timestamp: "2026-01-01T00:00:00Z",
+        threadTransition: {
+          threadId: THREAD_ID,
+          threadName: "Initial",
+          mode: "plan",
+          phase: "discuss",
+          modeLabel: "plan/discuss",
+        },
+      },
+      {
+        id: "u1",
+        role: "user",
+        text: "Hello",
+        timestamp: "2026-01-01T00:00:01Z",
+      },
+      {
+        id: "a1",
+        role: "assistant",
+        text: "Answer",
+        timestamp: "2026-01-01T00:00:02Z",
+        hiddenBefore: {
+          "a1-text": {
+            reasoningCount: 1,
+            toolCallCount: 2,
+            pixelKinds: ["reasoning", "tool", "tool"],
+          },
+        },
+        parts: [{ id: "a1-text", type: "text", content: "Answer" }],
+      },
+    ],
+    total_bubbles: 3,
+    has_more_before: false,
+    has_more_after: false,
+    trailingHidden: {
+      reasoningCount: 1,
+      toolCallCount: 1,
+      pixelKinds: ["reasoning", "tool"],
+    },
+  };
+
+  const focused = await renderChatArea({
+    focusMode: true,
+    isSessionView: true,
+    compactMode: true,
+    showReasoning: false,
+    showToolCalls: false,
+    onMessages: async () =>
+      new Response(JSON.stringify(messagesPayload), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+  });
+  assert.equal(focused.container.querySelector(".compact-stream-separator"), null);
+  assert.ok(focused.container.querySelector(".thread-transition-separator"));
+  await focused.unmount();
+
+  const developer = await renderChatArea({
+    focusMode: false,
+    isSessionView: true,
+    compactMode: true,
+    showReasoning: false,
+    showToolCalls: false,
+    onMessages: async () =>
+      new Response(JSON.stringify(messagesPayload), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+  });
+  assert.ok(developer.container.querySelector(".compact-stream-separator"));
+  await developer.unmount();
+});
+
 test("App renders reasoning and tool toggles once inside the top main-panel-tabs bar", async () => {
   const fs = await import("node:fs");
   const path = await import("node:path");

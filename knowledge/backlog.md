@@ -795,6 +795,8 @@ Persistent record of work intentionally left outstanding across the project, mai
 
 - UI around compact mode: instead of `[...] | [A] [B]` make two dropdowns: `[...] [<eye icon>]` which list bubble types and have checkboxes; whats checked in ... gets compacted, whats checked in the eye one gets shown normally; we should add the [...] to the bottom of map panel too to enable compacted sections in focused mode
 
+- we should present "branched off here" (both directions - where other session spawned from current, but also were did current one spawn from another session) markers in convoersation map too
+
 - unarchive agents and sessions (no explicit "unarchive agent" - as soon as any session unarchives or branches off, as soon as there is any non-archived session, agent is not archived)
 
 - session and agent metadata and search - not just label, but also notes on agent/session/thread + notes inlined in event stream

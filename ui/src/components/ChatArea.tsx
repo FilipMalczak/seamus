@@ -714,7 +714,8 @@ export function ChatArea({
   // messages. Fetched-pruned messages carry backend `hiddenBefore` maps and
   // ignore this; live messages accumulate gaps locally, seeded once with the
   // fetched tail's trailing summary (only when hidden content was omitted).
-  const compactModeActive = compactMode && (!showReasoning || !showToolCalls);
+  const compactModeActive =
+    !focusMode && compactMode && (!showReasoning || !showToolCalls);
   const compactGaps = useMemo(
     () =>
       compactModeActive
@@ -1752,7 +1753,7 @@ export function ChatArea({
                     showReasoning={showReasoning}
                     showToolCalls={showToolCalls}
                     showSubagents={showSubagents}
-                    compactMode={compactMode}
+                    compactMode={!focusMode && compactMode}
                     compactGaps={compactGaps ?? undefined}
                     isSessionPaused={isToolsPaused}
                     readOnly={archived}
