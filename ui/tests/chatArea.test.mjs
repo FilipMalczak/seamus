@@ -305,7 +305,6 @@ test("focus mode presents a minimal header and distinguishes ready, working, and
   assert.equal(ready.container.querySelector(".thread-mode-badge"), null);
   assert.equal(ready.container.querySelector(".thread-state-badge"), null);
   assert.equal(ready.container.querySelector(".status-pill"), null);
-  assert.equal(ready.container.querySelector(".session-export-btn"), null);
   const readyButton = ready.container.querySelector(".focus-activity-ready");
   assert.ok(readyButton?.disabled);
   assert.equal(ready.container.querySelector("[data-testid='focus-wip-indicator']"), null);

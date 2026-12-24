@@ -42,11 +42,10 @@
 5. **Mid-Turn Safety on Import**:
    - Imported sessions never auto-resume an in-flight LLM turn: any thread that was `AWAITING_LLM` or `EXECUTING_TOOL` at export time is normalized to `AWAITING_USER` with `session.paused = True`.
 
-6. **Transcript Derivation & UI Integration**:
-   - `render_transcript_from_archive(archive_bytes, options)` derives the Markdown transcript directly from an exported archive without requiring a running Seamus server or database.
-   - **UI**:
-     - `ChatArea.tsx` renames `.transcript-export-btn` to `.session-export-btn` and opens the unified **Export Session** modal (`TranscriptExportModal.tsx`), which leads with **Download Archive (`.seamus.tar.gz`)** alongside **Markdown Transcript** generation. Both live and archived sessions are exportable (`GET /api/v-alpha/agent/{agent}/session/{session}/export` and `GET /api/v-alpha/archive/agent/{agent}/session/{session}/export`).
-     - `Sidebar.tsx` adds a grayed **Import Session Archive** icon inside the agent-level `RowActionGroup` (sliders expando), opening `ImportSessionModal.tsx` (`POST /api/v-alpha/agent/{agent}/sessions/import`) where the operator picks/confirms the landing agent and uploads the archive.
+6. **UI Integration**:
+   - `Sidebar.tsx` adds a grayed **Export Session Archive** (`Download`) icon inside each session's `RowActionGroup` (available for both active and archived sessions, calling `GET /api/v-alpha/agent/{agent}/session/{session}/export` or `GET /api/v-alpha/archive/agent/{agent}/session/{session}/export`).
+   - `Sidebar.tsx` adds a grayed **Import Session Archive** (`Upload`) icon inside each agent's `RowActionGroup` (sliders expando), opening `ImportSessionModal.tsx` (`POST /api/v-alpha/agent/{agent}/sessions/import`) where the operator picks/confirms the landing agent and uploads the archive.
+   - Legacy Markdown transcript export ([0111-SUPERSEDED-session-transcript-export.md](./0111-SUPERSEDED-session-transcript-export.md)) is removed.
 
 7. **Deferred Follow-Up**:
    - A standalone **Session Archive Replay Tool** (animating a Seamus-like UI over time from an exported archive for PR documentation without running full Seamus) is out of scope and recorded in [backlog.md](../knowledge/backlog.md#deferred).
@@ -55,4 +54,4 @@
 
 - Sessions are now portable across Seamus instances and selectively back-up-able as single checksummed files.
 - `sessions` gains an additive `past_ids_json` column (`ALTER TABLE` idempotent upgrade).
-- Both active and archived sessions can be exported, and Markdown transcripts remain derivable from the same archive representation.
+- Both active and archived sessions can be exported as single checksummed files.

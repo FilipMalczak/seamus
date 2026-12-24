@@ -45,13 +45,6 @@ from seamus.domain.entities import (
     ThreadComment,
     TodoItem,
 )
-from seamus.export.transcript import (
-    BranchMarker,
-    TranscriptContext,
-    TranscriptOptions,
-    build_session_timeline,
-    render_transcript,
-)
 from seamus.git import get_git_client
 from seamus.persistence.db.repository import SqlPersistenceRepository
 from seamus.persistence.events import serialize_event_for_storage
@@ -728,59 +721,6 @@ def _reconstruct_domain_from_members(
         metadata=EntityMetadata.model_validate(sess_meta.get("metadata") or {}),
     )
     return session, raw_events_by_thread, comments_by_thread, usage_raw
-
-
-def render_transcript_from_archive(
-    archive_bytes: bytes,
-    options: TranscriptOptions | None = None,
-) -> str:
-    """Derive a PR-pasteable Markdown transcript directly from an exported session archive."""
-    manifest, members = _unpack_and_verify_archive(archive_bytes)
-    session, _, _, usage_raw = _reconstruct_domain_from_members(members)
-    opts = options or TranscriptOptions()
-
-    total_in = sum(int(u.get("input_tokens") or 0) for u in usage_raw)
-    total_out = sum(int(u.get("output_tokens") or 0) for u in usage_raw)
-    total_cost = sum(
-        Decimal(str(u["cost_usd"])) for u in usage_raw if u.get("cost_usd") is not None
-    )
-    usage_dict: dict[str, Any] | None = None
-    if usage_raw:
-        usage_dict = {
-            "total_calls": len(usage_raw),
-            "total_input_tokens": total_in,
-            "total_output_tokens": total_out,
-            "total_cost_usd": float(total_cost),
-            "formatted_cost": f"${total_cost:.4f}",
-        }
-
-    branches: list[BranchMarker] = []
-    if session.provenance and session.provenance.parent_message_id:
-        branches.append(
-            BranchMarker(
-                anchor_bubble_id=session.provenance.parent_message_id,
-                parent_session_name=session.provenance.parent_session_name,
-                position=session.provenance.branch_position,
-            )
-        )
-
-    timeline = build_session_timeline(session)
-    ctx = TranscriptContext(
-        agent_name=manifest.source_agent_name,
-        session_name=session.custom_name or session.daemon_name,
-        session_id=str(session.id),
-        attempt_index=session.head_attempt.index,
-        attempt_count=len(session.attempts),
-        attempt_status=session.head_attempt.status.value,
-        thread_count=len(session.resolve_attempt_threads()),
-        model_name=session.config.model_name,
-        provider_format=session.config.inference.format.value,
-        created_at=session.created_at.strftime("%Y-%m-%d %H:%M UTC"),
-        last_touched_at=session.last_touched_at.strftime("%Y-%m-%d %H:%M UTC"),
-        usage=usage_dict,
-        branches=tuple(branches),
-    )
-    return render_transcript(timeline, opts, ctx)
 
 
 def _unique_imported_session_name(candidate: str | None, existing_names: set[str]) -> str | None:

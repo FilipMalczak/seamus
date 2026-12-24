@@ -763,42 +763,6 @@ export async function getThreadMessages(
   return handleResponse<PaginatedMessagesResponse>(res);
 }
 
-export interface TranscriptExportOptions {
-  preset?: "pr" | "showcase" | "audit" | "minimal";
-  include_header?: boolean;
-  include_synthetic?: boolean;
-  include_supervisory?: boolean;
-  include_artifacts?: boolean;
-  include_health?: boolean;
-  include_errors?: boolean;
-  include_inference_stopped?: boolean;
-  include_daemons?: boolean;
-  include_comments?: boolean;
-  include_reasoning?: boolean;
-  include_tool_calls?: boolean;
-  include_timestamps?: boolean;
-  include_hidden_summaries?: boolean;
-  include_rewound?: boolean;
-  max_message_chars?: number;
-}
-
-
-function buildTranscriptQuery(options?: TranscriptExportOptions): string {
-  const params = new URLSearchParams();
-  if (!options) return "";
-  if (options.preset) params.set("preset", options.preset);
-  for (const [key, value] of Object.entries(options)) {
-    if (key === "preset" || value === undefined) continue;
-    if (typeof value === "boolean") {
-      params.set(key, String(value));
-    } else if (typeof value === "number") {
-      params.set(key, String(value));
-    }
-  }
-  return params.toString() ? `?${params.toString()}` : "";
-}
-
-
 export interface SessionImportResponse {
   session: {
     id: string;
@@ -857,37 +821,6 @@ export async function importSessionArchive(
     }
   );
   return handleResponse<SessionImportResponse>(res);
-}
-
-/**
- * Fetch the session transcript as Markdown.
- *
- * `handleResponse` parses JSON, so the error path is spelled out here: the
- * backend answers with a Markdown body on success and a JSON `detail` on error.
- */
-export async function getSessionTranscript(
-  agentId: string,
-  sessionId: string,
-  options?: TranscriptExportOptions
-): Promise<string> {
-  const qs = buildTranscriptQuery(options);
-  const res = await fetch(
-    `${BASE_URL}/agent/${encodeURIComponent(agentId)}/session/${encodeURIComponent(sessionId)}/transcript${qs}`
-  );
-  if (!res.ok) {
-    let detail = `Request failed: ${res.status}`;
-    try {
-      const text = await res.text();
-      if (text) {
-        const parsed = JSON.parse(text);
-        detail = typeof parsed?.detail === "string" ? parsed.detail : text;
-      }
-    } catch {
-      // Non-JSON error body: keep the status-based message.
-    }
-    throw new Error(detail);
-  }
-  return res.text();
 }
 
 
@@ -1776,29 +1709,6 @@ export async function getArchivedThreadMessages(
     `${archiveBase(agentId, sessionId)}/thread/${encodeURIComponent(threadId)}/messages${qs}`
   );
   return handleResponse<PaginatedMessagesResponse>(res);
-}
-
-export async function getArchivedTranscript(
-  agentId: string,
-  sessionId: string,
-  options?: TranscriptExportOptions
-): Promise<string> {
-  const qs = buildTranscriptQuery(options);
-  const res = await fetch(`${archiveBase(agentId, sessionId)}/transcript${qs}`);
-  if (!res.ok) {
-    let detail = `Request failed: ${res.status}`;
-    try {
-      const text = await res.text();
-      if (text) {
-        const parsed = JSON.parse(text);
-        detail = typeof parsed?.detail === "string" ? parsed.detail : text;
-      }
-    } catch {
-      // Non-JSON error body: keep the status-based message.
-    }
-    throw new Error(detail);
-  }
-  return res.text();
 }
 
 export async function getArchivedInspection(

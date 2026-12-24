@@ -2,9 +2,6 @@
 
 import asyncio
 import logging
-from collections.abc import Mapping
-from dataclasses import replace
-from datetime import UTC, datetime
 from typing import Annotated, Any
 from uuid import UUID
 
@@ -25,16 +22,6 @@ from seamus.export.archive import (
     SessionArchiveError,
     export_session_archive_bytes,
 )
-from seamus.export.transcript import (
-    DEFAULT_PRESET,
-    PRESETS,
-    BranchMarker,
-    TranscriptContext,
-    TranscriptOptions,
-    build_session_timeline,
-    render_transcript,
-)
-from seamus.harness.artifacts import ArtifactResolver
 from seamus.harness.budget import BudgetEvaluator
 from seamus.harness.comments import resolve_anchor_seq
 from seamus.harness.health import HealthSnapshot, SessionHealthSupervisor
@@ -498,154 +485,6 @@ async def export_session_archive(
         media_type="application/gzip",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
-
-
-@router.get(
-    "/{session_identifier}/transcript",
-    responses={200: {"content": {"text/markdown": {}}}},
-)
-async def get_session_transcript(
-    agent_identifier: str,
-    session_identifier: str,
-    preset: str | None = None,
-    include_header: bool | None = None,
-    include_synthetic: bool | None = None,
-    include_supervisory: bool | None = None,
-    include_artifacts: bool | None = None,
-    include_health: bool | None = None,
-    include_errors: bool | None = None,
-    include_inference_stopped: bool | None = None,
-    include_daemons: bool | None = None,
-    include_comments: bool | None = None,
-    include_reasoning: bool | None = None,
-    include_tool_calls: bool | None = None,
-    include_timestamps: bool | None = None,
-    include_hidden_summaries: bool | None = None,
-    include_rewound: bool | None = None,
-    max_message_chars: int | None = None,
-) -> Response:
-    """Render the whole session's merged timeline as PR-pasteable Markdown."""
-    store = get_harness_store()
-    try:
-        agent = store.resolve_agent(agent_identifier)
-        session = resolve_session(agent, session_identifier)
-    except EntityNotFoundError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
-
-    options = _resolve_transcript_options(
-        preset=preset,
-        overrides={
-            "include_header": include_header,
-            "include_synthetic": include_synthetic,
-            "include_supervisory": include_supervisory,
-            "include_artifacts": include_artifacts,
-            "include_health": include_health,
-            "include_errors": include_errors,
-            "include_inference_stopped": include_inference_stopped,
-            "include_daemons": include_daemons,
-            "include_comments": include_comments,
-            "include_reasoning": include_reasoning,
-            "include_tool_calls": include_tool_calls,
-            "include_timestamps": include_timestamps,
-            "include_hidden_summaries": include_hidden_summaries,
-            "include_rewound": include_rewound,
-            "max_message_chars": max_message_chars,
-        },
-    )
-    if options is None:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=f"Unknown transcript preset: {preset}"
-        )
-
-    # The merged timeline walks Attempt ancestors, so every thread needs its events.
-    for thread in session.all_threads().values():
-        await store.ensure_thread_events_loaded(session, thread.id)
-
-    attempts_by_id = {str(a.id): a for a in session.attempts.values()}
-    timeline = build_session_timeline(session, attempts_by_id=attempts_by_id, options=options)
-
-    ctx = TranscriptContext(
-        agent_name=agent.name,
-        session_name=session.name,
-        session_id=str(session.id),
-        attempt_index=session.head_attempt.index,
-        attempt_count=len(session.attempts),
-        attempt_status=session.head_attempt.status.value,
-        thread_count=len(session.all_threads()),
-        model_name=session.config.model_name,
-        provider_format=session.config.inference.format.value,
-        created_at=_format_transcript_time(session.created_at),
-        last_touched_at=_format_transcript_time(session.last_touched_at),
-        usage=_normalize_transcript_usage(
-            await _load_usage_inspect_info(
-                agent_id=agent.id,
-                session_id=session.id,
-                attempt_id=session.head_attempt_id,
-                thread_id=None,
-            )
-        ),
-        artifact_titles=_artifact_title_map(agent.id, session.id),
-        branches=tuple(
-            BranchMarker(
-                anchor_bubble_id=prov.parent_message_id,
-                parent_session_name=prov.parent_session_name,
-                position=prov.branch_position,
-            )
-            for prov in (session.lineage or ([session.provenance] if session.provenance else []))
-        ),
-    )
-    return Response(
-        content=render_transcript(timeline, options, ctx),
-        media_type="text/markdown; charset=utf-8",
-    )
-
-
-def _resolve_transcript_options(
-    *,
-    preset: str | None,
-    overrides: Mapping[str, bool | int | None],
-) -> TranscriptOptions | None:
-    """Combine a named preset with explicitly supplied flags; ``None`` means "unset"."""
-    name = preset or DEFAULT_PRESET
-    base = PRESETS.get(name)
-    if base is None:
-        return None
-    changes: dict[str, Any] = {key: value for key, value in overrides.items() if value is not None}
-    return replace(base, **changes) if changes else base
-
-
-def _format_transcript_time(value: datetime) -> str:
-    return value.astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC")
-
-
-def _normalize_transcript_usage(info: UsageInspectInfo | None) -> dict[str, Any] | None:
-    """Flatten the session totals the header needs into a plain dict."""
-    if info is None:
-        return None
-    totals = info.session_excluding_daemons
-    return {
-        "input_tokens": totals.input_tokens,
-        "output_tokens": totals.output_tokens,
-        "cached_input_tokens": totals.cached_input_tokens,
-        "reasoning_tokens": totals.reasoning_tokens,
-        "cost_usd": totals.cost_usd,
-        "cost_sources": list(totals.cost_sources),
-    }
-
-
-def _artifact_title_map(agent_id: UUID, session_id: UUID) -> dict[str, str]:
-    """Best-effort uuid -> display title map; artifacts are optional for an export."""
-    try:
-        resolver = ArtifactResolver(
-            get_workspace_manager().get_session_artifacts_dir(agent_id, session_id)
-        )
-        return {
-            artifact.uuid: artifact.title or artifact.manifest.name
-            for artifact in resolver.list_artifacts()
-        }
-    except Exception:
-        logger.debug("Failed to resolve artifact titles for session %s", session_id, exc_info=True)
-        return {}
 
 
 @router.post("/{session_identifier}", response_model=SessionDetailResponse)

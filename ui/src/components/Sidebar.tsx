@@ -10,6 +10,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Download,
   Flame,
   GitBranch,
   KeyRound,
@@ -28,7 +29,7 @@ import {
   Upload,
   Wrench,
 } from "lucide-react";
-import { getAgent, getSession } from "../api/client";
+import { downloadSessionArchive, getAgent, getSession } from "../api/client";
 import type {
   AgentConfig,
   AgentStatus,
@@ -502,6 +503,32 @@ export function Sidebar({
                 <RowActionGroup
                   actions={
                     <>
+                      <button
+                        type="button"
+                        className="icon-action-btn"
+                        data-testid={`session-export-archive-${session.id}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void downloadSessionArchive(agent.id, session.id, {
+                            archived: readOnly,
+                          }).then(({ blob, filename }) => {
+                            const url = URL.createObjectURL(blob);
+                            const link = document.createElement("a");
+                            link.href = url;
+                            link.download = filename;
+                            document.body.appendChild(link);
+                            link.click();
+                            link.remove();
+                            URL.revokeObjectURL(url);
+                          }).catch((err) => {
+                            console.error("Failed to export session archive", err);
+                          });
+                        }}
+                        title="Export Session Archive"
+                        aria-label="Export Session Archive"
+                      >
+                        <Download className="size-3" />
+                      </button>
                       {!readOnly && (
                         <button
                           type="button"

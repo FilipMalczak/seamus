@@ -38,7 +38,6 @@ from seamus.export.archive import (
     SessionArchiveError,
     export_session_archive_bytes,
     import_session_archive,
-    render_transcript_from_archive,
 )
 from seamus.git import get_git_client
 from seamus.harness.daemon_messages import build_daemon_answer_events
@@ -309,11 +308,6 @@ async def test_export_import_roundtrip_and_collision_provenance(tmp_path: Path) 
             cred_store=cred_store,
         )
         assert filename.endswith(".seamus.tar.gz")
-
-        # Verify transcript can be derived directly from the archive
-        md = render_transcript_from_archive(archive_bytes)
-        assert "Hello Seamus!" in md
-        assert "Hi! Ready to help." in md
 
         # Verify credentials.json preserves $secret without resolving
         with tarfile.open(fileobj=io.BytesIO(archive_bytes), mode="r:gz") as tf:

@@ -13,7 +13,6 @@ import {
   ChevronRight,
   Clock,
   Copy,
-  FileText,
   HeartPulse,
   Loader2,
   Maximize2,
@@ -57,7 +56,7 @@ import {
   updateSessionComment,
   updateThreadComment,
 } from "../api/client";
-import { TranscriptExportModal } from "./TranscriptExportModal";import { useInteractionNotifications } from "../hooks/useInteractionNotifications";
+import { useInteractionNotifications } from "../hooks/useInteractionNotifications";
 import { useAutoGrowTextarea } from "../hooks/useAutoGrowTextarea";
 import { computeBubbleSequenceIndices, TRAILING_GAP_KEY, computeCompactGaps, extractBubblesFromMessages } from "../utils/sequence";
 import {
@@ -246,7 +245,6 @@ export function ChatArea({
   const pendingMapTargetRef = useRef<{ id: string; behavior: ScrollBehavior } | null>(null);
   const pendingAnchorRestoreRef = useRef<Array<{ id: string; topOffset: number }> | null>(null);
   const [healthMenuOpen, setHealthMenuOpen] = useState<boolean>(false);
-  const [transcriptOpen, setTranscriptOpen] = useState<boolean>(false);
   const [updatingHealthMode, setUpdatingHealthMode] = useState<boolean>(false);
   const prevVisibilityRef = useRef<{
     showReasoning: boolean;
@@ -1287,17 +1285,6 @@ export function ChatArea({
                 : `${formatCost(threadCostUsd)} / ${formatCost(sessionCostUsd)}`}
             </span>
           )}
-          {!focusMode && <button
-            type="button"
-            className="btn-secondary session-export-btn"
-            data-testid="chat-session-export"
-            title="Export session"
-            disabled={!agentId || !sessionId}
-            onClick={() => setTranscriptOpen(true)}
-          >
-            <FileText className="size-3" />
-            <span>Export</span>
-          </button>}
           {sessionStatus === "ACTIVE" && onSwitchMode && (
             <div className="mode-selector-group" role="group" aria-label="Operational Mode">
               <button
@@ -2086,16 +2073,6 @@ export function ChatArea({
           </button>
         </div>
       </div>
-
-      {!focusMode && transcriptOpen && agentId && sessionId && (
-        <TranscriptExportModal
-          agentId={agentId}
-          sessionId={sessionId}
-          sessionName={sessionName}
-          source={archived ? "archive" : "live"}
-          onClose={() => setTranscriptOpen(false)}
-        />
-      )}
     </main>
   );
 }
