@@ -2578,16 +2578,57 @@ class HarnessStore:
             if attempt is not None
             else list(session.all_threads().values())
         )
+        for thread in search_threads:
+            if not thread.events_loaded:
+                self.ensure_thread_events_loaded_sync(session, thread.id)
+
+        # Resolve synthetic ChatMessageResponse wrapper IDs (e.g. "asst-3" or "asst-3-reasoning")
+        # against the attempt's assembled message list first so attempt-level markers such as
+        # initial THREAD_TRANSITION (and prior threads) match GET .../messages indices, while
+        # still falling back to per-thread aggregation for single-thread callers.
+        lookup_id = resolved_id
+        if resolved_id.startswith("asst-") and not is_legacy and not retry_inference:
+            from seamus.harness.messages import build_attempt_chat_messages
+
+            candidate_attempts = (
+                [attempt] if attempt is not None else list(reversed(session.ordered_attempts()))
+            )
+            attempts_by_id = {str(a.id): a for a in session.attempts.values()}
+            is_reasoning_alias = resolved_id.endswith("-reasoning")
+            base_msg_id = resolved_id[: -len("-reasoning")] if is_reasoning_alias else resolved_id
+            for cand_attempt in candidate_attempts:
+                for t in session.resolve_attempt_threads(cand_attempt):
+                    if not t.events_loaded:
+                        self.ensure_thread_events_loaded_sync(session, t.id)
+                chat_msgs = build_attempt_chat_messages(
+                    cand_attempt, attempts_by_id=attempts_by_id, session=session
+                )
+                matched_msg = next(
+                    (m for m in chat_msgs if m.id == base_msg_id and m.role == "assistant"),
+                    None,
+                )
+                if matched_msg is not None and matched_msg.parts:
+                    if is_reasoning_alias:
+                        chosen_part = next(
+                            (p for p in matched_msg.parts if p.type == "reasoning"),
+                            matched_msg.parts[0],
+                        )
+                    else:
+                        chosen_part = (
+                            matched_msg.parts[0] if position == "before" else matched_msg.parts[-1]
+                        )
+                    if chosen_part.id:
+                        lookup_id = chosen_part.id
+                        break
+
         target_thread: Thread | None = None
         branch_res: _BranchSliceResult | None = None
 
         for thread in search_threads:
-            if not thread.events_loaded:
-                self.ensure_thread_events_loaded_sync(session, thread.id)
             resolved_events = session.resolve_thread_events(thread.id)
             branch_res = self._find_branch_slice_point(
                 thread,
-                resolved_id,
+                lookup_id,
                 position=position,
                 item_type=item_type,
                 retry_inference=retry_inference,
