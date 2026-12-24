@@ -7,7 +7,7 @@ on:
     branches: ["**"]
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
 
 permissions:
@@ -153,7 +153,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        batch: [0, 1, 2, 3, 4, 5]
+        batch: [0, 1, 2, 3, 4, 5, 6, 7]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -169,9 +169,9 @@ jobs:
       - name: Install dependencies
         run: uv sync --frozen
 
-      - name: Run unit and integration tests (docker persistence enabled, batch ${{ matrix.batch }}/6)
+      - name: Run unit and integration tests (docker persistence enabled, batch ${{ matrix.batch }}/8)
         run: |
-          mapfile -t targets < <(python3 scripts/test_batches.py --suite backend --batch "${{ matrix.batch }}" --total 6 --newline)
+          mapfile -t targets < <(python3 scripts/test_batches.py --suite backend --batch "${{ matrix.batch }}" --total 8 --newline)
           ./test.sh --backend --docker --parallel false "${targets[@]}"
 
       - name: Upload Docker JUnit batch report
@@ -273,7 +273,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        batch: [0, 1, 2, 3, 4, 5, 6, 7]
+        batch: [0, 1, 2, 3, 4, 5]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -292,9 +292,9 @@ jobs:
       # The end-to-end suite drives the real harness with the scripted
       # `steerable` inference provider and an in-process sandbox stub, so it
       # needs neither an API key nor a live container.
-      - name: Run end-to-end tests (batch ${{ matrix.batch }}/8)
+      - name: Run end-to-end tests (batch ${{ matrix.batch }}/6)
         run: |
-          mapfile -t targets < <(python3 scripts/test_batches.py --suite e2e --batch "${{ matrix.batch }}" --total 8 --newline)
+          mapfile -t targets < <(python3 scripts/test_batches.py --suite e2e --batch "${{ matrix.batch }}" --total 6 --newline)
           ./test.sh --e2e --docker --parallel false "${targets[@]}"
 
       - name: Upload end-to-end JUnit batch report

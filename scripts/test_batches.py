@@ -3,42 +3,20 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import sys
 from pathlib import Path
 
-# Measured per-file CPU weights (seconds) from CI/local JUnit reports so heavy
-# modules are spread across separate runners. Unlisted files receive the suite
-# default weight and are still deterministically assigned to a batch.
-BACKEND_WEIGHTS: dict[str, float] = {
-    "tests/test_git_shim_and_push.py": 82.0,
-    "tests/test_workspace.py": 77.0,
-    "tests/test_git_lock_recovery.py": 19.0,
-    "tests/test_external_repos.py": 18.0,
-    "tests/test_server.py": 16.0,
-    "tests/test_sql_persistence.py": 11.0,
-    "tests/test_state_archive.py": 10.0,
-    "tests/test_supervision.py": 9.0,
-    "tests/test_session_branching_and_lifecycle.py": 8.0,
-    "tests/test_session_pause.py": 7.5,
-    "tests/test_storage_split_and_dedup.py": 7.0,
-    "tests/test_steerable.py": 7.0,
-    "tests/test_inspector.py": 6.5,
-    "tests/test_telemetry.py": 6.5,
-    "tests/test_persistence_client.py": 6.0,
-    "tests/test_metadata_comments.py": 5.0,
-    "tests/test_sandbox_toolchains.py": 5.0,
-    "tests/test_runner.py": 5.0,
-    "tests/test_launch_automation.py": 5.0,
-    "tests/test_archive.py": 5.0,
-    "tests/test_artifacts.py": 5.0,
-    "tests/test_session_moves.py": 4.5,
-    "tests/test_state_restore.py": 3.5,
-    "tests/test_session_messages_api.py": 3.5,
-    "tests/test_todos.py": 3.5,
-    "tests/test_session_health.py": 3.0,
-    "tests/test_chat_supervision.py": 3.0,
-    "tests/test_forges_and_prs.py": 6.0,
-    "tests/test_restartability.py": 6.0,
+# Extra per-file CPU weights (seconds) beyond the ~4s per-test Docker setup
+# overhead, so heavy git/workspace modules are spread across separate runners.
+BACKEND_EXTRA_WEIGHTS: dict[str, float] = {
+    "tests/test_git_shim_and_push.py": 80.0,
+    "tests/test_workspace.py": 75.0,
+    "tests/test_git_lock_recovery.py": 15.0,
+    "tests/test_external_repos.py": 15.0,
+    "tests/test_server.py": 15.0,
+    "tests/test_forges_and_prs.py": 15.0,
+    "tests/test_restartability.py": 15.0,
 }
 
 E2E_WEIGHTS: dict[str, float] = {
@@ -73,10 +51,35 @@ E2E_WEIGHTS: dict[str, float] = {
     "tests/e2e/test_usage_tracking.py": 8.0,
 }
 
-DEFAULT_WEIGHTS: dict[str, float] = {
-    "backend": 3.0,
-    "e2e": 50.0,
-}
+DEFAULT_E2E_WEIGHT = 50.0
+BACKEND_PER_TEST_SETUP_SECONDS = 4.0
+
+
+def _count_test_functions(path: Path) -> int:
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+    except (OSError, SyntaxError):
+        return 1
+    count = sum(
+        1
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and node.name.startswith("test_")
+    )
+    return max(count, 1)
+
+
+def compute_suite_weights(suite: str, files: list[str], root: Path = Path(".")) -> dict[str, float]:
+    """Return per-file estimated weights for the given suite."""
+    if suite == "e2e":
+        return {f: E2E_WEIGHTS.get(f, DEFAULT_E2E_WEIGHT) for f in files}
+    if suite == "backend":
+        return {
+            f: BACKEND_PER_TEST_SETUP_SECONDS * _count_test_functions(root / f)
+            + BACKEND_EXTRA_WEIGHTS.get(f, 0.0)
+            for f in files
+        }
+    raise ValueError(f"Unknown suite: {suite!r}")
 
 
 def discover_test_files(suite: str, root: Path = Path(".")) -> list[str]:
@@ -107,7 +110,7 @@ def partition_batches(
     files: list[str],
     total: int,
     weights: dict[str, float],
-    default_weight: float,
+    default_weight: float = 1.0,
 ) -> list[list[str]]:
     """Assign files to ``total`` batches using longest-processing-time-first packing."""
     if total < 1:
@@ -139,8 +142,8 @@ def main() -> int:
         parser.error(f"--batch must be in [0, {args.total - 1}]")
 
     files = discover_test_files(args.suite, root=args.root)
-    weights = BACKEND_WEIGHTS if args.suite == "backend" else E2E_WEIGHTS
-    batches = partition_batches(files, args.total, weights, DEFAULT_WEIGHTS[args.suite])
+    weights = compute_suite_weights(args.suite, files, root=args.root)
+    batches = partition_batches(files, args.total, weights)
     selected = batches[args.batch]
     sep = "\n" if args.newline else " "
     if selected:

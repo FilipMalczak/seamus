@@ -353,7 +353,7 @@ def test_test_sh_parallel_flag_mapping(tmp_path: Path) -> None:
     assert default_res.returncode == 0
     assert "pytest-args: run pytest -n auto" in default_res.stdout
 
-    # --parallel false should run sequentially without -n
+    # --parallel false should run sequentially with -n 0
     false_res = subprocess.run(
         [str(TEST_SH_PATH), "--backend", "--parallel", "false"],
         capture_output=True,
@@ -363,7 +363,7 @@ def test_test_sh_parallel_flag_mapping(tmp_path: Path) -> None:
         env=env,
     )
     assert false_res.returncode == 0
-    assert "pytest-args: run pytest --junitxml=" in false_res.stdout
+    assert "pytest-args: run pytest -n 0 --junitxml=" in false_res.stdout
 
     # --parallel N should pass -n N
     n_res = subprocess.run(
@@ -387,7 +387,7 @@ def test_test_sh_parallel_flag_mapping(tmp_path: Path) -> None:
         env=env,
     )
     assert e2e_res.returncode == 0
-    assert "pytest-args: run pytest tests/e2e --e2e" in e2e_res.stdout
+    assert "pytest-args: run pytest tests/e2e --e2e -n 0" in e2e_res.stdout
 
 
 def test_test_sh_static_runs_backend_and_frontend_analysis(tmp_path: Path) -> None:
@@ -449,14 +449,14 @@ def test_test_sh_static_composes_with_dynamic_suites(tmp_path: Path) -> None:
 
     assert result.returncode == 0
     assert "uv: run mypy" in result.stdout
-    assert "uv: run pytest --junitxml=" in result.stdout
+    assert "uv: run pytest -n 0 --junitxml=" in result.stdout
 
 
 def test_ci_workflow_runs_the_python_and_frontend_suites() -> None:
     """REQ-028: CI must exercise both the Python and the frontend suites."""
     workflow = CI_PATH.read_text(encoding="utf-8")
 
-    assert "./test.sh --backend --docker --parallel true" in workflow
+    assert "./test.sh --backend --docker --parallel false" in workflow
     assert "./test.sh --backend --in-memory --parallel true" in workflow
     assert "./test.sh --ui" in workflow
 
@@ -465,7 +465,7 @@ def test_ci_workflow_runs_the_end_to_end_suite() -> None:
     """REQ-052: the deterministic end-to-end suite must run in CI."""
     workflow = CI_PATH.read_text(encoding="utf-8")
 
-    assert "./test.sh --e2e --docker --parallel true" in workflow
+    assert "./test.sh --e2e --docker --parallel false" in workflow
     assert "./test.sh --restart" in workflow
 
 
@@ -525,8 +525,10 @@ def test_ci_workflow_gates_duplicate_push_runs() -> None:
         "static",
         "frontend",
         "test-docker",
+        "report-docker",
         "test-in-memory",
         "test-e2e",
+        "report-e2e",
         "test-restart",
     }
     assert set(workflow["jobs"]) == gated | {"gate"}
