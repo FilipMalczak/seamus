@@ -791,7 +791,9 @@ Persistent record of work intentionally left outstanding across the project, mai
 
 ## Not formalized
 
-- [HIGH] I think that the exact context (the inference-level message stream) is incorrect after branching off; it happened a bunch of times that after the error, when branched to retry, the agent asked for clarifications on what its supposed to do now (well, more like a confirmation) ; put lots of work here, unclear if still occurs, so keeping this entry for a while
+- [HIGH] I think that the exact context (the inference-level message stream) is incorrect after branching off; it happened a bunch of times that after the error, when branched to retry, the agent asked for clarifications on what its supposed to do now (well, more like a confirmation) ; put lots of work here, unclear if still occurs, so keeping this entry for a while [not sure if still happening]
+
+- UI around compact mode: instead of `[...] | [A] [B]` make two dropdowns: `[...] [<eye icon>]` which list bubble types and have checkboxes; whats checked in ... gets compacted, whats checked in the eye one gets shown normally; we should add the [...] to the bottom of map panel too to enable compacted sections in focused mode
 
 - unarchive agents and sessions (no explicit "unarchive agent" - as soon as any session unarchives or branches off, as soon as there is any non-archived session, agent is not archived)
 
@@ -805,7 +807,7 @@ Persistent record of work intentionally left outstanding across the project, mai
 
 - "Show/Hide external" (about branches in GIT details tab) sould be right-aligned, next to "Show/hide internal"
 
-- costs per thread should be summed across thread attempts; they should always sum to toal cost of session (so, session cost is also taken across attempts)
+- costs per thread should be summed across thread attempts; they should always sum to toal cost of session (so, session cost is also taken across attempts) // this might be already done
 
 - comments should be addable in arbitrary place in bubble stream; they can be added only at specific points (around text message bubbles)
 
