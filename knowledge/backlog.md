@@ -808,6 +808,7 @@ Persistent record of work intentionally left outstanding across the project, mai
 - "no thresholds" should be allowed
 
 - "Show/Hide external" (about branches in GIT details tab) sould be right-aligned, next to "Show/hide internal"
+- Bug in GIT details tab: toggling "Show external" also reveals internal branches, shadowing the "Show internal" directive (`ui/src/components/GitDetailsView.tsx`).
 
 - costs per thread should be summed across thread attempts; they should always sum to toal cost of session (so, session cost is also taken across attempts) // this might be already done
 
@@ -825,6 +826,7 @@ Persistent record of work intentionally left outstanding across the project, mai
 - more health signals, this time more about unbounded exploration
 
 - Team and Git-user avatars: add avatar behavior when those identity types are introduced. Agent UUID avatars and static user/Seamus assets are implemented in [0127-02-agent-avatars.md](../decisions/0127-02-agent-avatars.md); the future identity types are intentionally out of scope until there is a domain model for them.
+- Fully remove Git subprocessing: eliminate the remaining `SubprocessGitClient` fallbacks in `NativeGitClient` (CLI pass-throughs, `rebase`, `SSH_ASKPASS`, `GIT_INDEX_FILE` staging) and migrate test fixtures/assertions from `subprocess.run(["git", ...])` to `GitClient` ([0142-git-encapsulation.md](../decisions/0142-git-encapsulation.md)).
 
 - deep-seamus variant of skills and todos: An intentional hybrid architecture combining DeepAgents execution and middleware mechanics with Seamus LMXML structured prompt composition (rather than raw markdown appending or vanilla prompt injection), intentionally kept outstanding.
 - instructional documentation (as in "to achieve this do this")
