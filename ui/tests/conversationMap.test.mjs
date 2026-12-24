@@ -223,8 +223,10 @@ test("ConversationMap renders in focus session view with messages, transitions, 
       {
         id: "transition-t2",
         kind: "thread_transition",
-        label: "Implement map",
+        label: "plan / execute",
         thread_id: "t2",
+        thread_name: "Implement map",
+        mode_label: "plan / execute",
         timestamp: "2026-12-23T09:04:00Z",
         target_bubble_id: "transition-t2",
       },
@@ -261,11 +263,21 @@ test("ConversationMap renders in focus session view with messages, transitions, 
   assert.equal(buttons[1].getAttribute("data-map-kind"), "comment");
   assert.equal(buttons[2].getAttribute("data-map-kind"), "thread_transition");
   assert.match(buttons[1].getAttribute("aria-label") || "", /Check this step/);
-  assert.match(buttons[2].getAttribute("aria-label") || "", /Implement map/);
+  assert.match(buttons[2].getAttribute("aria-label") || "", /plan \/ execute/);
+  assert.doesNotMatch(buttons[2].getAttribute("aria-label") || "", /Implement map/);
 
-  // Thread-switch separator is rendered in focus chat area too
+  // Thread-switch separator is rendered in focus chat area without thread name/link
   const transitionSep = view.container.querySelector('[data-bubble-id="transition-t2"].thread-transition-separator');
   assert.ok(transitionSep, "Expected thread-transition separator in focus chat area");
+  assert.equal(transitionSep.querySelector(".separator-link-btn"), null);
+  assert.equal(transitionSep.querySelector(".separator-name"), null);
+  assert.ok(transitionSep.querySelector(".badge-mode"));
+
+  // Map message items use User/Bot icons instead of bars
+  assert.equal(mapEl.querySelector(".conversation-map-bar"), null);
+  assert.ok(buttons[0].querySelector(".conversation-map-role-icon"));
+  assert.ok(buttons[4].querySelector(".conversation-map-role-icon"));
+  assert.ok(buttons[2].querySelector(".conversation-map-icon"));
 
   // Assistant text part without artifacts preserves its part.id data-bubble-id for map sync
   const partBubble = view.container.querySelector('[data-bubble-id="a2-text"]');
@@ -312,6 +324,78 @@ test("ConversationMap renders in focus session view with messages, transitions, 
     "Expected clicking unloaded map item to request around_id=u1"
   );
   assert.ok(view.container.querySelector('[data-bubble-id="u1"]'));
+
+  // Map caption is removed and show/hide toggle collapses/expands the map
+  assert.equal(mapEl.querySelector(".conversation-map-title"), null);
+  const toggleBtn = mapEl.querySelector("button.conversation-map-toggle");
+  assert.ok(toggleBtn, "Expected conversation map toggle button");
+  assert.equal(toggleBtn.getAttribute("aria-expanded"), "true");
+  assert.equal(mapEl.classList.contains("is-open"), true);
+
+  await click(toggleBtn);
+  assert.equal(toggleBtn.getAttribute("aria-expanded"), "false");
+  assert.equal(mapEl.classList.contains("is-closed"), true);
+  assert.ok(mapEl.querySelector(".conversation-map-track"));
+  assert.ok(mapEl.querySelector(".conversation-map-count"));
+  assert.equal(mapEl.querySelector(".conversation-map-label"), null);
+  assert.equal(localStorage.getItem("seamus.chat.conversationMapOpen"), "false");
+
+  await click(toggleBtn);
+  assert.equal(toggleBtn.getAttribute("aria-expanded"), "true");
+  assert.equal(mapEl.classList.contains("is-open"), true);
+  assert.ok(mapEl.querySelector(".conversation-map-track"));
+  assert.equal(localStorage.getItem("seamus.chat.conversationMapOpen"), "true");
+
+  // Border resize handle updates flexBasis via click-and-drag and hides when collapsed
+  const resizeHandle = mapEl.querySelector(".panel-resize-handle");
+  assert.ok(resizeHandle, "Expected map panel resize handle when open");
+  assert.equal(mapEl.style.flexBasis, "156px");
+  assert.equal(toggleBtn.querySelector(".panel-toggle-label")?.textContent, "MAP");
+
+  await React.act(async () => {
+    resizeHandle.dispatchEvent(new window.MouseEvent("mousedown", { bubbles: true, clientX: 500 }));
+  });
+  await React.act(async () => {
+    window.dispatchEvent(new window.MouseEvent("mousemove", { bubbles: true, clientX: 550 }));
+  });
+  await React.act(async () => {
+    window.dispatchEvent(new window.MouseEvent("mouseup", { bubbles: true, clientX: 550 }));
+  });
+  assert.equal(mapEl.style.flexBasis, "106px");
+  assert.equal(toggleBtn.querySelector(".panel-toggle-label"), null);
+
+  await React.act(async () => {
+    resizeHandle.dispatchEvent(new window.MouseEvent("mousedown", { bubbles: true, clientX: 500 }));
+  });
+  await React.act(async () => {
+    window.dispatchEvent(new window.MouseEvent("mousemove", { bubbles: true, clientX: 440 }));
+  });
+  await React.act(async () => {
+    window.dispatchEvent(new window.MouseEvent("mouseup", { bubbles: true, clientX: 440 }));
+  });
+  assert.equal(mapEl.style.flexBasis, "166px");
+  assert.equal(toggleBtn.querySelector(".panel-toggle-label")?.textContent, "MAP");
+  assert.equal(localStorage.getItem("seamus.chat.conversationMapWidth"), "166");
+
+  await React.act(async () => {
+    resizeHandle.dispatchEvent(new window.MouseEvent("dblclick", { bubbles: true }));
+  });
+  assert.equal(mapEl.style.flexBasis, "156px");
+
+  await click(toggleBtn);
+  assert.equal(mapEl.querySelector(".panel-resize-handle"), null);
+  assert.equal(mapEl.style.flexBasis, "");
+  assert.ok(mapEl.querySelector(".conversation-map-count"), "Expected map entry count when collapsed");
+  assert.ok(mapEl.querySelector(".conversation-map-track"), "Expected icon-only track when collapsed");
+  assert.equal(mapEl.querySelector(".conversation-map-label"), null);
+  const collapsedButtons = Array.from(mapEl.querySelectorAll("button.conversation-map-item"));
+  assert.equal(collapsedButtons.length, 5);
+  const u1Node = view.container.querySelector('[data-bubble-id="u1"]');
+  assert.ok(u1Node);
+  u1Node.getBoundingClientRect = () => ({ top: 100, bottom: 200, left: 0, right: 400, width: 400, height: 100 });
+  vp.dispatchEvent(new window.Event("scroll"));
+  await settleInAct(20);
+  assert.ok(collapsedButtons[0].classList.contains("is-in-viewport"), "Expected lit-up icon when collapsed");
 
   await view.unmount();
 });

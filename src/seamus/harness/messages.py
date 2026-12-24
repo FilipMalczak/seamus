@@ -2165,9 +2165,7 @@ def build_conversation_map(
     for msg in messages:
         if msg.threadTransition is not None:
             tr = msg.threadTransition
-            label = (
-                (tr.threadName or "").strip() or (tr.modeLabel or "").strip() or "Thread switched"
-            )
+            label = (tr.modeLabel or "").strip() or (tr.mode or "").strip() or "Thread switched"
             items.append(
                 ConversationMapItemSchema(
                     id=msg.id,

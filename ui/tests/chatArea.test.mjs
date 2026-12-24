@@ -838,6 +838,14 @@ test("REQ-008: focus preference persists locally and focused header keeps toggle
   assert.ok(appSource.includes('className={focusMode ? "focused-chat-layout" : "chat-main-content"}'));
   assert.ok(appCss.includes(".focus-side-panel {\n  display: none;"));
   assert.ok(appCss.includes(".focus-mode .focus-side-panel {\n  display: flex;\n  flex: 0 0 300px;"));
+  assert.ok(appCss.includes(".focus-mode .focus-side-panel.is-closed {\n  flex: 0 0 auto;\n  width: fit-content;"));
+  assert.ok(appCss.includes(".conversation-map.is-closed {\n  flex: 0 0 auto;\n  width: fit-content;"));
+  assert.ok(appCss.includes(".focus-mode .focus-side-panel.is-open .focus-side-panel-toggle {\n  width: 100%;"));
+  assert.ok(appCss.includes(".conversation-map.is-open .conversation-map-toggle {\n  width: 100%;"));
+  assert.ok(appSource.includes("useResizablePanel"));
+  assert.ok(appSource.includes('aria-label="Resize side panel"'));
+  assert.ok(appSource.includes("DETAILS_LABEL_MIN_WIDTH_PX"));
+  assert.ok(appSource.includes('>DETAILS<'));
   assert.ok(storageSource.includes("return fallback;"));
   assert.ok(storageSource.includes("catch {\n    // Ignore storage errors in restricted environments"));
   assert.equal(booleanStorage.readBooleanStorage("seamus.chat.focusMode", false), false);

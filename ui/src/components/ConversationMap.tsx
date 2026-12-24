@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { GitBranch, MessageSquare, Bookmark } from "lucide-react";
+import { Bookmark, Bot, ChevronLeft, ChevronRight, MessageCircleText, MessageSquare, User } from "lucide-react";
 import {
   getArchivedSessionConversationMap,
   getSessionConversationMap,
 } from "../api/client";
 import type { ConversationMapItem } from "../api/types";
+import { useResizablePanel } from "../hooks/useResizablePanel";
+import { readBooleanStorage, writeBooleanStorage } from "../utils/booleanStorage";
 
 export interface ConversationMapProps {
   agentId: string | null;
@@ -19,6 +21,9 @@ export interface ConversationMapProps {
 }
 
 const DRAG_UNLOADED_THROTTLE_MS = 150;
+const CONVERSATION_MAP_OPEN_STORAGE_KEY = "seamus.chat.conversationMapOpen";
+const CONVERSATION_MAP_WIDTH_STORAGE_KEY = "seamus.chat.conversationMapWidth";
+const MAP_LABEL_MIN_WIDTH_PX = 128;
 
 export const ConversationMap: React.FC<ConversationMapProps> = ({
   agentId,
@@ -34,6 +39,28 @@ export const ConversationMap: React.FC<ConversationMapProps> = ({
   const [visibleRange, setVisibleRange] = useState<[number, number] | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [activeDragIndex, setActiveDragIndex] = useState<number | null>(null);
+  const [mapOpen, setMapOpen] = useState<boolean>(() =>
+    readBooleanStorage(CONVERSATION_MAP_OPEN_STORAGE_KEY, true)
+  );
+  const toggleMapOpen = useCallback(() => {
+    setMapOpen((open) => {
+      const next = !open;
+      writeBooleanStorage(CONVERSATION_MAP_OPEN_STORAGE_KEY, next);
+      return next;
+    });
+  }, []);
+  const {
+    width: mapWidth,
+    isResizing: isMapResizing,
+    startResize: startMapResize,
+    resetWidth: resetMapWidth,
+  } = useResizablePanel({
+    storageKey: CONVERSATION_MAP_WIDTH_STORAGE_KEY,
+    defaultWidth: 156,
+    minWidth: 100,
+    maxWidth: 480,
+    enabled: mapOpen,
+  });
 
   const trackRef = useRef<HTMLDivElement>(null);
   const itemRefs = useRef<(HTMLButtonElement | null)[]>([]);
@@ -298,7 +325,8 @@ export const ConversationMap: React.FC<ConversationMapProps> = ({
 
   const buildItemAccessibleLabel = (item: ConversationMapItem): string => {
     if (item.kind === "thread_transition") {
-      return `Thread switch: ${item.label || "Thread switched"}`;
+      const modeText = (item.mode_label || "").trim() || item.label;
+      return `Thread switch: ${modeText || "Thread switched"}`;
     }
     if (item.kind === "comment") {
       return `Comment: ${item.label || "Comment"}`;
@@ -312,12 +340,42 @@ export const ConversationMap: React.FC<ConversationMapProps> = ({
 
   return (
     <nav
-      className={`conversation-map${isDragging ? " is-dragging" : ""}`}
+      className={`conversation-map${mapOpen ? " is-open" : " is-closed"}${isDragging ? " is-dragging" : ""}`}
+      style={mapOpen ? { flexBasis: `${mapWidth}px` } : undefined}
       aria-label="Session conversation map"
       data-testid="conversation-map"
     >
+      {mapOpen && (
+        <div
+          className={`panel-resize-handle${isMapResizing ? " is-resizing" : ""}`}
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize conversation map"
+          title="Drag to resize (Double-click to reset)"
+          onMouseDown={startMapResize}
+          onDoubleClick={resetMapWidth}
+        />
+      )}
       <div className="conversation-map-header">
-        <span className="conversation-map-title">Map</span>
+        <button
+          type="button"
+          className="btn-secondary conversation-map-toggle"
+          title={mapOpen ? "Hide conversation map" : "Show conversation map"}
+          aria-label={mapOpen ? "Hide conversation map" : "Show conversation map"}
+          aria-expanded={mapOpen}
+          onClick={toggleMapOpen}
+        >
+          {mapOpen ? (
+            <>
+              <ChevronRight aria-hidden="true" />
+              {mapWidth >= MAP_LABEL_MIN_WIDTH_PX && (
+                <span className="panel-toggle-label">MAP</span>
+              )}
+            </>
+          ) : (
+            <ChevronLeft aria-hidden="true" />
+          )}
+        </button>
         {items.length > 0 && (
           <span className="conversation-map-count" title={`${items.length} map entries`}>
             {items.length}
@@ -334,9 +392,11 @@ export const ConversationMap: React.FC<ConversationMapProps> = ({
         onPointerCancel={finishDrag}
       >
         {items.length === 0 ? (
-          <div className="conversation-map-empty">
-            {loading ? "Loading…" : "No messages yet"}
-          </div>
+          mapOpen ? (
+            <div className="conversation-map-empty">
+              {loading ? "Loading…" : "No messages yet"}
+            </div>
+          ) : null
         ) : (
           items.map((item, idx) => {
             const inViewport =
@@ -372,23 +432,31 @@ export const ConversationMap: React.FC<ConversationMapProps> = ({
               >
                 {item.kind === "thread_transition" ? (
                   <span className="conversation-map-transition-inner">
-                    <GitBranch className="conversation-map-icon" aria-hidden="true" />
-                    <span className="conversation-map-label">{item.label}</span>
+                    <MessageCircleText className="conversation-map-icon" aria-hidden="true" />
+                    {mapOpen && (
+                      <span className="conversation-map-label">
+                        {item.mode_label?.trim() || item.label}
+                      </span>
+                    )}
                   </span>
                 ) : item.kind === "comment" ? (
                   <span className="conversation-map-comment-inner">
                     <MessageSquare className="conversation-map-icon" aria-hidden="true" />
-                    <span className="conversation-map-label">{item.label}</span>
+                    {mapOpen && <span className="conversation-map-label">{item.label}</span>}
                   </span>
                 ) : item.kind === "anchor" ? (
                   <span className="conversation-map-anchor-inner">
                     <Bookmark className="conversation-map-icon" aria-hidden="true" />
-                    <span className="conversation-map-label">{item.label}</span>
+                    {mapOpen && <span className="conversation-map-label">{item.label}</span>}
                   </span>
                 ) : (
                   <span className="conversation-map-message-inner">
-                    <span className="conversation-map-bar" aria-hidden="true" />
-                    <span className="conversation-map-label">{item.label}</span>
+                    {item.role === "user" ? (
+                      <User className="conversation-map-icon conversation-map-role-icon" aria-hidden="true" />
+                    ) : (
+                      <Bot className="conversation-map-icon conversation-map-role-icon" aria-hidden="true" />
+                    )}
+                    {mapOpen && <span className="conversation-map-label">{item.label}</span>}
                   </span>
                 )}
               </button>

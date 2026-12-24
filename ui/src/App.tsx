@@ -1,5 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Eye, FileText, GitBranch, GitPullRequest, MessageSquare, Terminal as TerminalIcon, X } from "lucide-react";
+import {
+  Eye,
+  FileText,
+  GitBranch,
+  GitPullRequest,
+  MessageSquare,
+  Terminal as TerminalIcon,
+  X,
+  SquareChevronRight,
+  SquareChevronLeft
+} from "lucide-react";
 import {
   getConfigTemplate,
   getSystemInfo,
@@ -34,6 +44,7 @@ import { SettingsModal } from "./components/SettingsModal";
 import { Sidebar, type SidebarMode } from "./components/Sidebar";
 import { TerminalView } from "./components/TerminalView";
 import { useAgentsTree } from "./hooks/useAgentsTree";
+import { useResizablePanel } from "./hooks/useResizablePanel";
 import { readBooleanStorage, writeBooleanStorage } from "./utils/booleanStorage";
 import "./App.css";
 
@@ -46,6 +57,8 @@ const SHOW_DAEMONS_STORAGE_KEY = "seamus.chat.showDaemons";
 const COMPACT_MODE_STORAGE_KEY = "seamus.chat.compactMode";
 const FOCUS_MODE_STORAGE_KEY = "seamus.chat.focusMode";
 const FOCUS_PANEL_OPEN_STORAGE_KEY = "seamus.chat.focusPanelOpen";
+const FOCUS_PANEL_WIDTH_STORAGE_KEY = "seamus.chat.focusPanelWidth";
+const DETAILS_LABEL_MIN_WIDTH_PX = 180;
 
 /**
  * Tabs that remain meaningful for archived entities. Terminal and GIT details are live-only
@@ -90,6 +103,18 @@ export function App() {
       writeBooleanStorage(FOCUS_PANEL_OPEN_STORAGE_KEY, next);
       return next;
     }), []);
+  const {
+    width: focusPanelWidth,
+    isResizing: isFocusPanelResizing,
+    startResize: startFocusPanelResize,
+    resetWidth: resetFocusPanelWidth,
+  } = useResizablePanel({
+    storageKey: FOCUS_PANEL_WIDTH_STORAGE_KEY,
+    defaultWidth: 300,
+    minWidth: 160,
+    maxWidth: 720,
+    enabled: focusPanelOpen,
+  });
   const toggleFocusMode = useCallback(() =>
     setFocusMode((enabled) => {
       const next = !enabled;
@@ -1103,7 +1128,21 @@ export function App() {
                 />
               </div>
               {focusMode && (
-                <aside className={`focus-side-panel${focusPanelOpen ? " is-open" : " is-closed"}`}>
+                <aside
+                  className={`focus-side-panel${focusPanelOpen ? " is-open" : " is-closed"}`}
+                  style={focusPanelOpen ? { flexBasis: `${focusPanelWidth}px` } : undefined}
+                >
+                  {focusPanelOpen && (
+                    <div
+                      className={`panel-resize-handle${isFocusPanelResizing ? " is-resizing" : ""}`}
+                      role="separator"
+                      aria-orientation="vertical"
+                      aria-label="Resize side panel"
+                      title="Drag to resize (Double-click to reset)"
+                      onMouseDown={startFocusPanelResize}
+                      onDoubleClick={resetFocusPanelWidth}
+                    />
+                  )}
                   <button
                     type="button"
                     className="btn-secondary focus-side-panel-toggle"
@@ -1112,7 +1151,16 @@ export function App() {
                     aria-expanded={focusPanelOpen}
                     onClick={toggleFocusPanel}
                   >
-                    {focusPanelOpen ? "Hide panel" : "Show panel"}
+                    {focusPanelOpen ? (
+                      <>
+                        <SquareChevronRight aria-hidden="true" />
+                        {focusPanelWidth >= DETAILS_LABEL_MIN_WIDTH_PX && (
+                          <span className="panel-toggle-label">DETAILS</span>
+                        )}
+                      </>
+                    ) : (
+                      <SquareChevronLeft aria-hidden="true" />
+                    )}
                   </button>
                   {focusPanelOpen && (
                     <div className="focus-side-panel-content">Under construction</div>
