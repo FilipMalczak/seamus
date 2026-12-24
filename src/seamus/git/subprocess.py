@@ -590,10 +590,20 @@ _DEFAULT_GIT_CLIENT: GitClient | None = None
 
 
 def get_git_client() -> GitClient:
-    """Return the process-wide :class:`GitClient` instance."""
+    """Return the process-wide :class:`GitClient` instance.
+
+    Defaults to :class:`~seamus.git.native.NativeGitClient` when ``pygit2`` and
+    ``dulwich`` are available, falling back to :class:`SubprocessGitClient` in
+    minimal standard-library-only environments.
+    """
     global _DEFAULT_GIT_CLIENT
     if _DEFAULT_GIT_CLIENT is None:
-        _DEFAULT_GIT_CLIENT = SubprocessGitClient()
+        try:
+            from seamus.git.native import NativeGitClient
+
+            _DEFAULT_GIT_CLIENT = NativeGitClient()
+        except ImportError:
+            _DEFAULT_GIT_CLIENT = SubprocessGitClient()
     return _DEFAULT_GIT_CLIENT
 
 

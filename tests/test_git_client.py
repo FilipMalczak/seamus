@@ -15,6 +15,7 @@ from seamus.git import (
     GitLoginPasswordAuth,
     GitResult,
     GitSshKeyAuth,
+    NativeGitClient,
     SubprocessGitClient,
     get_git_client,
     reset_git_client,
@@ -23,20 +24,22 @@ from seamus.git import (
 )
 
 
-def test_subprocess_git_client_satisfies_protocol() -> None:
-    client = SubprocessGitClient()
+@pytest.mark.parametrize("client_cls", [SubprocessGitClient, NativeGitClient])
+def test_git_client_satisfies_protocol(client_cls: type[GitClient]) -> None:
+    client = client_cls()
     assert isinstance(client, GitClient)
 
 
 def test_singleton_get_set_reset() -> None:
     try:
+        reset_git_client()
         default = get_git_client()
-        assert isinstance(default, SubprocessGitClient)
+        assert isinstance(default, NativeGitClient)
         custom = SubprocessGitClient()
         set_git_client(custom)
         assert get_git_client() is custom
         reset_git_client()
-        assert get_git_client() is not custom
+        assert isinstance(get_git_client(), NativeGitClient)
     finally:
         reset_git_client()
 
@@ -46,8 +49,9 @@ def test_scrub_secrets_redacts_three_plus_chars() -> None:
     assert scrub_secrets(text, ["secret123", "ab", ""]) == "fatal: auth failed for *** and ab"
 
 
-def test_git_client_lifecycle_and_inspection(tmp_path: Path) -> None:
-    git = SubprocessGitClient()
+@pytest.mark.parametrize("client_cls", [SubprocessGitClient, NativeGitClient])
+def test_git_client_lifecycle_and_inspection(tmp_path: Path, client_cls: type[GitClient]) -> None:
+    git = client_cls()
     remote = tmp_path / "remote.git"
     remote.mkdir()
     git.init(remote, initial_branch="main", bare=True)
@@ -116,8 +120,9 @@ def test_git_client_lifecycle_and_inspection(tmp_path: Path) -> None:
     assert git.current_branch(repo) is None
 
 
-def test_git_error_on_failure(tmp_path: Path) -> None:
-    git = SubprocessGitClient()
+@pytest.mark.parametrize("client_cls", [SubprocessGitClient, NativeGitClient])
+def test_git_error_on_failure(tmp_path: Path, client_cls: type[GitClient]) -> None:
+    git = client_cls()
     with pytest.raises(GitError) as exc_info:
         git.run(tmp_path, ["rev-parse", "HEAD"], check=True)
     assert exc_info.value.returncode != 0

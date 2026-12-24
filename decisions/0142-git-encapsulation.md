@@ -2,7 +2,7 @@
 
 ## Decision
 
-Introduce a dedicated, standard-library-only `seamus.git` package (`src/seamus/git/`) that encapsulates all Git operations behind a `GitClient` `Protocol`, paired with a `SubprocessGitClient` implementation preserving current `git` CLI behavior.
+Introduce a dedicated, standard-library-only `seamus.git` package (`src/seamus/git/`) that encapsulates all Git operations behind a `GitClient` `Protocol`, implemented by `NativeGitClient` (`pygit2` / `libgit2` primarily, with `dulwich` for transport/bundle gaps and `SubprocessGitClient` as a CLI pass-through fallback for unsupported sandbox flags).
 
 The abstraction defines:
 
