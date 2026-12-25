@@ -134,3 +134,92 @@ def test_run_command_records_unlaunchable_command(tmp_path: Path) -> None:
     failure = ET.parse(report).getroot().find("testcase/failure")
     assert failure is not None
     assert "missing-command" in (failure.text or "")
+
+
+def test_merge_reports_combines_batches_and_totals(tmp_path: Path) -> None:
+    batch_0 = tmp_path / "batch0.xml"
+    batch_1 = tmp_path / "batch1.xml"
+    merged = tmp_path / "merged.xml"
+
+    batch_0.write_text(
+        """<?xml version="1.0" encoding="utf-8"?>
+<testsuites name="pytest tests">
+  <testsuite name="pytest" errors="0" failures="1" skipped="0" tests="2" time="1.500">
+    <testcase classname="tests.a" name="test_pass" time="0.500" />
+    <testcase classname="tests.a" name="test_fail" time="1.000">
+      <failure message="boom" />
+    </testcase>
+  </testsuite>
+</testsuites>
+""",
+        encoding="utf-8",
+    )
+    batch_1.write_text(
+        """<?xml version="1.0" encoding="utf-8"?>
+<testsuites name="pytest tests">
+  <testsuite name="pytest" errors="1" failures="0" skipped="1" tests="2" time="0.250">
+    <testcase classname="tests.b" name="test_skip" time="0.000"><skipped /></testcase>
+    <testcase classname="tests.b" name="test_err" time="0.250"><error message="err" /></testcase>
+  </testsuite>
+</testsuites>
+""",
+        encoding="utf-8",
+    )
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            "scripts/junit_report.py",
+            "--merge",
+            str(batch_0),
+            str(batch_1),
+            "--report",
+            str(merged),
+            "--suite",
+            "pytest",
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 0
+    root = ET.parse(merged).getroot()
+    assert root.tag == "testsuites"
+    suite = root.find("testsuite")
+    assert suite is not None
+    assert suite.get("name") == "pytest"
+    assert suite.get("tests") == "4"
+    assert suite.get("failures") == "1"
+    assert suite.get("errors") == "1"
+    assert suite.get("skipped") == "1"
+    assert suite.get("time") == "1.750"
+    assert [c.get("name") for c in suite.findall("testcase")] == [
+        "test_pass",
+        "test_fail",
+        "test_skip",
+        "test_err",
+    ]
+
+
+def test_merge_reports_returns_nonzero_when_no_inputs_exist(tmp_path: Path) -> None:
+    merged = tmp_path / "merged.xml"
+    result = subprocess.run(
+        [
+            sys.executable,
+            "scripts/junit_report.py",
+            "--merge",
+            str(tmp_path / "missing.xml"),
+            "--report",
+            str(merged),
+            "--suite",
+            "pytest",
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 1
+    suite = ET.parse(merged).getroot().find("testsuite")
+    assert suite is not None
+    assert suite.get("tests") == "0"
