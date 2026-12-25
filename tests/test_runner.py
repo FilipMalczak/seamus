@@ -1364,81 +1364,52 @@ async def test_enter_plan_mode_seeds_chat_overlap() -> None:
     )
 
 
-def test_provide_messages_for_request_invariants() -> None:
-    from types import SimpleNamespace
+def test_wire_message_normalization_invariants() -> None:
+    from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+    from pydantic import SecretStr
 
-    from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+    from seamus.harness.runner import ReasoningChatOpenAI, _normalize_wire_messages
 
-    from seamus.domain.entities import Agent
-    from seamus.domain.modes import ModeName, PlanPhase
-    from seamus.harness.runner import SessionAgentRunner, _message_role
+    # 1. Empty / system-only -> appends user message
+    assert _normalize_wire_messages([]) == [{"role": "user", "content": "Continue."}]
+    sys_only = _normalize_wire_messages([{"role": "system", "content": "sys"}])
+    assert [m["role"] for m in sys_only] == ["system", "user"]
 
-    config = AgentConfig(inference=InferenceConfig(credential="mock-key"), model_name="mock-model")
-    agent = Agent(config=config, name="agent-provide-msgs")
-    session = agent.create_session(name="sess-provide-msgs")
-    thread = session.get_open_thread()
-    thread.mode = ModeName.PLAN.value
-    thread.phase = PlanPhase.EXECUTE.value
-    runner = SessionAgentRunner(session=session)
-
-    # 1. Empty messages -> single synthetic Begin HumanMessage
-    res_empty = runner._provide_messages_for_request(SimpleNamespace(messages=[]))
-    assert res_empty is not None
-    assert len(res_empty) == 1
-    assert isinstance(res_empty[0], HumanMessage)
-    assert "plan" in str(res_empty[0].content)
-    assert "execute" in str(res_empty[0].content)
-
-    # 2. Exact Plan/Make -> Plan/Execute overlap case: no HumanMessage, ends with AIMessage
+    # 2. Exact Plan/Make -> Plan/Execute overlap case: system + assistant/tool ending in assistant
+    llm = ReasoningChatOpenAI(model="anthropic/claude-haiku-5.5", api_key=SecretStr("test-key"))
     make_overlap = [
+        SystemMessage(content="System prompt"),
         AIMessage(content="checking", tool_calls=[{"id": "tc1", "name": "grep", "args": {}}]),
         ToolMessage(content="ok", tool_call_id="tc1"),
         AIMessage(content="", tool_calls=[{"id": "tc2", "name": "make_plan", "args": {}}]),
         ToolMessage(content="Created plan", tool_call_id="tc2"),
         AIMessage(content="The plan is ready. Click Proceed."),
     ]
-    res_overlap = runner._provide_messages_for_request(SimpleNamespace(messages=make_overlap))
-    assert res_overlap is not None
-    assert _message_role(res_overlap[0]) == "human"
-    assert _message_role(res_overlap[-1]) == "human"
-    assert any(isinstance(m, HumanMessage) for m in res_overlap)
-    assert len(res_overlap) == len(make_overlap) + 2
+    payload = llm._get_request_payload(make_overlap)
+    wire = payload["messages"]
+    assert wire[0]["role"] == "system"
+    assert wire[1]["role"] == "user"
+    assert wire[-1]["role"] == "user"
+    assert any(m["role"] == "user" for m in wire)
 
-    # 3. Starts with AIMessage, ends with ToolMessage -> prepends HumanMessage only
-    ai_then_tool = [
-        AIMessage(content="", tool_calls=[{"id": "tc1", "name": "ls", "args": {}}]),
-        ToolMessage(content="files", tool_call_id="tc1"),
-    ]
-    res_ai_tool = runner._provide_messages_for_request(SimpleNamespace(messages=ai_then_tool))
-    assert res_ai_tool is not None
-    assert _message_role(res_ai_tool[0]) == "human"
-    assert _message_role(res_ai_tool[-1]) == "tool"
-    assert len(res_ai_tool) == 3
-
-    # 4. Starts with HumanMessage, ends with AIMessage -> appends Begin HumanMessage only
-    human_then_ai = [HumanMessage(content="hi"), AIMessage(content="hello")]
-    res_h_ai = runner._provide_messages_for_request(SimpleNamespace(messages=human_then_ai))
-    assert res_h_ai is not None
-    assert _message_role(res_h_ai[0]) == "human"
-    assert _message_role(res_h_ai[-1]) == "human"
-    assert len(res_h_ai) == 3
-
-    # 5. Normal tool/wait_for_click resumption -> returns None (unmodified)
-    normal_tool_resume = [
+    # 3. Normal tool/wait_for_click resumption -> untouched
+    normal_resume = [
+        SystemMessage(content="System prompt"),
         HumanMessage(content="ask me"),
         AIMessage(content="", tool_calls=[{"id": "tc1", "name": "wait_for_click", "args": {}}]),
         ToolMessage(content="submitted", tool_call_id="tc1"),
     ]
-    assert (
-        runner._provide_messages_for_request(SimpleNamespace(messages=normal_tool_resume)) is None
-    )
+    wire_normal = llm._get_request_payload(normal_resume)["messages"]
+    assert [m["role"] for m in wire_normal] == ["system", "user", "assistant", "tool"]
 
-    # 6. Dict-style messages ending in assistant -> normalized cleanly
-    dict_msgs = [{"role": "assistant", "content": "done"}]
-    res_dict = runner._provide_messages_for_request(SimpleNamespace(messages=dict_msgs))
-    assert res_dict is not None
-    assert _message_role(res_dict[0]) == "human"
-    assert _message_role(res_dict[-1]) == "human"
+    # 4. Reasoning-only assistant tail -> appends trailing user turn
+    reasoning_tail = [
+        SystemMessage(content="sys"),
+        HumanMessage(content="think"),
+        AIMessage(content=""),
+    ]
+    wire_reason = llm._get_request_payload(reasoning_tail)["messages"]
+    assert [m["role"] for m in wire_reason] == ["system", "user", "assistant", "user"]
 
 
 @pytest.mark.asyncio
@@ -1446,11 +1417,11 @@ async def test_plan_make_to_execute_overlap_produces_valid_model_messages() -> N
     from types import SimpleNamespace
     from unittest.mock import MagicMock
 
-    from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+    from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
     from seamus.domain.entities import Agent
     from seamus.domain.modes import ModeName, PlanPhase
-    from seamus.harness.runner import SessionAgentRunner, _message_role
+    from seamus.harness.runner import ReasoningChatOpenAI, SessionAgentRunner
 
     mock_graph = MagicMock()
     mock_graph.nodes = {}
@@ -1511,19 +1482,22 @@ async def test_plan_make_to_execute_overlap_produces_valid_model_messages() -> N
 
     seeded = seeded_by_thread[exec_thread.id.hex]
     assert seeded  # overlap was seeded
-    assert _message_role(seeded[0]) != "human"
-    assert _message_role(seeded[-1]) == "ai"
+    # _provide_messages_for_request keeps overlap intact (no synthetic Begin mode injection)
+    assert runner._provide_messages_for_request(SimpleNamespace(messages=seeded)) is None
 
-    model_msgs = runner._provide_messages_for_request(SimpleNamespace(messages=seeded))
-    assert model_msgs is not None
-    # Provider invariants: starts with HumanMessage, does not end with AIMessage, has HumanMessage
-    assert _message_role(model_msgs[0]) == "human"
-    assert _message_role(model_msgs[-1]) == "human"
+    # Wire payload normalizes for provider (starts with user after system, ends with user)
+    from pydantic import SecretStr
+
+    llm = ReasoningChatOpenAI(model="anthropic/claude-haiku-5.5", api_key=SecretStr("test-key"))
+    wire_msgs = llm._get_request_payload([SystemMessage(content="sys"), *seeded])["messages"]
+    assert wire_msgs[0]["role"] == "system"
+    assert wire_msgs[1]["role"] == "user"
+    assert wire_msgs[-1]["role"] == "user"
     # ToolMessage pairing remains balanced
     seen_tc_ids: set[str] = set()
-    for m in model_msgs:
-        if isinstance(m, AIMessage) and m.tool_calls:
-            for tc in m.tool_calls:
+    for m in wire_msgs:
+        if m.get("role") == "assistant" and m.get("tool_calls"):
+            for tc in m["tool_calls"]:
                 seen_tc_ids.add(str(tc["id"]))
-        elif isinstance(m, ToolMessage):
-            assert m.tool_call_id in seen_tc_ids
+        elif m.get("role") == "tool":
+            assert m.get("tool_call_id") in seen_tc_ids

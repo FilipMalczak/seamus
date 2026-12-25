@@ -1959,7 +1959,8 @@ async def test_dispatch_artifact_click_updates_sql_anchor_and_checkpointer(
     from seamus.harness.runner import SessionAgentRunner
     from seamus.harness.store import HarnessStore
     from seamus.persistence import reset_workspace_manager
-    from seamus.persistence.db.engine import DatabaseManager, DatabaseSettings
+    from seamus.persistence.config import DatabaseSettings
+    from seamus.persistence.db.engine import DatabaseManager
     from seamus.persistence.db.repository import SqlPersistenceRepository
     from seamus.persistence.outbox import get_local_head_sha
 
@@ -2041,7 +2042,8 @@ async def test_questionnaire_submit_crash_retry_and_branch_preserves_closed_mark
     from seamus.harness.runner import SessionAgentRunner
     from seamus.harness.store import HarnessStore
     from seamus.persistence import reset_workspace_manager
-    from seamus.persistence.db.engine import DatabaseManager, DatabaseSettings
+    from seamus.persistence.config import DatabaseSettings
+    from seamus.persistence.db.engine import DatabaseManager
     from seamus.persistence.db.repository import SqlPersistenceRepository
 
     db_url = f"sqlite+aiosqlite:///{tmp_path / 'branch_test.db'}"
@@ -2104,7 +2106,7 @@ async def test_questionnaire_submit_crash_retry_and_branch_preserves_closed_mark
                 conn,
                 agent_id=agent.id,
                 custom_name=agent.custom_name,
-                generated_name=agent.generated_name,
+                generated_name=agent.generated_name or "",
                 config_json=agent.config.model_dump(mode="json"),
                 archived=getattr(agent, "archived", False),
                 created_at=agent.created_at,

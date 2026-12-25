@@ -435,6 +435,9 @@ class ReasoningChatOpenAI(ChatOpenAI):
         **kwargs: Any,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = super()._get_request_payload(input_, stop=stop, **kwargs)
+        wire_msgs = payload.get("messages")
+        if isinstance(wire_msgs, list):
+            payload["messages"] = _normalize_wire_messages(wire_msgs)
         if (
             self._seed_enabled
             and self._seed_value is not None
@@ -689,17 +692,30 @@ class SeamusLangGraphAgent(LangGraphAgent):  # type: ignore[misc]
         return merged
 
 
-def _message_role(msg: Any) -> str:
-    """Return normalized role/type string ('human', 'ai', 'tool', 'system', ...) for a message."""
-    if isinstance(msg, Mapping):
-        role = str(msg.get("type") or msg.get("role") or "").lower()
-    else:
-        role = str(getattr(msg, "type", None) or getattr(msg, "role", None) or "").lower()
-    if role == "user":
-        return "human"
-    if role == "assistant":
-        return "ai"
-    return role
+def _normalize_wire_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Ensure wire messages start with a user turn (after system) and never end on assistant."""
+    if not messages:
+        return [{"role": "user", "content": "Continue."}]
+
+    normalized = [dict(m) for m in messages]
+    sys_end = 0
+    while sys_end < len(normalized) and normalized[sys_end].get("role") in ("system", "developer"):
+        sys_end += 1
+
+    if sys_end >= len(normalized):
+        normalized.append({"role": "user", "content": "Continue."})
+        return normalized
+
+    if normalized[sys_end].get("role") != "user":
+        normalized.insert(
+            sys_end,
+            {"role": "user", "content": "Continue from the previous phase context."},
+        )
+
+    if normalized[-1].get("role") == "assistant":
+        normalized.append({"role": "user", "content": "Continue."})
+
+    return normalized
 
 
 def select_message_overlap(messages: list[Any], max_count: int) -> list[Any]:
@@ -2928,30 +2944,19 @@ class SessionAgentRunner:
         return self.build_effective_system_prompt()
 
     def _provide_messages_for_request(self, request: Any) -> list[Any] | None:
-        """Supply or normalize trigger HumanMessages so model requests never lack a user turn."""
-        open_thread = self.session.get_open_thread()
-        begin_msg = HumanMessage(
-            content=(
-                f"Begin mode '{open_thread.mode}'"
-                + (f" phase '{open_thread.phase}'." if open_thread.phase else ".")
-            )
-        )
-        msgs = list(getattr(request, "messages", None) or [])
+        """Supply a synthetic trigger HumanMessage when auto-waking a fresh phase thread."""
+        msgs = getattr(request, "messages", None)
         if not msgs:
-            return [begin_msg]
-
-        changed = False
-        # Anthropic/OpenRouter reject histories whose first non-system message is not a user turn.
-        if _message_role(msgs[0]) != "human":
-            msgs.insert(0, HumanMessage(content="Continue from the previous phase context."))
-            changed = True
-
-        # Anthropic/OpenRouter reject assistant-prefill histories ending on an AIMessage.
-        if _message_role(msgs[-1]) == "ai":
-            msgs.append(begin_msg)
-            changed = True
-
-        return msgs if changed else None
+            open_thread = self.session.get_open_thread()
+            return [
+                HumanMessage(
+                    content=(
+                        f"Begin mode '{open_thread.mode}'"
+                        + (f" phase '{open_thread.phase}'." if open_thread.phase else ".")
+                    )
+                )
+            ]
+        return None
 
     def get_sandbox_backend(self) -> SeamusOpenSandboxBackend:
         """Return or lazily initialize the SeamusOpenSandboxBackend for this session."""
