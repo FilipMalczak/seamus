@@ -1904,3 +1904,282 @@ async def test_wait_for_click_validates_button_and_unblocks_on_close(
     await runner.dispatch_artifact_click("custom", multi_uuid, "cancel_btn")
     multi_res = json.loads(await multi_wait)
     assert multi_res["button_id"] == "cancel_btn"
+
+
+def _make_local_git_ws_mgr(tmp_path: Path) -> Any:
+    import subprocess
+    from unittest.mock import MagicMock
+
+    from seamus.persistence import GitWorkspaceManager
+    from seamus.persistence.config import PersistenceSettings
+
+    workspace_dir = tmp_path / "workspaces"
+    remotes_dir = tmp_path / "remotes"
+    remotes_dir.mkdir(parents=True, exist_ok=True)
+
+    def _clone_url(repo_name: str, owner: str | None = None) -> str:
+        repo_dir = remotes_dir / f"{owner or 'default'}_{repo_name}.git"
+        if not repo_dir.exists():
+            subprocess.run(["git", "init", "--bare", "-b", "main", str(repo_dir)], check=True)
+        return str(repo_dir)
+
+    def _fork_repo(
+        source_owner: str,
+        source_repo: str,
+        target_org: str,
+        fork_name: str | None = None,
+    ) -> dict[str, Any]:
+        new_name = fork_name or source_repo
+        src = remotes_dir / f"{source_owner}_{source_repo}.git"
+        dst = remotes_dir / f"{target_org}_{new_name}.git"
+        if src.exists() and not dst.exists():
+            subprocess.run(["git", "clone", "--bare", str(src), str(dst)], check=True)
+        elif not dst.exists():
+            subprocess.run(["git", "init", "--bare", "-b", "main", str(dst)], check=True)
+        return {"name": new_name}
+
+    mock_client = MagicMock()
+    mock_client.get_or_create_repo.return_value = {"name": "test-repo"}
+    mock_client.get_authenticated_clone_url.side_effect = _clone_url
+    mock_client.list_branches.return_value = ["main"]
+    mock_client.get_repo.return_value = None
+    mock_client.get_or_create_org.return_value = {"name": "test-org"}
+    mock_client.fork_repo.side_effect = _fork_repo
+
+    settings = PersistenceSettings(workspace_dir=workspace_dir, enabled=True)
+    return GitWorkspaceManager(settings=settings, client=mock_client)
+
+
+@pytest.mark.asyncio
+async def test_dispatch_artifact_click_updates_sql_anchor_and_checkpointer(
+    tmp_path: Any, monkeypatch: Any
+) -> None:
+    """Submitting a questionnaire commits before SQL flush and updates checkpointer anchor."""
+    import seamus.persistence.db.engine as db_engine
+    from seamus.harness.runner import SessionAgentRunner
+    from seamus.harness.store import HarnessStore
+    from seamus.persistence import reset_workspace_manager
+    from seamus.persistence.db.engine import DatabaseManager, DatabaseSettings
+    from seamus.persistence.db.repository import SqlPersistenceRepository
+    from seamus.persistence.outbox import get_local_head_sha
+
+    db_url = f"sqlite+aiosqlite:///{tmp_path / 'anchor_test.db'}"
+    db_mgr = DatabaseManager(DatabaseSettings(database_url=db_url))
+    await db_mgr.init_schema()
+    try:
+        monkeypatch.setattr(db_engine, "get_db_manager", lambda: db_mgr)
+        monkeypatch.setattr(
+            SqlPersistenceRepository,
+            "__init__",
+            lambda self, db=None: setattr(self, "db", db or db_mgr),
+        )
+
+        ws_mgr = _make_local_git_ws_mgr(tmp_path)
+        reset_workspace_manager(ws_mgr)
+
+        store = HarnessStore()
+        config = _make_agent_config()
+        config.daemons.naming.enabled = False
+        config.daemons.pr_description.enabled = False
+        agent = store.create_agent(config=config, name="agent-click-anchor")
+        session = store.create_session(agent_identifier=str(agent.id), name="sess-click-anchor")
+        runner = SessionAgentRunner(session=session)
+        thread = session.get_open_thread()
+        assert thread is not None
+
+        session_dir = ws_mgr.get_session_workspace_path(session.agent_id, session.id)
+        q_uuid = runner.handle_make_questionnaire(
+            title="Anchor Check",
+            questions=[{"body": "Proceed?", "answers": ["Yes", "No"]}],
+        )
+        pre_click_sha = ws_mgr.commit_local_data_changes(session.agent_id, session.id, thread.id)
+        assert pre_click_sha is not None
+        await runner._record_workspace_commit(thread, pre_click_sha, enqueue_push=False)
+        await runner._flush_unpersisted_events_to_sql(thread)
+
+        await runner.dispatch_artifact_click(
+            "questionnaires", q_uuid, "submit_btn", data={"q": "Yes"}
+        )
+        click_sha = get_local_head_sha(session_dir)
+        assert click_sha is not None
+        assert click_sha != pre_click_sha
+        assert runner._current_workspace_sha == click_sha
+        assert runner.checkpointer is not None
+        assert runner.checkpointer.get_last_commit_sha(thread.id) == click_sha
+
+        from sqlalchemy import text
+
+        async with db_mgr.engine.connect() as conn:
+            rows = (
+                await conn.execute(
+                    text(
+                        "SELECT event_type, git_commit_sha FROM thread_events "
+                        "WHERE thread_id = :tid ORDER BY seq"
+                    ),
+                    {"tid": thread.id.hex},
+                )
+            ).fetchall()
+        click_rows = [r for r in rows if r[0] in ("ARTIFACT_INTERACTION", "ARTIFACT_CLOSED")]
+        assert len(click_rows) == 2
+        assert all(r[1] == click_sha for r in click_rows)
+
+        # Simulate subsequent TOOL_CALL_RESULT with no workspace changes:
+        # checkpointer.get_last_commit_sha must not revert _current_workspace_sha.
+        assert ws_mgr.commit_local_data_changes(session.agent_id, session.id, thread.id) is None
+        assert runner.checkpointer.get_last_commit_sha(thread.id) == click_sha
+        assert runner._current_workspace_sha == click_sha
+    finally:
+        await db_mgr.close()
+
+
+@pytest.mark.asyncio
+async def test_questionnaire_submit_crash_retry_and_branch_preserves_closed_marker(
+    tmp_path: Any, monkeypatch: Any
+) -> None:
+    """Reproduces the crash-after-questionnaire-submit -> retry -> branch sequence."""
+    import seamus.persistence.db.engine as db_engine
+    from seamus.harness.runner import SessionAgentRunner
+    from seamus.harness.store import HarnessStore
+    from seamus.persistence import reset_workspace_manager
+    from seamus.persistence.db.engine import DatabaseManager, DatabaseSettings
+    from seamus.persistence.db.repository import SqlPersistenceRepository
+
+    db_url = f"sqlite+aiosqlite:///{tmp_path / 'branch_test.db'}"
+    db_mgr = DatabaseManager(DatabaseSettings(database_url=db_url))
+    await db_mgr.init_schema()
+    try:
+        monkeypatch.setattr(db_engine, "get_db_manager", lambda: db_mgr)
+        monkeypatch.setattr(
+            SqlPersistenceRepository,
+            "__init__",
+            lambda self, db=None: setattr(self, "db", db or db_mgr),
+        )
+
+        ws_mgr = _make_local_git_ws_mgr(tmp_path)
+        reset_workspace_manager(ws_mgr)
+
+        store = HarnessStore()
+        config = _make_agent_config()
+        config.daemons.naming.enabled = False
+        config.daemons.pr_description.enabled = False
+        agent = store.create_agent(config=config, name="agent-q-branch")
+        session = store.create_session(agent_identifier=str(agent.id), name="sess-q-branch")
+        runner = SessionAgentRunner(session=session)
+        thread = session.get_open_thread()
+        assert thread is not None
+
+        # 1. Create blocking questionnaire and commit
+        q_uuid = runner.handle_make_questionnaire(
+            title="Blocking Q",
+            questions=[{"body": "Choose?", "answers": ["A", "B"]}],
+        )
+        c1 = ws_mgr.commit_local_data_changes(session.agent_id, session.id, thread.id)
+        assert c1 is not None
+        await runner._record_workspace_commit(thread, c1, enqueue_push=False)
+        await runner._flush_unpersisted_events_to_sql(thread)
+
+        # 2. Submit questionnaire -> closed.marker + answers.md committed
+        await runner.dispatch_artifact_click(
+            "questionnaires", q_uuid, "submit_btn", data={"q": "A"}
+        )
+        artifacts_dir = ws_mgr.get_session_artifacts_dir(session.agent_id, session.id)
+        assert not ArtifactResolver(artifacts_dir).has_open_blocking_artifact()
+
+        # 3. Subsequent model/tool turn happens and crashes with RUN_ERROR (no new git commit)
+        bot_msg_id = "msg-after-submit"
+        thread.append_event(
+            {"type": "TEXT_MESSAGE_START", "role": "assistant", "message_id": bot_msg_id}
+        )
+        thread.append_event(
+            {"type": "TEXT_MESSAGE_CONTENT", "delta": "Recording.", "message_id": bot_msg_id}
+        )
+        thread.append_event({"type": "TEXT_MESSAGE_END", "message_id": bot_msg_id})
+        thread.append_event({"type": "RUN_ERROR", "message": "Network connectivity error"})
+        await runner._flush_unpersisted_events_to_sql(thread)
+
+        # Persist session/attempt/thread metadata to SQL for retry/branch
+        repo = SqlPersistenceRepository(db_mgr)
+        async with db_mgr.transaction() as conn:
+            await repo.upsert_agent(
+                conn,
+                agent_id=agent.id,
+                custom_name=agent.custom_name,
+                generated_name=agent.generated_name,
+                config_json=agent.config.model_dump(mode="json"),
+                archived=getattr(agent, "archived", False),
+                created_at=agent.created_at,
+                updated_at=agent.created_at,
+            )
+            await repo.upsert_session(
+                conn,
+                session_id=session.id,
+                agent_id=agent.id,
+                custom_name=session.custom_name,
+                daemon_name=session.daemon_name,
+                head_attempt_id=session.head_attempt_id,
+                config_json=session.config.model_dump(mode="json"),
+                status=session.status.value,
+                paused=session.paused,
+                active_plan_id=session.active_plan_id,
+                provenance_json=None,
+                lineage_json=[],
+                total_exchange_count=session.total_exchange_count,
+                archived=False,
+                created_at=session.created_at,
+                touched_at=session.last_touched_at,
+            )
+            await repo.upsert_thread(
+                conn,
+                thread_id=thread.id,
+                attempt_id=session.head_attempt_id,
+                session_id=session.id,
+                custom_name=thread.custom_name,
+                daemon_name=thread.daemon_name,
+                mode=thread.mode,
+                phase=thread.phase,
+                status=thread.status.value,
+                is_open=thread.is_open,
+                active_skills_json=[],
+                todos_json=[],
+                exchange_count=thread.exchange_count,
+                parent_thread_id=None,
+                parent_event_cutoff=None,
+                base_commit_sha=thread.base_commit_sha,
+                event_count=len(thread.events),
+                pending_wait_json=None,
+                metadata_json=thread.metadata.model_dump(mode="json"),
+                created_at=thread.created_at,
+                touched_at=thread.last_touched_at,
+            )
+
+        # 4. Retry (fork attempt) from the failed turn -> must NOT rewind away closed.marker
+        import seamus.server.app  # noqa: F401
+
+        store.fork_attempt(
+            str(agent.id),
+            str(session.id),
+            trigger="retry",
+            target_id=bot_msg_id,
+            position="after",
+            item_type="bot_message",
+            auto_resume=False,
+        )
+        assert not ArtifactResolver(artifacts_dir).has_open_blocking_artifact()
+        assert (artifacts_dir / "questionnaires" / q_uuid / "closed.marker").exists()
+        assert (artifacts_dir / "questionnaires" / q_uuid / "answers.md").exists()
+
+        # 5. Branch off bot_msg_id -> branched session must also have closed.marker
+        branched = store.branch_session(
+            str(agent.id),
+            str(session.id),
+            target_id=bot_msg_id,
+            position="after",
+            item_type="bot_message",
+            name="branched-after-submit",
+        )
+        branched_artifacts = ws_mgr.get_session_artifacts_dir(branched.agent_id, branched.id)
+        assert not ArtifactResolver(branched_artifacts).has_open_blocking_artifact()
+        assert (branched_artifacts / "questionnaires" / q_uuid / "closed.marker").exists()
+        assert (branched_artifacts / "questionnaires" / q_uuid / "answers.md").exists()
+    finally:
+        await db_mgr.close()

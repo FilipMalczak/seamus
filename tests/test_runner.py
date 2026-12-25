@@ -1362,3 +1362,168 @@ async def test_enter_plan_mode_seeds_chat_overlap() -> None:
         {"configurable": {"thread_id": new_thread.id.hex}},
         {"messages": [m2, m3, m4]},
     )
+
+
+def test_provide_messages_for_request_invariants() -> None:
+    from types import SimpleNamespace
+
+    from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+
+    from seamus.domain.entities import Agent
+    from seamus.domain.modes import ModeName, PlanPhase
+    from seamus.harness.runner import SessionAgentRunner, _message_role
+
+    config = AgentConfig(inference=InferenceConfig(credential="mock-key"), model_name="mock-model")
+    agent = Agent(config=config, name="agent-provide-msgs")
+    session = agent.create_session(name="sess-provide-msgs")
+    thread = session.get_open_thread()
+    thread.mode = ModeName.PLAN.value
+    thread.phase = PlanPhase.EXECUTE.value
+    runner = SessionAgentRunner(session=session)
+
+    # 1. Empty messages -> single synthetic Begin HumanMessage
+    res_empty = runner._provide_messages_for_request(SimpleNamespace(messages=[]))
+    assert res_empty is not None
+    assert len(res_empty) == 1
+    assert isinstance(res_empty[0], HumanMessage)
+    assert "plan" in str(res_empty[0].content)
+    assert "execute" in str(res_empty[0].content)
+
+    # 2. Exact Plan/Make -> Plan/Execute overlap case: no HumanMessage, ends with AIMessage
+    make_overlap = [
+        AIMessage(content="checking", tool_calls=[{"id": "tc1", "name": "grep", "args": {}}]),
+        ToolMessage(content="ok", tool_call_id="tc1"),
+        AIMessage(content="", tool_calls=[{"id": "tc2", "name": "make_plan", "args": {}}]),
+        ToolMessage(content="Created plan", tool_call_id="tc2"),
+        AIMessage(content="The plan is ready. Click Proceed."),
+    ]
+    res_overlap = runner._provide_messages_for_request(SimpleNamespace(messages=make_overlap))
+    assert res_overlap is not None
+    assert _message_role(res_overlap[0]) == "human"
+    assert _message_role(res_overlap[-1]) == "human"
+    assert any(isinstance(m, HumanMessage) for m in res_overlap)
+    assert len(res_overlap) == len(make_overlap) + 2
+
+    # 3. Starts with AIMessage, ends with ToolMessage -> prepends HumanMessage only
+    ai_then_tool = [
+        AIMessage(content="", tool_calls=[{"id": "tc1", "name": "ls", "args": {}}]),
+        ToolMessage(content="files", tool_call_id="tc1"),
+    ]
+    res_ai_tool = runner._provide_messages_for_request(SimpleNamespace(messages=ai_then_tool))
+    assert res_ai_tool is not None
+    assert _message_role(res_ai_tool[0]) == "human"
+    assert _message_role(res_ai_tool[-1]) == "tool"
+    assert len(res_ai_tool) == 3
+
+    # 4. Starts with HumanMessage, ends with AIMessage -> appends Begin HumanMessage only
+    human_then_ai = [HumanMessage(content="hi"), AIMessage(content="hello")]
+    res_h_ai = runner._provide_messages_for_request(SimpleNamespace(messages=human_then_ai))
+    assert res_h_ai is not None
+    assert _message_role(res_h_ai[0]) == "human"
+    assert _message_role(res_h_ai[-1]) == "human"
+    assert len(res_h_ai) == 3
+
+    # 5. Normal tool/wait_for_click resumption -> returns None (unmodified)
+    normal_tool_resume = [
+        HumanMessage(content="ask me"),
+        AIMessage(content="", tool_calls=[{"id": "tc1", "name": "wait_for_click", "args": {}}]),
+        ToolMessage(content="submitted", tool_call_id="tc1"),
+    ]
+    assert (
+        runner._provide_messages_for_request(SimpleNamespace(messages=normal_tool_resume)) is None
+    )
+
+    # 6. Dict-style messages ending in assistant -> normalized cleanly
+    dict_msgs = [{"role": "assistant", "content": "done"}]
+    res_dict = runner._provide_messages_for_request(SimpleNamespace(messages=dict_msgs))
+    assert res_dict is not None
+    assert _message_role(res_dict[0]) == "human"
+    assert _message_role(res_dict[-1]) == "human"
+
+
+@pytest.mark.asyncio
+async def test_plan_make_to_execute_overlap_produces_valid_model_messages() -> None:
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+
+    from seamus.domain.entities import Agent
+    from seamus.domain.modes import ModeName, PlanPhase
+    from seamus.harness.runner import SessionAgentRunner, _message_role
+
+    mock_graph = MagicMock()
+    mock_graph.nodes = {}
+    mock_agent = MagicMock()
+    mock_agent.graph = mock_graph
+    mock_agent.config = {}
+    mock_agent.clone.return_value = mock_agent
+
+    config = AgentConfig(
+        inference=InferenceConfig(credential="mock-key"),
+        model_name="mock-model",
+        thread_message_overlap=5,
+    )
+    config.daemons.naming.enabled = False
+    config.daemons.pr_description.enabled = False
+    agent = Agent(config=config, name="agent-exec-overlap")
+    session = agent.create_session(name="sess-exec-overlap")
+    make_thread = session.get_open_thread()
+    make_thread.mode = ModeName.PLAN.value
+    make_thread.phase = PlanPhase.MAKE.value
+    make_thread.append_event({"type": "TEXT_MESSAGE_CHUNK", "delta": "Plan ready."})
+
+    runner = SessionAgentRunner(session=session, agent=mock_agent)
+
+    # Simulate Plan/Make with an initial HumanMessage followed by >5 tool/AI messages
+    make_history = [
+        HumanMessage(content="Begin mode 'plan' phase 'make'."),
+        AIMessage(content="reading", tool_calls=[{"id": "tc1", "name": "read_file", "args": {}}]),
+        ToolMessage(content="contents", tool_call_id="tc1"),
+        AIMessage(content="grepping", tool_calls=[{"id": "tc2", "name": "grep", "args": {}}]),
+        ToolMessage(content="matches", tool_call_id="tc2"),
+        AIMessage(content="", tool_calls=[{"id": "tc3", "name": "make_plan", "args": {}}]),
+        ToolMessage(content="Created plan", tool_call_id="tc3"),
+        AIMessage(content="The plan is ready in its tab. Click **Proceed** there."),
+    ]
+    seeded_by_thread: dict[str, list[Any]] = {}
+
+    def mock_get_state(config_arg: dict[str, Any]) -> MagicMock:
+        snap = MagicMock()
+        tid = config_arg.get("configurable", {}).get("thread_id")
+        if tid == make_thread.id.hex:
+            snap.values = {"messages": make_history}
+        else:
+            snap.values = {"messages": seeded_by_thread.get(str(tid), [])}
+        return snap
+
+    def mock_update_state(config_arg: dict[str, Any], values: dict[str, Any]) -> None:
+        tid = str(config_arg.get("configurable", {}).get("thread_id"))
+        seeded_by_thread[tid] = list(values.get("messages", []))
+
+    mock_graph.get_state.side_effect = mock_get_state
+    mock_graph.update_state.side_effect = mock_update_state
+
+    exec_thread = await runner.transition_to_phase(
+        ModeName.PLAN.value, PlanPhase.EXECUTE.value, auto_wake=False
+    )
+    runner._seed_thread_overlap(exec_thread)
+
+    seeded = seeded_by_thread[exec_thread.id.hex]
+    assert seeded  # overlap was seeded
+    assert _message_role(seeded[0]) != "human"
+    assert _message_role(seeded[-1]) == "ai"
+
+    model_msgs = runner._provide_messages_for_request(SimpleNamespace(messages=seeded))
+    assert model_msgs is not None
+    # Provider invariants: starts with HumanMessage, does not end with AIMessage, has HumanMessage
+    assert _message_role(model_msgs[0]) == "human"
+    assert _message_role(model_msgs[-1]) == "human"
+    # ToolMessage pairing remains balanced
+    seen_tc_ids: set[str] = set()
+    for m in model_msgs:
+        if isinstance(m, AIMessage) and m.tool_calls:
+            for tc in m.tool_calls:
+                seen_tc_ids.add(str(tc["id"]))
+        elif isinstance(m, ToolMessage):
+            assert m.tool_call_id in seen_tc_ids

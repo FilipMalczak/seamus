@@ -689,6 +689,19 @@ class SeamusLangGraphAgent(LangGraphAgent):  # type: ignore[misc]
         return merged
 
 
+def _message_role(msg: Any) -> str:
+    """Return normalized role/type string ('human', 'ai', 'tool', 'system', ...) for a message."""
+    if isinstance(msg, Mapping):
+        role = str(msg.get("type") or msg.get("role") or "").lower()
+    else:
+        role = str(getattr(msg, "type", None) or getattr(msg, "role", None) or "").lower()
+    if role == "user":
+        return "human"
+    if role == "assistant":
+        return "ai"
+    return role
+
+
 def select_message_overlap(messages: list[Any], max_count: int) -> list[Any]:
     """Select up to max_count trailing messages, keeping tool-call pairs balanced at both ends."""
     if not messages or max_count <= 0:
@@ -2915,19 +2928,30 @@ class SessionAgentRunner:
         return self.build_effective_system_prompt()
 
     def _provide_messages_for_request(self, request: Any) -> list[Any] | None:
-        """Supply a synthetic trigger HumanMessage when auto-waking a fresh phase thread."""
-        msgs = getattr(request, "messages", None)
+        """Supply or normalize trigger HumanMessages so model requests never lack a user turn."""
+        open_thread = self.session.get_open_thread()
+        begin_msg = HumanMessage(
+            content=(
+                f"Begin mode '{open_thread.mode}'"
+                + (f" phase '{open_thread.phase}'." if open_thread.phase else ".")
+            )
+        )
+        msgs = list(getattr(request, "messages", None) or [])
         if not msgs:
-            open_thread = self.session.get_open_thread()
-            return [
-                HumanMessage(
-                    content=(
-                        f"Begin mode '{open_thread.mode}'"
-                        + (f" phase '{open_thread.phase}'." if open_thread.phase else ".")
-                    )
-                )
-            ]
-        return None
+            return [begin_msg]
+
+        changed = False
+        # Anthropic/OpenRouter reject histories whose first non-system message is not a user turn.
+        if _message_role(msgs[0]) != "human":
+            msgs.insert(0, HumanMessage(content="Continue from the previous phase context."))
+            changed = True
+
+        # Anthropic/OpenRouter reject assistant-prefill histories ending on an AIMessage.
+        if _message_role(msgs[-1]) == "ai":
+            msgs.append(begin_msg)
+            changed = True
+
+        return msgs if changed else None
 
     def get_sandbox_backend(self) -> SeamusOpenSandboxBackend:
         """Return or lazily initialize the SeamusOpenSandboxBackend for this session."""
@@ -4229,7 +4253,7 @@ class SessionAgentRunner:
             thread.id,
         )
         if local_sha:
-            self._current_workspace_sha = local_sha
+            await self._record_workspace_commit(thread, local_sha)
         await self._flush_unpersisted_events_to_sql(thread)
         try:
             from seamus.persistence.db.repository import SqlPersistenceRepository
@@ -4592,6 +4616,39 @@ class SessionAgentRunner:
                 )
         return new_thread
 
+    async def _record_workspace_commit(
+        self,
+        thread: Thread,
+        commit_sha: str,
+        *,
+        enqueue_push: bool = True,
+    ) -> None:
+        """Update workspace SHA, checkpointer commit anchor, and optionally enqueue outbox push."""
+        self._current_workspace_sha = commit_sha
+        if self.checkpointer is not None and hasattr(self.checkpointer, "record_tool_commit_sha"):
+            self.checkpointer.record_tool_commit_sha(thread.id, commit_sha)
+        if not enqueue_push:
+            return
+        try:
+            from seamus.persistence.db.repository import SqlPersistenceRepository
+            from seamus.persistence.outbox import enqueue_session_branch_push, get_outbox_worker
+
+            ws_mgr = get_workspace_manager()
+            session_dir = ws_mgr.get_session_workspace_path(self.session.agent_id, self.session.id)
+            repo = SqlPersistenceRepository()
+            async with repo.db.transaction() as conn:
+                await enqueue_session_branch_push(
+                    repo,
+                    agent_id=self.session.agent_id,
+                    session_id=self.session.id,
+                    session_dir=session_dir,
+                    commit_sha=commit_sha,
+                    conn=conn,
+                )
+            get_outbox_worker().notify()
+        except Exception:
+            logger.debug("Failed to enqueue outbox push for commit %s", commit_sha, exc_info=True)
+
     def has_open_blocking_artifact(self) -> bool:
         """Check if the session currently has any open artifact with blocking=True."""
         try:
@@ -4686,7 +4743,6 @@ class SessionAgentRunner:
                 thread.append_event(art_closed)
                 await self.broadcaster.broadcast(art_closed)
 
-            await self._flush_unpersisted_events_to_sql(thread)
             click_sha = await asyncio.to_thread(
                 ws_mgr.commit_local_data_changes,
                 self.session.agent_id,
@@ -4694,7 +4750,8 @@ class SessionAgentRunner:
                 thread.id,
             )
             if click_sha:
-                self._current_workspace_sha = click_sha
+                await self._record_workspace_commit(thread, click_sha)
+            await self._flush_unpersisted_events_to_sql(thread)
 
             # Handle plan proceed transition
             if family == "plans" and button_id in ("proceed_btn", "proceed-btn", "proceed"):
@@ -4707,7 +4764,7 @@ class SessionAgentRunner:
                     thread.id,
                 )
                 if plan_sha:
-                    self._current_workspace_sha = plan_sha
+                    await self._record_workspace_commit(thread, plan_sha)
 
                 await self.transition_to_phase(
                     ModeName.PLAN.value,
