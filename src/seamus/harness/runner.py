@@ -435,6 +435,9 @@ class ReasoningChatOpenAI(ChatOpenAI):
         **kwargs: Any,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = super()._get_request_payload(input_, stop=stop, **kwargs)
+        wire_msgs = payload.get("messages")
+        if isinstance(wire_msgs, list):
+            payload["messages"] = _normalize_wire_messages(wire_msgs)
         if (
             self._seed_enabled
             and self._seed_value is not None
@@ -687,6 +690,32 @@ class SeamusLangGraphAgent(LangGraphAgent):  # type: ignore[misc]
             combined.extend(m for m in delta_messages if getattr(m, "id", None) not in existing_ids)
             merged["messages"] = combined
         return merged
+
+
+def _normalize_wire_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Ensure wire messages start with a user turn (after system) and never end on assistant."""
+    if not messages:
+        return [{"role": "user", "content": "Continue."}]
+
+    normalized = [dict(m) for m in messages]
+    sys_end = 0
+    while sys_end < len(normalized) and normalized[sys_end].get("role") in ("system", "developer"):
+        sys_end += 1
+
+    if sys_end >= len(normalized):
+        normalized.append({"role": "user", "content": "Continue."})
+        return normalized
+
+    if normalized[sys_end].get("role") != "user":
+        normalized.insert(
+            sys_end,
+            {"role": "user", "content": "Continue from the previous phase context."},
+        )
+
+    if normalized[-1].get("role") == "assistant":
+        normalized.append({"role": "user", "content": "Continue."})
+
+    return normalized
 
 
 def select_message_overlap(messages: list[Any], max_count: int) -> list[Any]:
@@ -4229,7 +4258,7 @@ class SessionAgentRunner:
             thread.id,
         )
         if local_sha:
-            self._current_workspace_sha = local_sha
+            await self._record_workspace_commit(thread, local_sha)
         await self._flush_unpersisted_events_to_sql(thread)
         try:
             from seamus.persistence.db.repository import SqlPersistenceRepository
@@ -4592,6 +4621,39 @@ class SessionAgentRunner:
                 )
         return new_thread
 
+    async def _record_workspace_commit(
+        self,
+        thread: Thread,
+        commit_sha: str,
+        *,
+        enqueue_push: bool = True,
+    ) -> None:
+        """Update workspace SHA, checkpointer commit anchor, and optionally enqueue outbox push."""
+        self._current_workspace_sha = commit_sha
+        if self.checkpointer is not None and hasattr(self.checkpointer, "record_tool_commit_sha"):
+            self.checkpointer.record_tool_commit_sha(thread.id, commit_sha)
+        if not enqueue_push:
+            return
+        try:
+            from seamus.persistence.db.repository import SqlPersistenceRepository
+            from seamus.persistence.outbox import enqueue_session_branch_push, get_outbox_worker
+
+            ws_mgr = get_workspace_manager()
+            session_dir = ws_mgr.get_session_workspace_path(self.session.agent_id, self.session.id)
+            repo = SqlPersistenceRepository()
+            async with repo.db.transaction() as conn:
+                await enqueue_session_branch_push(
+                    repo,
+                    agent_id=self.session.agent_id,
+                    session_id=self.session.id,
+                    session_dir=session_dir,
+                    commit_sha=commit_sha,
+                    conn=conn,
+                )
+            get_outbox_worker().notify()
+        except Exception:
+            logger.debug("Failed to enqueue outbox push for commit %s", commit_sha, exc_info=True)
+
     def has_open_blocking_artifact(self) -> bool:
         """Check if the session currently has any open artifact with blocking=True."""
         try:
@@ -4686,7 +4748,6 @@ class SessionAgentRunner:
                 thread.append_event(art_closed)
                 await self.broadcaster.broadcast(art_closed)
 
-            await self._flush_unpersisted_events_to_sql(thread)
             click_sha = await asyncio.to_thread(
                 ws_mgr.commit_local_data_changes,
                 self.session.agent_id,
@@ -4694,7 +4755,8 @@ class SessionAgentRunner:
                 thread.id,
             )
             if click_sha:
-                self._current_workspace_sha = click_sha
+                await self._record_workspace_commit(thread, click_sha)
+            await self._flush_unpersisted_events_to_sql(thread)
 
             # Handle plan proceed transition
             if family == "plans" and button_id in ("proceed_btn", "proceed-btn", "proceed"):
@@ -4707,7 +4769,7 @@ class SessionAgentRunner:
                     thread.id,
                 )
                 if plan_sha:
-                    self._current_workspace_sha = plan_sha
+                    await self._record_workspace_commit(thread, plan_sha)
 
                 await self.transition_to_phase(
                     ModeName.PLAN.value,
