@@ -10,7 +10,7 @@ from uuid import UUID, uuid4
 
 import pytest
 
-from seamus.config.models import AgentConfig, InferenceConfig, InferenceFormat
+from seamus.config.models import AgentConfig, InferenceConfig, InferenceProvider
 from seamus.domain.entities import Agent, AgentStatus, Session
 from seamus.domain.resolution import EntityNotFoundError
 from seamus.harness.runner import (
@@ -26,7 +26,7 @@ from seamus.persistence.workspace import get_workspace_manager, reset_workspace_
 def _config() -> AgentConfig:
     return AgentConfig(
         inference=InferenceConfig(
-            format=InferenceFormat.STEERABLE,
+            provider=InferenceProvider.STEERABLE,
             base_url="http://steerable",
             credential="sk-test-key",
         ),

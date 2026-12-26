@@ -32,7 +32,7 @@ from seamus.config.models import (
     DaemonNamingConfig,
     DaemonsConfig,
     InferenceConfig,
-    InferenceFormat,
+    InferenceProvider,
     SteerableConfig,
     SteerableEmptyQueueStrategy,
 )
@@ -97,7 +97,7 @@ def steerable_template() -> AgentConfig:
     """Return a config template that uses the scripted inference provider."""
     return AgentConfig(
         inference=InferenceConfig(
-            format=InferenceFormat.STEERABLE,
+            provider=InferenceProvider.STEERABLE,
             base_url="https://openrouter.ai/api/v1",
             steerable=SteerableConfig(
                 empty_queue_strategy=SteerableEmptyQueueStrategy.WAIT,
@@ -215,7 +215,7 @@ def make_session(steerable_store: HarnessStore) -> Any:
 
         config = AgentConfig(
             inference=InferenceConfig(
-                format=InferenceFormat.STEERABLE,
+                provider=InferenceProvider.STEERABLE,
                 base_url="https://openrouter.ai/api/v1",
                 steerable=SteerableConfig(wait_timeout=10.0),
             ),

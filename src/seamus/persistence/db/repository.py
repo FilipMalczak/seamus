@@ -1829,7 +1829,7 @@ class SqlPersistenceRepository:
                     "role": r.role,
                     "daemon_kind": r.daemon_kind,
                     "model": r.model,
-                    "provider_format": r.provider_format,
+                    "provider_format": r.provider,
                     "input_tokens": r.input_tokens,
                     "output_tokens": r.output_tokens,
                     "cached_input_tokens": r.cached_input_tokens,

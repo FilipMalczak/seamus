@@ -2,35 +2,35 @@ import { CredentialPicker } from "./CredentialPicker";
 import { BASE_URL_PRESETS } from "./presets";
 
 interface InferenceProviderFieldsProps {
-  format: string;
+  provider: string;
   baseUrl: string;
   credential: string | null;
   sessionTracking?: boolean;
   labels?: {
-    format?: string;
+    provider?: string;
     baseUrl?: string;
     credential?: string;
     clearBtn?: string;
     credentialPlaceholder?: string;
   };
-  onChangeFormat: (val: string) => void;
+  onChangeProvider: (val: string) => void;
   onChangeBaseUrl: (val: string) => void;
   onChangeCredential: (val: string | null) => void;
   onChangeSessionTracking?: (val: boolean) => void;
 }
 
 export function InferenceProviderFields({
-  format,
+  provider,
   baseUrl,
   credential,
   sessionTracking,
   labels,
-  onChangeFormat,
+  onChangeProvider,
   onChangeBaseUrl,
   onChangeCredential,
   onChangeSessionTracking,
 }: InferenceProviderFieldsProps) {
-  const formatLabel = labels?.format ?? "Inference Format";
+  const providerLabel = labels?.provider ?? "Inference Provider";
   const baseUrlLabel = labels?.baseUrl ?? "Base URL";
   const credentialLabel = labels?.credential ?? "API Token Credential";
   const clearBtnLabel = labels?.clearBtn ?? "Clear (set null)";
@@ -41,14 +41,13 @@ export function InferenceProviderFields({
     <>
       <div className="config-form-row">
         <div className="config-field">
-          <label className="config-label">{formatLabel}</label>
+          <label className="config-label">{providerLabel}</label>
           <select
             className="config-select"
-            value={format}
-            onChange={(e) => onChangeFormat(e.target.value)}
+            value={provider}
+            onChange={(e) => onChangeProvider(e.target.value)}
           >
             <option value="openrouter">openrouter (OpenRouter)</option>
-            <option value="openai">openai (OpenAI-compatible)</option>
             <option value="ollama">ollama (Local Ollama)</option>
             <option value="steerable">steerable (Scripted Responses)</option>
           </select>
@@ -65,7 +64,7 @@ export function InferenceProviderFields({
                   className={`config-preset-pill ${baseUrl === p.url ? "active" : ""}`}
                   onClick={() => {
                     onChangeBaseUrl(p.url);
-                    onChangeFormat(p.format);
+                    onChangeProvider(p.provider);
                   }}
                 >
                   {p.label}
@@ -92,7 +91,7 @@ export function InferenceProviderFields({
         onChangeCredential={onChangeCredential}
       />
 
-      {format === "openrouter" && onChangeSessionTracking && (
+      {provider === "openrouter" && onChangeSessionTracking && (
         <div className="config-field">
           <label className="config-checkbox-label">
             <input

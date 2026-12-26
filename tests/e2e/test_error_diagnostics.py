@@ -22,7 +22,7 @@ import pytest
 from seamus.config.models import (
     AgentConfig,
     InferenceConfig,
-    InferenceFormat,
+    InferenceProvider,
     SteerableConfig,
     SteerableEmptyQueueStrategy,
 )
@@ -40,7 +40,7 @@ def _make_failing_session(store: Any, name: str) -> dict[str, Any]:
     """Create a session whose steerable model fails on an empty queue."""
     config = AgentConfig(
         inference=InferenceConfig(
-            format=InferenceFormat.STEERABLE,
+            provider=InferenceProvider.STEERABLE,
             base_url="https://openrouter.ai/api/v1",
             steerable=SteerableConfig(
                 empty_queue_strategy=SteerableEmptyQueueStrategy.ERROR,

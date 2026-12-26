@@ -19,7 +19,7 @@ from seamus.config.models import (
     DaemonPrDescriptionConfig,
     ExternalRepositoryConfig,
     InferenceConfig,
-    InferenceFormat,
+    InferenceProvider,
 )
 from seamus.credentials.models import collect_credential_ids_from_config
 from seamus.domain.artifacts import SUPERVISORY_MESSAGE_INDICATOR
@@ -262,7 +262,7 @@ class TestPrDescriptionDaemon:
             id=session_id,
             agent_id=agent_id,
             config=AgentConfig(
-                inference=InferenceConfig(format=InferenceFormat.STEERABLE),
+                inference=InferenceConfig(provider=InferenceProvider.STEERABLE),
                 model_name="steerable",
             ),
             threads={thread_id: thread},
@@ -296,7 +296,7 @@ class TestPrDescriptionDaemon:
         session = Session(
             agent_id=uuid4(),
             config=AgentConfig(
-                inference=InferenceConfig(format=InferenceFormat.STEERABLE),
+                inference=InferenceConfig(provider=InferenceProvider.STEERABLE),
                 model_name="steerable",
             ),
         )
@@ -323,7 +323,7 @@ class TestPrDescriptionDaemon:
         session = Session(
             agent_id=uuid4(),
             config=AgentConfig(
-                inference=InferenceConfig(format=InferenceFormat.STEERABLE),
+                inference=InferenceConfig(provider=InferenceProvider.STEERABLE),
                 model_name="steerable",
             ),
         )
@@ -367,7 +367,7 @@ class TestMountedRepoPrPersistenceAndManager:
         session_id = uuid4()
         now = datetime.now(UTC)
         cfg_json = AgentConfig(
-            inference=InferenceConfig(format=InferenceFormat.STEERABLE),
+            inference=InferenceConfig(provider=InferenceProvider.STEERABLE),
             model_name="steerable",
         ).model_dump(mode="json")
 
@@ -673,7 +673,7 @@ class TestSessionPrUsageSummary:
         thread_id = uuid4()
         now = datetime.now(UTC)
         cfg_json = AgentConfig(
-            inference=InferenceConfig(format=InferenceFormat.STEERABLE),
+            inference=InferenceConfig(provider=InferenceProvider.STEERABLE),
             model_name="steerable",
         ).model_dump(mode="json")
 
@@ -732,7 +732,7 @@ class TestSessionPrUsageSummary:
                         thread_id=thread_id,
                         role="agent",
                         model="openai/gpt-oss-120b",
-                        provider_format="openrouter",
+                        provider="openrouter",
                         input_tokens=500,
                         output_tokens=100,
                         cached_input_tokens=250,

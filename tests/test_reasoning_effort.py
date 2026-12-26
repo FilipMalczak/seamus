@@ -102,11 +102,11 @@ def test_runner_forwards_non_default_reasoning_effort_tiers(
 
 def test_reasoning_effort_is_not_forwarded_to_the_steerable_provider() -> None:
     """The steerable provider has no reasoning-effort knob; it must not receive one."""
-    from seamus.config.models import InferenceFormat
+    from seamus.config.models import InferenceProvider
 
     config = AgentConfig(
         inference=InferenceConfig(
-            format=InferenceFormat.STEERABLE,
+            provider=InferenceProvider.STEERABLE,
             base_url="http://localhost:1/v1",
             reasoning_effort=ReasoningEffort.HIGH,
         ),

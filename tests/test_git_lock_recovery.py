@@ -11,7 +11,7 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 
-from seamus.config.models import AgentConfig, InferenceConfig, InferenceFormat
+from seamus.config.models import AgentConfig, InferenceConfig, InferenceProvider
 from seamus.domain.entities import Agent, Session
 from seamus.git import GitResult
 from seamus.persistence.config import PersistenceSettings
@@ -29,7 +29,7 @@ from seamus.server.app import create_app
 def test_config() -> AgentConfig:
     return AgentConfig(
         inference=InferenceConfig(
-            format=InferenceFormat.OPENAI,
+            provider=InferenceProvider.OPENAI,
             base_url="https://openrouter.ai/api/v1",
             credential="sk-test-key",
         ),

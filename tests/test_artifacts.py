@@ -9,7 +9,7 @@ import pytest
 from seamus.config.models import (
     AgentConfig,
     InferenceConfig,
-    InferenceFormat,
+    InferenceProvider,
 )
 from seamus.domain.artifacts import (
     ArtifactManifest,
@@ -38,7 +38,7 @@ from seamus.harness.store import HarnessStore
 def _make_agent_config() -> AgentConfig:
     return AgentConfig(
         inference=InferenceConfig(
-            format=InferenceFormat.OPENAI,
+            provider=InferenceProvider.OPENAI,
             base_url="https://api.openai.com/v1",
             credential="test-key",
         ),

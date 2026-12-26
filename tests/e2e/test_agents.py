@@ -15,7 +15,7 @@ from __future__ import annotations
 import httpx
 import pytest
 
-from seamus.config.models import InferenceFormat
+from seamus.config.models import InferenceProvider
 
 
 @pytest.mark.asyncio
@@ -29,7 +29,7 @@ async def test_agent_creation_derives_its_config_from_the_template(
     body = res.json()
     assert body["name"] == "derived-agent"
     assert body["config"]["model_name"] == "steerable-model"
-    assert body["config"]["inference"]["format"] == InferenceFormat.STEERABLE.value
+    assert body["config"]["inference"]["format"] == InferenceProvider.STEERABLE.value
 
 
 @pytest.mark.asyncio
@@ -44,7 +44,7 @@ async def test_agent_creation_applies_config_overrides(
             "config": {
                 "model_name": "override-model",
                 "inference": {
-                    "format": InferenceFormat.STEERABLE.value,
+                    "provider": InferenceProvider.STEERABLE.value,
                     "base_url": "https://openrouter.ai/api/v1",
                 },
             },
@@ -140,7 +140,7 @@ async def test_agent_update_replaces_the_name_and_config(
             "config": {
                 "model_name": "updated-model",
                 "inference": {
-                    "format": InferenceFormat.STEERABLE.value,
+                    "provider": InferenceProvider.STEERABLE.value,
                     "base_url": "https://openrouter.ai/api/v1",
                 },
             },
@@ -172,7 +172,7 @@ async def test_agent_update_rejects_a_duplicate_name(
             "config": {
                 "model_name": "steerable-model",
                 "inference": {
-                    "format": InferenceFormat.STEERABLE.value,
+                    "provider": InferenceProvider.STEERABLE.value,
                     "base_url": "https://openrouter.ai/api/v1",
                 },
             },
@@ -194,7 +194,7 @@ async def test_agent_update_rejects_an_unknown_agent(
             "config": {
                 "model_name": "steerable-model",
                 "inference": {
-                    "format": InferenceFormat.STEERABLE.value,
+                    "provider": InferenceProvider.STEERABLE.value,
                     "base_url": "https://openrouter.ai/api/v1",
                 },
             },

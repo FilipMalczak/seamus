@@ -12,7 +12,7 @@ from langchain_core.runnables import Runnable
 from langchain_core.runnables.config import RunnableConfig, var_child_runnable_config
 from pydantic import SecretStr
 
-from seamus.config.models import InferenceConfig, InferenceFormat
+from seamus.config.models import InferenceConfig, InferenceProvider
 from seamus.harness.daemons.parser import parse_loose_slug
 from seamus.harness.usage import OpenRouterRequestContext, RawUsage, get_pricing_catalog
 
@@ -140,7 +140,7 @@ async def invoke_daemon(
 
     from seamus.harness.runner import ReasoningChatOpenAI, _ensure_ollama_model
 
-    if provider.format == InferenceFormat.STEERABLE:
+    if provider.provider == InferenceProvider.STEERABLE:
         return await _invoke_steerable_daemon(
             provider=provider,
             model=model,
@@ -155,7 +155,7 @@ async def invoke_daemon(
     base_url = provider.base_url or "https://openrouter.ai/api/v1"
     cred_id = (provider.credential or fallback_credential_id or "").strip()
 
-    if provider.format == InferenceFormat.OLLAMA or "11434" in base_url:
+    if provider.provider == InferenceProvider.OLLAMA:
         try:
             base_url = _ensure_ollama_model(base_url, model)
         except Exception:
@@ -193,7 +193,7 @@ async def invoke_daemon(
                 )
                 return None, None
 
-    if provider.format == InferenceFormat.OPENROUTER:
+    if provider.provider == InferenceProvider.OPENROUTER:
         await get_pricing_catalog().ensure_loaded(base_url=base_url)
 
     prompt_text = format_daemon_prompt(instructions, input_payload)
@@ -206,10 +206,10 @@ async def invoke_daemon(
             temperature=0.0,
             stream_usage=True,
         )
-        llm._provider_format = provider.format
+        llm._provider = provider.provider
         llm._usage_sink = usage_sink
         llm._openrouter_request_context = (
-            openrouter_context if provider.format == InferenceFormat.OPENROUTER else None
+            openrouter_context if provider.provider == InferenceProvider.OPENROUTER else None
         )
         response = await _ainvoke_isolated(llm, [HumanMessage(content=prompt_text)])
         raw_output = response.content

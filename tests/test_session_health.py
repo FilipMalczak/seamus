@@ -17,7 +17,7 @@ from seamus.config.models import (
     AgentConfig,
     HealthJudgeConfig,
     HealthMode,
-    InferenceFormat,
+    InferenceProvider,
     SessionHealthConfig,
 )
 from seamus.domain.artifacts import SUPERVISORY_MESSAGE_INDICATOR, SYNTHETIC_MESSAGE_INDICATOR
@@ -67,7 +67,7 @@ def test_reasoning_chat_openai_injects_seed_only_when_enabled() -> None:
         api_key=SecretStr("sk-test"),
         base_url="https://openrouter.ai/api/v1",
     )
-    llm._provider_format = InferenceFormat.OPENROUTER
+    llm._provider = InferenceProvider.OPENROUTER
     llm._seed_value = 123456
     llm._seed_enabled = True
 
@@ -79,7 +79,7 @@ def test_reasoning_chat_openai_injects_seed_only_when_enabled() -> None:
     assert "seed" not in payload_disabled
 
     llm._seed_enabled = True
-    llm._provider_format = InferenceFormat.OLLAMA
+    llm._provider = InferenceProvider.OLLAMA
     payload_ollama = llm._get_request_payload([HumanMessage(content="hi")])
     assert "seed" not in payload_ollama
 
@@ -113,7 +113,7 @@ def test_config_fingerprint_excludes_health_and_keeps_resample_k() -> None:
     )
     assert migrated.health.judge.enabled is True
     assert migrated.health.judge.provider is not None
-    assert migrated.health.judge.provider.format == InferenceFormat.OPENROUTER
+    assert migrated.health.judge.provider.provider == InferenceProvider.OPENROUTER
     assert migrated.health.judge.model == "google/gemini-2.5-flash"
     assert base.execution_fingerprint() == migrated.execution_fingerprint()
 
@@ -741,7 +741,7 @@ def test_compute_workspace_digest_tracks_mounted_external_repo_changes(
 
     session = Session(
         agent_id=uuid4(),
-        config=AgentConfig(inference=InferenceConfig(format=InferenceFormat.STEERABLE)),
+        config=AgentConfig(inference=InferenceConfig(provider=InferenceProvider.STEERABLE)),
     )
     runner = SessionAgentRunner(session)
 
@@ -767,7 +767,7 @@ def test_resolve_clean_reseed_target_avoids_rewinding_to_proceed_in_plan_execute
 
     session = Session(
         agent_id=uuid4(),
-        config=AgentConfig(inference=InferenceConfig(format=InferenceFormat.STEERABLE)),
+        config=AgentConfig(inference=InferenceConfig(provider=InferenceProvider.STEERABLE)),
     )
     thread = Thread(mode="plan", phase="execute")
     session.head_attempt.threads[thread.id] = thread
@@ -816,7 +816,7 @@ def test_format_health_judge_payload_includes_ground_truth(
 
     session = Session(
         agent_id=uuid4(),
-        config=AgentConfig(inference=InferenceConfig(format=InferenceFormat.STEERABLE)),
+        config=AgentConfig(inference=InferenceConfig(provider=InferenceProvider.STEERABLE)),
     )
     thread = Thread(mode="plan", phase="execute")
     thread.todos.append(TodoItem(id="a1b2", content="Implement feature", status="done"))

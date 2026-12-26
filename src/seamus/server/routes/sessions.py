@@ -8,7 +8,7 @@ from uuid import UUID
 from fastapi import APIRouter, Body, HTTPException, Query, Request, status
 from fastapi.responses import Response, StreamingResponse
 
-from seamus.config.models import InferenceFormat, SteerableEmptyQueueStrategy
+from seamus.config.models import InferenceProvider, SteerableEmptyQueueStrategy
 from seamus.config.settings import get_system_settings_store
 from seamus.credentials import CredentialResolutionError, RunnabilityStatus, get_credential_resolver
 from seamus.domain.entities import Attempt, AttemptTrigger
@@ -1454,7 +1454,7 @@ def _steerable_to_inspect(instance: Any) -> SteerableInspectInfo:
 
 def _ensure_steerable_runner_initialized(agent: Any, session: Any) -> None:
     """Ensure the SessionAgentRunner is constructed so hydrated steerable instances exist."""
-    if session.config.inference.format == InferenceFormat.STEERABLE:
+    if session.config.inference.provider == InferenceProvider.STEERABLE:
         try:
             get_runner_registry().get_runner(session, agent=agent)
         except Exception:

@@ -6,7 +6,7 @@ from unittest.mock import MagicMock
 import pytest
 from fastapi.testclient import TestClient
 
-from seamus.config.models import AgentConfig, InferenceConfig, InferenceFormat
+from seamus.config.models import AgentConfig, InferenceConfig, InferenceProvider
 from seamus.config.settings import SystemSettings, SystemSettingsStore, reset_system_settings_store
 from seamus.config.template import ConfigTemplateStore, reset_config_template_store
 from seamus.harness.runner import reset_runner_registry
@@ -20,7 +20,7 @@ def reset_globals() -> None:
     """Ensure clean isolation between tests."""
     template = AgentConfig(
         inference=InferenceConfig(
-            format=InferenceFormat.OPENAI,
+            provider=InferenceProvider.OPENAI,
             base_url="https://openrouter.ai/api/v1",
             credential="test-api-key",
         ),

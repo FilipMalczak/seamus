@@ -14,8 +14,8 @@ export function ModelInferenceSection({
   updateDraft,
 }: ModelInferenceSectionProps) {
   const currentModel = draft.model_name ?? initialConfig.model_name ?? "";
-  const currentFormat =
-    draft.inference?.format ?? initialConfig.inference?.format ?? "openrouter";
+  const currentProvider =
+    draft.inference?.provider ?? initialConfig.inference?.provider ?? "openrouter";
   const currentBaseUrl =
     draft.inference?.base_url ?? initialConfig.inference?.base_url ?? "";
   const currentCredential =
@@ -96,14 +96,14 @@ export function ModelInferenceSection({
       </div>
 
       <InferenceProviderFields
-        format={currentFormat}
+        provider={currentProvider}
         baseUrl={currentBaseUrl}
         credential={currentCredential}
         sessionTracking={currentSessionTracking}
-        onChangeFormat={(val) =>
+        onChangeProvider={(val) =>
           updateDraft((d) => {
             if (!d.inference) d.inference = {};
-            d.inference.format = val;
+            d.inference.provider = val;
           })
         }
         onChangeBaseUrl={(val) =>

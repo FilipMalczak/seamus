@@ -13,13 +13,17 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 logger = logging.getLogger(__name__)
 
 
-class InferenceFormat(StrEnum):
-    """Supported inference API format shapes."""
+class ProviderError(ValueError):
+    """Raised when inference cannot start with the configured provider."""
+
+
+class InferenceProvider(StrEnum):
+    """Runnable inference providers and the preserved unsupported legacy provider."""
 
     OPENROUTER = "openrouter"
-    OPENAI = "openai"
     OLLAMA = "ollama"
     STEERABLE = "steerable"
+    UNSUPPORTED_LEGACY_OPENAI = "unsupported_legacy_openai"
 
 
 class SteerableEmptyQueueStrategy(StrEnum):
@@ -95,9 +99,9 @@ class SteerableConfig(BaseModel):
 
 
 class InferenceConfig(BaseModel):
-    """Inference API connection and credentials configuration."""
+    """Inference provider connection and credentials configuration."""
 
-    format: InferenceFormat = InferenceFormat.OPENROUTER
+    provider: InferenceProvider = InferenceProvider.OPENROUTER
     base_url: str = "https://openrouter.ai/api/v1"
     credential: str | None = None
     reasoning_effort: ReasoningEffort = ReasoningEffort.DEFAULT
@@ -107,27 +111,51 @@ class InferenceConfig(BaseModel):
 
     @model_validator(mode="before")
     @classmethod
-    def _normalize_legacy_openrouter(cls, data: Any) -> Any:
-        """Auto-migrate legacy `openai` configs targeting OpenRouter hosts to `openrouter`."""
+    def _migrate_legacy_format(cls, data: Any) -> Any:
+        """Migrate old format configs while allowing the new provider to take precedence."""
         if not isinstance(data, Mapping):
             return data
         d = dict(data)
-        raw_fmt = d.get("format")
-        is_legacy_openai = raw_fmt == InferenceFormat.OPENAI or (
-            isinstance(raw_fmt, str) and raw_fmt.strip().lower() == "openai"
-        )
-        if is_legacy_openai:
-            raw_url = d.get("base_url")
-            effective_url = (
-                raw_url
-                if isinstance(raw_url, str) and raw_url.strip()
-                else "https://openrouter.ai/api/v1"
+        raw_base_url = d.get("base_url")
+        raw_credential = d.get("credential")
+        if isinstance(raw_base_url, str) and "${" in raw_base_url:
+            raise ValueError(
+                "Secret/template expressions ('${') are not permitted in 'inference.base_url'."
             )
-            parsed = urlparse(effective_url.strip())
+        if isinstance(raw_credential, str) and "${" in raw_credential:
+            raise ValueError(
+                "Secret/template expressions ('${') are not permitted in 'inference.credential'; "
+                "reference a credential ID instead."
+            )
+        legacy_format = d.pop("format", None)
+        if "provider" in d or legacy_format is None:
+            return d
+
+        legacy_value = (
+            legacy_format.strip().lower() if isinstance(legacy_format, str) else legacy_format
+        )
+        if legacy_value == "openai":
+            raw_url = d.get("base_url")
+            base_url = raw_url.strip() if isinstance(raw_url, str) else ""
+            parsed = urlparse(base_url)
             host = (parsed.hostname or "").lower()
             if host == "openrouter.ai" or host.endswith(".openrouter.ai"):
-                d["format"] = InferenceFormat.OPENROUTER
+                provider = InferenceProvider.OPENROUTER
+            elif "11434" in base_url:
+                provider = InferenceProvider.OLLAMA
+            else:
+                provider = InferenceProvider.UNSUPPORTED_LEGACY_OPENAI
+        else:
+            provider = legacy_value
+
+        d["provider"] = provider
         return d
+
+    @model_validator(mode="after")
+    def _canonicalize_openrouter_url(self) -> Self:
+        if self.provider == InferenceProvider.OPENROUTER:
+            self.base_url = "https://openrouter.ai/api/v1"
+        return self
 
     @model_validator(mode="after")
     def _reject_secret_refs(self) -> Self:
@@ -142,17 +170,31 @@ class InferenceConfig(BaseModel):
             )
         return self
 
+    def validate_provider_supported(self) -> None:
+        """Reject preserved legacy providers when an inference turn is about to start."""
+        if self.provider == InferenceProvider.UNSUPPORTED_LEGACY_OPENAI:
+            raise ProviderError(
+                "Unsupported legacy inference provider 'openai'. Configure provider as "
+                "'openrouter' or 'ollama' before starting a turn."
+            )
+
     def requires_api_key(self) -> bool:
         """Return True if this inference configuration needs an API token credential."""
-        if self.format in (InferenceFormat.STEERABLE, InferenceFormat.OLLAMA):
+        if self.provider in (
+            InferenceProvider.STEERABLE,
+            InferenceProvider.OLLAMA,
+            InferenceProvider.UNSUPPORTED_LEGACY_OPENAI,
+        ):
             return False
-        return "11434" not in (self.base_url or "")
+        return True
 
     def is_complete(self) -> bool:
         """Return True if all required inference fields are present and non-empty."""
+        if self.provider == InferenceProvider.UNSUPPORTED_LEGACY_OPENAI:
+            return True
         requires_cred = self.requires_api_key()
         return bool(
-            self.format
+            self.provider
             and self.base_url
             and self.base_url.strip()
             and (not requires_cred or (self.credential and self.credential.strip()))
@@ -577,7 +619,7 @@ class AgentConfig(BaseModel):
         return self.inference.is_complete() and bool(self.model_name and self.model_name.strip())
 
     def validate_complete(self) -> None:
-        """Validate that configuration is complete, raising ValueError if fields are missing."""
+        """Validate completeness before an agent is initialized."""
         if not self.is_complete():
             missing: list[str] = []
             if not self.model_name or not self.model_name.strip():

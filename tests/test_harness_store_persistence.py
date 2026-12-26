@@ -8,7 +8,7 @@ from uuid import uuid4
 
 import pytest
 
-from seamus.config.models import AgentConfig, InferenceConfig, InferenceFormat
+from seamus.config.models import AgentConfig, InferenceConfig, InferenceProvider
 from seamus.domain.entities import SessionStatus
 from seamus.harness.store import HarnessStore
 
@@ -17,7 +17,7 @@ from seamus.harness.store import HarnessStore
 def test_config() -> AgentConfig:
     return AgentConfig(
         inference=InferenceConfig(
-            format=InferenceFormat.OPENAI,
+            provider=InferenceProvider.OPENAI,
             base_url="https://openrouter.ai/api/v1",
             credential="sk-test-key",
         ),

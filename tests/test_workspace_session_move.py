@@ -9,7 +9,7 @@ from uuid import uuid4
 
 import pytest
 
-from seamus.config.models import AgentConfig, InferenceConfig, InferenceFormat
+from seamus.config.models import AgentConfig, InferenceConfig, InferenceProvider
 from seamus.domain.entities import Agent, Session
 from seamus.persistence.workspace import GitWorkspaceError, GitWorkspaceManager
 
@@ -18,7 +18,7 @@ from seamus.persistence.workspace import GitWorkspaceError, GitWorkspaceManager
 def agent_config() -> AgentConfig:
     return AgentConfig(
         inference=InferenceConfig(
-            format=InferenceFormat.OPENAI,
+            provider=InferenceProvider.OPENAI,
             base_url="https://openrouter.ai/api/v1",
             credential="sk-test-key",
         ),

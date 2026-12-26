@@ -8,7 +8,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from seamus.config.models import AgentConfig, InferenceConfig, InferenceFormat
+from seamus.config.models import AgentConfig, InferenceConfig, InferenceProvider
 from seamus.config.settings import (
     SystemSettings,
     SystemSettingsStore,
@@ -49,7 +49,7 @@ def reset_globals() -> None:
 
     template = AgentConfig(
         inference=InferenceConfig(
-            format=InferenceFormat.OPENAI,
+            provider=InferenceProvider.OPENAI,
             base_url="https://openrouter.ai/api/v1",
             credential="test-api-key",
         ),

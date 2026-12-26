@@ -31,7 +31,7 @@ from langchain_core.tools import BaseTool
 from pydantic import BaseModel, Field, PrivateAttr
 
 from seamus.config.models import (
-    InferenceFormat,
+    InferenceProvider,
     SteerableConfig,
     SteerableEmptyQueueStrategy,
 )
@@ -427,7 +427,7 @@ class SteerableChatModel(BaseChatModel):
             self._usage_sink(
                 RawUsage(
                     model=self.model_name or DEFAULT_STEERABLE_MODEL_NAME,
-                    provider_format=InferenceFormat.STEERABLE,
+                    provider=InferenceProvider.STEERABLE,
                     input_tokens=max(int(response.input_tokens), 0),
                     output_tokens=max(int(response.output_tokens), 0),
                     cached_input_tokens=max(int(response.cached_input_tokens), 0),

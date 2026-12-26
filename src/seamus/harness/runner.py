@@ -51,7 +51,7 @@ from seamus.config.models import (
     ArtifactsImplementation,
     HealthMode,
     InferenceConfig,
-    InferenceFormat,
+    InferenceProvider,
     ReasoningEffort,
     SkillsImplementation,
     SubagentsImplementation,
@@ -422,7 +422,7 @@ class ReasoningChatOpenAI(ChatOpenAI):
     """ChatOpenAI subclass preserving reasoning fields, usage capture, and OpenRouter context."""
 
     _usage_sink: Callable[[RawUsage], None] | None = PrivateAttr(default=None)
-    _provider_format: InferenceFormat = PrivateAttr(default=InferenceFormat.OPENAI)
+    _provider: InferenceProvider = PrivateAttr(default=InferenceProvider.OPENROUTER)
     _openrouter_request_context: OpenRouterRequestContext | None = PrivateAttr(default=None)
     _seed_value: int | None = PrivateAttr(default=None)
     _seed_enabled: bool = PrivateAttr(default=False)
@@ -438,11 +438,11 @@ class ReasoningChatOpenAI(ChatOpenAI):
         if (
             self._seed_enabled
             and self._seed_value is not None
-            and self._provider_format in (InferenceFormat.OPENROUTER, InferenceFormat.OPENAI)
+            and self._provider == InferenceProvider.OPENROUTER
         ):
             payload["seed"] = self._seed_value
         if (
-            self._provider_format == InferenceFormat.OPENROUTER
+            self._provider == InferenceProvider.OPENROUTER
             and self._openrouter_request_context is not None
         ):
             user_id, extra = self._openrouter_request_context.to_request_fields()
@@ -465,7 +465,7 @@ class ReasoningChatOpenAI(ChatOpenAI):
         try:
             normalized = normalize_raw_usage(
                 raw_usage,
-                provider_format=self._provider_format,
+                provider=self._provider,
                 model=self.model_name or "",
                 usage_source=usage_source,
                 generation_id=str(generation_id) if generation_id else None,
@@ -1288,7 +1288,7 @@ class SessionAgentRunner:
         self._resolved_system_prompt = resolved_config.system_prompt
         base_url = resolved_config.inference.base_url
 
-        if resolved_config.inference.format == InferenceFormat.OLLAMA or "11434" in base_url:
+        if resolved_config.inference.provider == InferenceProvider.OLLAMA:
             base_url = _ensure_ollama_model(base_url, resolved_config.model_name)
             if not api_key:
                 api_key = "ollama"
@@ -1300,7 +1300,7 @@ class SessionAgentRunner:
             if resolved_config.inference.reasoning_effort != ReasoningEffort.DEFAULT
             else None
         )
-        if resolved_config.inference.format == InferenceFormat.STEERABLE:
+        if resolved_config.inference.provider == InferenceProvider.STEERABLE:
             steerable_llm = build_steerable_model(
                 instance_id=agent_instance_id(self.session.id),
                 role="agent",
@@ -1745,7 +1745,7 @@ class SessionAgentRunner:
         naming_cfg = resolved_config.daemons.naming
         if naming_cfg.enabled:
             provider = naming_cfg.provider or resolved_config.inference
-            if provider.format == InferenceFormat.STEERABLE:
+            if provider.provider == InferenceProvider.STEERABLE:
                 get_steerable_registry().get_or_create(
                     daemon_instance_id(self.session.id, "naming"),
                     "daemon",
@@ -1755,7 +1755,7 @@ class SessionAgentRunner:
         judge_cfg = resolved_config.health.judge
         if judge_cfg.enabled:
             provider = judge_cfg.provider or resolved_config.inference
-            if provider.format == InferenceFormat.STEERABLE:
+            if provider.provider == InferenceProvider.STEERABLE:
                 get_steerable_registry().get_or_create(
                     daemon_instance_id(self.session.id, "health_judge"),
                     "daemon",
@@ -1764,7 +1764,7 @@ class SessionAgentRunner:
         exec_sup_cfg = resolved_config.plan_execute_supervision
         if exec_sup_cfg.enabled:
             provider = exec_sup_cfg.provider or resolved_config.inference
-            if provider.format == InferenceFormat.STEERABLE:
+            if provider.provider == InferenceProvider.STEERABLE:
                 get_steerable_registry().get_or_create(
                     daemon_instance_id(self.session.id, "plan_execute_supervisor"),
                     "daemon",
@@ -1774,7 +1774,7 @@ class SessionAgentRunner:
         chat_sup_cfg = resolved_config.chat_supervision
         if chat_sup_cfg.enabled:
             provider = chat_sup_cfg.provider or resolved_config.inference
-            if provider.format == InferenceFormat.STEERABLE:
+            if provider.provider == InferenceProvider.STEERABLE:
                 for chat_daemon in ("chat_prompt_prep", "chat_supervisor"):
                     get_steerable_registry().get_or_create(
                         daemon_instance_id(self.session.id, chat_daemon),
@@ -2007,7 +2007,7 @@ class SessionAgentRunner:
         new_base_url = resolved_config.inference.base_url
         new_model = resolved_config.model_name
 
-        if resolved_config.inference.format == InferenceFormat.OLLAMA or "11434" in new_base_url:
+        if resolved_config.inference.provider == InferenceProvider.OLLAMA:
             new_base_url = _ensure_ollama_model(new_base_url, new_model)
             if not new_api_key:
                 new_api_key = "ollama"
@@ -2609,7 +2609,7 @@ class SessionAgentRunner:
     ) -> OpenRouterRequestContext | None:
         """Build UUID-only OpenRouter request correlation context when format is OPENROUTER."""
         eff_provider = provider or self.session.config.inference
-        if eff_provider.format != InferenceFormat.OPENROUTER:
+        if eff_provider.provider != InferenceProvider.OPENROUTER:
             return None
         resolved_thread_id = thread_id if thread_id is not None else self._active_usage_thread_id
         if role == "daemon" and thread_id is None:
@@ -2630,7 +2630,7 @@ class SessionAgentRunner:
         config: AgentConfig,
     ) -> None:
         """Attach usage sink, provider format, and OpenRouter context onto a chat model."""
-        llm._provider_format = config.inference.format
+        llm._provider = config.inference.provider
         llm._usage_sink = self._on_agent_raw_usage
         llm._openrouter_request_context = self.build_openrouter_context(
             role="agent",
@@ -2689,7 +2689,7 @@ class SessionAgentRunner:
             role=role,
             daemon_kind=daemon_kind,
             model=raw.model,
-            provider_format=raw.provider_format.value,
+            provider=raw.provider.value,
             input_tokens=raw.input_tokens,
             output_tokens=raw.output_tokens,
             cached_input_tokens=raw.cached_input_tokens,
@@ -5251,7 +5251,7 @@ class SessionAgentRunner:
                 role="agent",
                 thread_id=thread.id,
             )
-        if self.session.config.inference.format == InferenceFormat.OPENROUTER:
+        if self.session.config.inference.provider == InferenceProvider.OPENROUTER:
             await get_pricing_catalog().ensure_loaded(
                 base_url=self.session.config.inference.base_url
             )

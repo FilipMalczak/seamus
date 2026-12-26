@@ -23,7 +23,7 @@ from seamus.config.models import (
     AgentConfig,
     ExternalRepositoryConfig,
     InferenceConfig,
-    InferenceFormat,
+    InferenceProvider,
 )
 from seamus.domain.entities import Agent, Session
 from seamus.harness.messages import aggregate_events_to_chat_messages
@@ -51,7 +51,7 @@ from seamus.vault.models import VaultSettings
 def _test_agent_config() -> AgentConfig:
     return AgentConfig(
         inference=InferenceConfig(
-            format=InferenceFormat.OPENAI,
+            provider=InferenceProvider.OPENAI,
             base_url="https://openrouter.ai/api/v1",
             credential="sk-test-key",
         ),

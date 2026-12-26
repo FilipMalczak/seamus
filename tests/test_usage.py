@@ -22,7 +22,7 @@ from seamus.config.models import (
     DaemonsConfig,
     HealthJudgeConfig,
     InferenceConfig,
-    InferenceFormat,
+    InferenceProvider,
     SessionHealthConfig,
 )
 from seamus.domain.entities import Agent, Session
@@ -57,7 +57,7 @@ def test_normalize_raw_usage_openrouter_vs_openai() -> None:
     }
     or_usage = normalize_raw_usage(
         raw,
-        provider_format=InferenceFormat.OPENROUTER,
+        provider=InferenceProvider.OPENROUTER,
         model="anthropic/claude-sonnet-4",
         usage_source="stream",
         generation_id="gen-123",
@@ -73,7 +73,7 @@ def test_normalize_raw_usage_openrouter_vs_openai() -> None:
     # Non-OpenRouter providers must NEVER claim provider cost even if a cost field is present.
     oai_usage = normalize_raw_usage(
         raw,
-        provider_format=InferenceFormat.OPENAI,
+        provider=InferenceProvider.OPENAI,
         model="gpt-4o",
         usage_source="response",
         generation_id="chatcmpl-1",
@@ -87,7 +87,7 @@ def test_normalize_raw_usage_openrouter_vs_openai() -> None:
             "completion_tokens": 50,
             "cost_details": {"upstream_inference_cost": "0.0005"},
         },
-        provider_format=InferenceFormat.OPENROUTER,
+        provider=InferenceProvider.OPENROUTER,
         model="openai/gpt-4o-mini",
         usage_source="response",
     )
@@ -112,7 +112,7 @@ def test_resolve_usage_cost_precedence_and_sentinels() -> None:
     # 1. Provider cost wins over catalog estimate.
     raw_provider = RawUsage(
         model="anthropic/claude-sonnet-4",
-        provider_format=InferenceFormat.OPENROUTER,
+        provider=InferenceProvider.OPENROUTER,
         input_tokens=1000,
         output_tokens=200,
         provider_cost_usd=Decimal("0.01000000"),
@@ -125,7 +125,7 @@ def test_resolve_usage_cost_precedence_and_sentinels() -> None:
     # 2. Estimated with cached-read discount when provider cost is absent.
     raw_est = RawUsage(
         model="anthropic/claude-sonnet-4",
-        provider_format=InferenceFormat.OPENROUTER,
+        provider=InferenceProvider.OPENROUTER,
         input_tokens=1000,
         output_tokens=200,
         cached_input_tokens=600,
@@ -148,7 +148,7 @@ def test_resolve_usage_cost_precedence_and_sentinels() -> None:
     # 4. :free resolves to 0.00000000 with estimated source.
     raw_free = RawUsage(
         model="meta-llama/llama-3.3-70b-instruct:free",
-        provider_format=InferenceFormat.OPENROUTER,
+        provider=InferenceProvider.OPENROUTER,
         input_tokens=500,
         output_tokens=100,
         usage_source="stream",
@@ -160,7 +160,7 @@ def test_resolve_usage_cost_precedence_and_sentinels() -> None:
     # 5. -1 dynamic router sentinel -> unavailable.
     raw_router = RawUsage(
         model="openrouter/auto",
-        provider_format=InferenceFormat.OPENROUTER,
+        provider=InferenceProvider.OPENROUTER,
         input_tokens=500,
         output_tokens=100,
         usage_source="response",
@@ -172,7 +172,7 @@ def test_resolve_usage_cost_precedence_and_sentinels() -> None:
     # 6. Plain OpenAI never uses OpenRouter catalog estimation.
     raw_openai = RawUsage(
         model="anthropic/claude-sonnet-4",
-        provider_format=InferenceFormat.OPENAI,
+        provider=InferenceProvider.OPENAI,
         input_tokens=1000,
         output_tokens=200,
         usage_source="response",
@@ -264,7 +264,7 @@ def test_reasoning_chat_openai_request_payload_openrouter_vs_openai() -> None:
         base_url="https://openrouter.ai/api/v1",
         stream_usage=True,
     )
-    llm_or._provider_format = InferenceFormat.OPENROUTER
+    llm_or._provider = InferenceProvider.OPENROUTER
     llm_or._openrouter_request_context = OpenRouterRequestContext(
         agent_id=agent_id,
         session_id=session_id,
@@ -305,7 +305,7 @@ def test_reasoning_chat_openai_request_payload_openrouter_vs_openai() -> None:
         base_url="https://api.openai.com/v1",
         stream_usage=True,
     )
-    llm_oai._provider_format = InferenceFormat.OPENAI
+    llm_oai._provider = InferenceProvider.OPENAI
     llm_oai._openrouter_request_context = llm_or._openrouter_request_context
     payload_oai = llm_oai._get_request_payload("hello")
     assert "user" not in payload_oai
@@ -320,7 +320,7 @@ def test_reasoning_chat_openai_stream_and_response_usage_capture() -> None:
         base_url="https://openrouter.ai/api/v1",
         stream_usage=True,
     )
-    llm._provider_format = InferenceFormat.OPENROUTER
+    llm._provider = InferenceProvider.OPENROUTER
     llm._usage_sink = emitted.append
 
     # Usage-bearing final streaming chunk with choices=[] emits exactly once.
@@ -381,7 +381,7 @@ def test_usage_buffer_drain_and_requeue() -> None:
         session_id=uuid4(),
         role="agent",
         model="m1",
-        provider_format="openrouter",
+        provider="openrouter",
         cost_source="unavailable",
         usage_source="stream",
     )
@@ -413,7 +413,7 @@ async def test_daemons_flush_usage_even_on_null_or_no_retry(
 
     cfg = AgentConfig(
         inference=InferenceConfig(
-            format=InferenceFormat.STEERABLE,
+            provider=InferenceProvider.STEERABLE,
             base_url="https://openrouter.ai/api/v1",
         ),
         model_name="steerable",
@@ -422,7 +422,7 @@ async def test_daemons_flush_usage_even_on_null_or_no_retry(
                 enabled=True,
                 model="openai/gpt-oss-20b",
                 provider=InferenceConfig(
-                    format=InferenceFormat.OPENROUTER,
+                    provider=InferenceProvider.OPENROUTER,
                     base_url="https://openrouter.ai/api/v1",
                     credential="cred",
                 ),
@@ -433,7 +433,7 @@ async def test_daemons_flush_usage_even_on_null_or_no_retry(
                 enabled=True,
                 model="openai/gpt-oss-120b",
                 provider=InferenceConfig(
-                    format=InferenceFormat.OPENROUTER,
+                    provider=InferenceProvider.OPENROUTER,
                     base_url="https://openrouter.ai/api/v1",
                     credential="cred",
                 ),
@@ -453,7 +453,7 @@ async def test_daemons_flush_usage_even_on_null_or_no_retry(
         sink(
             RawUsage(
                 model="openai/gpt-oss-20b",
-                provider_format=InferenceFormat.OPENROUTER,
+                provider=InferenceProvider.OPENROUTER,
                 input_tokens=40,
                 output_tokens=5,
                 provider_cost_usd=Decimal("0.00010000"),

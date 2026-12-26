@@ -13,9 +13,9 @@ from typing import Any, Literal
 from uuid import UUID
 
 import httpx
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
-from seamus.config.models import InferenceFormat
+from seamus.config.models import InferenceProvider
 
 logger = logging.getLogger(__name__)
 
@@ -133,7 +133,13 @@ class RawUsage(BaseModel):
     """Normalized provider-level usage extracted from a single LLM call."""
 
     model: str
-    provider_format: InferenceFormat
+    provider: InferenceProvider
+
+    @classmethod
+    def model_validate(cls, obj: Any, **kwargs: Any) -> RawUsage:
+        if isinstance(obj, Mapping) and "provider" not in obj and "provider_format" in obj:
+            obj = {**obj, "provider": obj["provider_format"]}
+        return super().model_validate(obj, **kwargs)
     input_tokens: int = 0
     output_tokens: int = 0
     cached_input_tokens: int = 0
@@ -153,7 +159,7 @@ class UsageRecord(BaseModel):
     role: UsageRole
     daemon_kind: DaemonKind | None = None
     model: str
-    provider_format: str
+    provider: str
     input_tokens: int = 0
     output_tokens: int = 0
     cached_input_tokens: int = 0
@@ -164,18 +170,25 @@ class UsageRecord(BaseModel):
     provider_generation_id: str | None = None
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
+    @model_validator(mode="before")
+    @classmethod
+    def _migrate_provider_format(cls, data: Any) -> Any:
+        if isinstance(data, Mapping) and "provider" not in data and "provider_format" in data:
+            return {**data, "provider": data["provider_format"]}
+        return data
+
 
 def normalize_raw_usage(
     raw: Mapping[str, Any],
     *,
-    provider_format: InferenceFormat,
+    provider: InferenceProvider,
     model: str,
     usage_source: UsageSource,
     generation_id: str | None = None,
 ) -> RawUsage:
     """Normalize an OpenAI/OpenRouter usage dict into a ``RawUsage`` value object.
 
-    Provider-reported monetary cost is extracted exclusively for ``InferenceFormat.OPENROUTER``.
+    Provider-reported monetary cost is extracted exclusively for ``InferenceProvider.OPENROUTER``.
     """
     input_tokens = _non_negative_int(
         raw.get("prompt_tokens")
@@ -207,7 +220,7 @@ def normalize_raw_usage(
     reasoning_tokens = _non_negative_int(reasoning_raw)
 
     provider_cost_usd: Decimal | None = None
-    if provider_format == InferenceFormat.OPENROUTER:
+    if provider == InferenceProvider.OPENROUTER:
         provider_cost_usd = _to_decimal_cost(raw.get("cost"))
         if provider_cost_usd is None:
             cost_details = raw.get("cost_details")
@@ -216,7 +229,7 @@ def normalize_raw_usage(
 
     return RawUsage(
         model=model,
-        provider_format=provider_format,
+        provider=provider,
         input_tokens=input_tokens,
         output_tokens=output_tokens,
         cached_input_tokens=cached_input_tokens,
@@ -233,7 +246,7 @@ def resolve_usage_cost(
     catalog: PricingCatalog | None = None,
 ) -> tuple[Decimal | None, CostSource]:
     """Resolve monetary USD cost and provenance following provider > estimated > unavailable."""
-    if raw.provider_format == InferenceFormat.OPENROUTER:
+    if raw.provider == InferenceProvider.OPENROUTER:
         if raw.provider_cost_usd is not None:
             return raw.provider_cost_usd, "provider"
         if catalog is not None:

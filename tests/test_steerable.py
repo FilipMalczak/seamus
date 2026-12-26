@@ -10,7 +10,7 @@ from langchain_core.messages import HumanMessage
 from seamus.config.models import (
     AgentConfig,
     InferenceConfig,
-    InferenceFormat,
+    InferenceProvider,
     SteerableConfig,
     SteerableEmptyQueueStrategy,
 )
@@ -40,7 +40,7 @@ def reset_globals() -> None:
     """Ensure clean isolation between tests."""
     template = AgentConfig(
         inference=InferenceConfig(
-            format=InferenceFormat.STEERABLE,
+            provider=InferenceProvider.STEERABLE,
             base_url="https://openrouter.ai/api/v1",
             steerable=SteerableConfig(),
         ),
@@ -64,7 +64,7 @@ def _instance(instance_id: str = "test:instance", role: str = "agent") -> Any:
 
 def test_steerable_config_requires_no_api_key() -> None:
     """Steerable inference is complete without credentials."""
-    config = InferenceConfig(format=InferenceFormat.STEERABLE)
+    config = InferenceConfig(provider=InferenceProvider.STEERABLE)
     assert config.requires_api_key() is False
     assert config.is_complete() is True
 
@@ -128,7 +128,7 @@ def test_scripted_usage_emitted_only_when_declared() -> None:
     model.invoke([HumanMessage(content="go")])
     assert len(captured) == 1
     raw = captured[0]
-    assert raw.provider_format == InferenceFormat.STEERABLE
+    assert raw.provider_format == InferenceProvider.STEERABLE
     assert (raw.input_tokens, raw.output_tokens) == (120, 30)
     assert raw.usage_source == "response"
 
@@ -155,7 +155,7 @@ def test_scripted_usage_cost_is_unresolvable() -> None:
     cost, source = resolve_usage_cost(
         RawUsage(
             model="steerable",
-            provider_format=InferenceFormat.STEERABLE,
+            provider=InferenceProvider.STEERABLE,
             input_tokens=10,
             output_tokens=5,
             usage_source="response",
@@ -359,7 +359,7 @@ async def test_steerable_daemon_invocation() -> None:
     from seamus.harness.daemons.engine import invoke_daemon
 
     provider = InferenceConfig(
-        format=InferenceFormat.STEERABLE,
+        provider=InferenceProvider.STEERABLE,
         steerable=SteerableConfig(empty_queue_strategy=SteerableEmptyQueueStrategy.ERROR),
     )
     instance = get_steerable_registry().get_or_create(daemon_instance_id("s1"), "daemon")

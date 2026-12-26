@@ -1180,7 +1180,7 @@ export function AgentInspector({
                   </div>
                   <div className="property-row">
                     <span className="prop-name">Provider Format</span>
-                    <span className="prop-val">{report.inference.format}</span>
+                    <span className="prop-val">{report.inference.provider}</span>
                   </div>
                   <div className="property-row">
                     <span className="prop-name">Base URL</span>

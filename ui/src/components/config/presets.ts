@@ -31,9 +31,8 @@ export const AUTOCONTINUE_MODEL_PRESETS = [
 ];
 
 export const BASE_URL_PRESETS = [
-  { label: "OpenRouter", url: "https://openrouter.ai/api/v1", format: "openrouter" },
-  { label: "OpenAI", url: "https://api.openai.com/v1", format: "openai" },
-  { label: "Ollama", url: "http://localhost:11434/v1", format: "ollama" },
-  { label: "Ollama (Docker)", url: "http://ollama:11434/v1", format: "ollama" },
+  { label: "OpenRouter", url: "https://openrouter.ai/api/v1", provider: "openrouter" },
+  { label: "Ollama", url: "http://localhost:11434/v1", provider: "ollama" },
+  { label: "Ollama (Docker)", url: "http://ollama:11434/v1", provider: "ollama" },
 ] as const;
 

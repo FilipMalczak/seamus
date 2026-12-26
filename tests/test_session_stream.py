@@ -5,7 +5,7 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
-from seamus.config.models import AgentConfig, InferenceConfig, InferenceFormat
+from seamus.config.models import AgentConfig, InferenceConfig, InferenceProvider
 from seamus.config.settings import (
     SystemSettings,
     SystemSettingsStore,
@@ -23,7 +23,7 @@ def reset_globals() -> None:
     """Ensure clean isolation between tests."""
     template = AgentConfig(
         inference=InferenceConfig(
-            format=InferenceFormat.OPENAI,
+            provider=InferenceProvider.OPENAI,
             base_url="https://openrouter.ai/api/v1",
             credential="test-api-key",
         ),
@@ -46,7 +46,7 @@ def test_session_stream_replays_multi_thread_events_with_delimiters(client: Test
     store = get_harness_store()
     cfg = AgentConfig(
         inference=InferenceConfig(
-            format=InferenceFormat.OPENAI,
+            provider=InferenceProvider.OPENAI,
             base_url="https://openrouter.ai/api/v1",
             credential="test-api-key",
         ),
@@ -100,7 +100,7 @@ def test_session_stream_terminal_session_closes_immediately(client: TestClient) 
     store = get_harness_store()
     cfg = AgentConfig(
         inference=InferenceConfig(
-            format=InferenceFormat.OPENAI,
+            provider=InferenceProvider.OPENAI,
             base_url="https://openrouter.ai/api/v1",
             credential="test-api-key",
         ),
@@ -143,7 +143,7 @@ async def test_session_stream_f3_replays_only_head_attempt_and_supports_attempt_
     store = get_harness_store()
     cfg = AgentConfig(
         inference=InferenceConfig(
-            format=InferenceFormat.OPENAI,
+            provider=InferenceProvider.OPENAI,
             base_url="https://openrouter.ai/api/v1",
             credential="test-api-key",
         ),
@@ -237,7 +237,7 @@ def test_session_stream_replays_subagent_lane_events(client: TestClient) -> None
     store = get_harness_store()
     cfg = AgentConfig(
         inference=InferenceConfig(
-            format=InferenceFormat.OPENAI,
+            provider=InferenceProvider.OPENAI,
             base_url="https://openrouter.ai/api/v1",
             credential="test-api-key",
         ),

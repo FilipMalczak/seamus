@@ -17,7 +17,7 @@ from seamus.config.models import (
     DaemonNamingConfig,
     DaemonsConfig,
     InferenceConfig,
-    InferenceFormat,
+    InferenceProvider,
     SteerableConfig,
     SteerableEmptyQueueStrategy,
 )
@@ -57,7 +57,7 @@ class _GraphState(TypedDict):
 def _make_steerable_config(*, mode: str = "chat", system_prompt: str = "initial") -> AgentConfig:
     return AgentConfig(
         inference=InferenceConfig(
-            format=InferenceFormat.STEERABLE,
+            provider=InferenceProvider.STEERABLE,
             base_url="https://openrouter.ai/api/v1",
             steerable=SteerableConfig(
                 empty_queue_strategy=SteerableEmptyQueueStrategy.WAIT,

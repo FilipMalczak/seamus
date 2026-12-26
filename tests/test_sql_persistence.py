@@ -273,13 +273,13 @@ async def test_unpushed_bundle_wal_recovery_and_reconciler(
 async def test_crash_safe_backfill_recovers_after_mid_indexing_outage(
     sql_repo: SqlPersistenceRepository,
 ) -> None:
-    from seamus.config.models import AgentConfig, InferenceConfig, InferenceFormat
+    from seamus.config.models import AgentConfig, InferenceConfig, InferenceProvider
     from seamus.harness.store import HarnessStore
     from seamus.persistence.backfill import BACKFILL_STATE_KEY, backfill_store_to_sql
 
     store = HarnessStore()
     cfg = AgentConfig(
-        inference=InferenceConfig(format=InferenceFormat.STEERABLE, base_url="http://steerable"),
+        inference=InferenceConfig(provider=InferenceProvider.STEERABLE, base_url="http://steerable"),
         model_name="test-model",
     )
     a1 = store.create_agent(cfg, name="agent-one")
@@ -332,7 +332,7 @@ async def test_async_hard_delete_enqueues_gitea_cleanup_and_returns_immediately(
 ) -> None:
     from unittest.mock import MagicMock
 
-    from seamus.config.models import AgentConfig, InferenceConfig, InferenceFormat
+    from seamus.config.models import AgentConfig, InferenceConfig, InferenceProvider
     from seamus.harness.store import HarnessStore
     from seamus.persistence.db.engine import reset_db_manager
     from seamus.persistence.outbox import default_outbox_executor
@@ -340,7 +340,7 @@ async def test_async_hard_delete_enqueues_gitea_cleanup_and_returns_immediately(
     reset_db_manager(sql_repo.db)
     store = HarnessStore()
     cfg = AgentConfig(
-        inference=InferenceConfig(format=InferenceFormat.STEERABLE, base_url="http://steerable"),
+        inference=InferenceConfig(provider=InferenceProvider.STEERABLE, base_url="http://steerable"),
         model_name="test-model",
     )
     agent = store.create_agent(cfg, name="del-agent")
@@ -381,14 +381,14 @@ async def test_async_hard_delete_enqueues_gitea_cleanup_and_returns_immediately(
 async def test_async_update_and_kill_enqueue_outbox_jobs(
     sql_repo: SqlPersistenceRepository,
 ) -> None:
-    from seamus.config.models import AgentConfig, InferenceConfig, InferenceFormat
+    from seamus.config.models import AgentConfig, InferenceConfig, InferenceProvider
     from seamus.harness.store import HarnessStore
     from seamus.persistence.db.engine import reset_db_manager
 
     reset_db_manager(sql_repo.db)
     store = HarnessStore()
     cfg = AgentConfig(
-        inference=InferenceConfig(format=InferenceFormat.STEERABLE, base_url="http://steerable"),
+        inference=InferenceConfig(provider=InferenceProvider.STEERABLE, base_url="http://steerable"),
         model_name="test-model",
     )
     agent = store.create_agent(cfg, name="upd-agent")
@@ -412,7 +412,7 @@ async def test_async_update_and_kill_enqueue_outbox_jobs(
 async def test_sql_first_startup_hydration_reconstructs_store(
     sql_repo: SqlPersistenceRepository,
 ) -> None:
-    from seamus.config.models import AgentConfig, InferenceConfig, InferenceFormat
+    from seamus.config.models import AgentConfig, InferenceConfig, InferenceProvider
     from seamus.harness.store import HarnessStore
     from seamus.persistence.backfill import backfill_store_to_sql
     from seamus.persistence.db.engine import reset_db_manager
@@ -420,7 +420,7 @@ async def test_sql_first_startup_hydration_reconstructs_store(
     reset_db_manager(sql_repo.db)
     src_store = HarnessStore()
     cfg = AgentConfig(
-        inference=InferenceConfig(format=InferenceFormat.STEERABLE, base_url="http://steerable"),
+        inference=InferenceConfig(provider=InferenceProvider.STEERABLE, base_url="http://steerable"),
         model_name="test-model",
     )
     a = src_store.create_agent(cfg, name="sql-agent")
@@ -479,7 +479,7 @@ async def test_flush_unpersisted_events_and_leading_gap_recovery(
 ) -> None:
     from unittest.mock import MagicMock
 
-    from seamus.config.models import AgentConfig, InferenceConfig, InferenceFormat
+    from seamus.config.models import AgentConfig, InferenceConfig, InferenceProvider
     from seamus.harness.runner import SessionAgentRunner
     from seamus.harness.store import HarnessStore
     from seamus.persistence.backfill import backfill_store_to_sql
@@ -488,7 +488,7 @@ async def test_flush_unpersisted_events_and_leading_gap_recovery(
     reset_db_manager(sql_repo.db)
     src_store = HarnessStore()
     cfg = AgentConfig(
-        inference=InferenceConfig(format=InferenceFormat.STEERABLE, base_url="http://steerable"),
+        inference=InferenceConfig(provider=InferenceProvider.STEERABLE, base_url="http://steerable"),
         model_name="test-model",
     )
     agent = src_store.create_agent(cfg, name="gap-agent")
@@ -591,7 +591,7 @@ async def test_pre_0087_additive_sql_migration_and_multi_attempt_roundtrip(
     tmp_path: Path,
 ) -> None:
     """Upgrading a pre-0087 SQLite schema adds columns/attempts table losslessly."""
-    from seamus.config.models import AgentConfig, InferenceConfig, InferenceFormat
+    from seamus.config.models import AgentConfig, InferenceConfig, InferenceProvider
     from seamus.domain.entities import (
         Attempt,
         AttemptProvenance,
@@ -612,7 +612,7 @@ async def test_pre_0087_additive_sql_migration_and_multi_attempt_roundtrip(
     t_id = uuid4()
     now_iso = datetime.now(UTC).isoformat()
     cfg = AgentConfig(
-        inference=InferenceConfig(format=InferenceFormat.STEERABLE, base_url="http://steerable"),
+        inference=InferenceConfig(provider=InferenceProvider.STEERABLE, base_url="http://steerable"),
         model_name="legacy-model",
     )
 
@@ -782,7 +782,7 @@ async def test_metadata_and_comments_sql_roundtrip(
     sql_repo: SqlPersistenceRepository,
 ) -> None:
     """User metadata and thread comments survive a backfill -> hydrate round trip."""
-    from seamus.config.models import AgentConfig, InferenceConfig, InferenceFormat
+    from seamus.config.models import AgentConfig, InferenceConfig, InferenceProvider
     from seamus.domain.entities import ThreadComment
     from seamus.harness.store import HarnessStore
     from seamus.persistence.backfill import backfill_store_to_sql
@@ -791,7 +791,7 @@ async def test_metadata_and_comments_sql_roundtrip(
     reset_db_manager(sql_repo.db)
     store = HarnessStore()
     cfg = AgentConfig(
-        inference=InferenceConfig(format=InferenceFormat.STEERABLE, base_url="http://steerable"),
+        inference=InferenceConfig(provider=InferenceProvider.STEERABLE, base_url="http://steerable"),
         model_name="test-model",
     )
     agent = store.create_agent(cfg, name="meta-agent")

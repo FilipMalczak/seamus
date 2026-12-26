@@ -581,7 +581,7 @@ async def test_invoke_daemon_does_not_leak_parent_langgraph_callbacks() -> None:
     from langchain_core.runnables.config import RunnableConfig, var_child_runnable_config
 
     from seamus.config.models import (
-        InferenceFormat,
+        InferenceProvider,
         SteerableConfig,
         SteerableEmptyQueueStrategy,
     )
@@ -613,7 +613,7 @@ async def test_invoke_daemon_does_not_leak_parent_langgraph_callbacks() -> None:
     inst.push(SteerableResponse(text='{"status": "needs_more_context"}'))
 
     provider = InferenceConfig(
-        format=InferenceFormat.STEERABLE,
+        provider=InferenceProvider.STEERABLE,
         base_url="https://openrouter.ai/api/v1",
         steerable=cfg,
     )

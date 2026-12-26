@@ -57,7 +57,7 @@ def test_system_settings_recursion_limit_default_and_runner_resolution() -> None
     from unittest.mock import MagicMock
     from uuid import uuid4
 
-    from seamus.config.models import AgentConfig, InferenceConfig, InferenceFormat
+    from seamus.config.models import AgentConfig, InferenceConfig, InferenceProvider
     from seamus.config.settings import reset_system_settings_store
     from seamus.domain.entities import Session
     from seamus.harness.runner import SessionAgentRunner
@@ -79,7 +79,7 @@ def test_system_settings_recursion_limit_default_and_runner_resolution() -> None
     try:
         cfg = AgentConfig(
             inference=InferenceConfig(
-                format=InferenceFormat.STEERABLE, base_url="http://steerable"
+                provider=InferenceProvider.STEERABLE, base_url="http://steerable"
             ),
             model_name="test-model",
         )

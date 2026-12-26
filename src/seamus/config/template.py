@@ -14,7 +14,7 @@ from seamus.config.models import (
     ArtifactsImplementation,
     ExternalRepositoryConfig,
     InferenceConfig,
-    InferenceFormat,
+    InferenceProvider,
     OperationalMode,
 )
 
@@ -94,7 +94,7 @@ class ConfigTemplateStore:
         except Exception:
             logger.debug("Skipped seeding default credentials", exc_info=True)
 
-        base_url = os.getenv("OPENROUTER_BASE_URL", "").strip() or "https://openrouter.ai/api/v1"
+        base_url = "https://openrouter.ai/api/v1"
         model_name = (
             os.getenv("OPENROUTER_MODEL", "").strip()
             or os.getenv("MODEL_NAME", "").strip()
@@ -110,7 +110,7 @@ class ConfigTemplateStore:
 
         return AgentConfig(
             inference=InferenceConfig(
-                format=InferenceFormat.OPENROUTER,
+                provider=InferenceProvider.OPENROUTER,
                 base_url=base_url,
                 credential=default_cred_id,
             ),

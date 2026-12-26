@@ -223,7 +223,7 @@ class InferenceInspectInfo(BaseModel):
     """Model and inference runtime configuration."""
 
     model_name: str
-    format: str
+    provider: str
     base_url: str
     credential: CredentialInspectInfo | None = None
 
@@ -1268,7 +1268,7 @@ def build_inspect_report(
             )
     inference_info = InferenceInspectInfo(
         model_name=session.config.model_name,
-        format=session.config.inference.format.value,
+        provider=session.config.inference.provider.value,
         base_url=session.config.inference.base_url,
         credential=cred_info,
     )

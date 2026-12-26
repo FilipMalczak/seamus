@@ -12,7 +12,7 @@ from seamus.config.models import (
     DaemonNamingConfig,
     DaemonsConfig,
     InferenceConfig,
-    InferenceFormat,
+    InferenceProvider,
 )
 from seamus.domain.modes import (
     ModeName,
@@ -31,7 +31,7 @@ from seamus.harness.store import HarnessStore
 def make_config() -> AgentConfig:
     return AgentConfig(
         inference=InferenceConfig(
-            format=InferenceFormat.OPENAI,
+            provider=InferenceProvider.OPENAI,
             base_url="https://api.openai.com/v1",
             credential="test-key",
         ),

@@ -19,7 +19,7 @@ from seamus.config.models import (
     AgentConfig,
     ExternalRepositoryConfig,
     InferenceConfig,
-    InferenceFormat,
+    InferenceProvider,
 )
 from seamus.credentials.models import ApiTokenCredential, LiteralLeaf, SecretLeaf, SecretRefPayload
 from seamus.credentials.store import CredentialStore
@@ -54,7 +54,7 @@ def _make_config(
 ) -> AgentConfig:
     return AgentConfig(
         inference=InferenceConfig(
-            format=InferenceFormat.OPENROUTER,
+            provider=InferenceProvider.OPENROUTER,
             credential=cred_id,
         ),
         model_name="openai/gpt-oss-120b",

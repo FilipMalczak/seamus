@@ -14,7 +14,7 @@ export type SteerableConfig = {
 };
 
 export type InferenceConfig = {
-  format: "openrouter" | "openai" | "ollama" | "steerable";
+  provider: "openrouter" | "ollama" | "steerable" | "unsupported_legacy_openai";
   base_url: string;
   credential?: string | null;
   reasoning_effort?: ReasoningEffort;
@@ -960,7 +960,7 @@ export interface CredentialInspectInfo {
 
 export interface InferenceInspectInfo {
   model_name: string;
-  format: string;
+  provider: string;
   base_url: string;
   credential?: CredentialInspectInfo | null;
 }

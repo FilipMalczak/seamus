@@ -14,7 +14,7 @@ from __future__ import annotations
 import httpx
 import pytest
 
-from seamus.config.models import InferenceFormat
+from seamus.config.models import InferenceProvider
 from seamus.config.settings import get_system_settings_store
 from seamus.config.template import get_config_template_store
 
@@ -29,7 +29,7 @@ async def test_config_template_exposes_the_seeded_template(
     assert res.status_code == 200
     body = res.json()
     assert body["config"]["model_name"] == "steerable-model"
-    assert body["config"]["inference"]["format"] == InferenceFormat.STEERABLE.value
+    assert body["config"]["inference"]["format"] == InferenceProvider.STEERABLE.value
     assert body["is_complete"] is True
 
 
@@ -42,7 +42,7 @@ async def test_config_template_update_replaces_the_singleton(
         "model_name": "replacement-model",
         "mode": "chat",
         "inference": {
-            "format": InferenceFormat.STEERABLE.value,
+            "provider": InferenceProvider.STEERABLE.value,
             "base_url": "https://openrouter.ai/api/v1",
         },
     }

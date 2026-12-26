@@ -30,7 +30,7 @@ from sqlalchemy import func, select
 from seamus.config.models import (
     AgentConfig,
     InferenceConfig,
-    InferenceFormat,
+    InferenceProvider,
 )
 from seamus.domain.entities import (
     Agent,
@@ -77,7 +77,7 @@ from seamus.persistence.workspace import GitWorkspaceManager, reset_workspace_ma
 def _make_config() -> AgentConfig:
     return AgentConfig(
         inference=InferenceConfig(
-            format=InferenceFormat.OPENAI,
+            provider=InferenceProvider.OPENAI,
             base_url="http://localhost:8000/v1",
         ),
         model_name="test-model",

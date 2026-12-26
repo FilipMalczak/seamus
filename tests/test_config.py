@@ -9,7 +9,7 @@ from seamus.config.models import (
     AgentConfig,
     ArtifactsImplementation,
     InferenceConfig,
-    InferenceFormat,
+    InferenceProvider,
     OperationalMode,
     SkillsImplementation,
     TodoImplementation,
@@ -26,7 +26,7 @@ from seamus.config.template import ConfigTemplateStore
 
 def test_inference_config_defaults() -> None:
     cfg = InferenceConfig()
-    assert cfg.format == InferenceFormat.OPENROUTER
+    assert cfg.provider == InferenceProvider.OPENROUTER
     assert cfg.base_url == "https://openrouter.ai/api/v1"
     assert cfg.credential is None
     assert cfg.openrouter_session_tracking is True
@@ -42,10 +42,10 @@ def test_legacy_openrouter_auto_migration_and_fingerprint() -> None:
             "credential": "openrouter",
         }
     )
-    assert legacy.format == InferenceFormat.OPENROUTER
+    assert legacy.provider == InferenceProvider.OPENROUTER
 
     native = InferenceConfig(
-        format=InferenceFormat.OPENROUTER,
+        provider=InferenceProvider.OPENROUTER,
         base_url="https://openrouter.ai/api/v1",
         credential="openrouter",
     )
@@ -54,7 +54,7 @@ def test_legacy_openrouter_auto_migration_and_fingerprint() -> None:
         == AgentConfig(inference=native, model_name="openai/gpt-oss-120b").execution_fingerprint()
     )
 
-    # Generic OpenAI endpoint must remain OPENAI
+    # Unmapped legacy OpenAI configs hydrate, but cannot start turns.
     generic_openai = InferenceConfig.model_validate(
         {
             "format": "openai",
@@ -62,13 +62,17 @@ def test_legacy_openrouter_auto_migration_and_fingerprint() -> None:
             "credential": "openai-key",
         }
     )
-    assert generic_openai.format == InferenceFormat.OPENAI
+    assert generic_openai.provider == InferenceProvider.UNSUPPORTED_LEGACY_OPENAI
+    from seamus.config.models import ProviderError
+
+    with pytest.raises(ProviderError, match="Unsupported legacy inference provider"):
+        generic_openai.validate_provider_supported()
 
     # Ollama stays OLLAMA
     ollama_cfg = InferenceConfig.model_validate(
         {"format": "ollama", "base_url": "http://localhost:11434/v1"}
     )
-    assert ollama_cfg.format == InferenceFormat.OLLAMA
+    assert ollama_cfg.provider == InferenceProvider.OLLAMA
 
 
 def test_agent_config_completeness() -> None:
@@ -80,7 +84,7 @@ def test_agent_config_completeness() -> None:
 
     complete = AgentConfig(
         inference=InferenceConfig(
-            format=InferenceFormat.OPENAI,
+            provider=InferenceProvider.OPENAI,
             base_url="https://openrouter.ai/api/v1",
             credential="sk-test-key",
         ),
@@ -240,7 +244,7 @@ def test_config_template_store_crud() -> None:
     # Update template with full object and clearing credential
     new_template = AgentConfig(
         inference=InferenceConfig(
-            format=InferenceFormat.OPENAI,
+            provider=InferenceProvider.OPENAI,
             base_url="https://api.openai.com/v1",
             credential=None,
         ),
@@ -361,7 +365,7 @@ def test_config_template_load_from_environment_fresh_defaults(
     env_file.write_text("", encoding="utf-8")
 
     loaded = ConfigTemplateStore._load_from_environment(env_file=env_file)
-    assert loaded.inference.format == InferenceFormat.OPENROUTER
+    assert loaded.inference.provider == InferenceProvider.OPENROUTER
     assert loaded.inference.base_url == "https://openrouter.ai/api/v1"
     assert loaded.inference.credential == "openrouter"
     assert loaded.model_name == "deepseek/deepseek-v4.1-flash-1017"
@@ -444,7 +448,7 @@ def test_toolchain_manifest_is_execution_relevant() -> None:
 def test_ollama_inference_config_completeness() -> None:
     # Format OLLAMA without API key is complete
     ollama_cfg = InferenceConfig(
-        format=InferenceFormat.OLLAMA,
+        provider=InferenceProvider.OLLAMA,
         base_url="http://localhost:11434/v1",
     )
     assert ollama_cfg.is_complete() is True
@@ -459,14 +463,14 @@ def test_ollama_inference_config_completeness() -> None:
 
     # Port 11434 with OPENAI format without API key is also complete
     port_cfg = InferenceConfig(
-        format=InferenceFormat.OPENAI,
+        provider=InferenceProvider.OPENAI,
         base_url="http://127.0.0.1:11434/v1",
     )
     assert port_cfg.is_complete() is True
 
     # Standard remote URL with OPENAI format without API key is NOT complete
     remote_cfg = InferenceConfig(
-        format=InferenceFormat.OPENAI,
+        provider=InferenceProvider.OPENAI,
         base_url="https://api.openai.com/v1",
         credential=None,
     )
@@ -488,7 +492,7 @@ def test_agent_config_execution_fingerprint_sensitivity() -> None:
 
     base = AgentConfig(
         inference=InferenceConfig(
-            format=InferenceFormat.OPENAI,
+            provider=InferenceProvider.OPENAI,
             base_url="https://openrouter.ai/api/v1",
             credential="cred-1",
             reasoning_effort=ReasoningEffort.MEDIUM,
