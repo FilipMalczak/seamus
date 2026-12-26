@@ -44,6 +44,19 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     tk-dev \
     && rm -rf /var/lib/apt/lists/*
 
+# Docker CLI + Buildx + Compose v2 (no daemon in sandbox; backed by per-sandbox DinD sidecar).
+RUN install -m 0755 -d /etc/apt/keyrings \
+    && curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc \
+    && chmod a+r /etc/apt/keyrings/docker.asc \
+    && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu noble stable" \
+        > /etc/apt/sources.list.d/docker.list \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends \
+        docker-ce-cli \
+        docker-buildx-plugin \
+        docker-compose-plugin \
+    && rm -rf /var/lib/apt/lists/*
+
 # pyenv 2.6.30 from the release tarball, which ships plugins/python-build; no checkout needed.
 RUN mkdir -p /tmp/pyenv \
     && curl -fsSL https://github.com/pyenv/pyenv/archive/refs/tags/v2.6.30.tar.gz \

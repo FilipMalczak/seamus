@@ -3034,6 +3034,21 @@ class HarnessStore:
                         provision_missing=True,
                         checkpoint_id=selected_cp_id,
                     )
+                    try:
+                        from seamus.harness.dind import clone_session_docker_data
+
+                        clone_session_docker_data(
+                            ws_mgr.workspace_root,
+                            agent.id,
+                            parent_session.id,
+                            new_session.id,
+                        )
+                    except Exception:
+                        logger.debug(
+                            "Skipped docker_data clone for branched session %s",
+                            new_session.id,
+                            exc_info=True,
+                        )
                 except Exception:
                     logger.exception(
                         "Failed to initialize git workspace for branched session %s",

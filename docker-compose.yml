@@ -205,6 +205,8 @@ services:
       - OPENSANDBOX_WORKDIR=${OPENSANDBOX_WORKDIR:-/workspace}
       - OPENSANDBOX_WORKSPACE_VOLUME=${SEAMUS_WORKSPACES_VOLUME:-seamus-workspaces}
       - SEAMUS_OPENSANDBOX_KEY_FILE=/var/run/seamus-opensandbox/api_key
+      - SEAMUS_DIND_ENABLED=${SEAMUS_DIND_ENABLED:-true}
+      - SEAMUS_DIND_IMAGE=${SEAMUS_DIND_IMAGE:-docker:27-dind}
       - SEAMUS_HOST_HOME=${HOME:-}
       - SEAMUS_RECURSION_LIMIT=${SEAMUS_RECURSION_LIMIT:-5000}
       - OPENBAO_URL=${OPENBAO_URL:-http://openbao:8200}
@@ -217,6 +219,7 @@ services:
         format: raw
     volumes:
       - backend-workspaces:/app/workspaces
+      - /var/run/docker.sock:/var/run/docker.sock
       - opensandbox-auth:/var/run/seamus-opensandbox:ro
       - openbao-auth:/var/run/seamus-openbao:ro
       - ${HOME:-/root}:${HOME:-/root}:ro

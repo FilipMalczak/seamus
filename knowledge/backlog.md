@@ -32,6 +32,18 @@ Persistent record of work intentionally left outstanding across the project, mai
 
 ## Deferred
 
+### Per-Sandbox KVM MicroVMs with Native Docker Daemons and CoW Snapshots
+- **Description**: Replace the per-sandbox privileged DinD sidecar and host Docker socket dependency ([0145-per-sandbox-dind-oci-support.md](../decisions/0145-per-sandbox-dind-oci-support.md)) with lightweight per-sandbox KVM microVMs (e.g., QEMU/KVM or Firecracker/Kata Containers), each running its own isolated kernel and native `dockerd` instance backed by `qcow2` Copy-on-Write overlay disks for instant snapshotting and branching of OCI state.
+- **Why Deferred**: OpenSandbox currently targets `[runtime] type = "docker"`, so building or integrating a KVM runtime backend (`virtiofs`, `execd`, `qcow2` lifecycle) is significantly higher effort than DinD sidecars when the immediate goal is making agents OCI-enabled.
+- **Revisit Trigger**: When hardening sandbox isolation boundaries against privileged DinD sidecars, or when `/var/lib/docker` cloning overhead requires instant CoW disk snapshots. Note: implementing this item implicitly supersedes and removes the **Gitea Container Registry & Deduplicated OCI State Snapshotting** deferred item below.
+- **Provenance**: [0145-per-sandbox-dind-oci-support.md](../decisions/0145-per-sandbox-dind-oci-support.md), `src/seamus/harness/dind.py`, `src/seamus/harness/sandbox.py`, `opensandbox/sandbox.toml`.
+
+### Gitea Container Registry & Deduplicated OCI State Snapshotting
+- **Description**: Replace full `/var/lib/docker` directory snapshotting/cloning on session branch-offs with Gitea's built-in Container Registry (for built/pulled OCI images) and Generic Packages (for named volumes), or a central Gitea-wide OCI object/layer store that deduplicates identical base image layers (e.g., `postgres`, `node`, `python`) across sessions via Git object caching.
+- **Why Deferred**: Direct `/var/lib/docker` persistence and `cp -a --reflink=auto` cloning ([0145-per-sandbox-dind-oci-support.md](../decisions/0145-per-sandbox-dind-oci-support.md)) captures all images, container layers, and volumes with minimal complexity for initial rollout.
+- **Revisit Trigger**: If per-session `/var/lib/docker` duplication or branch-cloning time becomes a storage or latency bottleneck before KVM microVMs are adopted. (Implicitly superseded and deleted if **Per-Sandbox KVM MicroVMs with Native Docker Daemons and CoW Snapshots** is implemented first.)
+- **Provenance**: [0145-per-sandbox-dind-oci-support.md](../decisions/0145-per-sandbox-dind-oci-support.md), `src/seamus/harness/dind.py`, `src/seamus/harness/store.py`.
+
 ### Configurable Git Shim Remote URL Policies (Asymmetric Pull/Push Targets)
 - **Description**: Add higher configurability for how the in-sandbox Git RPC shim maps `origin` for read/pull vs. push operations in managed directories (e.g., allowing a repository or agent to pull from upstream while pushing only to the Gitea session fork/mirror instead of chaining all the way to upstream, or configuring distinct fetch/push URLs).
 - **Why Deferred**: [0139-git-shim-upstream-remotes-and-chained-sync.md](../decisions/0139-git-shim-upstream-remotes-and-chained-sync.md) standardizes on exposing the actual upstream as `origin` and chaining `git pull` (`Upstream → Mirror → Fork → Sandbox`) and `git push` (`Sandbox → Fork → Mirror → Upstream`) behind a single `git` command. Per-repo or per-direction URL policy overrides add configuration surface that is not yet needed.
