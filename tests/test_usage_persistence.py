@@ -116,6 +116,9 @@ async def test_usage_batch_scopes_and_archived_totals(usage_repo: SqlPersistence
     sess_arch = uuid4()
     att_arch = uuid4()
     th_arch = uuid4()
+    prior_attempt_id = uuid4()
+    prior_thread_id = uuid4()
+    session_only_thread_id = uuid4()
     now = datetime.now(UTC)
 
     async with usage_repo.db.transaction() as conn:
@@ -173,6 +176,24 @@ async def test_usage_batch_scopes_and_archived_totals(usage_repo: SqlPersistence
             touched_at=now,
         )
 
+        await usage_repo.upsert_attempt(
+            conn,
+            attempt_id=prior_attempt_id,
+            session_id=sess_active,
+            index=0,
+            parent_attempt_id=None,
+            status="SUPERSEDED",
+            trigger="initial",
+            trigger_reason=None,
+            failure_reason=None,
+            config_json={"model_name": "openai/gpt-4o-mini"},
+            active_plan_id=None,
+            secret_versions_json={},
+            provenance_json=None,
+            tip_commit=None,
+            created_at=now,
+            touched_at=now,
+        )
         rows = [
             UsageRecord(
                 agent_id=agent_id,
@@ -207,6 +228,34 @@ async def test_usage_batch_scopes_and_archived_totals(usage_repo: SqlPersistence
             ),
             UsageRecord(
                 agent_id=agent_id,
+                session_id=sess_active,
+                attempt_id=prior_attempt_id,
+                thread_id=prior_thread_id,
+                role="agent",
+                model="anthropic/claude-sonnet-4",
+                provider_format="openrouter",
+                input_tokens=300,
+                output_tokens=60,
+                cost_usd=Decimal("0.00300000"),
+                cost_source="provider",
+                usage_source="response",
+            ),
+            UsageRecord(
+                agent_id=agent_id,
+                session_id=sess_active,
+                attempt_id=None,
+                thread_id=session_only_thread_id,
+                role="agent",
+                model="openai/session-only",
+                provider_format="openrouter",
+                input_tokens=50,
+                output_tokens=10,
+                cost_usd=Decimal("0.00500000"),
+                cost_source="provider",
+                usage_source="response",
+            ),
+            UsageRecord(
+                agent_id=agent_id,
                 session_id=sess_arch,
                 attempt_id=att_arch,
                 thread_id=th_arch,
@@ -230,20 +279,23 @@ async def test_usage_batch_scopes_and_archived_totals(usage_repo: SqlPersistence
     )
     info = build_usage_inspect_info(raw_report)
     assert info.thread.cost_usd == pytest.approx(0.01234567, abs=1e-8)
-    assert info.session.cost_usd == pytest.approx(0.01334567, abs=1e-8)
-    assert info.session_excluding_daemons.cost_usd == pytest.approx(0.01234567, abs=1e-8)
+    assert info.attempt.cost_usd == pytest.approx(0.01334567, abs=1e-8)
+    assert info.attempt_chain.cost_usd == pytest.approx(0.01634567, abs=1e-8)
+    assert info.attempt_chain.input_tokens == 1500
+    assert info.session.cost_usd == pytest.approx(0.02134567, abs=1e-8)
+    assert info.session_excluding_daemons.cost_usd == pytest.approx(0.02034567, abs=1e-8)
     assert info.daemons.cost_usd == pytest.approx(0.00100000, abs=1e-8)
-    assert info.agent.cost_usd == pytest.approx(0.01334567, abs=1e-8)
-    assert info.agent_including_archived.cost_usd == pytest.approx(0.06334567, abs=1e-8)
-    assert len(info.by_model) == 2
+    assert info.agent.cost_usd == pytest.approx(0.02134567, abs=1e-8)
+    assert info.agent_including_archived.cost_usd == pytest.approx(0.07134567, abs=1e-8)
+    assert len(info.by_model) == 3
 
     agent_totals = await usage_repo.get_agent_cost_totals()
     active_dec, all_dec = agent_totals[agent_id]
-    assert active_dec == Decimal("0.01334567")
-    assert all_dec == Decimal("0.06334567")
+    assert active_dec == Decimal("0.02134567")
+    assert all_dec == Decimal("0.07134567")
 
     sess_costs = await usage_repo.get_session_costs([sess_active, sess_arch])
-    assert sess_costs[sess_active] == Decimal("0.01334567")
+    assert sess_costs[sess_active] == Decimal("0.02134567")
     assert sess_costs[sess_arch] == Decimal("0.05000000")
 
     th_costs = await usage_repo.get_thread_costs([th_active, th_arch])

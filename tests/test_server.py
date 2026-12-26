@@ -23,7 +23,13 @@ from seamus.credentials import (
     reset_credential_resolver,
     reset_credential_store,
 )
-from seamus.domain.entities import AgentStatus
+from seamus.domain.entities import (
+    AgentStatus,
+    Attempt,
+    AttemptStatus,
+    AttemptTrigger,
+    Thread,
+)
 from seamus.harness.runner import (
     SessionAgentRunner,
     get_runner_registry,
@@ -977,6 +983,24 @@ def test_tree_exposes_usage_costs_and_usage_updated_is_non_persisted(
     ).json()
     sess_id = UUID(sess["id"])
     thread_id = UUID(sess["threads"][0]["id"])
+    session_obj = get_harness_store().resolve_agent(str(agent_id)).sessions[sess_id]
+    prior_attempt_id = uuid4()
+    prior_thread_id = uuid4()
+    prior_attempt = Attempt(
+        id=prior_attempt_id,
+        session_id=sess_id,
+        index=0,
+        status=AttemptStatus.SUPERSEDED,
+        trigger=AttemptTrigger.INITIAL,
+        config=session_obj.head_attempt.config,
+    )
+    shared_thread = Thread(id=thread_id, is_open=False)
+    prior_attempt.threads[thread_id] = shared_thread
+    prior_attempt.threads[prior_thread_id] = Thread(
+        id=prior_thread_id, is_open=False, parent_thread_id=thread_id
+    )
+    session_obj.attempts[prior_attempt_id] = prior_attempt
+    prior_ids = {thread_id, prior_thread_id}
 
     async def fake_agent_totals(self: object) -> dict[UUID, tuple[Decimal | None, Decimal | None]]:
         return {agent_id: (Decimal("0.0125"), Decimal("0.0500"))}
@@ -984,8 +1008,13 @@ def test_tree_exposes_usage_costs_and_usage_updated_is_non_persisted(
     async def fake_session_costs(self: object, _ids: object) -> dict[UUID, Decimal | None]:
         return {sess_id: Decimal("0.0125")}
 
-    async def fake_thread_costs(self: object, _ids: object) -> dict[UUID, Decimal | None]:
-        return {thread_id: Decimal("0.0075")}
+    async def fake_thread_costs(self: object, ids: list[UUID]) -> dict[UUID, Decimal | None]:
+        assert prior_ids.issubset(set(ids))
+        assert ids.count(thread_id) == 1
+        return {
+            thread_id: Decimal("0.0075"),
+            prior_thread_id: Decimal("0.0025"),
+        }
 
     monkeypatch.setattr(SqlPersistenceRepository, "get_agent_cost_totals", fake_agent_totals)
     monkeypatch.setattr(SqlPersistenceRepository, "get_session_costs", fake_session_costs)
@@ -1001,7 +1030,7 @@ def test_tree_exposes_usage_costs_and_usage_updated_is_non_persisted(
     target_sess = next(s for s in target_agent["sessions"] if s["id"] == str(sess_id))
     assert target_sess["cost_usd"] == pytest.approx(0.0125)
     target_thread = next(t for t in target_sess["threads"] if t["id"] == str(thread_id))
-    assert target_thread["cost_usd"] == pytest.approx(0.0075)
+    assert target_thread["cost_usd"] == pytest.approx(0.01)
 
 
 def test_agent_order_endpoint_and_invalid_ids(client: TestClient) -> None:
