@@ -4293,7 +4293,32 @@ class SessionAgentRunner:
 
         try:
             if timeout is not None:
-                res = await asyncio.wait_for(fut, timeout=timeout)
+                try:
+                    res = await asyncio.wait_for(fut, timeout=timeout)
+                except TimeoutError:
+                    thread.status = AgentStatus.EXECUTING_TOOL
+                    thread.touch()
+                    try:
+                        from seamus.persistence.db.repository import SqlPersistenceRepository
+
+                        _timeout_repo = SqlPersistenceRepository()
+                        async with _timeout_repo.db.transaction() as _conn:
+                            await _timeout_repo.update_thread_status(
+                                _conn,
+                                thread_id=thread.id,
+                                status=thread.status.value,
+                            )
+                    except Exception:
+                        logger.debug(
+                            "Failed updating thread status after wait_for_click timeout",
+                            exc_info=True,
+                        )
+                    return json.dumps(
+                        {
+                            "clicked": False,
+                            "message": "No click registered before timeout.",
+                        }
+                    )
             else:
                 res = await fut
             return res

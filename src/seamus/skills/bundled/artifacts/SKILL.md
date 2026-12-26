@@ -156,7 +156,8 @@ result_json = wait_for_click(artifact_id=uuid, button_id="submit_btn", fresh=Tru
 ```
 - Suspends execution and records the pending wait payload in SQL (`threads.pending_wait_json`) rather than on disk.
 - When the user clicks the button, execution resumes seamlessly within the same turn (even across server restarts!).
-- Returns a JSON string of `ClickResult`: `{ "artifact_id": str, "button_id": str, "event": str, "data": dict, "context": dict, "timestamp": str }`.
+- On a click, returns a JSON string of `ClickResult`: `{ "artifact_id": str, "button_id": str, "event": str, "data": dict, "context": dict, "timestamp": str }`.
+- If `timeout` expires first, the wait completes normally and returns `{"clicked": false, "message": "No click registered before timeout."}`; the agent can continue without treating the absence of a click as an error.
 
 ### Synthetic Unblocking Notification
 If the agent concludes its turn with an assistant message (e.g. without calling `wait_for_click`), when the user subsequently clicks an unblocking or closing button, Seamus injects a synthetic user turn beginning with:
