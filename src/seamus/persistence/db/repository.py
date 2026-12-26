@@ -1904,6 +1904,9 @@ class SqlPersistenceRepository:
                 if attempt_id is not None
                 else []
             )
+            attempt_chain_buckets = await self._query_usage_scope_buckets(
+                conn, and_(u.c.session_id == session_id, u.c.attempt_id.is_not(None))
+            )
             session_buckets = await self._query_usage_scope_buckets(
                 conn, u.c.session_id == session_id
             )
@@ -1952,6 +1955,7 @@ class SqlPersistenceRepository:
         return {
             "thread": thread_buckets,
             "attempt": attempt_buckets,
+            "attempt_chain": attempt_chain_buckets,
             "session": session_buckets,
             "agent": agent_active_buckets,
             "agent_including_archived": agent_all_buckets,

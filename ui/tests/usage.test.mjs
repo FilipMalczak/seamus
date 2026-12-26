@@ -279,6 +279,28 @@ test("AgentInspector renders Usage & Cost card and responds to ephemeral toggles
         cost_sources: ["provider", "estimated"],
         buckets: [],
       },
+      attempt_chain: {
+        input_tokens: 300,
+        output_tokens: 60,
+        cached_input_tokens: 0,
+        reasoning_tokens: 0,
+        total_tokens: 360,
+        cost_usd: 0.025,
+        call_count: 3,
+        cost_sources: ["provider", "estimated"],
+        buckets: [
+          {
+            role: "agent",
+            cost_source: "provider",
+            input_tokens: 300,
+            output_tokens: 60,
+            cached_input_tokens: 0,
+            reasoning_tokens: 0,
+            cost_usd: 0.025,
+            call_count: 3,
+          },
+        ],
+      },
       session: {
         input_tokens: 140,
         output_tokens: 30,
@@ -412,6 +434,8 @@ test("AgentInspector renders Usage & Cost card and responds to ephemeral toggles
     await new Promise((r) => setTimeout(r, 30));
     const card = handle.container.querySelector(".inspector-usage-card");
     assert.ok(card, "Usage & Cost card should render");
+    assert.ok(card.textContent.includes("Attempt chain (all attempts)"));
+    assert.ok(card.textContent.includes("$0.0250"));
     assert.ok(card.textContent.includes("$0.0130"));
     assert.ok(card.textContent.includes("$0.0530"));
     assert.ok(card.textContent.includes("openai/gpt-oss-20b"));
