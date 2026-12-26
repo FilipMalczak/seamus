@@ -16,6 +16,20 @@ Provide OCI image building and container execution inside agent sandboxes via st
 - A DinD sidecar keeps `seamus-sandbox` unprivileged, preserves the `docker` CLI contract inside the sandbox, and provides a clean future migration path to per-sandbox KVM VMs.
 - Snapshotting `/var/lib/docker` directly is simple and captures all images, container layers, and volumes immediately; registry-based deduplication and KVM isolation are deferred to `knowledge/backlog.md`.
 
+## Alternatives & Tradeoffs (Value / Quality / Effort)
+
+| Approach | Value Increment | Quality & Isolation | Effort | Verdict |
+| :--- | :--- | :--- | :--- | :--- |
+| **Direct host `/var/run/docker.sock` mount** | Low — breaks `-p` (`localhost`) and `-v /workspace` parity | Poor — leaks host ports, collides across agents, exposes host daemon | Low | **Rejected** — violates sandbox isolation and `compose` parity |
+| **In-sandbox `dockerd` or rootless `podman`** | Medium — native `localhost` and mounts | Medium-Low — requires relaxing `opensandbox/sandbox.toml` (`SYS_ADMIN`, `NET_ADMIN`, `no_new_privileges=false`) and wrapping `execd` PID 1 | Low–Medium | **Rejected** — weakens sandbox containment |
+| **Per-sandbox `docker:dind` sidecar** | **High** — full `docker`, `buildx`, `compose`, `localhost`, and `/workspace` parity today | Medium-High — `seamus-sandbox` stays unprivileged; only the sidecar is privileged and isolated to the sandbox netns | **Medium** | **Chosen** — best near-term value/effort ratio with clean upgrade path |
+| **Per-sandbox KVM microVM (`qcow2`)** | Very High — native `dockerd` + instant CoW branching | Highest — hardware/kernel isolation per sandbox | High (1.5–3w; new OpenSandbox KVM runtime) | **Deferred** to `knowledge/backlog.md` |
+
+### OCI State Persistence & Branching Tradeoffs
+
+- **Session-scoped `docker_data/` directory + `cp -a --reflink=auto` (Chosen)**: Persists `/var/lib/docker` outside Git (`/workspace`) so restarts and hardware moves retain all images, container layers, and volumes without bloating Gitea Git history. On `branch_session`, quiescing the source sidecar and cloning `docker_data/` captures full OCI state, with zero-copy speed on CoW filesystems (Btrfs/XFS) and simple fallback elsewhere.
+- **Gitea Container Registry + Generic Packages (Deferred)**: Storing only pushed images in Gitea's OCI registry and volumes as Generic Packages deduplicates common base layers (e.g., `postgres`, `python`) across sessions, at the cost of requiring explicit image/volume capture hooks and missing un-committed container layers. Tracked in `knowledge/backlog.md` as an intermediate optimization if storage becomes a bottleneck before KVM.
+
 ## Consequences
 
 - `backend` requires `/var/run/docker.sock` in `docker-compose.yml` to manage per-sandbox DinD sidecars via the Docker Engine API (`httpx` over Unix domain socket).

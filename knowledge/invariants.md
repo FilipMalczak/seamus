@@ -664,6 +664,17 @@ Properties and rules that must always hold across the repository.
 - **Enforcement**: `src/seamus/export/archive.py`, `src/seamus/persistence/db/repository.py`, `src/seamus/domain/entities.py` (`Session.past_ids`), `tests/test_session_export_import.py`.
 
 
+### INV-099: Per-Sandbox OCI Isolation, Network/Mount Parity, and Session-Scoped State
+- **Statement**:
+  1. **Isolated per-sandbox daemon**: Each sandbox's `DOCKER_HOST` targets a dedicated `docker:dind` sidecar (`seamus-dind-<session_prefix>`) attached exclusively to that sandbox container's network namespace (`container:<sandbox_docker_id>`), never the host Docker daemon.
+  2. **Network & mount parity**: The DinD sidecar binds `127.0.0.1:2375` within the shared sandbox loopback and mounts `/workspace`, `/artifacts` (read-only), and `/projects/*` at identical paths, so `-p` port bindings and `-v` / `docker compose` bind mounts behave identically to a local daemon.
+  3. **Session-scoped durable & branchable `/var/lib/docker`**: OCI state is persisted at `<workspace_root>/<agent_id>/<session_id>/docker_data` (outside Git-tracked `data/`), survives sandbox container recreation/restarts, is cleaned up on `delete_session`, and is cloned into branched sessions (`clone_session_docker_data`) after quiescing the source sidecar.
+  4. **Unprivileged sandbox preserved**: `seamus-sandbox` retains only the Docker CLI/plugins (`docker-ce-cli`, `docker-buildx-plugin`, `docker-compose-plugin`) without relaxing `opensandbox/sandbox.toml` capabilities.
+- **Rationale**: Prevents cross-agent container/port collisions and host-daemon exposure while ensuring OCI images, volumes, and layers behave as durable, branchable session state.
+- **Justification**: [REQ-084](./requirements.md#req-084-per-sandbox-oci-container-building-execution-and-persistentversioned-state), [0145-per-sandbox-dind-oci-support.md](../decisions/0145-per-sandbox-dind-oci-support.md).
+- **Enforcement**: `src/seamus/harness/dind.py`, `src/seamus/harness/sandbox.py`, `src/seamus/harness/store.py`, `opensandbox/Dockerfile.sandbox`, `docker-compose.yml`, `tests/test_dind.py`.
+
+
 ## Cross-References
 - [backlog.md](./backlog.md)
 - [requirements.md](./requirements.md)
