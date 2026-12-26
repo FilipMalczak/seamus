@@ -1636,11 +1636,19 @@ async def test_wait_for_click_nonexistent_fresh_and_button_filter(
     assert res_legacy["button_id"] == "btn_legacy"
     assert res_legacy["context"] == {"legacy": True}
 
-    # U-W-006: fresh=False with different button_id does not match and suspends (times out)
-    with pytest.raises(TimeoutError):
+    # U-W-006: fresh=False with different button_id times out with a normal no-click result
+    no_click = json.loads(
         await runner.handle_wait_for_click(
             art_uuid, button_id="btn_beta", fresh=False, timeout=0.05
         )
+    )
+    assert no_click == {
+        "clicked": False,
+        "message": "No click registered before timeout.",
+    }
+    assert thread.status == AgentStatus.EXECUTING_TOOL
+    assert thread.pending_wait is None
+    assert (art_uuid, "btn_beta") not in runner._pending_clicks
 
     # U-W-002 & U-W-05: fresh=True ignores existing click, suspends with pending_wait, and times out
     import asyncio
@@ -1673,9 +1681,38 @@ async def test_wait_for_click_nonexistent_fresh_and_button_filter(
     wait_task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await wait_task
+    assert thread.pending_wait is None
+    assert (art_uuid, None) not in runner._pending_clicks
+    async with repo.db.connection() as conn:
+        row = (
+            await conn.execute(
+                select(threads_table.c.pending_wait_json).where(threads_table.c.id == thread.id)
+            )
+        ).first()
+    assert row is not None and row._mapping["pending_wait_json"] is None
 
-    with pytest.raises(TimeoutError):
-        await runner.handle_wait_for_click(art_uuid, fresh=True, timeout=0.05)
+    no_click = json.loads(await runner.handle_wait_for_click(art_uuid, fresh=True, timeout=0.05))
+    assert no_click == {
+        "clicked": False,
+        "message": "No click registered before timeout.",
+    }
+    assert thread.status == AgentStatus.EXECUTING_TOOL
+    assert thread.pending_wait is None
+    assert (art_uuid, None) not in runner._pending_clicks
+    async with repo.db.connection() as conn:
+        row = (
+            await conn.execute(
+                select(threads_table.c.pending_wait_json).where(threads_table.c.id == thread.id)
+            )
+        ).first()
+    assert row is not None and row._mapping["pending_wait_json"] is None
+    async with repo.db.connection() as conn:
+        row = (
+            await conn.execute(
+                select(threads_table.c.status).where(threads_table.c.id == thread.id)
+            )
+        ).first()
+    assert row is not None and row._mapping["status"] == AgentStatus.EXECUTING_TOOL.value
 
 
 def test_dispatch_button_click_returns_all_widget_data_and_drops_dynamic_context(

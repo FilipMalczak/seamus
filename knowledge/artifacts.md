@@ -450,6 +450,8 @@ def wait_for_click(
 
     Returns:
         ClickResult containing evaluated payload, clicked button ID, timestamp, and optional context/data/comments.
+        When timeout expires before a click, returns a normal no-click result:
+        {"clicked": false, "message": "No click registered before timeout."}.
     """
 ```
 
