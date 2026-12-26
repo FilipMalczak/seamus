@@ -13,7 +13,16 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 
 from seamus.config.models import AgentConfig, InferenceConfig
-from seamus.domain.entities import Agent, Session, deterministic_legacy_attempt_id
+from seamus.domain.entities import (
+    Agent,
+    Attempt,
+    AttemptProvenance,
+    AttemptStatus,
+    AttemptTrigger,
+    Session,
+    Thread,
+    deterministic_legacy_attempt_id,
+)
 from seamus.harness.archive import (
     ArchiveWorkspaceCache,
     build_archive_graph,
@@ -340,6 +349,79 @@ async def test_archive_tree_scopes_archived_entities(
     live_sessions = {s["id"]: s for s in by_id[str(fixture.live_agent_id)]["sessions"]}
     assert set(live_sessions) == {str(fixture.live_session_id)}
     assert str(fixture.active_session_id) not in live_sessions
+
+
+async def test_archive_tree_aggregates_prior_attempt_thread_costs(
+    archive_env: tuple[ArchivedFixture, AsyncClient], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from decimal import Decimal
+
+    from seamus.persistence.db.repository import SqlPersistenceRepository
+    from seamus.server.routes import archive as archive_routes
+
+    fixture, client = archive_env
+    index = await load_archive_index()
+    archived_agent = index.find_agent(fixture.archived_agent_id)
+    assert archived_agent is not None
+    session = archived_agent.sessions[fixture.archived_session_id]
+    head_thread = session.resolve_attempt_threads()[0]
+    prior_attempt_id = uuid4()
+    prior_thread_id = uuid4()
+    prior_attempt = Attempt(
+        id=prior_attempt_id,
+        session_id=session.id,
+        index=0,
+        status=AttemptStatus.SUPERSEDED,
+        trigger=AttemptTrigger.INITIAL,
+        config=session.head_attempt.config,
+    )
+    prior_attempt.parent_attempt_id = session.head_attempt.parent_attempt_id
+    prior_attempt.created_at = session.head_attempt.created_at
+    prior_attempt.last_touched_at = session.head_attempt.last_touched_at
+    session.head_attempt.parent_attempt_id = prior_attempt_id
+    session.head_attempt.provenance = AttemptProvenance(
+        parent_attempt_id=prior_attempt_id,
+        parent_thread_id=head_thread.id,
+        parent_target_id="target",
+        parent_slice_index=0,
+    )
+    prior_attempt.threads[head_thread.id] = Thread(
+        id=head_thread.id, is_open=False, created_at=head_thread.created_at
+    )
+    prior_attempt.threads[prior_thread_id] = Thread(
+        id=prior_thread_id,
+        parent_thread_id=head_thread.id,
+        is_open=False,
+        created_at=head_thread.created_at,
+    )
+    session.attempts[prior_attempt_id] = prior_attempt
+
+    async def fake_thread_costs(_self: object, ids: list[UUID]) -> dict[UUID, Decimal | None]:
+        assert {fixture.archived_thread_id, prior_thread_id}.issubset(set(ids))
+        assert ids.count(fixture.archived_thread_id) == 1
+        return {
+            fixture.archived_thread_id: Decimal("0.01"),
+            prior_thread_id: Decimal("0.02"),
+        }
+
+    async def use_fixture_index() -> Any:
+        return index
+
+    monkeypatch.setattr(archive_routes, "_archive_index", use_fixture_index)
+    monkeypatch.setattr(SqlPersistenceRepository, "get_thread_costs", fake_thread_costs)
+    response = await client.get("/api/v-alpha/archive/tree")
+
+    assert response.status_code == 200
+    tree = response.json()
+    agent = next(node for node in tree if node["id"] == str(fixture.archived_agent_id))
+    archived_session = agent["sessions"][0]
+    visible_thread = next(
+        thread
+        for thread in archived_session["threads"]
+        if thread["id"] == str(fixture.archived_thread_id)
+    )
+    assert visible_thread["cost_usd"] == pytest.approx(0.03)
+    assert len(archived_session["threads"]) == 1
 
 
 async def test_archived_session_resolution_by_slug_uuid_and_unknown(

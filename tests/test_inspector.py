@@ -1032,6 +1032,18 @@ def test_inspector_endpoint_includes_usage_and_degrades_on_db_error(
                 "call_count": 1,
             }
         ],
+        "attempt_chain": [
+            {
+                "role": "agent",
+                "cost_source": "provider",
+                "input_tokens": 200,
+                "output_tokens": 50,
+                "cached_input_tokens": 10,
+                "reasoning_tokens": 5,
+                "cost_usd": 0.005,
+                "call_count": 2,
+            }
+        ],
         "session": [
             {
                 "role": "agent",
@@ -1120,6 +1132,7 @@ def test_inspector_endpoint_includes_usage_and_degrades_on_db_error(
     res = client.get(f"/api/v-alpha/agent/{agent['id']}/session/{session['id']}/inspect")
     assert res.status_code == 200
     usage = res.json()["usage"]
+    assert usage["attempt_chain"]["cost_usd"] == pytest.approx(0.005)
     assert usage["session"]["cost_usd"] == pytest.approx(0.003)
     assert usage["session_excluding_daemons"]["cost_usd"] == pytest.approx(0.0025)
     assert usage["daemons"]["cost_usd"] == pytest.approx(0.0005)

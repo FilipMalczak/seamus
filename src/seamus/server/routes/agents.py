@@ -76,13 +76,23 @@ async def get_agents_tree() -> list[AgentTreeResponse]:
     store = get_harness_store()
     agents = store.list_agents()
     all_session_ids = [s.id for a in agents for s in a.sessions.values()]
-    all_thread_ids = [
-        t.id for a in agents for s in a.sessions.values() for t in s.resolve_attempt_threads()
-    ]
+    thread_roots: dict[UUID, dict[UUID, UUID]] = {}
+    for agent in agents:
+        for session in agent.sessions.values():
+            visible = session.resolve_attempt_threads()
+            visible_roots = {session.resolve_thread_root_id(thread.id) for thread in visible}
+            roots_for_session = {
+                thread_id: session.resolve_thread_root_id(thread_id)
+                for thread_id in session.all_threads()
+                if session.resolve_thread_root_id(thread_id) in visible_roots
+            }
+            thread_roots[session.id] = roots_for_session
+    all_thread_ids = list({thread_id for roots in thread_roots.values() for thread_id in roots})
 
     agent_costs: dict[UUID, tuple[Decimal | None, Decimal | None]] = {}
     session_costs: dict[UUID, Decimal | None] = {}
     thread_costs: dict[UUID, Decimal | None] = {}
+    root_costs: dict[UUID, dict[UUID, Decimal]] = {}
     try:
         from seamus.persistence.db.repository import SqlPersistenceRepository
 
@@ -92,6 +102,13 @@ async def get_agents_tree() -> list[AgentTreeResponse]:
         thread_costs = await repo.get_thread_costs(all_thread_ids)
     except Exception:
         logger.debug("Failed to aggregate usage costs for /tree", exc_info=True)
+
+    for session_id, roots_by_thread in thread_roots.items():
+        for thread_id, root_id in roots_by_thread.items():
+            cost = thread_costs.get(thread_id)
+            if cost is not None:
+                session_root_costs = root_costs.setdefault(session_id, {})
+                session_root_costs[root_id] = session_root_costs.get(root_id, Decimal(0)) + cost
 
     trees: list[AgentTreeResponse] = []
     for agent in agents:
@@ -124,7 +141,12 @@ async def get_agents_tree() -> list[AgentTreeResponse]:
                             session=s,
                             cost_usd=(
                                 float(t_cost)
-                                if (t_cost := thread_costs.get(t.id)) is not None
+                                if (
+                                    t_cost := root_costs.get(s.id, {}).get(
+                                        s.resolve_thread_root_id(t.id)
+                                    )
+                                )
+                                is not None
                                 else None
                             ),
                         )

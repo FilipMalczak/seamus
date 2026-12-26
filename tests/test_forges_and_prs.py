@@ -729,6 +729,7 @@ class TestSessionPrUsageSummary:
                     UsageRecord(
                         agent_id=agent_id,
                         session_id=session_id,
+                        attempt_id=uuid4(),
                         thread_id=thread_id,
                         role="agent",
                         model="openai/gpt-oss-120b",
@@ -739,13 +740,32 @@ class TestSessionPrUsageSummary:
                         cost_usd=Decimal("0.0050"),
                         cost_source="provider",
                         usage_source="stream",
-                    )
+                    ),
+                    UsageRecord(
+                        agent_id=agent_id,
+                        session_id=session_id,
+                        attempt_id=uuid4(),
+                        thread_id=thread_id,
+                        role="agent",
+                        model="anthropic/claude-sonnet-4",
+                        provider_format="openrouter",
+                        input_tokens=300,
+                        output_tokens=60,
+                        cached_input_tokens=100,
+                        cost_usd=Decimal("0.0030"),
+                        cost_source="provider",
+                        usage_source="stream",
+                    ),
                 ],
             )
         rows = await repo.get_session_usage_rows(session_id)
-        assert len(rows) == 1
+        assert len(rows) == 2
         assert rows[0]["thread_mode"] == "plan"
         assert rows[0]["thread_phase"] == "make"
         summary = format_session_pr_usage_summary(rows)
-        assert "  * plan/make: $0.0050 / input: 500t (cached: 250t), output: 100t" in summary
+        assert summary.startswith(
+            "<details><summary>Costs</summary><p>\n\n```text\n"
+            "Total: $0.0080 / input: 800t (cached: 350t), output: 160t"
+        )
+        assert "  * plan/make: $0.0080 / input: 800t (cached: 350t), output: 160t" in summary
         await db.close()

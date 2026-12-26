@@ -1117,6 +1117,7 @@ export interface UsageInspectInfo {
   currency: string;
   thread: UsageTotalsInfo;
   attempt: UsageTotalsInfo;
+  attempt_chain: UsageTotalsInfo;
   session: UsageTotalsInfo;
   session_excluding_daemons: UsageTotalsInfo;
   daemons: UsageTotalsInfo;

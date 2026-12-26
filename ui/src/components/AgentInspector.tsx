@@ -1263,8 +1263,8 @@ export function AgentInspector({
                   totals: computeFilteredScopeTotals(report.usage.thread, filterOpts),
                 },
                 {
-                  label: "Attempt",
-                  totals: computeFilteredScopeTotals(report.usage.attempt, filterOpts),
+                  label: "Attempt chain (all attempts)",
+                  totals: computeFilteredScopeTotals(report.usage.attempt_chain, filterOpts),
                 },
                 {
                   label: "Session",

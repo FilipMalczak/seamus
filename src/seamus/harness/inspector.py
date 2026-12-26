@@ -346,6 +346,7 @@ class UsageInspectInfo(BaseModel):
     currency: str = "USD"
     thread: UsageTotalsInfo = Field(default_factory=UsageTotalsInfo)
     attempt: UsageTotalsInfo = Field(default_factory=UsageTotalsInfo)
+    attempt_chain: UsageTotalsInfo = Field(default_factory=UsageTotalsInfo)
     session: UsageTotalsInfo = Field(default_factory=UsageTotalsInfo)
     session_excluding_daemons: UsageTotalsInfo = Field(default_factory=UsageTotalsInfo)
     daemons: UsageTotalsInfo = Field(default_factory=UsageTotalsInfo)
@@ -389,6 +390,7 @@ def build_usage_inspect_info(report_data: Mapping[str, Any]) -> UsageInspectInfo
         currency="USD",
         thread=_aggregate_usage_buckets(_parse_buckets("thread")),
         attempt=_aggregate_usage_buckets(_parse_buckets("attempt")),
+        attempt_chain=_aggregate_usage_buckets(_parse_buckets("attempt_chain")),
         session=_aggregate_usage_buckets(session_buckets),
         session_excluding_daemons=_aggregate_usage_buckets(
             [b for b in session_buckets if b.role != "daemon"]
