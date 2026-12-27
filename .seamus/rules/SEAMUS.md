@@ -12,6 +12,13 @@ I often do manual testing of your work, per feature branch. I find using steerab
 
 > Grouping the examples in a subdirectory of `<repo>/examples` directory and adding per-subdirectory README.md explaining their usage is a common and tested pattern.
 
+## Sandbox Capabilities (Git & Docker)
+
+Seamus sandboxes now have both **Git** and **Docker** (`docker`, `docker buildx`, `docker compose`) available:
+- **Git**: Managed directories (`/workspace`, `/projects/*`) route through the harness Git RPC shim so managed repos stay synchronized; native `git` handles repositories elsewhere on the filesystem.
+- **Docker**: Backed by a per-sandbox DinD sidecar (`DOCKER_HOST` targets the isolated sidecar sharing the sandbox network and mounts). It is functional for building images, running containers, and `docker compose`, though DinD is slower than native host Docker.
+- **Testing performance**: Because DinD adds overhead, running `./test.sh --all --docker --parallel true` inside a Seamus sandbox can take close to an hour, and lowering worker concurrency (e.g. `--parallel 2`) makes it take even longer. Use targeted suites (`--backend`, `--ui`, `--static`, or `--in-memory`) during tight iteration loops, and keep `--parallel true` when running the full `--docker` suite.
+
 # Overwrites
 
 > ## Planning Agents
@@ -36,8 +43,3 @@ If you notice that at any point (usually after some merge) we end up with multip
 > - When requesting commit approval, state the proposed commit message and included files.
 
 You're fully expected to commit without being asked. You should stop working only if your repos are not dirty (or are dirty with transient things). Seamus sandboxes are natively versioned, so I can revert easily. Be proactive, but give control easily.
-
-> ## Testing
-> - Execute test suites via `./test.sh` (`--backend`, `--e2e`, `--ui`, `--all`).
-
-Currently Seamus sandboxes have no support for Docker nor native GIT client; because of that non-in-memory tests often fail. Don't run `--e2e` tests and don't use `--docker`. Do run `--backend --in-memory`, `--ui` and `--static`.
