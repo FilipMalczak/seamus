@@ -1,0 +1,24 @@
+{
+  "instance_id": "session:demo-tool-streaming:agent",
+  "exported_at": "2026-12-27T00:00:00.000Z",
+  "strategy": "wait",
+  "responses": [
+    {
+      "text": null,
+      "reasoning": "Run a short shell loop that emits distinguishable stdout and stderr lines three seconds apart so the operator can observe how command output is streamed.",
+      "tool_calls": [
+        {
+          "name": "execute",
+          "args": {
+            "command": "for i in 1 2 3; do echo \"stdout tick $i\"; echo \"stderr tick $i\" >&2; sleep 3; done; echo 'stdout done'; echo 'stderr done' >&2"
+          }
+        }
+      ]
+    },
+    {
+      "text": "The loop completed. Compare the timestamps and ordering of the stdout and stderr lines in the tool output to see whether each push appears live or is buffered until command completion.",
+      "reasoning": null,
+      "tool_calls": []
+    }
+  ]
+}
