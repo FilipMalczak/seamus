@@ -91,7 +91,7 @@ from seamus.domain.modes import (
     resolve_available_harness_tools,
 )
 from seamus.domain.resolution import resolve_attempt
-from seamus.domain.tool_events import EARLY_TOOL_RESULT_EVENT
+from seamus.domain.tool_events import EARLY_TOOL_RESULT_EVENT, TOOL_OUTPUT_CHUNK_EVENT
 from seamus.harness.artifacts import (
     ArtifactBuilder,
     ArtifactResolver,
@@ -541,7 +541,7 @@ class SeamusLangGraphAgent(LangGraphAgent):  # type: ignore[misc]
         if (
             isinstance(event, Mapping)
             and event.get("event") == "on_custom_event"
-            and event.get("name") == EARLY_TOOL_RESULT_EVENT
+            and event.get("name") in {EARLY_TOOL_RESULT_EVENT, TOOL_OUTPUT_CHUNK_EVENT}
         ):
             data = event.get("data")
             if isinstance(data, Mapping) and data.get("tool_call_id"):

@@ -16,6 +16,7 @@ from seamus.config.models import (
     ToolchainManifest,
 )
 from seamus.domain.entities import Agent
+from seamus.domain.tool_events import ACTIVE_TOOL_EXECUTION, TOOL_OUTPUT_CHUNK_EVENT
 from seamus.harness.runner import SessionAgentRunner
 from seamus.harness.sandbox import (
     SANDBOX_PATH,
@@ -38,6 +39,48 @@ def _make_execution(
         stderr=[SimpleNamespace(text=stderr)] if stderr else [],
     )
     return SimpleNamespace(logs=logs, exit_code=exit_code)
+
+
+def test_execute_streams_output_without_changing_accumulated_response(
+    tmp_path: Path,
+) -> None:
+    sandbox = MagicMock()
+    sandbox.id = "sbx-stream"
+    captured: list[tuple[str, str]] = []
+    tool_token = ACTIVE_TOOL_EXECUTION.set(("raw-tool-id", {"callbacks": "config"}))
+    try:
+
+        def run(command: str, *, opts: Any, handlers: Any) -> Any:
+            handlers.on_stdout(SimpleNamespace(text="hello"))
+            handlers.on_stderr(SimpleNamespace(text="warning"))
+            captured.extend((("stdout", "hello"), ("stderr", "warning")))
+            assert dispatch.call_count == 2
+            return _make_execution(stdout="hello", stderr="warning", exit_code=7)
+
+        sandbox.commands.run.side_effect = run
+        backend = SeamusOpenSandboxBackend(
+            agent_id=uuid4(), session_id=uuid4(), data_dir=tmp_path / "data", sandbox=sandbox
+        )
+        with patch("seamus.harness.sandbox.dispatch_custom_event") as dispatch:
+            response = backend.execute("echo hello")
+        assert response.output == "hello\n<stderr>warning</stderr>"
+        assert response.exit_code == 7
+        assert captured == [("stdout", "hello"), ("stderr", "warning")]
+        assert [call.args[0] for call in dispatch.call_args_list] == [TOOL_OUTPUT_CHUNK_EVENT] * 2
+        assert dispatch.call_args_list[0].args[1] == {
+            "tool_call_id": "raw-tool-id",
+            "stream": "stdout",
+            "text": "hello\n",
+        }
+        assert dispatch.call_args_list[1].args[1] == {
+            "tool_call_id": "raw-tool-id",
+            "stream": "stderr",
+            "text": "warning\n",
+        }
+        assert dispatch.call_args_list[0].kwargs["config"] == {"callbacks": "config"}
+        assert sandbox.commands.run.call_args.kwargs["handlers"].skip_accumulation is False
+    finally:
+        ACTIVE_TOOL_EXECUTION.reset(tool_token)
 
 
 def test_sandbox_settings_default_image(monkeypatch: pytest.MonkeyPatch) -> None:

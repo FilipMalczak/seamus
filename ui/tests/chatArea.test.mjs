@@ -1271,6 +1271,29 @@ test("ChatArea renders reloaded inline RUN_ERROR and failed-then-retried story a
   await handle.unmount();
 });
 
+test("execute output chunks append to separate streams while WIP and final results remain canonical", async () => {
+  const { container, unmount, stream } = await renderChatArea();
+  await pushEvent(stream, { type: "RUN_STARTED", run_id: "execute-progress" });
+  await pushEvent(stream, { type: "TOOL_CALL_START", tool_call_id: "tc-progress", tool_call_name: "execute" });
+  await pushEvent(stream, { type: "TOOL_CALL_END", tool_call_id: "tc-progress" });
+  await pushEvent(stream, { type: "CUSTOM", name: "SeamusToolOutputChunk", value: { tool_call_id: "tc-progress", stream: "stdout", text: "out " } });
+  await pushEvent(stream, { type: "CUSTOM", name: "SeamusToolOutputChunk", value: { tool_call_id: "tc-progress", stream: "stderr", text: "err" } });
+  await pushEvent(stream, { type: "CUSTOM", name: "SeamusToolOutputChunk", value: { tool_call_id: "tc-progress", stream: "stdout", text: "done" } });
+
+  const card = container.querySelector(".tool-card");
+  assert.match(card.querySelector(".badge-tool-running").textContent, /WIP/);
+  assert.match(card.textContent, /Live stdout:/);
+  assert.match(card.textContent, /out done/);
+  assert.match(card.textContent, /Live stderr:/);
+  assert.match(card.textContent, /err/);
+
+  await pushEvent(stream, { type: "TOOL_CALL_RESULT", tool_call_id: "tc-progress", content: "canonical output" });
+  await click(card.querySelector(".tool-card-header"));
+  assert.match(card.textContent, /canonical output/);
+  assert.doesNotMatch(card.textContent, /Live stdout|Live stderr/);
+  await unmount();
+});
+
 test("early tool result CUSTOM event updates the existing tool card and canonical result converges", async () => {
   const { container, unmount, stream } = await renderChatArea();
   await pushEvent(stream, { type: "RUN_STARTED", run_id: "early-tool-result" });

@@ -24,4 +24,4 @@ echo 'stdout done'
 echo 'stderr done' >&2
 ```
 
-Observe whether each stream's lines appear as distinct live updates, whether stdout and stderr retain their separate stream labels, and whether output is instead buffered until the whole command exits. This scenario is a manual probe of the execute/sandbox output path; it does not assume that each shell `echo` maps one-to-one to an SSE event.
+Observe the expanded `execute` card while it remains WIP: labeled stdout and stderr should appear incrementally, and the final canonical result should reconcile the provisional stream display after the command exits. The stdout and stderr fragments remain separate, and individual shell `echo` calls are not assumed to map one-to-one to SSE events.

@@ -24,7 +24,7 @@ from langgraph.types import Command
 from pydantic import BaseModel, Field
 
 from seamus.config.models import HealthMode, SessionHealthConfig
-from seamus.domain.tool_events import EARLY_TOOL_RESULT_EVENT
+from seamus.domain.tool_events import ACTIVE_TOOL_EXECUTION, EARLY_TOOL_RESULT_EVENT
 from seamus.harness.supervision import (
     SUPERVISION_DIRECTIVE_KWARG,
     format_supervisory_directive,
@@ -1605,11 +1605,18 @@ class SessionHealthMiddleware(AgentMiddleware):
         request: ToolCallRequest,
         handler: Callable[[ToolCallRequest], Awaitable[ToolMessage | Command[Any]]],
     ) -> ToolMessage | Command[Any]:
-        tool_result = await handler(request)
         raw_tc = getattr(request, "tool_call", None)
         tool_call: Mapping[str, Any] = raw_tc if isinstance(raw_tc, Mapping) else {}
         raw_id = tool_call.get("id") or getattr(request.runtime, "tool_call_id", None)
         tc_id = str(raw_id) if raw_id else None
+        execution_token = (
+            ACTIVE_TOOL_EXECUTION.set((tc_id, request.runtime.config)) if tc_id else None
+        )
+        try:
+            tool_result = await handler(request)
+        finally:
+            if execution_token is not None:
+                ACTIVE_TOOL_EXECUTION.reset(execution_token)
 
         res_text = ""
         is_err = False

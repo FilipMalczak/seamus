@@ -36,7 +36,7 @@ from seamus.config.models import (
     WebSearchImplementation,
 )
 from seamus.domain.entities import Agent, AgentStatus, Session, Thread
-from seamus.domain.tool_events import EARLY_TOOL_RESULT_EVENT
+from seamus.domain.tool_events import EARLY_TOOL_RESULT_EVENT, TOOL_OUTPUT_CHUNK_EVENT
 from seamus.harness.runner import (
     EventBroadcaster,
     ReasoningChatOpenAI,
@@ -361,6 +361,36 @@ async def test_early_tool_result_is_broadcast_without_persistence_or_batch_relea
 
 
 @pytest.mark.asyncio
+async def test_seamus_langgraph_agent_translates_output_chunk_call_id() -> None:
+    from typing import cast
+    from unittest.mock import patch
+
+    from ag_ui_langgraph import LangGraphAgent
+
+    agent = SeamusLangGraphAgent.__new__(SeamusLangGraphAgent)
+    agent._resolve_public_tool_call_id = lambda raw_id: f"public-{raw_id}"
+    event = {
+        "event": "on_custom_event",
+        "name": TOOL_OUTPUT_CHUNK_EVENT,
+        "data": {"tool_call_id": "raw", "stream": "stdout", "text": "chunk"},
+    }
+    received: list[Any] = []
+
+    async def base_handler(
+        _base_agent: Any, patched_event: Any, _state: Any
+    ) -> AsyncGenerator[Any, None]:
+        received.append(patched_event)
+        yield "processed"
+
+    with patch.object(LangGraphAgent, "_handle_single_event", base_handler):
+        result = [item async for item in agent._handle_single_event(event, {})]
+
+    assert result == ["processed"]
+    received_event = cast(dict[str, Any], received[0])
+    received_data = cast(dict[str, Any], received_event["data"])
+    assert received_data["tool_call_id"] == "public-raw"
+
+
 async def test_seamus_langgraph_agent_translates_early_result_call_id() -> None:
     from typing import cast
     from unittest.mock import patch

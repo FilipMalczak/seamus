@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from seamus.domain.tool_events import EARLY_TOOL_RESULT_EVENT
+from seamus.domain.tool_events import EARLY_TOOL_RESULT_EVENT, TOOL_OUTPUT_CHUNK_EVENT
 
 NON_PERSISTED_EVENT_TYPES: frozenset[str] = frozenset(
     {
@@ -106,7 +106,7 @@ def is_persisted_event(event: Any) -> bool:
         name = getattr(event, "name", None)
         if name is None and isinstance(event, Mapping):
             name = event.get("name")
-        if name == EARLY_TOOL_RESULT_EVENT:
+        if name in {EARLY_TOOL_RESULT_EVENT, TOOL_OUTPUT_CHUNK_EVENT}:
             return False
     return ev_type not in NON_PERSISTED_EVENT_TYPES
 

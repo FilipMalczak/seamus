@@ -8,7 +8,9 @@ LangGraph executes the tool calls in a model response as a batch. The adapter cu
 
 After each individual tool handler returns, middleware emits a named, non-persisted AG-UI `CUSTOM` event containing the raw tool-call ID, normalized result text, and error flag. The adapter translates the call ID to its public stream ID and dispatches the event with normal subagent attribution. The UI applies this notification to the matching tool record only. It does not alter graph messages, checkpoints, batch scheduling, runner status, or health evaluation.
 
-Only this named custom event is excluded from persistence. The existing canonical `TOOL_CALL_RESULT` path remains responsible for durable events and workspace commits; consumers reconcile the early display update with the eventual canonical result.
+For sandbox `execute`, OpenSandbox's synchronous stdout/stderr handlers emit a separate named, non-persisted `CUSTOM` chunk event while `commands.run()` is consuming output. A scoped context variable carries only the current raw tool-call ID and RunnableConfig into SDK callbacks. Chunks preserve their stream label and callback delivery order; normal SDK accumulation remains enabled and `ExecuteResponse` formatting is unchanged. The UI appends provisional fragments to the matching card without changing WIP status, then removes provisional display when the early-final or canonical result arrives.
+
+Only these named custom events are excluded from persistence. The existing canonical `TOOL_CALL_RESULT` path remains responsible for durable events and workspace commits; consumers reconcile live progress and early display with the eventual canonical result.
 
 ## Consequences
 

@@ -454,6 +454,7 @@ export type ToolCallRecord = {
   args?: Record<string, unknown> | string;
   rawArgs?: string;
   result?: unknown;
+  outputProgress?: { stdout: string; stderr: string };
   timestamp?: string;
   groupId?: string;
   subagent?: SubagentRun | null;

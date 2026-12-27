@@ -1734,6 +1734,25 @@ export function useThreadStream(
           });
         } else if (
           type === "CUSTOM" &&
+          (event.name || event.custom_event_name) === "SeamusToolOutputChunk"
+        ) {
+          const payload = event.value || event.data || {};
+          const callId = payload.tool_call_id || payload.toolCallId;
+          const stream = payload.stream;
+          const text = payload.text;
+          if (callId && (stream === "stdout" || stream === "stderr") && typeof text === "string") {
+            setMessages((prev) =>
+              mapToolRecord(prev, callId, (call) => ({
+                ...call,
+                outputProgress: {
+                  stdout: (call.outputProgress?.stdout || "") + (stream === "stdout" ? text : ""),
+                  stderr: (call.outputProgress?.stderr || "") + (stream === "stderr" ? text : ""),
+                },
+              }))
+            );
+          }
+        } else if (
+          type === "CUSTOM" &&
           (event.name || event.custom_event_name) === "SeamusEarlyToolResult"
         ) {
           const payload = event.value || event.data || {};
@@ -1746,6 +1765,7 @@ export function useThreadStream(
               mapToolRecord(prev, callId, (call) => ({
                 ...call,
                 result,
+                outputProgress: undefined,
                 status: isError ? "error" : "done",
                 timestamp: eventTime,
               }))
@@ -1765,6 +1785,7 @@ export function useThreadStream(
                 mapToolRecord(prev, laneCallId, (call) => ({
                   ...call,
                   result: laneResult,
+                  outputProgress: undefined,
                   status: laneIsError ? "error" : "done",
                   timestamp: laneTime,
                 }))
@@ -1798,6 +1819,7 @@ export function useThreadStream(
                 ? {
                     ...c,
                     result,
+                    outputProgress: undefined,
                     status: isError ? ("error" as const) : ("done" as const),
                     timestamp: eventTime,
                   }
@@ -1816,6 +1838,7 @@ export function useThreadStream(
                     toolCall: {
                       ...p.toolCall,
                       result,
+                      outputProgress: undefined,
                       status: isError ? ("error" as const) : ("done" as const),
                       timestamp: eventTime,
                     },
