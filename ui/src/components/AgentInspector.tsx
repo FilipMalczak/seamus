@@ -8,6 +8,7 @@ import {
   ChevronDown,
   ChevronRight,
   Code2,
+  Container,
   Copy,
   Cpu,
   ExternalLink,
@@ -48,6 +49,7 @@ import type {
   ToolInspectInfo,
 } from "../api/types";
 import { MarkdownRenderer } from "./MarkdownRenderer";
+import { OciInspector } from "./OciInspector";
 import { SteerableInspector } from "./SteerableInspector";
 import {
   computeFilteredByModel,
@@ -65,6 +67,7 @@ export type InspectorSubTab =
   | "health"
   | "chat-supervision"
   | "workspace"
+  | "oci"
   | "steerable";
 
 interface AgentInspectorProps {
@@ -611,6 +614,15 @@ export function AgentInspector({
           <FolderOpen className="size-4" />
           <span>Workspace Files</span>
           <span className="tab-counter">{report.workspace.files.length}</span>
+        </button>
+
+        <button
+          type="button"
+          className={`inspector-tab-btn ${subTab === "oci" ? "active" : ""}`}
+          onClick={() => setSubTab("oci")}
+        >
+          <Container className="size-4" />
+          <span>OCI / Docker</span>
         </button>
 
         {(report.steerable_models?.length ?? 0) > 0 && (
@@ -1858,6 +1870,11 @@ export function AgentInspector({
               </div>
             </div>
           </div>
+        )}
+
+        {/* TAB: OCI / DOCKER */}
+        {subTab === "oci" && (
+          <OciInspector agentId={agentId} sessionId={sessionId} source={source} />
         )}
 
         {/* TAB: STEERABLE MODELS */}

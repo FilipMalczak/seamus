@@ -1242,5 +1242,35 @@ export interface TerminalCompleteResponse {
   candidates: string[];
 }
 
+export interface OciImageInfo {
+  id: string;
+  repository: string;
+  tag: string;
+  size: string;
+  created_since: string;
+}
+
+export interface OciContainerInfo {
+  id: string;
+  name: string;
+  image: string;
+  state: string;
+  status: string;
+  ports: string;
+  created_at: string;
+  command: string;
+}
+
+export interface OciInspectReport {
+  dind_available: boolean;
+  sidecar_name: string;
+  sidecar_running: boolean;
+  has_persisted_state: boolean;
+  persisted_bytes: number | null;
+  images: OciImageInfo[];
+  containers: OciContainerInfo[];
+  error: string | null;
+}
+
 
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import logging
 import os
 import shutil
@@ -97,6 +98,60 @@ def get_session_docker_data_dir(
 ) -> Path:
     """Return the persistent host directory backing `/var/lib/docker` for a session."""
     return workspace_root / str(agent_id) / str(session_id) / "docker_data"
+
+
+class OciImageInfo(BaseModel):
+    """Metadata for an OCI image present in a session's DinD daemon."""
+
+    id: str
+    repository: str
+    tag: str
+    size: str = ""
+    created_since: str = ""
+
+
+class OciContainerInfo(BaseModel):
+    """Metadata for a container managed by a session's DinD daemon."""
+
+    id: str
+    name: str
+    image: str
+    state: str
+    status: str = ""
+    ports: str = ""
+    created_at: str = ""
+    command: str = ""
+
+
+class OciInspectReport(BaseModel):
+    """Inspector snapshot of a session's DinD daemon, images, containers, and persisted state."""
+
+    dind_available: bool
+    sidecar_name: str
+    sidecar_running: bool
+    has_persisted_state: bool
+    persisted_bytes: int | None = None
+    images: list[OciImageInfo] = Field(default_factory=list)
+    containers: list[OciContainerInfo] = Field(default_factory=list)
+    error: str | None = None
+
+
+def _dir_size_bytes(path: Path) -> int:
+    total = 0
+    stack = [path]
+    while stack:
+        current = stack.pop()
+        with contextlib.suppress(OSError):
+            with os.scandir(current) as it:
+                for entry in it:
+                    if entry.is_symlink():
+                        continue
+                    if entry.is_dir(follow_symlinks=False):
+                        stack.append(Path(entry.path))
+                    elif entry.is_file(follow_symlinks=False):
+                        with contextlib.suppress(OSError):
+                            total += entry.stat(follow_symlinks=False).st_size
+    return total
 
 
 class DindSidecarManager:
@@ -271,6 +326,135 @@ class DindSidecarManager:
                 pass
             time.sleep(0.5)
         return False
+
+    def inspect_session_oci(
+        self,
+        workspace_root: Path,
+        agent_id: UUID,
+        session_id: UUID,
+    ) -> OciInspectReport:
+        """Query images and containers from the session's running DinD sidecar."""
+        name = self.container_name(session_id)
+        docker_data_dir = get_session_docker_data_dir(workspace_root, agent_id, session_id)
+        has_persisted = docker_data_dir.is_dir() and any(docker_data_dir.iterdir())
+        persisted_bytes = _dir_size_bytes(docker_data_dir) if has_persisted else None
+
+        if not self.is_available():
+            return OciInspectReport(
+                dind_available=False,
+                sidecar_name=name,
+                sidecar_running=False,
+                has_persisted_state=has_persisted,
+                persisted_bytes=persisted_bytes,
+            )
+
+        try:
+            with self._client() as client:
+                inspect_resp = client.get(f"/containers/{name}/json")
+                if inspect_resp.status_code == 404:
+                    return OciInspectReport(
+                        dind_available=True,
+                        sidecar_name=name,
+                        sidecar_running=False,
+                        has_persisted_state=has_persisted,
+                        persisted_bytes=persisted_bytes,
+                    )
+                inspect_resp.raise_for_status()
+                state = inspect_resp.json().get("State") or {}
+                if not state.get("Running"):
+                    return OciInspectReport(
+                        dind_available=True,
+                        sidecar_name=name,
+                        sidecar_running=False,
+                        has_persisted_state=has_persisted,
+                        persisted_bytes=persisted_bytes,
+                    )
+
+                marker = "---SEAMUS-OCI-SPLIT---"
+                cmd = (
+                    "docker images --no-trunc --format '{{json .}}' "
+                    f"&& echo '{marker}' "
+                    "&& docker ps -a --no-trunc --format '{{json .}}'"
+                )
+                exec_create = client.post(
+                    f"/containers/{name}/exec",
+                    json={
+                        "AttachStdout": True,
+                        "AttachStderr": True,
+                        "Tty": True,
+                        "Cmd": ["sh", "-c", cmd],
+                    },
+                )
+                exec_create.raise_for_status()
+                exec_id = str(exec_create.json()["Id"])
+
+                exec_start = client.post(
+                    f"/exec/{exec_id}/start",
+                    json={"Detach": False, "Tty": True},
+                    timeout=15.0,
+                )
+                exec_start.raise_for_status()
+                raw_output = exec_start.text
+        except Exception as exc:
+            logger.debug("Failed to inspect OCI state for session %s", session_id, exc_info=True)
+            return OciInspectReport(
+                dind_available=True,
+                sidecar_name=name,
+                sidecar_running=False,
+                has_persisted_state=has_persisted,
+                persisted_bytes=persisted_bytes,
+                error=str(exc),
+            )
+
+        images_raw, _, containers_raw = raw_output.partition(marker)
+        images: list[OciImageInfo] = []
+        for line in images_raw.splitlines():
+            stripped = line.strip()
+            if not stripped.startswith("{"):
+                continue
+            with contextlib.suppress(ValueError):
+                item = json.loads(stripped)
+                if isinstance(item, dict):
+                    images.append(
+                        OciImageInfo(
+                            id=str(item.get("ID", "")),
+                            repository=str(item.get("Repository", "<none>")),
+                            tag=str(item.get("Tag", "<none>")),
+                            size=str(item.get("Size", "")),
+                            created_since=str(item.get("CreatedSince", "")),
+                        )
+                    )
+
+        containers: list[OciContainerInfo] = []
+        for line in containers_raw.splitlines():
+            stripped = line.strip()
+            if not stripped.startswith("{"):
+                continue
+            with contextlib.suppress(ValueError):
+                item = json.loads(stripped)
+                if isinstance(item, dict):
+                    containers.append(
+                        OciContainerInfo(
+                            id=str(item.get("ID", "")),
+                            name=str(item.get("Names", "")),
+                            image=str(item.get("Image", "")),
+                            state=str(item.get("State", "unknown")),
+                            status=str(item.get("Status", "")),
+                            ports=str(item.get("Ports", "")),
+                            created_at=str(item.get("CreatedAt", "")),
+                            command=str(item.get("Command", "")),
+                        )
+                    )
+
+        return OciInspectReport(
+            dind_available=True,
+            sidecar_name=name,
+            sidecar_running=True,
+            has_persisted_state=has_persisted,
+            persisted_bytes=persisted_bytes,
+            images=images,
+            containers=containers,
+        )
 
 
 def clone_session_docker_data(

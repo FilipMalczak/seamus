@@ -242,3 +242,83 @@ def test_sandbox_injects_docker_host_when_dind_available(tmp_path: Path) -> None
     create_env = mock_create.call_args.kwargs["env"]
     assert create_env["DOCKER_HOST"] == "tcp://127.0.0.1:2375"
     mock_ensure.assert_called_once()
+
+
+def test_inspect_session_oci_stopped_with_persisted_state(tmp_path: Path) -> None:
+    agent_id = uuid4()
+    session_id = uuid4()
+    docker_dir = get_session_docker_data_dir(tmp_path, agent_id, session_id)
+    docker_dir.mkdir(parents=True)
+    (docker_dir / "state.bin").write_bytes(b"12345")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert (
+            request.url.path == f"/containers/{DindSidecarManager.container_name(session_id)}/json"
+        )
+        return httpx.Response(404)
+
+    client = httpx.Client(transport=httpx.MockTransport(handler), base_url="http://docker")
+    mgr = DindSidecarManager(settings=DindSettings(enabled=True), client=client)
+    report = mgr.inspect_session_oci(tmp_path, agent_id, session_id)
+
+    assert report.dind_available is True
+    assert report.sidecar_running is False
+    assert report.has_persisted_state is True
+    assert report.persisted_bytes == 5
+    assert report.images == []
+    assert report.containers == []
+
+
+def test_inspect_session_oci_running_parses_images_and_containers(tmp_path: Path) -> None:
+    agent_id = uuid4()
+    session_id = uuid4()
+    sidecar_name = DindSidecarManager.container_name(session_id)
+
+    exec_output = "\n".join(
+        [
+            json.dumps(
+                {
+                    "ID": "sha256:abc123def456",
+                    "Repository": "seamus-oci-demo",
+                    "Tag": "local",
+                    "Size": "52.4MB",
+                    "CreatedSince": "2 minutes ago",
+                }
+            ),
+            "---SEAMUS-OCI-SPLIT---",
+            json.dumps(
+                {
+                    "ID": "999888777666",
+                    "Names": "oci-demo-web",
+                    "Image": "seamus-oci-demo:local",
+                    "State": "running",
+                    "Status": "Up 1 minute",
+                    "Ports": "0.0.0.0:18080->8080/tcp",
+                    "CreatedAt": "2026-12-26 23:00:00 +0000 UTC",
+                    "Command": '"python3 /app/server.py"',
+                }
+            ),
+        ]
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and request.url.path == f"/containers/{sidecar_name}/json":
+            return httpx.Response(200, json={"State": {"Running": True}})
+        if request.method == "POST" and request.url.path == f"/containers/{sidecar_name}/exec":
+            return httpx.Response(201, json={"Id": "exec-1"})
+        if request.method == "POST" and request.url.path == "/exec/exec-1/start":
+            return httpx.Response(200, text=exec_output)
+        raise AssertionError(f"Unexpected request: {request.method} {request.url}")
+
+    client = httpx.Client(transport=httpx.MockTransport(handler), base_url="http://docker")
+    mgr = DindSidecarManager(settings=DindSettings(enabled=True), client=client)
+    report = mgr.inspect_session_oci(tmp_path, agent_id, session_id)
+
+    assert report.sidecar_running is True
+    assert len(report.images) == 1
+    assert report.images[0].repository == "seamus-oci-demo"
+    assert report.images[0].tag == "local"
+    assert len(report.containers) == 1
+    assert report.containers[0].name == "oci-demo-web"
+    assert report.containers[0].state == "running"
+    assert "18080->8080/tcp" in report.containers[0].ports
