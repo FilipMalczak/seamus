@@ -1377,6 +1377,34 @@ async def inspect_session_agent(
         ) from exc
 
 
+@router.get(
+    "/{session_identifier}/inspector/oci",
+    response_model=None,
+)
+async def inspect_session_oci(
+    agent_identifier: str,
+    session_identifier: str,
+) -> dict[str, Any]:
+    """Return OCI images and containers managed by the session's DinD sidecar."""
+    from seamus.harness.dind import DindSidecarManager
+
+    store = get_harness_store()
+    try:
+        agent = store.resolve_agent(agent_identifier)
+        session = resolve_session(agent, session_identifier)
+    except EntityNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    ws_mgr = get_workspace_manager()
+    report = await asyncio.to_thread(
+        DindSidecarManager().inspect_session_oci,
+        ws_mgr.workspace_root,
+        agent.id,
+        session.id,
+    )
+    return report.model_dump(mode="json")
+
+
 @router.patch(
     "/{session_identifier}/inspector/tools",
     response_model=AgentInspectReport,

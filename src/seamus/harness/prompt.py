@@ -281,7 +281,9 @@ def build_operating_environment(
         "commands and versions. Java, Python, and Node are managed via SDKMAN, pyenv, and nvm "
         "(`PATH` selects session defaults; `PYENV_VERSION` overrides `.python-version`). Runtime "
         "installs are container-ephemeral; persist needed versions in the session toolchain "
-        "manifest."
+        "manifest. OCI commands (`docker`, `docker build`, `docker compose`) target an isolated "
+        "session-scoped Docker daemon sharing this sandbox's `localhost` network and "
+        f"`{workdir}` / `/projects` mounts, with persistent `/var/lib/docker` state."
     )
 
     return OperatingEnvironment(

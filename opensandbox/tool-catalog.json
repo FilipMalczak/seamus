@@ -15,6 +15,7 @@
     {"name": "curl", "manager": "apt", "version_args": ["--version"], "help_args": ["--help"]},
     {"name": "tree", "manager": "apt", "version_args": ["--version"], "help_args": ["--help"]},
     {"name": "gcc", "manager": "apt", "version_args": ["--version"], "help_args": ["--help"]},
-    {"name": "make", "manager": "apt", "version_args": ["--version"], "help_args": ["--help"]}
+    {"name": "make", "manager": "apt", "version_args": ["--version"], "help_args": ["--help"]},
+    {"name": "docker", "manager": "apt", "version_args": ["--version"], "help_args": ["--help"]}
   ]
 }

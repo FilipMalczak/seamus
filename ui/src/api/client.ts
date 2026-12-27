@@ -22,6 +22,7 @@ import type {
   HealthInspectInfo,
   HealthMode,
   MountedRepoPullRequestInfo,
+  OciInspectReport,
   PaginatedMessagesResponse,
   RetryAttemptRequest,
   RunErrorInfo,
@@ -1759,4 +1760,16 @@ export async function refreshArchivedWorkspace(
 ): Promise<ArchiveWorkspaceState> {
   const res = await fetch(`${archiveBase(agentId, sessionId)}/refresh`, { method: "POST" });
   return handleResponse<ArchiveWorkspaceState>(res);
+}
+
+export async function getSessionOciInspection(
+  agentId: string,
+  sessionId: string
+): Promise<OciInspectReport> {
+  const res = await fetch(
+    `${BASE_URL}/agent/${encodeURIComponent(agentId)}/session/${encodeURIComponent(
+      sessionId
+    )}/inspector/oci`
+  );
+  return handleResponse<OciInspectReport>(res);
 }

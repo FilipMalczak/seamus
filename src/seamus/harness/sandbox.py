@@ -529,18 +529,24 @@ class SeamusOpenSandboxBackend(OpenSandboxBackend):  # type: ignore[misc]
                 )
                 last_create_exc: Exception | None = None
                 manifest = self.toolchains or ToolchainManifest()
+                from seamus.harness.dind import DindSidecarManager
+
+                dind_mgr = DindSidecarManager()
+                sandbox_env = {
+                    "PATH": SANDBOX_PATH,
+                    "PYENV_VERSION": manifest.python,
+                    "SEAMUS_GIT_RPC_URL": rpc_url,
+                    "SEAMUS_GIT_RPC_TOKEN": rpc_token,
+                }
+                if dind_mgr.is_available():
+                    sandbox_env["DOCKER_HOST"] = f"tcp://127.0.0.1:{dind_mgr.settings.port}"
                 for attempt in range(4):
                     try:
                         self._active_sandbox = SandboxSync.create(
                             self.settings.image,
                             connection_config=connection_config,
                             volumes=all_volumes,
-                            env={
-                                "PATH": SANDBOX_PATH,
-                                "PYENV_VERSION": manifest.python,
-                                "SEAMUS_GIT_RPC_URL": rpc_url,
-                                "SEAMUS_GIT_RPC_TOKEN": rpc_token,
-                            },
+                            env=sandbox_env,
                             timeout=timedelta(seconds=self.settings.sandbox_timeout),
                             metadata={
                                 "seamus.agent_id": str(self.agent_id),
@@ -562,6 +568,7 @@ class SeamusOpenSandboxBackend(OpenSandboxBackend):  # type: ignore[misc]
                         raise
                 if self._active_sandbox is None and last_create_exc is not None:
                     raise last_create_exc
+                self._ensure_dind_sidecar(dind_mgr)
                 self._probe_native_git_shadowing()
             if not self._toolchains_reconciled and not self._reconciling_toolchains:
                 self._reconcile_toolchains()
@@ -646,6 +653,96 @@ class SeamusOpenSandboxBackend(OpenSandboxBackend):  # type: ignore[misc]
         except Exception:
             logger.debug("Toolchain catalog probe failed", exc_info=True)
 
+    def _ensure_dind_sidecar(self, dind_mgr: Any) -> None:
+        """Provision a per-sandbox DinD sidecar sharing the sandbox's netns and mounts."""
+        if not dind_mgr.is_available() or self._active_sandbox is None:
+            return
+        try:
+            from seamus.harness.dind import DindMountSpec, get_session_docker_data_dir
+
+            sandbox_id = getattr(self._active_sandbox, "id", None)
+            sandbox_docker_id = dind_mgr.find_sandbox_container_id(
+                str(sandbox_id) if sandbox_id else None,
+                self.session_id,
+            )
+            if not sandbox_docker_id:
+                logger.debug(
+                    "Skipping DinD sidecar for session %s: sandbox container not found on socket",
+                    self.session_id,
+                )
+                return
+
+            ws_vol = self.settings.workspace_volume
+            docker_data_dir = get_session_docker_data_dir(
+                self.workspace_root, self.agent_id, self.session_id
+            )
+            docker_data_dir.mkdir(parents=True, exist_ok=True)
+            self.data_dir.mkdir(parents=True, exist_ok=True)
+            self.artifacts_dir.mkdir(parents=True, exist_ok=True)
+
+            mounts = [
+                DindMountSpec(
+                    target="/var/lib/docker",
+                    workspace_volume=ws_vol,
+                    subpath=f"{self.agent_id}/{self.session_id}/docker_data",
+                    host_path=docker_data_dir,
+                ),
+                DindMountSpec(
+                    target=self.settings.workdir,
+                    workspace_volume=ws_vol,
+                    subpath=f"{self.agent_id}/{self.session_id}/data",
+                    host_path=self.data_dir,
+                ),
+                DindMountSpec(
+                    target="/artifacts",
+                    read_only=True,
+                    workspace_volume=ws_vol,
+                    subpath=f"{self.agent_id}/{self.session_id}/artifacts",
+                    host_path=self.artifacts_dir,
+                ),
+            ]
+            if self.repositories:
+                mount_paths = calculate_mount_paths(self.repositories)
+                projects_dir = (
+                    self.workspace_root / str(self.agent_id) / str(self.session_id) / "projects"
+                )
+                for repo in self.repositories:
+                    mount_name = mount_paths.get(repo.id, "repo")
+                    repo_dir = projects_dir / mount_name
+                    repo_dir.mkdir(parents=True, exist_ok=True)
+                    mounts.append(
+                        DindMountSpec(
+                            target=f"/projects/{mount_name}",
+                            workspace_volume=ws_vol,
+                            subpath=f"{self.agent_id}/{self.session_id}/projects/{mount_name}",
+                            host_path=repo_dir,
+                        )
+                    )
+
+            dind_mgr.ensure_sidecar(
+                agent_id=self.agent_id,
+                session_id=self.session_id,
+                sandbox_docker_id=sandbox_docker_id,
+                mounts=mounts,
+            )
+            commands = getattr(self._active_sandbox, "commands", None)
+            if commands is not None and callable(getattr(commands, "run", None)):
+
+                def _probe(cmd: str) -> tuple[int, str]:
+                    res = commands.run(cmd)
+                    code = getattr(res, "exit_code", None)
+                    if code is None:
+                        code = 0 if not getattr(res, "error", None) else 1
+                    return int(code), ""
+
+                if not dind_mgr.wait_until_ready(_probe):
+                    logger.warning(
+                        "DinD sidecar for session %s did not respond to docker info before timeout",
+                        self.session_id,
+                    )
+        except Exception:
+            logger.exception("Failed to provision DinD sidecar for session %s", self.session_id)
+
     def _probe_native_git_shadowing(self) -> None:
         """Detect if a custom sandbox image includes native `git` and emit a shadowing warning."""
         default_image = os.getenv("OPENSANDBOX_IMAGE", DEFAULT_SANDBOX_IMAGE)
@@ -700,6 +797,10 @@ class SeamusOpenSandboxBackend(OpenSandboxBackend):  # type: ignore[misc]
             if destroy_zombie and self._active_sandbox is not None:
                 with contextlib.suppress(Exception):
                     self._active_sandbox.destroy()
+            with contextlib.suppress(Exception):
+                from seamus.harness.dind import DindSidecarManager
+
+                DindSidecarManager().destroy_sidecar(self.session_id)
             self.close()
             self._active_sandbox = None
             self._toolchains_reconciled = False
@@ -777,6 +878,10 @@ class SeamusOpenSandboxBackend(OpenSandboxBackend):  # type: ignore[misc]
 
         with self._lifecycle_lock:
             revoke_git_rpc_token(self.session_id)
+            with contextlib.suppress(Exception):
+                from seamus.harness.dind import DindSidecarManager
+
+                DindSidecarManager().destroy_sidecar(self.session_id)
             if self._active_sandbox is not None:
                 try:
                     self._active_sandbox.destroy()

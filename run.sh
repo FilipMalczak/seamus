@@ -79,6 +79,7 @@ if [ "$CLEAN" = true ]; then
   echo "Clean start requested. Resetting Gitea, Seamus DB, workspaces, and sandbox state while preserving OpenBao secrets..."
   docker compose rm -f -s -v frontend backend opensandbox gitea gitea-init >/dev/null 2>&1 || true
   docker ps -aq --filter "name=^sandbox-" | xargs -r docker rm -f >/dev/null 2>&1 || true
+  docker ps -aq --filter "name=^seamus-dind-" | xargs -r docker rm -f >/dev/null 2>&1 || true
 
   project_name="${COMPOSE_PROJECT_NAME:-$(basename "$(pwd)" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9_-]//g')}"
   docker volume rm -f \

@@ -522,6 +522,13 @@ Requirements, rationale, provenance, and stable IDs.
 - **Linked Invariants**: [INV-098](./invariants.md#inv-098-session-archive-integrity-secret-non-resolution-and-import-provenance).
 
 
+### REQ-084: Per-Sandbox OCI Container Building, Execution, and Persistent/Versioned State
+- **Description**: Agents executing shell commands inside a sandbox must have access to standard, Docker-compatible OCI CLI tooling (`docker`, `docker buildx`, `docker compose` v2) announced in `<toolchain_catalog>` and the sandbox system prompt. Every sandbox must talk to an isolated, session-scoped daemon rather than the Seamus host daemon, preserving `localhost` port-binding parity (`-p`), bind-mount parity (`/workspace`, `/projects/*`), and `docker compose` isolation across concurrent sessions. Session OCI state (`/var/lib/docker`) must persist across sandbox restarts and hardware moves, and be cloned independently when a session is branched.
+- **Rationale**: Automated build/test scripts invoke `docker` and `docker compose` directly via shell commands rather than custom agent tools; isolating each sandbox's daemon prevents cross-agent collisions and host port leaks while keeping session state durable across restarts and branches.
+- **Provenance**: [0145-per-sandbox-dind-oci-support.md](../decisions/0145-per-sandbox-dind-oci-support.md), `src/seamus/harness/dind.py`, `src/seamus/harness/sandbox.py`, `src/seamus/harness/toolchains.py`, `src/seamus/harness/prompt.py`, `src/seamus/harness/store.py`, `opensandbox/Dockerfile.sandbox`, `opensandbox/tool-catalog.json`, `docker-compose.yml`, `tests/test_dind.py`.
+- **Linked Invariants**: [INV-099](./invariants.md#inv-099-per-sandbox-oci-isolation-networkmount-parity-and-session-scoped-state).
+
+
 ## Cross-References
 - [backlog.md](./backlog.md)
 - [invariants.md](./invariants.md)

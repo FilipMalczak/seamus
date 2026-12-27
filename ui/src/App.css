@@ -11473,3 +11473,210 @@ a.changes-pr-badge:hover {
   display: inline-flex;
   align-items: center;
 }
+
+/* ==========================================================================
+ * Inspector OCI / Docker Sub-Tab
+ * ========================================================================== */
+
+.inspector-oci-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.inspector-oci-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  padding: 0.65rem 0.85rem;
+  background: var(--bg-secondary, rgba(15, 23, 42, 0.45));
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+}
+
+.inspector-oci-status-summary {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.inspector-oci-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.15rem 0.5rem;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.inspector-oci-badge.tone-ok {
+  color: #6ee7b7;
+  background: rgba(16, 185, 129, 0.14);
+  border: 1px solid rgba(16, 185, 129, 0.3);
+}
+
+.inspector-oci-badge.tone-warn {
+  color: #fde68a;
+  background: rgba(251, 191, 36, 0.14);
+  border: 1px solid rgba(251, 191, 36, 0.3);
+}
+
+.inspector-oci-badge.tone-err {
+  color: #fda4af;
+  background: rgba(251, 113, 133, 0.14);
+  border: 1px solid rgba(251, 113, 133, 0.3);
+}
+
+.inspector-oci-badge.tone-muted {
+  color: var(--text-muted);
+  background: rgba(148, 163, 184, 0.1);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+}
+
+.inspector-oci-mono-meta,
+.inspector-oci-mono {
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+}
+
+.inspector-oci-mono-meta {
+  color: var(--text-secondary);
+}
+
+.inspector-oci-storage-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+}
+
+.inspector-oci-refresh-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.35rem 0.65rem;
+  border-radius: 6px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-tertiary, rgba(30, 41, 59, 0.6));
+  color: var(--text-primary);
+  font-size: 0.78rem;
+  cursor: pointer;
+}
+
+.inspector-oci-refresh-btn:hover:not(:disabled) {
+  border-color: var(--accent-color, #38bdf8);
+}
+
+.inspector-oci-refresh-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.inspector-oci-icon-sm {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+.inspector-oci-icon-md {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+}
+
+.inspector-oci-empty-icon {
+  width: 28px;
+  height: 28px;
+  color: var(--text-muted);
+}
+
+.inspector-oci-error {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.6rem 0.85rem;
+  border-radius: 8px;
+  color: #fda4af;
+  background: rgba(251, 113, 133, 0.1);
+  border: 1px solid rgba(251, 113, 133, 0.28);
+  font-size: 0.82rem;
+}
+
+.inspector-oci-notice {
+  padding: 0.75rem 0.9rem;
+  border-radius: 8px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-secondary, rgba(15, 23, 42, 0.35));
+  color: var(--text-secondary);
+  font-size: 0.84rem;
+}
+
+.inspector-oci-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.inspector-oci-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  padding: 0.8rem 0.9rem;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: var(--bg-secondary, rgba(15, 23, 42, 0.35));
+}
+
+.inspector-oci-section-header {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.inspector-oci-section-header h3 {
+  margin: 0;
+  font-size: 0.88rem;
+  font-weight: 600;
+}
+
+.inspector-oci-empty-text {
+  margin: 0;
+  font-size: 0.82rem;
+  color: var(--text-muted);
+}
+
+.inspector-oci-table-wrap {
+  overflow-x: auto;
+}
+
+.inspector-oci-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8rem;
+}
+
+.inspector-oci-table th,
+.inspector-oci-table td {
+  text-align: left;
+  padding: 0.45rem 0.55rem;
+  border-bottom: 1px solid var(--border-color);
+  vertical-align: top;
+}
+
+.inspector-oci-table th {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.inspector-oci-table tbody tr:last-child td {
+  border-bottom: none;
+}

@@ -47,6 +47,7 @@ BUILTIN_TOOL_MANAGERS: dict[str, str] = {
     "tree": "apt",
     "gcc": "apt",
     "make": "apt",
+    "docker": "apt",
 }
 
 BUILTIN_TOOL_DESCRIPTIONS: dict[str, str] = {
@@ -66,6 +67,7 @@ BUILTIN_TOOL_DESCRIPTIONS: dict[str, str] = {
     "tree": "Directory tree viewer",
     "gcc": "GNU C compiler",
     "make": "Build automation tool",
+    "docker": "OCI CLI (build, buildx, compose) backed by an isolated session daemon",
     "git": "Harness-mediated Git RPC shim",
 }
 
