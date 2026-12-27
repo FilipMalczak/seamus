@@ -1732,6 +1732,25 @@ export function useThreadStream(
             };
             return copy;
           });
+        } else if (
+          type === "CUSTOM" &&
+          (event.name || event.custom_event_name) === "SeamusEarlyToolResult"
+        ) {
+          const payload = event.value || event.data || {};
+          const callId = payload.tool_call_id || payload.toolCallId;
+          if (callId) {
+            const eventTime = getEventTimestamp(event);
+            const result = payload.result;
+            const isError = Boolean(payload.is_error || payload.isError);
+            setMessages((prev) =>
+              mapToolRecord(prev, callId, (call) => ({
+                ...call,
+                result,
+                status: isError ? "error" : "done",
+                timestamp: eventTime,
+              }))
+            );
+          }
         } else if (type === "TOOL_CALL_RESULT") {
           const lane = eventLane(event);
           if (lane) {

@@ -182,7 +182,13 @@ async def _seed_session_in_sql(
 
 def test_event_filtering_and_delta_coalescing() -> None:
     """Non-persisted transport events are dropped and streaming deltas coalesce cleanly."""
+    from seamus.domain.tool_events import EARLY_TOOL_RESULT_EVENT
+
     assert not is_persisted_event(RawEvent(event={"kind": "on_chat_model_stream"}))
+    assert not is_persisted_event(
+        {"type": "CUSTOM", "name": EARLY_TOOL_RESULT_EVENT, "value": {"result": "ok"}}
+    )
+    assert is_persisted_event({"type": "CUSTOM", "name": "other-custom", "value": {}})
     assert not is_persisted_event(StateSnapshotEvent(snapshot={"foo": "bar"}))
     assert not is_persisted_event({"type": "MESSAGES_SNAPSHOT", "messages": []})
     assert is_persisted_event(TextMessageContentEvent(message_id="m1", delta="hi"))

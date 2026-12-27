@@ -36,6 +36,7 @@ from seamus.config.models import (
     WebSearchImplementation,
 )
 from seamus.domain.entities import Agent, AgentStatus, Session, Thread
+from seamus.domain.tool_events import EARLY_TOOL_RESULT_EVENT
 from seamus.harness.runner import (
     EventBroadcaster,
     ReasoningChatOpenAI,
@@ -282,6 +283,114 @@ async def test_runner_reasoning_events_and_replay() -> None:
     assert "REASONING_MESSAGE_CONTENT" in joined
     assert "Thinking deeply..." in joined
     assert "REASONING_END" in joined
+
+
+@pytest.mark.asyncio
+async def test_early_tool_result_is_broadcast_without_persistence_or_batch_release(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+    from typing import cast
+
+    from langchain.agents.middleware.types import ToolCallRequest
+    from langchain_core.messages import ToolMessage
+    from langchain_core.runnables.config import var_child_runnable_config
+
+    from seamus.harness.health import SessionHealthMiddleware
+    from seamus.persistence.events import is_persisted_event
+
+    events: list[dict[str, Any]] = []
+    emitted = asyncio.Event()
+
+    async def capture_custom_event(name: str, data: Any, **_kwargs: Any) -> None:
+        events.append({"type": "CUSTOM", "name": name, "value": data})
+        emitted.set()
+
+    import seamus.harness.health as health_module
+
+    monkeypatch.setattr(health_module, "adispatch_custom_event", capture_custom_event)
+    release_sibling = asyncio.Event()
+    model_started = asyncio.Event()
+    middleware = SessionHealthMiddleware(
+        get_supervisor=lambda: cast(Any, SimpleNamespace(config=SimpleNamespace(mode="off"))),
+        emit_events=lambda _events: asyncio.sleep(0),
+        is_aborting=lambda: False,
+    )
+
+    async def fast_tool() -> None:
+        request = SimpleNamespace(
+            tool_call={"id": "tc-fast", "name": "fast", "args": {}},
+            runtime=SimpleNamespace(
+                config={"callbacks": [], "configurable": {}},
+                tool_call_id="tc-fast",
+            ),
+        )
+
+        async def handler(_request: Any) -> ToolMessage:
+            return ToolMessage(content="ready", tool_call_id="tc-fast")
+
+        token = var_child_runnable_config.set(
+            {"callbacks": [], "configurable": {}, "metadata": {}, "tags": [], "recursion_limit": 10}
+        )
+        try:
+            await middleware.awrap_tool_call(cast(ToolCallRequest, request), handler)
+        finally:
+            var_child_runnable_config.reset(token)
+
+    async def slow_tool() -> None:
+        await release_sibling.wait()
+
+    async def tool_batch() -> None:
+        await asyncio.gather(fast_tool(), slow_tool())
+        model_started.set()
+
+    batch = asyncio.create_task(tool_batch())
+    await asyncio.wait_for(emitted.wait(), timeout=1)
+    early = events[0]
+    assert early == {
+        "type": "CUSTOM",
+        "name": EARLY_TOOL_RESULT_EVENT,
+        "value": {"tool_call_id": "tc-fast", "result": "ready", "is_error": False},
+    }
+    assert is_persisted_event(early) is False
+    assert model_started.is_set() is False
+
+    release_sibling.set()
+    await asyncio.wait_for(batch, timeout=1)
+    assert model_started.is_set() is True
+
+
+@pytest.mark.asyncio
+async def test_seamus_langgraph_agent_translates_early_result_call_id() -> None:
+    from typing import cast
+    from unittest.mock import patch
+
+    from ag_ui_langgraph import LangGraphAgent
+
+    agent = SeamusLangGraphAgent.__new__(SeamusLangGraphAgent)
+    agent._resolve_public_tool_call_id = lambda raw_id: f"public-{raw_id}"
+    event = {
+        "event": "on_custom_event",
+        "name": EARLY_TOOL_RESULT_EVENT,
+        "data": {"tool_call_id": "raw", "result": "ok"},
+    }
+    received: list[Any] = []
+
+    async def base_handler(
+        _base_agent: Any, patched_event: Any, _state: Any
+    ) -> AsyncGenerator[Any, None]:
+        received.append(patched_event)
+        yield "processed"
+
+    with patch.object(LangGraphAgent, "_handle_single_event", base_handler):
+        result = [item async for item in agent._handle_single_event(event, {})]
+
+    assert result == ["processed"]
+    received_event = cast(dict[str, Any], received[0])
+    received_data = cast(dict[str, Any], received_event["data"])
+    assert received_data["tool_call_id"] == "public-raw"
+    original_data = cast(dict[str, Any], event["data"])
+    assert original_data["tool_call_id"] == "raw"
 
 
 def test_seamus_langgraph_agent_preserves_checkpoint_messages() -> None:

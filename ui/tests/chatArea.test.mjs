@@ -1271,6 +1271,35 @@ test("ChatArea renders reloaded inline RUN_ERROR and failed-then-retried story a
   await handle.unmount();
 });
 
+test("early tool result CUSTOM event updates the existing tool card and canonical result converges", async () => {
+  const { container, unmount, stream } = await renderChatArea();
+  await pushEvent(stream, { type: "RUN_STARTED", run_id: "early-tool-result" });
+  await pushEvent(stream, {
+    type: "TOOL_CALL_START",
+    tool_call_id: "tc-early",
+    tool_call_name: "read_file",
+  });
+  await pushEvent(stream, { type: "TOOL_CALL_END", tool_call_id: "tc-early" });
+  await pushEvent(stream, {
+    type: "CUSTOM",
+    name: "SeamusEarlyToolResult",
+    value: { tool_call_id: "tc-early", result: "early output", is_error: false },
+  });
+
+  assert.equal(container.querySelectorAll(".tool-card").length, 1);
+  await click(container.querySelector(".tool-card-header"));
+  assert.match(container.textContent, /early output/);
+
+  await pushEvent(stream, {
+    type: "TOOL_CALL_RESULT",
+    tool_call_id: "tc-early",
+    content: "canonical output",
+  });
+  assert.match(container.textContent, /canonical output/);
+  assert.equal(container.querySelectorAll(".tool-card").length, 1);
+  await unmount();
+});
+
 test("ChatArea renders InferenceStoppedSeparator on live empty RUN_FINISHED and reloaded messages, not when text is emitted", async () => {
   // 1. Live empty RUN_FINISHED after tool call
   const { container, unmount, stream } = await renderChatArea();
