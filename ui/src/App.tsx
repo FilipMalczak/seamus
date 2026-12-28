@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import {
   getConfigTemplate,
+  listProviderModels,
   getSystemInfo,
   getSystemSettings,
   refreshArchivedWorkspace,
@@ -30,6 +31,7 @@ import type {
   SystemInfoResponse,
   SystemSettings,
   UsageUpdatedEvent,
+  ProviderModelInfo,
 } from "./api/types";
 import { ArtifactRenderer } from "./components/ArtifactRenderer";
 import { AgentInspector, type InspectorSubTab } from "./components/AgentInspector";
@@ -395,6 +397,30 @@ export function App() {
   } = useAgentsTree(sidebarMode);
 
   const [importSessionAgentId, setImportSessionAgentId] = useState<string | null>(null);
+  const [imageCapability, setImageCapability] = useState(false);
+
+  useEffect(() => {
+    let current = true;
+    setImageCapability(false);
+    const provider = activeSession?.config?.inference?.provider;
+    const modelName = activeSession?.config?.model_name;
+    if (!provider || !modelName || archiveMode) return () => { current = false; };
+    void listProviderModels(provider)
+      .then((models: ProviderModelInfo[]) => {
+        if (current) {
+          setImageCapability(
+            models.some(
+              (model) =>
+                model.name === modelName && model.modalities?.input?.includes("image")
+            )
+          );
+        }
+      })
+      .catch(() => {
+        if (current) setImageCapability(false);
+      });
+    return () => { current = false; };
+  }, [activeSession?.id, activeSession?.config?.inference?.provider, activeSession?.config?.model_name, archiveMode]);
 
   const [liveCostDeltas, setLiveCostDeltas] = useState<{
     agents: Record<string, number>;
@@ -966,6 +992,8 @@ export function App() {
                 sessionId={selectedSessionId}
                 sessionName={activeSession?.name || null}
                 sessionMode={activeSession?.config?.mode ?? activeSession?.mode}
+                sessionConfig={activeSession?.config ?? null}
+                imageCapability={imageCapability}
                 sessionStatus={activeSession?.status || "ACTIVE"}
                 sessionPaused={Boolean(activeSession?.paused)}
                 sessionProvenance={activeSession?.provenance || null}
