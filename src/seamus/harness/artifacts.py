@@ -1671,6 +1671,33 @@ class PlanBuilder:
     """Compiles and manages session Plan artifacts in A2UI format with inline commenting."""
 
     @classmethod
+    def split_plan_sections(cls, content: str) -> list[tuple[str, str]]:
+        """Split plan markdown into (heading, body) sections on `## ` headings.
+
+        The first entry holds any leading text before the first `## ` heading
+        (empty heading when the content starts with a heading or is empty).
+        Content without `## ` headings yields a single section. Heading text is
+        preserved without the `## ` prefix so renderers can style sections.
+        """
+        sections: list[tuple[str, str]] = []
+        heading = ""
+        buf: list[str] = []
+        for line in content.splitlines():
+            if line.startswith("## ") and not line.startswith("###"):
+                sections.append((heading, "\n".join(buf).strip()))
+                heading = line[3:].strip()
+                buf = []
+            else:
+                buf.append(line)
+        sections.append((heading, "\n".join(buf).strip()))
+        return sections
+
+    @classmethod
+    def section_component_id(cls, index: int) -> str:
+        """Return the body.json component id for the index-th plan section."""
+        return "plan_content" if index == 0 else f"plan_content_{index + 1}"
+
+    @classmethod
     def create_plan(
         cls,
         artifacts_dir: Path,
@@ -1683,65 +1710,84 @@ class PlanBuilder:
         inst_dir = artifacts_dir / "plans" / plan_id
         inst_dir.mkdir(parents=True, exist_ok=True)
 
+        sections = cls.split_plan_sections(content)
+        section_ids = [cls.section_component_id(i) for i in range(len(sections))]
+
         components: list[dict[str, Any]] = [
             {
                 "id": "root",
                 "component": "Column",
-                "children": ["plan_header", "plan_content", "plan_actions"],
+                "children": ["plan_header", "plan_sections", "plan_actions"],
             },
             {
+                # Card header already shows the plan title; keep the id stable
+                # for older clients but render it as a muted kicker, not a
+                # duplicate H1.
                 "id": "plan_header",
                 "component": "Text",
-                "text": f"# {clean_title}",
-                "variant": "body",
+                "text": "Plan document",
+                "variant": "caption",
             },
             {
-                "id": "plan_content",
-                "component": "Text",
-                "text": content,
-            },
-            {
-                "id": "plan_actions",
-                "component": "Row",
-                "children": ["review_btn", "proceed_btn"],
-            },
-            {
-                "id": "review_btn",
-                "component": "Button",
-                "child": "review_label",
-                "variant": "default",
-                "action": {
-                    "comments": "push",
-                    "event": {
-                        "name": "review_plan",
-                    },
-                },
-            },
-            {
-                "id": "review_label",
-                "component": "Text",
-                "text": "Review",
-            },
-            {
-                "id": "proceed_btn",
-                "component": "Button",
-                "child": "proceed_label",
-                "variant": "primary",
-                "action": {
-                    "event": {
-                        "name": "proceed_plan",
-                        "context": {
-                            "approved": True,
-                        },
-                    }
-                },
-            },
-            {
-                "id": "proceed_label",
-                "component": "Text",
-                "text": "Proceed to Execution",
+                "id": "plan_sections",
+                "component": "Column",
+                "children": section_ids,
             },
         ]
+        for idx, (heading, body) in enumerate(sections):
+            text = f"## {heading}\n\n{body}".strip() if heading else body
+            components.append(
+                {
+                    "id": section_ids[idx],
+                    "component": "Text",
+                    "text": text,
+                }
+            )
+        components.extend(
+            [
+                {
+                    "id": "plan_actions",
+                    "component": "Row",
+                    "children": ["review_btn", "proceed_btn"],
+                },
+                {
+                    "id": "review_btn",
+                    "component": "Button",
+                    "child": "review_label",
+                    "variant": "default",
+                    "action": {
+                        "comments": "push",
+                        "event": {
+                            "name": "review_plan",
+                        },
+                    },
+                },
+                {
+                    "id": "review_label",
+                    "component": "Text",
+                    "text": "Review",
+                },
+                {
+                    "id": "proceed_btn",
+                    "component": "Button",
+                    "child": "proceed_label",
+                    "variant": "primary",
+                    "action": {
+                        "event": {
+                            "name": "proceed_plan",
+                            "context": {
+                                "approved": True,
+                            },
+                        }
+                    },
+                },
+                {
+                    "id": "proceed_label",
+                    "component": "Text",
+                    "text": "Proceed to Execution",
+                },
+            ]
+        )
 
         manifest = ArtifactManifest(
             name=clean_title,
@@ -1807,9 +1853,27 @@ class PlanBuilder:
         if body_file.is_file():
             try:
                 body = json.loads(body_file.read_text(encoding="utf-8"))
+                # Legacy single-block plans carry the whole document in one
+                # `plan_content` Text. Structured plans split sections across
+                # `plan_content`, `plan_content_2`, ...; join them in order.
+                section_texts: list[tuple[int, str]] = []
                 for comp in body:
-                    if comp.get("id") == "plan_content" and "text" in comp:
-                        return str(comp["text"]), title
+                    comp_id = comp.get("id", "")
+                    index = 0
+                    if comp_id == "plan_content":
+                        index = 1
+                    elif comp_id.startswith("plan_content_"):
+                        try:
+                            index = int(comp_id[len("plan_content_"):])
+                        except ValueError:
+                            continue
+                    else:
+                        continue
+                    if "text" in comp:
+                        section_texts.append((index, str(comp["text"])))
+                if section_texts:
+                    section_texts.sort(key=lambda item: item[0])
+                    return "\n\n".join(text for _, text in section_texts).strip(), title
             except Exception:
                 pass
 
