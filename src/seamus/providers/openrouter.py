@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from decimal import Decimal
 from typing import Any
 
@@ -9,11 +10,52 @@ import httpx
 from pydantic import SecretStr
 
 from seamus.config.models import InferenceConfig, InferenceFormat, ReasoningEffort
-from seamus.harness.usage import PricingCatalog, get_pricing_catalog
-from seamus.providers.base import InferenceProvider, ModelBuildOptions, ModelInfo
+from seamus.harness.usage import QUANT_8DP, PricingCatalog, _to_decimal_cost, get_pricing_catalog
+from seamus.providers.base import (
+    InferenceProvider,
+    Modality,
+    ModelBuildOptions,
+    ModelInfo,
+    ModelModalities,
+    ModelPricing,
+)
 from seamus.providers.chat_model import ReasoningChatOpenAI
 
 DEFAULT_OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
+
+
+def _parse_modalities(raw_values: Sequence[str] | None) -> list[Modality]:
+    """Convert raw provider modality strings into deduplicated ``Modality`` values."""
+    parsed: list[Modality] = []
+    if raw_values:
+        for raw in raw_values:
+            try:
+                mod = Modality(raw.strip().lower())
+            except ValueError:
+                continue
+            if mod not in parsed:
+                parsed.append(mod)
+    return parsed or [Modality.TEXT]
+
+
+def _build_model_pricing(entry: Mapping[str, str] | None) -> ModelPricing | None:
+    """Build advisory averaged pricing metadata from a raw OpenRouter pricing entry."""
+    if entry is None:
+        return None
+    prompt_rate = _to_decimal_cost(entry.get("prompt"))
+    completion_rate = _to_decimal_cost(entry.get("completion"))
+    if prompt_rate is None and completion_rate is None:
+        return None
+    avg: Decimal | None
+    if prompt_rate is not None and completion_rate is not None:
+        avg = ((prompt_rate + completion_rate) / Decimal("2")).quantize(QUANT_8DP)
+    else:
+        avg = prompt_rate if prompt_rate is not None else completion_rate
+    return ModelPricing(
+        prompt_per_token=prompt_rate,
+        completion_per_token=completion_rate,
+        average_per_token=avg,
+    )
 
 
 class OpenRouterProvider(InferenceProvider):
@@ -55,7 +97,17 @@ class OpenRouterProvider(InferenceProvider):
     async def list_models(self) -> list[ModelInfo]:
         """Return available OpenRouter models from the ``/models`` catalog."""
         await self._catalog.ensure_loaded(base_url=self.effective_base_url())
-        return [ModelInfo(name=name) for name in self._catalog.list_models()]
+        models: list[ModelInfo] = []
+        for name in self._catalog.list_models():
+            pricing = _build_model_pricing(self._catalog.get_model_pricing_entry(name))
+            mod_entry = self._catalog.get_model_modalities_entry(name) or {}
+            modalities = ModelModalities(
+                input=_parse_modalities(mod_entry.get("input")),
+                output=_parse_modalities(mod_entry.get("output")),
+                tool_result=[Modality.TEXT],
+            )
+            models.append(ModelInfo(name=name, pricing=pricing, modalities=modalities))
+        return models
 
     def get_model(
         self,

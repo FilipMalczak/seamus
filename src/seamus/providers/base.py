@@ -6,10 +6,11 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable
 from dataclasses import dataclass
 from decimal import Decimal
+from enum import StrEnum
 from typing import TYPE_CHECKING
 
 from langchain_core.language_models.chat_models import BaseChatModel
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from seamus.config.models import InferenceConfig, InferenceFormat
 
@@ -17,10 +18,43 @@ if TYPE_CHECKING:
     from seamus.harness.usage import OpenRouterRequestContext, RawUsage
 
 
+class Modality(StrEnum):
+    """Supported content modalities for model inputs, outputs, and tool responses."""
+
+    TEXT = "text"
+    IMAGE = "image"
+    AUDIO = "audio"
+    VIDEO = "video"
+    FILE = "file"
+
+
+class ModelModalities(BaseModel):
+    """Authoritative 3-dimension modality capabilities for a model.
+
+    - ``input``: modalities the model can ingest in user-sent messages.
+    - ``output``: modalities the model can return in assistant responses.
+    - ``tool_result``: modalities the model can ingest in tool response messages.
+    """
+
+    input: list[Modality] = Field(default_factory=lambda: [Modality.TEXT])
+    output: list[Modality] = Field(default_factory=lambda: [Modality.TEXT])
+    tool_result: list[Modality] = Field(default_factory=lambda: [Modality.TEXT])
+
+
+class ModelPricing(BaseModel):
+    """Advisory, averaged per-token USD pricing metadata for a model."""
+
+    prompt_per_token: Decimal | None = None
+    completion_per_token: Decimal | None = None
+    average_per_token: Decimal | None = None
+
+
 class ModelInfo(BaseModel):
     """Descriptor of a model exposed by an inference provider."""
 
     name: str
+    pricing: ModelPricing | None = None
+    modalities: ModelModalities = Field(default_factory=ModelModalities)
 
 
 @dataclass(frozen=True)

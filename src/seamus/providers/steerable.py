@@ -11,7 +11,7 @@ from seamus.harness.steerable import (
     build_steerable_model,
     daemon_instance_id,
 )
-from seamus.providers.base import InferenceProvider, ModelBuildOptions, ModelInfo
+from seamus.providers.base import InferenceProvider, ModelBuildOptions, ModelInfo, ModelModalities
 
 
 class SteerableProvider(InferenceProvider):
@@ -28,7 +28,13 @@ class SteerableProvider(InferenceProvider):
 
     async def list_models(self) -> list[ModelInfo]:
         """Return the canonical steerable model descriptor."""
-        return [ModelInfo(name=DEFAULT_STEERABLE_MODEL_NAME)]
+        return [
+            ModelInfo(
+                name=DEFAULT_STEERABLE_MODEL_NAME,
+                pricing=None,
+                modalities=ModelModalities(),
+            )
+        ]
 
     def get_model(
         self,

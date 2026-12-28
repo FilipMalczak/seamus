@@ -14,7 +14,13 @@ import httpx
 from pydantic import SecretStr
 
 from seamus.config.models import InferenceConfig, InferenceFormat, ReasoningEffort
-from seamus.providers.base import InferenceProvider, ModelBuildOptions, ModelInfo
+from seamus.providers.base import (
+    InferenceProvider,
+    Modality,
+    ModelBuildOptions,
+    ModelInfo,
+    ModelModalities,
+)
 from seamus.providers.chat_model import ReasoningChatOpenAI
 
 logger = logging.getLogger(__name__)
@@ -168,7 +174,7 @@ class OllamaProvider(InferenceProvider):
         raw = (self._config.base_url or "").strip()
         return raw or DEFAULT_OLLAMA_BASE_URL
 
-    async def _fetch_tags(self, tags_url: str) -> list[str] | None:
+    async def _fetch_tags(self, tags_url: str) -> list[tuple[str, list[str]]] | None:
         try:
             if self._http_client is not None:
                 resp = await self._http_client.get(tags_url)
@@ -181,40 +187,65 @@ class OllamaProvider(InferenceProvider):
                     payload = resp.json()
             models_raw = payload.get("models") if isinstance(payload, Mapping) else None
             if isinstance(models_raw, list):
-                return [
-                    item["name"]
-                    for item in models_raw
-                    if isinstance(item, Mapping)
-                    and isinstance(item.get("name"), str)
-                    and item["name"].strip()
-                ]
+                parsed: list[tuple[str, list[str]]] = []
+                for item in models_raw:
+                    if not isinstance(item, Mapping):
+                        continue
+                    name = item.get("name")
+                    if not isinstance(name, str) or not name.strip():
+                        continue
+                    raw_caps = item.get("capabilities")
+                    caps = (
+                        [str(c).strip().lower() for c in raw_caps if isinstance(c, str)]
+                        if isinstance(raw_caps, list)
+                        else []
+                    )
+                    parsed.append((name, caps))
+                return parsed
         except Exception:
             logger.debug("Failed to query Ollama tags at %s", tags_url, exc_info=True)
         return None
 
     async def list_models(self, *, include_remote: bool = False) -> list[ModelInfo]:
         """List locally pulled Ollama models, optionally including upstream library models."""
-        seen: set[str] = set()
-        names: list[str] = []
+        by_name: dict[str, set[str]] = {}
+        order: list[str] = []
 
         for cand in _candidate_ollama_urls(self.effective_base_url()):
-            local_names = await self._fetch_tags(f"{_strip_v1(cand)}/api/tags")
-            if local_names is not None:
-                for name in local_names:
-                    if name not in seen:
-                        seen.add(name)
-                        names.append(name)
+            local_entries = await self._fetch_tags(f"{_strip_v1(cand)}/api/tags")
+            if local_entries is not None:
+                for name, caps in local_entries:
+                    if name not in by_name:
+                        by_name[name] = set()
+                        order.append(name)
+                    by_name[name].update(caps)
                 break
 
         if include_remote:
-            remote_names = await self._fetch_tags(OLLAMA_UPSTREAM_TAGS_URL)
-            if remote_names is not None:
-                for name in remote_names:
-                    if name not in seen:
-                        seen.add(name)
-                        names.append(name)
+            remote_entries = await self._fetch_tags(OLLAMA_UPSTREAM_TAGS_URL)
+            if remote_entries is not None:
+                for name, caps in remote_entries:
+                    if name not in by_name:
+                        by_name[name] = set()
+                        order.append(name)
+                    by_name[name].update(caps)
 
-        return [ModelInfo(name=name) for name in names]
+        models: list[ModelInfo] = []
+        for name in order:
+            cap_set = by_name[name]
+            input_mods = [Modality.TEXT, Modality.IMAGE] if "vision" in cap_set else [Modality.TEXT]
+            models.append(
+                ModelInfo(
+                    name=name,
+                    pricing=None,
+                    modalities=ModelModalities(
+                        input=input_mods,
+                        output=[Modality.TEXT],
+                        tool_result=[Modality.TEXT],
+                    ),
+                )
+            )
+        return models
 
     def get_model(
         self,

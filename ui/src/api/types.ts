@@ -13,8 +13,24 @@ export type SteerableConfig = {
   wait_timeout?: number;
 };
 
+export type ProviderModality = "text" | "image" | "audio" | "video" | "file";
+
+export type ProviderModelModalities = {
+  input: ProviderModality[];
+  output: ProviderModality[];
+  tool_result: ProviderModality[];
+};
+
+export type ProviderModelPricing = {
+  prompt_per_token?: string | null;
+  completion_per_token?: string | null;
+  average_per_token?: string | null;
+};
+
 export type ProviderModelInfo = {
   name: string;
+  pricing?: ProviderModelPricing | null;
+  modalities?: ProviderModelModalities;
 };
 
 export type InferenceConfig = {

@@ -38,10 +38,10 @@ Persistent record of work intentionally left outstanding across the project, mai
 - **Revisit Trigger**: When direct first-party API access to OpenAI, Anthropic, or Gemini (outside OpenRouter) is needed.
 - **Provenance**: [0148-provider-abstraction.md](../decisions/0148-provider-abstraction.md), `src/seamus/providers/`, `src/seamus/config/models.py`.
 
-### Model Details (Modalities & Pricing) on `ModelInfo` and `InferenceProvider`
-- **Description**: Extend `ModelInfo` (currently `{name: str}`) and `InferenceProvider.list_models()` so each provider returns richer model metadata such as supported input/output modalities (e.g., text, vision/image, audio, tool use) and pricing details alongside the model name.
-- **Why Deferred**: Explicitly out of scope for the initial provider extraction ([0148-provider-abstraction.md](../decisions/0148-provider-abstraction.md)), which keeps `list_models()` as minimal `{name}` objects while establishing model listing, LangChain model construction, and fallback price estimation.
-- **Revisit Trigger**: When multimodal inputs/outputs, UI model-detail badges, or capability-gated agent features require querying model modalities or pricing from `list_models()`.
+### Multimodal Request & Tool-Result Routing Using `ModelModalities`
+- **Description**: Wire `ModelInfo.modalities` (`input`, `output`, `tool_result`) into runtime multimodal message/tool-result construction and capability checks, and populate non-text `tool_result` modalities if OpenRouter or future providers expose them.
+- **Why Deferred**: `ModelInfo` now defines the authoritative 3-dimension `ModelModalities` shape ([0148-provider-abstraction.md](../decisions/0148-provider-abstraction.md)), while runtime multimodal request handling and provider-side `tool_result` modality discovery are separate upcoming work.
+- **Revisit Trigger**: When implementing multimodal user prompts or non-text tool responses.
 - **Provenance**: [0148-provider-abstraction.md](../decisions/0148-provider-abstraction.md), `src/seamus/providers/base.py`.
 
 ### Per-Sandbox KVM MicroVMs with Native Docker Daemons and CoW Snapshots
