@@ -8,6 +8,7 @@ from uuid import uuid4
 
 import pytest
 from langchain_opensandbox import OpenSandboxBackend
+from opensandbox.exceptions import SandboxTimeoutException
 
 from seamus.config.models import (
     AgentConfig,
@@ -81,6 +82,64 @@ def test_execute_streams_output_without_changing_accumulated_response(
         assert sandbox.commands.run.call_args.kwargs["handlers"].skip_accumulation is False
     finally:
         ACTIVE_TOOL_EXECUTION.reset(tool_token)
+
+
+def test_execute_returns_output_received_before_timeout(tmp_path: Path) -> None:
+    sandbox = MagicMock()
+    sandbox.id = "sbx-timeout"
+    tool_token = ACTIVE_TOOL_EXECUTION.set(("raw-tool-id", {"callbacks": "config"}))
+    try:
+
+        def run(command: str, *, opts: Any, handlers: Any) -> Any:
+            handlers.on_stdout(SimpleNamespace(text="partial output"))
+            handlers.on_stderr(SimpleNamespace(text="partial warning"))
+            raise SandboxTimeoutException("command timed out")
+
+        sandbox.commands.run.side_effect = run
+        backend = SeamusOpenSandboxBackend(
+            agent_id=uuid4(), session_id=uuid4(), data_dir=tmp_path / "data", sandbox=sandbox
+        )
+        with patch("seamus.harness.sandbox.dispatch_custom_event") as dispatch:
+            response = backend.execute("sleep 10")
+
+        assert response.output == "partial output\n<stderr>partial warning</stderr>"
+        assert response.exit_code is None
+        assert response.truncated is False
+        assert [call.args[1]["stream"] for call in dispatch.call_args_list] == ["stdout", "stderr"]
+    finally:
+        ACTIVE_TOOL_EXECUTION.reset(tool_token)
+
+
+def test_execute_timeout_without_output_returns_empty_result(tmp_path: Path) -> None:
+    sandbox = MagicMock()
+    sandbox.id = "sbx-timeout-empty"
+    sandbox.commands.run.side_effect = SandboxTimeoutException("command timed out")
+    backend = SeamusOpenSandboxBackend(
+        agent_id=uuid4(), session_id=uuid4(), data_dir=tmp_path / "data", sandbox=sandbox
+    )
+
+    response = backend.execute("sleep 10")
+
+    assert response.output == ""
+    assert response.exit_code is None
+    assert response.truncated is False
+
+
+def test_execute_propagates_non_timeout_after_streaming_output(tmp_path: Path) -> None:
+    sandbox = MagicMock()
+    sandbox.id = "sbx-failure"
+
+    def run(command: str, *, opts: Any, handlers: Any) -> Any:
+        handlers.on_stdout(SimpleNamespace(text="partial output"))
+        raise RuntimeError("command failed")
+
+    sandbox.commands.run.side_effect = run
+    backend = SeamusOpenSandboxBackend(
+        agent_id=uuid4(), session_id=uuid4(), data_dir=tmp_path / "data", sandbox=sandbox
+    )
+
+    with pytest.raises(RuntimeError, match="command failed"):
+        backend.execute("false")
 
 
 def test_sandbox_settings_default_image(monkeypatch: pytest.MonkeyPatch) -> None:

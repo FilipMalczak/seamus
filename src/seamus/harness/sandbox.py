@@ -25,6 +25,7 @@ from langchain_core.callbacks.manager import dispatch_custom_event
 from langchain_opensandbox import OpenSandboxBackend
 from opensandbox import SandboxSync
 from opensandbox.config.connection_sync import ConnectionConfigSync
+from opensandbox.exceptions import SandboxTimeoutException
 from opensandbox.exceptions.sandbox import SandboxApiException
 from opensandbox.models.execd import RunCommandOpts
 from opensandbox.models.execd_sync import ExecutionHandlersSync
@@ -847,12 +848,16 @@ class SeamusOpenSandboxBackend(OpenSandboxBackend):  # type: ignore[misc]
                 timeout=timedelta(seconds=effective_timeout) if effective_timeout else None,
             )
             active_tool = callback_context.get(ACTIVE_TOOL_EXECUTION)
+            stdout_chunks: list[str] = []
+            stderr_chunks: list[str] = []
 
             def emit(stream: str, message: Any) -> None:
-                if active_tool is None:
-                    return
                 text = getattr(message, "text", None)
                 if not isinstance(text, str) or not text:
+                    return
+                chunks = stdout_chunks if stream == "stdout" else stderr_chunks
+                chunks.append(text)
+                if active_tool is None:
                     return
                 tool_call_id, config = active_tool
                 dispatch_custom_event(
@@ -865,7 +870,15 @@ class SeamusOpenSandboxBackend(OpenSandboxBackend):  # type: ignore[misc]
                 on_stdout=lambda message: emit("stdout", message),
                 on_stderr=lambda message: emit("stderr", message),
             )
-            execution = self._sandbox.commands.run(command, opts=opts, handlers=handlers)
+            try:
+                execution = self._sandbox.commands.run(command, opts=opts, handlers=handlers)
+            except SandboxTimeoutException:
+                stdout = "\n".join(stdout_chunks)
+                stderr = "\n".join(stderr_chunks)
+                output = stdout
+                if stderr.strip():
+                    output += f"\n<stderr>{stderr.strip()}</stderr>"
+                return ExecuteResponse(output=output, exit_code=None, truncated=False)
             stdout = "\n".join(msg.text for msg in execution.logs.stdout)
             stderr = "\n".join(msg.text for msg in execution.logs.stderr)
             output = stdout
