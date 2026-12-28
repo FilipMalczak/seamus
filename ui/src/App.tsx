@@ -411,7 +411,8 @@ export function App() {
           setImageCapability(
             models.some(
               (model) =>
-                model.name === modelName && model.modalities?.input?.includes("image")
+                (provider === "steerable" || model.name === modelName) &&
+                model.modalities?.input?.includes("image")
             )
           );
         }
