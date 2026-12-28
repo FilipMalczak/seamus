@@ -377,7 +377,11 @@ export function ConfigModal({
                 <ConfigCard
                   id="model"
                   title="Model & Inference"
-                  summary={`${currentFormat} · ${currentModel || "unset"}`}
+                  summary={
+                    currentFormat === "steerable"
+                      ? currentFormat
+                      : `${currentFormat} · ${currentModel || "unset"}`
+                  }
                   isExpanded={expandedCards.model}
                   onToggle={() => toggleCard("model")}
                   cardRef={(el) => {

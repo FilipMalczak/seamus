@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { listProviderModels } from "../../api/client";
 import type { AgentConfig, ProviderModelInfo } from "../../api/types";
+import { ModalityBreakdown } from "../ModalityBreakdown";
 import { InferenceProviderFields } from "./InferenceProviderFields";
 
 interface ModelInferenceSectionProps {
@@ -71,7 +72,8 @@ export function ModelInferenceSection({
     };
   }, [currentFormat, isOllama, isSteerable, showAllOllamaModels]);
 
-  const isListedModel = providerModels.some((m) => m.name === currentModel);
+  const selectedModelInfo = providerModels.find((m) => m.name === currentModel);
+  const isListedModel = Boolean(selectedModelInfo);
 
   return (
     <div className="config-form">
@@ -154,6 +156,13 @@ export function ModelInferenceSection({
               <option value="xhigh">xhigh</option>
             </select>
           </div>
+        </div>
+      )}
+
+      {!isSteerable && (
+        <div className="config-field">
+          <label className="config-label">Model Modalities</label>
+          <ModalityBreakdown modalities={selectedModelInfo?.modalities} />
         </div>
       )}
 

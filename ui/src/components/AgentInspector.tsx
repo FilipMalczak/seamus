@@ -49,6 +49,7 @@ import type {
   ToolInspectInfo,
 } from "../api/types";
 import { MarkdownRenderer } from "./MarkdownRenderer";
+import { ModalityBreakdown } from "./ModalityBreakdown";
 import { OciInspector } from "./OciInspector";
 import { SteerableInspector } from "./SteerableInspector";
 import {
@@ -1191,13 +1192,15 @@ export function AgentInspector({
                     <span className="prop-val highlight">{report.inference.model_name}</span>
                   </div>
                   <div className="property-row">
-                    <span className="prop-name">Provider Format</span>
-                    <span className="prop-val">{report.inference.format}</span>
+                    <span className="prop-name">Provider</span>
+                    <span className="prop-val">
+                      {report.inference.provider ?? report.inference.format}
+                    </span>
                   </div>
                   <div className="property-row">
-                    <span className="prop-name">Base URL</span>
-                    <span className="prop-val truncate" title={report.inference.base_url}>
-                      {report.inference.base_url}
+                    <span className="prop-name">Modalities</span>
+                    <span className="prop-val">
+                      <ModalityBreakdown modalities={report.inference.modalities} />
                     </span>
                   </div>
                   <div className="property-row">

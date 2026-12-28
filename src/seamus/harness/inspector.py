@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field, model_validator
 from seamus.config.models import (
     ArtifactsImplementation,
     ExternalRepositoryConfig,
+    InferenceFormat,
     SkillsImplementation,
     SubagentsImplementation,
     TodoImplementation,
@@ -58,6 +59,8 @@ from seamus.persistence import (
     get_external_repo_manager,
     get_workspace_manager,
 )
+from seamus.providers import Modality, ModelModalities
+from seamus.providers.openrouter import _parse_modalities
 
 logger = logging.getLogger(__name__)
 
@@ -223,9 +226,11 @@ class InferenceInspectInfo(BaseModel):
     """Model and inference runtime configuration."""
 
     model_name: str
+    provider: str = ""
     format: str
     base_url: str
     credential: CredentialInspectInfo | None = None
+    modalities: ModelModalities = Field(default_factory=ModelModalities)
 
 
 class PromptInspectInfo(BaseModel):
@@ -1268,11 +1273,25 @@ def build_inspect_report(
                 status=cred_status.value,
                 reason=cred_reason,
             )
+    modalities = ModelModalities()
+    if session.config.inference.provider == InferenceFormat.OPENROUTER:
+        from seamus.harness.usage import get_pricing_catalog
+
+        mod_entry = get_pricing_catalog().get_model_modalities_entry(session.config.model_name)
+        if mod_entry is not None:
+            modalities = ModelModalities(
+                input=_parse_modalities(mod_entry.get("input")),
+                output=_parse_modalities(mod_entry.get("output")),
+                tool_result=[Modality.TEXT],
+            )
+
     inference_info = InferenceInspectInfo(
         model_name=session.config.model_name,
-        format=session.config.inference.format.value,
+        provider=session.config.inference.provider.value,
+        format=session.config.inference.provider.value,
         base_url=session.config.inference.base_url,
         credential=cred_info,
+        modalities=modalities,
     )
 
     # System Prompts
