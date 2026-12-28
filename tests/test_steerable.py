@@ -40,7 +40,7 @@ def reset_globals() -> None:
     """Ensure clean isolation between tests."""
     template = AgentConfig(
         inference=InferenceConfig(
-            format=InferenceFormat.STEERABLE,
+            provider=InferenceFormat.STEERABLE,
             base_url="https://openrouter.ai/api/v1",
             steerable=SteerableConfig(),
         ),
@@ -64,7 +64,7 @@ def _instance(instance_id: str = "test:instance", role: str = "agent") -> Any:
 
 def test_steerable_config_requires_no_api_key() -> None:
     """Steerable inference is complete without credentials."""
-    config = InferenceConfig(format=InferenceFormat.STEERABLE)
+    config = InferenceConfig(provider=InferenceFormat.STEERABLE)
     assert config.requires_api_key() is False
     assert config.is_complete() is True
 
@@ -359,7 +359,7 @@ async def test_steerable_daemon_invocation() -> None:
     from seamus.harness.daemons.engine import invoke_daemon
 
     provider = InferenceConfig(
-        format=InferenceFormat.STEERABLE,
+        provider=InferenceFormat.STEERABLE,
         steerable=SteerableConfig(empty_queue_strategy=SteerableEmptyQueueStrategy.ERROR),
     )
     instance = get_steerable_registry().get_or_create(daemon_instance_id("s1"), "daemon")

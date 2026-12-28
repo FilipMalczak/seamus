@@ -78,7 +78,7 @@ from seamus.persistence.workspace import GitWorkspaceManager, reset_workspace_ma
 def _make_config() -> AgentConfig:
     return AgentConfig(
         inference=InferenceConfig(
-            format=InferenceFormat.OPENAI,
+            provider=InferenceFormat.OPENROUTER,
             base_url="http://localhost:8000/v1",
         ),
         model_name="test-model",

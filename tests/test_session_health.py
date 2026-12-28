@@ -741,7 +741,7 @@ def test_compute_workspace_digest_tracks_mounted_external_repo_changes(
 
     session = Session(
         agent_id=uuid4(),
-        config=AgentConfig(inference=InferenceConfig(format=InferenceFormat.STEERABLE)),
+        config=AgentConfig(inference=InferenceConfig(provider=InferenceFormat.STEERABLE)),
     )
     runner = SessionAgentRunner(session)
 
@@ -767,7 +767,7 @@ def test_resolve_clean_reseed_target_avoids_rewinding_to_proceed_in_plan_execute
 
     session = Session(
         agent_id=uuid4(),
-        config=AgentConfig(inference=InferenceConfig(format=InferenceFormat.STEERABLE)),
+        config=AgentConfig(inference=InferenceConfig(provider=InferenceFormat.STEERABLE)),
     )
     thread = Thread(mode="plan", phase="execute")
     session.head_attempt.threads[thread.id] = thread
@@ -816,7 +816,7 @@ def test_format_health_judge_payload_includes_ground_truth(
 
     session = Session(
         agent_id=uuid4(),
-        config=AgentConfig(inference=InferenceConfig(format=InferenceFormat.STEERABLE)),
+        config=AgentConfig(inference=InferenceConfig(provider=InferenceFormat.STEERABLE)),
     )
     thread = Thread(mode="plan", phase="execute")
     thread.todos.append(TodoItem(id="a1b2", content="Implement feature", status="done"))

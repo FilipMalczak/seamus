@@ -289,7 +289,7 @@ async def test_active_mode_transient_rate_limit_backoff_forks_recovery_attempt(
             enabled=True,
             model="steerable-judge",
             provider=InferenceConfig(
-                format=InferenceFormat.STEERABLE,
+                provider=InferenceFormat.STEERABLE,
                 steerable=SteerableConfig(
                     empty_queue_strategy=SteerableEmptyQueueStrategy.WAIT,
                     wait_timeout=5.0,
@@ -370,7 +370,7 @@ async def test_active_mode_permanent_error_fails_fast_without_judge(
             enabled=True,
             model="steerable-judge",
             provider=InferenceConfig(
-                format=InferenceFormat.STEERABLE,
+                provider=InferenceFormat.STEERABLE,
                 steerable=SteerableConfig(
                     empty_queue_strategy=SteerableEmptyQueueStrategy.WAIT,
                     wait_timeout=5.0,
@@ -427,7 +427,7 @@ async def test_active_mode_ambiguous_crash_invokes_llm_judge_reseed_and_pause(
             model="steerable-judge",
             max_judge_interventions_per_session=2,
             provider=InferenceConfig(
-                format=InferenceFormat.STEERABLE,
+                provider=InferenceFormat.STEERABLE,
                 steerable=SteerableConfig(
                     empty_queue_strategy=SteerableEmptyQueueStrategy.WAIT,
                     wait_timeout=5.0,
@@ -522,7 +522,7 @@ async def test_active_mode_pre_pause_stall_invokes_llm_judge_inject_guidance(
             invoke_before_pause=True,
             max_judge_interventions_per_session=2,
             provider=InferenceConfig(
-                format=InferenceFormat.STEERABLE,
+                provider=InferenceFormat.STEERABLE,
                 steerable=SteerableConfig(
                     empty_queue_strategy=SteerableEmptyQueueStrategy.WAIT,
                     wait_timeout=5.0,

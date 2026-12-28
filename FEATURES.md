@@ -342,7 +342,7 @@ Start the entire multi-service stack with a single command:
 
 Run agents completely offline without external cloud API dependencies or recurring subscription fees:
 
-- **First-Class Ollama Provider**: Native `InferenceFormat.OLLAMA` support with optional API key validation and built-in model presets (`gemma4:e4b`, `llama3.2:3b`, `qwen3.8:latest`).
+- **First-Class Ollama Provider**: Native `InferenceFormat.OLLAMA` support without API key requirements and live model discovery (pulled local models or full Ollama upstream library).
 - **Containerized Ollama Service**: Out-of-the-box `ollama` container running `ollama/ollama:latest` in CPU mode with persistent model volume `ollama-data`.
 - **Intelligent Candidate Probing**: Automatically attempts candidate endpoints (`base_url`, `http://ollama:11434`, `http://host.docker.internal:11434`) when localhost is configured, bridging container and host environments seamlessly.
 - **Active Model Verification & Pre-Loading**: Dispatches healthchecks and pre-loads the model into memory (`POST /api/generate`) before agent execution starts.
@@ -364,7 +364,7 @@ Lightweight, non-agentic one-shot LLM utilities using plain `Instructions: ... I
 
 Drive agents deterministically, without inference cost, by scripting the model responses yourself:
 
-- **First-Class Steerable Provider**: A distinct `InferenceFormat.STEERABLE` that replaces the live LLM with a queue of scripted assistant turns. No API key, no network access, no provider latency. Select it as the inference format for the agent or for the naming daemon in the configuration editor.
+- **First-Class Steerable Provider**: A distinct `InferenceFormat.STEERABLE` provider that replaces the live LLM with a queue of scripted assistant turns. No API key, no network access, no provider latency, and no model identifier required. Select it as the provider for the agent or for the naming daemon in the configuration editor.
 - **Rich Scripted Responses & Error Simulation**: Each queued turn may carry assistant text, reasoning content (surfaced as AG-UI reasoning events), any number of tool calls, or scripted model failures (`SteerableError`). Simulates network timeouts (`APITimeoutError` 408), depleted provider credits / out of cash (`RateLimitError` 429), rate limit spikes (429), authentication failures (`AuthenticationError` 401), and internal server errors (`InternalServerError` 500), as well as custom error classes with exact dynamic type representation.
 - **Mid-Stream Failure Simulation**: When reasoning or text is scripted alongside an error, the model emits those chunks first before raising the exception, enabling deterministic verification of mid-turn failure handling and last-successful-bubble recovery in the Autocontinue Daemon.
 - **1-Click Error Fixtures in the Inspector**: Each instance card in the Agent Inspector offers quick fixture buttons (Network Timeout, Out of Cash / Quota Exceeded, Rate Limit, Auth Failure, Server Error) that immediately append the chosen failure to the active queue with a single click.
@@ -381,8 +381,8 @@ Drive agents deterministically, without inference cost, by scripting the model r
 
 Full per-call token and USD spend observability across agents, sessions, attempts, threads, models, and background daemons:
 
-- **First-Class OpenRouter Provider (`openrouter`)**: Separates OpenRouter (`InferenceFormat.OPENROUTER`, the default format) from generic `openai`-compatible endpoints, auto-migrating legacy `openai` + `openrouter.ai` configs seamlessly without breaking execution fingerprints.
-- **UUID-Only Request Correlation**: Attaches `user` (`agent_id.hex`), `extra_body.metadata`, `extra_body.trace`, and toggleable `extra_body.session_id` (`inference.openrouter_session_tracking`, default `true`) strictly to `openrouter` requests—never to generic `openai` or `ollama` requests.
+- **First-Class OpenRouter Provider (`openrouter`)**: Dedicated `InferenceFormat.OPENROUTER` provider (the default), auto-migrating legacy `openai` + `openrouter.ai` configs seamlessly without breaking execution fingerprints.
+- **UUID-Only Request Correlation**: Attaches `user` (`agent_id.hex`), `extra_body.metadata`, `extra_body.trace`, and toggleable `extra_body.session_id` (`inference.openrouter_session_tracking`, default `true`) strictly to `openrouter` requests—never to `ollama` or `steerable` requests.
 - **Explicit Cost Provenance (`provider` / `estimated` / `unavailable`)**: Prefers provider-reported USD cost (`cost` / `cost_details.upstream_inference_cost`), falls back to cached OpenRouter `/models` catalog pricing (`PricingCatalog` persisted in SQL `system_state`, TTL configurable via `SEAMUS_OPENROUTER_PRICING_TTL_S`), and marks unpriced or non-OpenRouter models as `unavailable`.
 - **Daemon Attribution**: Naming daemon, Tier-N LLM Health Judge, Plan-Execute Supervisor, and Chat prompt-prep / directive supervisors are recorded under `role="daemon"` (`daemon_kind` in `naming` | `health_judge` | `plan_execute_supervisor` | `chat_prompt_prep` | `chat_supervisor` | legacy `autocontinue`), included in session totals by default and surfaced separately in the Inspector.
 - **Multi-Surface UI & Live Deltas**:
@@ -635,7 +635,7 @@ class SteerableConfig(BaseModel):
 
 
 class InferenceConfig(BaseModel):
-    format: InferenceFormat = InferenceFormat.OPENROUTER
+    provider: InferenceFormat = InferenceFormat.OPENROUTER
     base_url: str = "https://openrouter.ai/api/v1"
     credential: str | None = None
     reasoning_effort: ReasoningEffort = ReasoningEffort.DEFAULT
@@ -700,10 +700,10 @@ class AgentConfig(BaseModel):
 
 #### Field Details
 
-- `inference.format`: Format of inference API (`openrouter` [default], `openai`, `ollama`, or `steerable`).
+- `inference.provider`: Inference provider (`openrouter` [default], `ollama`, or `steerable`; legacy `format` is accepted as an alias, and legacy `openai` + `openrouter.ai` configs auto-migrate to `openrouter`).
 - `inference.openrouter_session_tracking`: Sends UUID `session_id` in OpenRouter `extra_body` for sticky provider routing and prompt-cache affinity (default: `true`; applies only to `openrouter`).
-- `inference.base_url`: Target endpoint URL for inference API requests (presets: OpenRouter, OpenAI, and local Ollama `http://localhost:11434/v1`).
-- `inference.api_key`: API key or symbolic vault reference (`${secret('/path')}`). Optional when using Ollama (`ollama` format or port `11434`) and when using the steerable provider.
+- `inference.base_url`: Optional endpoint URL override (encapsulated per provider and omitted from the config UI; defaults to `https://openrouter.ai/api/v1` for OpenRouter and `http://localhost:11434/v1` for Ollama).
+- `inference.credential`: Credential ID for API token authentication. Optional when using Ollama or the steerable provider.
 - `inference.reasoning_effort`: Reasoning token tier for reasoning models (`default`, `none`, `minimal`, `low`, `medium`, `high`, `xhigh`). `"default"` leaves provider parameters untouched.
 - `inference.steerable.empty_queue_strategy`: Behaviour of a steerable model when its queue is empty (`wait` — the default —, `error`, or `repeat`).
 - `inference.steerable.default_response`: Text returned by the `repeat` strategy when the queue is empty (default: `"No scripted response available."`). Editable at runtime from the Inspector.

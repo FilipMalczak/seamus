@@ -10,11 +10,11 @@ from typing import TYPE_CHECKING, Any
 from langchain_core.messages import HumanMessage
 from langchain_core.runnables import Runnable
 from langchain_core.runnables.config import RunnableConfig, var_child_runnable_config
-from pydantic import SecretStr
 
 from seamus.config.models import InferenceConfig, InferenceFormat
 from seamus.harness.daemons.parser import parse_loose_slug
-from seamus.harness.usage import OpenRouterRequestContext, RawUsage, get_pricing_catalog
+from seamus.harness.usage import OpenRouterRequestContext, RawUsage
+from seamus.providers import ModelBuildOptions, get_provider
 
 if TYPE_CHECKING:
     pass
@@ -57,62 +57,6 @@ def format_daemon_prompt(instructions: str, input_payload: str) -> str:
     return f"Instructions:\n{instructions.strip()}\n\nInput:\n{input_payload.strip()}\n\nOutput:\n"
 
 
-async def _invoke_steerable_daemon(
-    provider: InferenceConfig,
-    model: str,
-    instructions: str,
-    input_payload: str,
-    occupied_slugs: set[str] | None,
-    instance_id: str | None,
-    raw: bool = False,
-) -> tuple[str | None, str | None]:
-    """Execute a daemon prompt against a steerable (scripted) model."""
-    from seamus.harness.steerable import (
-        DEFAULT_STEERABLE_MODEL_NAME,
-        build_steerable_model,
-        daemon_instance_id,
-    )
-
-    resolved_instance_id = instance_id or daemon_instance_id("default")
-    llm = build_steerable_model(
-        instance_id=resolved_instance_id,
-        role="daemon",
-        config=provider.steerable,
-        model_name=model or DEFAULT_STEERABLE_MODEL_NAME,
-    )
-
-    prompt_text = format_daemon_prompt(instructions, input_payload)
-
-    try:
-        response = await _ainvoke_isolated(llm, [HumanMessage(content=prompt_text)])
-        raw_output = response.content
-        if isinstance(raw_output, list):
-            raw_output = " ".join(str(item) for item in raw_output)
-
-        reasoning = response.additional_kwargs.get("reasoning_content")
-        if reasoning is not None:
-            reasoning = str(reasoning)
-        if raw:
-            logger.info(
-                "Steerable daemon invoked on instance %s; raw output: %r",
-                resolved_instance_id,
-                raw_output,
-            )
-            return str(raw_output).strip(), reasoning
-
-        slug = parse_loose_slug(str(raw_output), occupied_slugs=occupied_slugs)
-        logger.info(
-            "Steerable daemon invoked on instance %s; raw output: %r; parsed slug: %r",
-            resolved_instance_id,
-            raw_output,
-            slug,
-        )
-        return slug, reasoning
-    except Exception:
-        logger.exception("Steerable daemon invocation failed on instance %s", resolved_instance_id)
-        return None, None
-
-
 async def invoke_daemon(
     provider: InferenceConfig,
     model: str,
@@ -138,33 +82,13 @@ async def invoke_daemon(
     """
     import os
 
-    from seamus.harness.runner import ReasoningChatOpenAI, _ensure_ollama_model
+    from seamus.harness.steerable import DEFAULT_STEERABLE_MODEL_NAME, daemon_instance_id
 
-    if provider.format == InferenceFormat.STEERABLE:
-        return await _invoke_steerable_daemon(
-            provider=provider,
-            model=model,
-            instructions=instructions,
-            input_payload=input_payload,
-            occupied_slugs=occupied_slugs,
-            instance_id=steerable_instance_id,
-            raw=raw,
-        )
-
+    inference_provider = get_provider(provider)
     api_key = ""
-    base_url = provider.base_url or "https://openrouter.ai/api/v1"
     cred_id = (provider.credential or fallback_credential_id or "").strip()
 
-    if provider.format == InferenceFormat.OLLAMA or "11434" in base_url:
-        try:
-            base_url = _ensure_ollama_model(base_url, model)
-        except Exception:
-            logger.exception("Failed to probe/ensure Ollama model for daemon: %s", model)
-            return None, None
-        api_key = "ollama"
-        if not base_url.rstrip("/").endswith("/v1"):
-            base_url = f"{base_url.rstrip('/')}/v1"
-    else:
+    if inference_provider.requires_api_key():
         if cred_id:
             try:
                 from seamus.credentials import get_credential_resolver
@@ -189,28 +113,36 @@ async def invoke_daemon(
                 logger.warning(
                     "Daemon invocation skipped for model %s: missing credential for %s",
                     model,
-                    base_url,
+                    provider.base_url,
                 )
                 return None, None
 
-    if provider.format == InferenceFormat.OPENROUTER:
-        await get_pricing_catalog().ensure_loaded(base_url=base_url)
+    await inference_provider.ensure_ready()
+
+    resolved_model = model or (
+        DEFAULT_STEERABLE_MODEL_NAME if provider.provider == InferenceFormat.STEERABLE else model
+    )
+    options = ModelBuildOptions(
+        api_key=api_key,
+        temperature=0.0,
+        stream_usage=True,
+        usage_sink=usage_sink,
+        openrouter_context=(
+            openrouter_context if provider.provider == InferenceFormat.OPENROUTER else None
+        ),
+        steerable_instance_id=steerable_instance_id or daemon_instance_id("default"),
+        steerable_role="daemon",
+    )
+
+    try:
+        llm = inference_provider.get_model(resolved_model, options=options)
+    except Exception:
+        logger.exception("Failed to initialize %s model for daemon: %s", provider.provider, model)
+        return None, None
 
     prompt_text = format_daemon_prompt(instructions, input_payload)
 
     try:
-        llm = ReasoningChatOpenAI(
-            model=model,
-            api_key=SecretStr(api_key),
-            base_url=base_url,
-            temperature=0.0,
-            stream_usage=True,
-        )
-        llm._provider_format = provider.format
-        llm._usage_sink = usage_sink
-        llm._openrouter_request_context = (
-            openrouter_context if provider.format == InferenceFormat.OPENROUTER else None
-        )
         response = await _ainvoke_isolated(llm, [HumanMessage(content=prompt_text)])
         raw_output = response.content
         if isinstance(raw_output, list):

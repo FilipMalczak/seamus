@@ -29,7 +29,7 @@ async def test_config_template_exposes_the_seeded_template(
     assert res.status_code == 200
     body = res.json()
     assert body["config"]["model_name"] == "steerable-model"
-    assert body["config"]["inference"]["format"] == InferenceFormat.STEERABLE.value
+    assert body["config"]["inference"]["provider"] == InferenceFormat.STEERABLE.value
     assert body["is_complete"] is True
 
 

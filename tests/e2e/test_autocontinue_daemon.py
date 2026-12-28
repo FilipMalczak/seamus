@@ -57,7 +57,7 @@ def _make_autocontinue_session(
     """Create a session with steerable agent provider and Tier-N LLM Health Judge."""
     config = AgentConfig(
         inference=InferenceConfig(
-            format=InferenceFormat.STEERABLE,
+            provider=InferenceFormat.STEERABLE,
             base_url="https://openrouter.ai/api/v1",
             steerable=SteerableConfig(
                 empty_queue_strategy=SteerableEmptyQueueStrategy.WAIT,
@@ -77,7 +77,7 @@ def _make_autocontinue_session(
                 enabled=True,
                 model="steerable-health-judge",
                 provider=InferenceConfig(
-                    format=InferenceFormat.STEERABLE,
+                    provider=InferenceFormat.STEERABLE,
                     base_url="https://openrouter.ai/api/v1",
                     steerable=SteerableConfig(
                         empty_queue_strategy=SteerableEmptyQueueStrategy.WAIT,

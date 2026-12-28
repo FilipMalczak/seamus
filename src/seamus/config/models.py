@@ -14,10 +14,9 @@ logger = logging.getLogger(__name__)
 
 
 class InferenceFormat(StrEnum):
-    """Supported inference API format shapes."""
+    """Supported inference provider identifiers."""
 
     OPENROUTER = "openrouter"
-    OPENAI = "openai"
     OLLAMA = "ollama"
     STEERABLE = "steerable"
 
@@ -97,7 +96,7 @@ class SteerableConfig(BaseModel):
 class InferenceConfig(BaseModel):
     """Inference API connection and credentials configuration."""
 
-    format: InferenceFormat = InferenceFormat.OPENROUTER
+    provider: InferenceFormat = InferenceFormat.OPENROUTER
     base_url: str = "https://openrouter.ai/api/v1"
     credential: str | None = None
     reasoning_effort: ReasoningEffort = ReasoningEffort.DEFAULT
@@ -105,16 +104,26 @@ class InferenceConfig(BaseModel):
     resample_k: int = Field(default=0, ge=0)
     steerable: SteerableConfig = Field(default_factory=SteerableConfig)
 
+    @property
+    def format(self) -> InferenceFormat:
+        """Legacy read-only alias for ``provider``."""
+        return self.provider
+
     @model_validator(mode="before")
     @classmethod
     def _normalize_legacy_openrouter(cls, data: Any) -> Any:
-        """Auto-migrate legacy `openai` configs targeting OpenRouter hosts to `openrouter`."""
+        """Accept legacy ``format`` key and auto-migrate ``openai`` OpenRouter configs."""
         if not isinstance(data, Mapping):
             return data
         d = dict(data)
-        raw_fmt = d.get("format")
-        is_legacy_openai = raw_fmt == InferenceFormat.OPENAI or (
-            isinstance(raw_fmt, str) and raw_fmt.strip().lower() == "openai"
+        if d.get("provider") is None and "format" in d:
+            d["provider"] = d.pop("format")
+        elif "format" in d:
+            d.pop("format")
+
+        raw_provider = d.get("provider")
+        is_legacy_openai = (
+            isinstance(raw_provider, str) and raw_provider.strip().lower() == "openai"
         )
         if is_legacy_openai:
             raw_url = d.get("base_url")
@@ -126,7 +135,23 @@ class InferenceConfig(BaseModel):
             parsed = urlparse(effective_url.strip())
             host = (parsed.hostname or "").lower()
             if host == "openrouter.ai" or host.endswith(".openrouter.ai"):
-                d["format"] = InferenceFormat.OPENROUTER
+                d["provider"] = InferenceFormat.OPENROUTER
+            else:
+                raise ValueError(
+                    "The 'openai' provider is not currently supported; "
+                    "use 'openrouter', 'ollama', or 'steerable'."
+                )
+
+        if d.get("base_url") is None or (
+            isinstance(d.get("base_url"), str) and not d["base_url"].strip()
+        ):
+            eff_provider = d.get("provider")
+            if eff_provider == InferenceFormat.OLLAMA or eff_provider == "ollama":
+                d["base_url"] = "http://localhost:11434/v1"
+            elif eff_provider == InferenceFormat.STEERABLE or eff_provider == "steerable":
+                d["base_url"] = ""
+            else:
+                d["base_url"] = "https://openrouter.ai/api/v1"
         return d
 
     @model_validator(mode="after")
@@ -144,18 +169,13 @@ class InferenceConfig(BaseModel):
 
     def requires_api_key(self) -> bool:
         """Return True if this inference configuration needs an API token credential."""
-        if self.format in (InferenceFormat.STEERABLE, InferenceFormat.OLLAMA):
-            return False
-        return "11434" not in (self.base_url or "")
+        return self.provider == InferenceFormat.OPENROUTER
 
     def is_complete(self) -> bool:
         """Return True if all required inference fields are present and non-empty."""
         requires_cred = self.requires_api_key()
         return bool(
-            self.format
-            and self.base_url
-            and self.base_url.strip()
-            and (not requires_cred or (self.credential and self.credential.strip()))
+            self.provider and (not requires_cred or (self.credential and self.credential.strip()))
         )
 
 
@@ -574,13 +594,17 @@ class AgentConfig(BaseModel):
 
     def is_complete(self) -> bool:
         """Return True if this configuration is complete enough to initialize an agent."""
+        if self.inference.provider == InferenceFormat.STEERABLE:
+            return self.inference.is_complete()
         return self.inference.is_complete() and bool(self.model_name and self.model_name.strip())
 
     def validate_complete(self) -> None:
         """Validate that configuration is complete, raising ValueError if fields are missing."""
         if not self.is_complete():
             missing: list[str] = []
-            if not self.model_name or not self.model_name.strip():
+            if self.inference.provider != InferenceFormat.STEERABLE and (
+                not self.model_name or not self.model_name.strip()
+            ):
                 missing.append("model_name")
             if not self.inference.base_url or not self.inference.base_url.strip():
                 missing.append("inference.base_url")

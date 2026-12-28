@@ -40,7 +40,7 @@ def _make_session_with_config(steerable_store: Any, name: str, **overrides: Any)
     """Create an agent/session pair with a custom configuration."""
     config = AgentConfig(
         inference=InferenceConfig(
-            format=InferenceFormat.STEERABLE,
+            provider=InferenceFormat.STEERABLE,
             base_url="https://openrouter.ai/api/v1",
             steerable=SteerableConfig(wait_timeout=10.0),
         ),

@@ -379,8 +379,7 @@ export function HarnessBehaviorSection({
                     updateDraft((d) => {
                       ensureExecSup(d, true);
                       d.plan_execute_supervision.provider = {
-                        format: "openrouter",
-                        base_url: "https://openrouter.ai/api/v1",
+                        provider: "openrouter",
                         credential: "openrouter",
                       };
                     })
@@ -394,12 +393,10 @@ export function HarnessBehaviorSection({
 
           {hasCustomExecSupProvider && (
             <InferenceProviderFields
-              format={execSupProvider?.format ?? "openrouter"}
-              baseUrl={execSupProvider?.base_url ?? ""}
+              format={execSupProvider?.provider ?? execSupProvider?.format ?? "openrouter"}
               credential={execSupProvider?.credential ?? null}
               labels={{
-                format: "Execute Supervisor Provider Format",
-                baseUrl: "Execute Supervisor Base URL",
+                format: "Execute Supervisor Provider",
                 credential: "Execute Supervisor Credential",
                 clearBtn: "Clear",
                 credentialPlaceholder: "-- Inherit from agent --",
@@ -407,13 +404,9 @@ export function HarnessBehaviorSection({
               onChangeFormat={(fmt) =>
                 updateDraft((d) => {
                   ensureExecSup(d, true);
-                  d.plan_execute_supervision.provider.format = fmt;
-                })
-              }
-              onChangeBaseUrl={(url) =>
-                updateDraft((d) => {
-                  ensureExecSup(d, true);
-                  d.plan_execute_supervision.provider.base_url = url;
+                  d.plan_execute_supervision.provider.provider = fmt;
+                  delete d.plan_execute_supervision.provider.format;
+                  delete d.plan_execute_supervision.provider.base_url;
                 })
               }
               onChangeCredential={(cred) =>
@@ -578,8 +571,7 @@ export function HarnessBehaviorSection({
                     updateDraft((d) => {
                       ensureChatSup(d, true);
                       d.chat_supervision.provider = {
-                        format: "openrouter",
-                        base_url: "https://openrouter.ai/api/v1",
+                        provider: "openrouter",
                         credential: "openrouter",
                       };
                     })
@@ -593,12 +585,10 @@ export function HarnessBehaviorSection({
 
           {hasCustomChatSupProvider && (
             <InferenceProviderFields
-              format={chatSupProvider?.format ?? "openrouter"}
-              baseUrl={chatSupProvider?.base_url ?? ""}
+              format={chatSupProvider?.provider ?? chatSupProvider?.format ?? "openrouter"}
               credential={chatSupProvider?.credential ?? null}
               labels={{
-                format: "Chat Supervisor Provider Format",
-                baseUrl: "Chat Supervisor Base URL",
+                format: "Chat Supervisor Provider",
                 credential: "Chat Supervisor Credential",
                 clearBtn: "Clear",
                 credentialPlaceholder: "-- Inherit from agent --",
@@ -606,13 +596,9 @@ export function HarnessBehaviorSection({
               onChangeFormat={(fmt) =>
                 updateDraft((d) => {
                   ensureChatSup(d, true);
-                  d.chat_supervision.provider.format = fmt;
-                })
-              }
-              onChangeBaseUrl={(url) =>
-                updateDraft((d) => {
-                  ensureChatSup(d, true);
-                  d.chat_supervision.provider.base_url = url;
+                  d.chat_supervision.provider.provider = fmt;
+                  delete d.chat_supervision.provider.format;
+                  delete d.chat_supervision.provider.base_url;
                 })
               }
               onChangeCredential={(cred) =>

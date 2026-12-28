@@ -279,7 +279,7 @@ async def test_crash_safe_backfill_recovers_after_mid_indexing_outage(
 
     store = HarnessStore()
     cfg = AgentConfig(
-        inference=InferenceConfig(format=InferenceFormat.STEERABLE, base_url="http://steerable"),
+        inference=InferenceConfig(provider=InferenceFormat.STEERABLE, base_url="http://steerable"),
         model_name="test-model",
     )
     a1 = store.create_agent(cfg, name="agent-one")
@@ -340,7 +340,7 @@ async def test_async_hard_delete_enqueues_gitea_cleanup_and_returns_immediately(
     reset_db_manager(sql_repo.db)
     store = HarnessStore()
     cfg = AgentConfig(
-        inference=InferenceConfig(format=InferenceFormat.STEERABLE, base_url="http://steerable"),
+        inference=InferenceConfig(provider=InferenceFormat.STEERABLE, base_url="http://steerable"),
         model_name="test-model",
     )
     agent = store.create_agent(cfg, name="del-agent")
@@ -388,7 +388,7 @@ async def test_async_update_and_kill_enqueue_outbox_jobs(
     reset_db_manager(sql_repo.db)
     store = HarnessStore()
     cfg = AgentConfig(
-        inference=InferenceConfig(format=InferenceFormat.STEERABLE, base_url="http://steerable"),
+        inference=InferenceConfig(provider=InferenceFormat.STEERABLE, base_url="http://steerable"),
         model_name="test-model",
     )
     agent = store.create_agent(cfg, name="upd-agent")
@@ -420,7 +420,7 @@ async def test_sql_first_startup_hydration_reconstructs_store(
     reset_db_manager(sql_repo.db)
     src_store = HarnessStore()
     cfg = AgentConfig(
-        inference=InferenceConfig(format=InferenceFormat.STEERABLE, base_url="http://steerable"),
+        inference=InferenceConfig(provider=InferenceFormat.STEERABLE, base_url="http://steerable"),
         model_name="test-model",
     )
     a = src_store.create_agent(cfg, name="sql-agent")
@@ -488,7 +488,7 @@ async def test_flush_unpersisted_events_and_leading_gap_recovery(
     reset_db_manager(sql_repo.db)
     src_store = HarnessStore()
     cfg = AgentConfig(
-        inference=InferenceConfig(format=InferenceFormat.STEERABLE, base_url="http://steerable"),
+        inference=InferenceConfig(provider=InferenceFormat.STEERABLE, base_url="http://steerable"),
         model_name="test-model",
     )
     agent = src_store.create_agent(cfg, name="gap-agent")
@@ -612,7 +612,7 @@ async def test_pre_0087_additive_sql_migration_and_multi_attempt_roundtrip(
     t_id = uuid4()
     now_iso = datetime.now(UTC).isoformat()
     cfg = AgentConfig(
-        inference=InferenceConfig(format=InferenceFormat.STEERABLE, base_url="http://steerable"),
+        inference=InferenceConfig(provider=InferenceFormat.STEERABLE, base_url="http://steerable"),
         model_name="legacy-model",
     )
 
@@ -791,7 +791,7 @@ async def test_metadata_and_comments_sql_roundtrip(
     reset_db_manager(sql_repo.db)
     store = HarnessStore()
     cfg = AgentConfig(
-        inference=InferenceConfig(format=InferenceFormat.STEERABLE, base_url="http://steerable"),
+        inference=InferenceConfig(provider=InferenceFormat.STEERABLE, base_url="http://steerable"),
         model_name="test-model",
     )
     agent = store.create_agent(cfg, name="meta-agent")

@@ -32,7 +32,7 @@ BASE = "/api/v-alpha"
 def reset_globals() -> None:
     template = AgentConfig(
         inference=InferenceConfig(
-            format=InferenceFormat.OPENAI,
+            provider=InferenceFormat.OPENROUTER,
             base_url="https://openrouter.ai/api/v1",
             credential="test-api-key",
         ),
@@ -60,7 +60,7 @@ def seeded() -> tuple[Any, Any, Any]:
     store = get_harness_store()
     cfg = AgentConfig(
         inference=InferenceConfig(
-            format=InferenceFormat.OPENAI,
+            provider=InferenceFormat.OPENROUTER,
             base_url="https://openrouter.ai/api/v1",
             credential="test-api-key",
         ),

@@ -203,7 +203,7 @@ def steerable_template() -> AgentConfig:
     """Return a steerable config template with naming daemon disabled."""
     return AgentConfig(
         inference=InferenceConfig(
-            format=InferenceFormat.STEERABLE,
+            provider=InferenceFormat.STEERABLE,
             base_url="https://openrouter.ai/api/v1",
             steerable=SteerableConfig(
                 empty_queue_strategy=SteerableEmptyQueueStrategy.WAIT,

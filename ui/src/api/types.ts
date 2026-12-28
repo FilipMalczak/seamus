@@ -13,9 +13,36 @@ export type SteerableConfig = {
   wait_timeout?: number;
 };
 
+export type ProviderModality = "text" | "image" | "audio" | "video" | "file";
+
+export type ProviderModelModalities = {
+  input: ProviderModality[];
+  output: ProviderModality[];
+  tool_result: ProviderModality[];
+};
+
+export type ProviderModelPricing = {
+  prompt_per_token?: string | null;
+  completion_per_token?: string | null;
+  average_per_token?: string | null;
+};
+
+export type ProviderModelInfo = {
+  name: string;
+  pricing?: ProviderModelPricing | null;
+  modalities?: ProviderModelModalities;
+};
+
+export type ProviderInfo = {
+  provider: "openrouter" | "ollama" | "steerable";
+  requires_api_key: boolean;
+  requires_model_identifier: boolean;
+};
+
 export type InferenceConfig = {
-  format: "openrouter" | "openai" | "ollama" | "steerable";
-  base_url: string;
+  provider: "openrouter" | "ollama" | "steerable";
+  format?: "openrouter" | "ollama" | "steerable";
+  base_url?: string;
   credential?: string | null;
   reasoning_effort?: ReasoningEffort;
   openrouter_session_tracking?: boolean;
@@ -961,9 +988,13 @@ export interface CredentialInspectInfo {
 
 export interface InferenceInspectInfo {
   model_name: string;
+  model_url?: string | null;
+  provider?: string;
   format: string;
-  base_url: string;
+  base_url?: string;
+  requires_model_identifier?: boolean;
   credential?: CredentialInspectInfo | null;
+  modalities?: ProviderModelModalities;
 }
 
 export interface PromptInspectInfo {

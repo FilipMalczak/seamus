@@ -19,7 +19,7 @@ from seamus.server.app import create_app
 def reset_globals() -> None:
     template = AgentConfig(
         inference=InferenceConfig(
-            format=InferenceFormat.OPENAI,
+            provider=InferenceFormat.OPENROUTER,
             base_url="https://openrouter.ai/api/v1",
             credential="test-api-key",
         ),
@@ -47,7 +47,7 @@ def test_session_and_thread_messages_pagination(client: TestClient) -> None:
     store = get_harness_store()
     cfg = AgentConfig(
         inference=InferenceConfig(
-            format=InferenceFormat.OPENAI,
+            provider=InferenceFormat.OPENROUTER,
             base_url="https://openrouter.ai/api/v1",
             credential="test-api-key",
         ),
@@ -128,7 +128,7 @@ def test_session_stream_replay_false(client: TestClient) -> None:
     store = get_harness_store()
     cfg = AgentConfig(
         inference=InferenceConfig(
-            format=InferenceFormat.OPENAI,
+            provider=InferenceFormat.OPENROUTER,
             base_url="https://openrouter.ai/api/v1",
             credential="test-api-key",
         ),
@@ -160,7 +160,7 @@ def test_messages_endpoints_visibility_filters_and_around_id(client: TestClient)
     store = get_harness_store()
     cfg = AgentConfig(
         inference=InferenceConfig(
-            format=InferenceFormat.OPENAI,
+            provider=InferenceFormat.OPENROUTER,
             base_url="https://openrouter.ai/api/v1",
             credential="test-api-key",
         ),
@@ -243,7 +243,7 @@ def test_thread_status_and_messages_expose_persisted_run_error(client: TestClien
     store = get_harness_store()
     cfg = AgentConfig(
         inference=InferenceConfig(
-            format=InferenceFormat.OPENAI,
+            provider=InferenceFormat.OPENROUTER,
             base_url="https://openrouter.ai/api/v1",
             credential="test-api-key",
         ),
@@ -291,7 +291,7 @@ def test_resolved_attempt_view_exposes_ancestor_phase_threads(client: TestClient
     store = get_harness_store()
     cfg = AgentConfig(
         inference=InferenceConfig(
-            format=InferenceFormat.OPENAI,
+            provider=InferenceFormat.OPENROUTER,
             base_url="https://openrouter.ai/api/v1",
             credential="test-api-key",
         ),
@@ -377,7 +377,7 @@ def test_messages_expose_nested_subagent_block_without_extra_bubbles(client: Tes
     store = get_harness_store()
     cfg = AgentConfig(
         inference=InferenceConfig(
-            format=InferenceFormat.OPENAI,
+            provider=InferenceFormat.OPENROUTER,
             base_url="https://openrouter.ai/api/v1",
             credential="test-api-key",
         ),
@@ -475,7 +475,7 @@ def test_daemon_bubbles_are_returned_and_counted(client: TestClient) -> None:
     store = get_harness_store()
     cfg = AgentConfig(
         inference=InferenceConfig(
-            format=InferenceFormat.OPENAI,
+            provider=InferenceFormat.OPENROUTER,
             base_url="https://openrouter.ai/api/v1",
             credential="test-api-key",
         ),

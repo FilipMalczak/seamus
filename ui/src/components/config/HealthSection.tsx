@@ -367,8 +367,7 @@ export function HealthSection({
                 updateDraft((d) => {
                   ensureJudge(d);
                   d.health.judge.provider = {
-                    format: "openrouter",
-                    base_url: "https://openrouter.ai/api/v1",
+                    provider: "openrouter",
                     credential: null,
                   };
                 })
@@ -386,12 +385,10 @@ export function HealthSection({
 
       {hasCustomJudgeProvider && (
         <InferenceProviderFields
-          format={judgeProvider?.format ?? "openrouter"}
-          baseUrl={judgeProvider?.base_url ?? ""}
+          format={judgeProvider?.provider ?? judgeProvider?.format ?? "openrouter"}
           credential={judgeProvider?.credential ?? null}
           labels={{
-            format: "Provider API Format",
-            baseUrl: "Provider Base URL",
+            format: "Provider",
             credential: "API Token Credential",
             clearBtn: "Clear",
             credentialPlaceholder: "-- Inherit from agent --",
@@ -399,13 +396,9 @@ export function HealthSection({
           onChangeFormat={(val) =>
             updateDraft((d) => {
               ensureJudge(d, true);
-              d.health.judge.provider.format = val;
-            })
-          }
-          onChangeBaseUrl={(val) =>
-            updateDraft((d) => {
-              ensureJudge(d, true);
-              d.health.judge.provider.base_url = val;
+              d.health.judge.provider.provider = val;
+              delete d.health.judge.provider.format;
+              delete d.health.judge.provider.base_url;
             })
           }
           onChangeCredential={(val) =>

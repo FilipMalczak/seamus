@@ -54,7 +54,7 @@ def _make_config(
 ) -> AgentConfig:
     return AgentConfig(
         inference=InferenceConfig(
-            format=InferenceFormat.OPENROUTER,
+            provider=InferenceFormat.OPENROUTER,
             credential=cred_id,
         ),
         model_name="openai/gpt-oss-120b",

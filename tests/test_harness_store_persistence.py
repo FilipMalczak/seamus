@@ -17,7 +17,7 @@ from seamus.harness.store import HarnessStore
 def test_config() -> AgentConfig:
     return AgentConfig(
         inference=InferenceConfig(
-            format=InferenceFormat.OPENAI,
+            provider=InferenceFormat.OPENROUTER,
             base_url="https://openrouter.ai/api/v1",
             credential="sk-test-key",
         ),

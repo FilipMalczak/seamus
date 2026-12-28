@@ -452,7 +452,7 @@ async def test_invoke_daemon_api_key_override_and_fallback(monkeypatch: pytest.M
                 content="test-slug-output", additional_kwargs={"reasoning_content": ""}
             )
 
-    monkeypatch.setattr("seamus.harness.runner.ReasoningChatOpenAI", DummyChat)
+    monkeypatch.setattr("seamus.providers.openrouter.ReasoningChatOpenAI", DummyChat)
 
     # 1. With fallback_credential_id
     cfg = InferenceConfig(credential=None)
@@ -470,7 +470,9 @@ async def test_invoke_daemon_api_key_override_and_fallback(monkeypatch: pytest.M
         async def ainvoke(self, messages: Any) -> Any:
             return AIMessage(content="test-slug-output")
 
-    monkeypatch.setattr("seamus.harness.runner.ReasoningChatOpenAI", DummyChatWithoutReasoning)
+    monkeypatch.setattr(
+        "seamus.providers.openrouter.ReasoningChatOpenAI", DummyChatWithoutReasoning
+    )
     slug = await invoke_daemon(
         provider=cfg,
         model="openai/gpt-4o-mini",
@@ -481,7 +483,7 @@ async def test_invoke_daemon_api_key_override_and_fallback(monkeypatch: pytest.M
     assert slug == ("test-slug-output", None)
 
     # 2. Without credential, falls back to env var
-    monkeypatch.setattr("seamus.harness.runner.ReasoningChatOpenAI", DummyChat)
+    monkeypatch.setattr("seamus.providers.openrouter.ReasoningChatOpenAI", DummyChat)
     monkeypatch.setenv("OPENROUTER_API_KEY", "env-openrouter-key")
     slug = await invoke_daemon(
         provider=cfg,
@@ -509,7 +511,7 @@ async def test_invoke_daemon_preserves_nonempty_reasoning(monkeypatch: pytest.Mo
                 additional_kwargs={"reasoning_content": "considered the request"},
             )
 
-    monkeypatch.setattr("seamus.harness.runner.ReasoningChatOpenAI", DummyChat)
+    monkeypatch.setattr("seamus.providers.openrouter.ReasoningChatOpenAI", DummyChat)
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
     answer, reasoning = await invoke_daemon(
         provider=InferenceConfig(),

@@ -49,6 +49,7 @@ import type {
   ToolInspectInfo,
 } from "../api/types";
 import { MarkdownRenderer } from "./MarkdownRenderer";
+import { ModalityBreakdown } from "./ModalityBreakdown";
 import { OciInspector } from "./OciInspector";
 import { SteerableInspector } from "./SteerableInspector";
 import {
@@ -1186,18 +1187,37 @@ export function AgentInspector({
                   <h4>Language Model</h4>
                 </div>
                 <div className="card-body">
+                  {(report.inference.requires_model_identifier ??
+                    (report.inference.provider ?? report.inference.format) !== "steerable") && (
+                    <div className="property-row">
+                      <span className="prop-name">Model Identifier</span>
+                      <span className="prop-val highlight">
+                        {report.inference.model_name}
+                        {report.inference.model_url && (
+                          <a
+                            href={report.inference.model_url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center ml-1.5 opacity-75 hover:opacity-100"
+                            title={`Open ${report.inference.model_name} on provider`}
+                            aria-label={`Open ${report.inference.model_name} on provider`}
+                          >
+                            <ExternalLink className="size-3.5" />
+                          </a>
+                        )}
+                      </span>
+                    </div>
+                  )}
                   <div className="property-row">
-                    <span className="prop-name">Model Identifier</span>
-                    <span className="prop-val highlight">{report.inference.model_name}</span>
+                    <span className="prop-name">Provider</span>
+                    <span className="prop-val">
+                      {report.inference.provider ?? report.inference.format}
+                    </span>
                   </div>
                   <div className="property-row">
-                    <span className="prop-name">Provider Format</span>
-                    <span className="prop-val">{report.inference.format}</span>
-                  </div>
-                  <div className="property-row">
-                    <span className="prop-name">Base URL</span>
-                    <span className="prop-val truncate" title={report.inference.base_url}>
-                      {report.inference.base_url}
+                    <span className="prop-name">Modalities</span>
+                    <span className="prop-val">
+                      <ModalityBreakdown modalities={report.inference.modalities} />
                     </span>
                   </div>
                   <div className="property-row">

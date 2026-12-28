@@ -32,6 +32,18 @@ Persistent record of work intentionally left outstanding across the project, mai
 
 ## Deferred
 
+### Dedicated OpenAI, Anthropic, and Gemini Inference Providers
+- **Description**: Implement dedicated `InferenceProvider` subclasses for direct OpenAI, Anthropic, and Google Gemini APIs (covering `list_models()`, `get_model()`, `estimate_price()`, credential requirements, and provider-specific request/usage normalization) and expose them in `InferenceFormat`, `get_provider()`, and the UI config modal.
+- **Why Deferred**: Extracting the `InferenceProvider` abstraction ([0148-provider-abstraction.md](../decisions/0148-provider-abstraction.md)) focused on replacing the generic `(format, base_url)` heuristic with dedicated `OpenRouterProvider`, `OllamaProvider`, and `SteerableProvider` implementations first, before adding direct vendor integrations.
+- **Revisit Trigger**: When direct first-party API access to OpenAI, Anthropic, or Gemini (outside OpenRouter) is needed.
+- **Provenance**: [0148-provider-abstraction.md](../decisions/0148-provider-abstraction.md), `src/seamus/providers/`, `src/seamus/config/models.py`.
+
+### Multimodal Request & Tool-Result Routing Using `ModelModalities`
+- **Description**: Wire `ModelInfo.modalities` (`input`, `output`, `tool_result`) into runtime multimodal message/tool-result construction and capability checks, and populate non-text `tool_result` modalities if OpenRouter or future providers expose them.
+- **Why Deferred**: `ModelInfo` now defines the authoritative 3-dimension `ModelModalities` shape ([0148-provider-abstraction.md](../decisions/0148-provider-abstraction.md)), while runtime multimodal request handling and provider-side `tool_result` modality discovery are separate upcoming work.
+- **Revisit Trigger**: When implementing multimodal user prompts or non-text tool responses.
+- **Provenance**: [0148-provider-abstraction.md](../decisions/0148-provider-abstraction.md), `src/seamus/providers/base.py`.
+
 ### Per-Sandbox KVM MicroVMs with Native Docker Daemons and CoW Snapshots
 - **Description**: Replace the per-sandbox privileged DinD sidecar and host Docker socket dependency ([0145-per-sandbox-dind-oci-support.md](../decisions/0145-per-sandbox-dind-oci-support.md)) with lightweight per-sandbox KVM microVMs (e.g., QEMU/KVM or Firecracker/Kata Containers), each running its own isolated kernel and native `dockerd` instance backed by `qcow2` Copy-on-Write overlay disks for instant snapshotting and branching of OCI state.
 - **Why Deferred**: OpenSandbox currently targets `[runtime] type = "docker"`, so building or integrating a KVM runtime backend (`virtiofs`, `execd`, `qcow2` lifecycle) is significantly higher effort than DinD sidecars when the immediate goal is making agents OCI-enabled.
