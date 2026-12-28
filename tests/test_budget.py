@@ -619,3 +619,17 @@ async def test_middleware_refreshes_agent_scope_in_async_hook() -> None:
     await middleware.abefore_model(_State(messages=[]), None)  # type: ignore[arg-type]
     assert refreshed == [True]
     assert evaluator.snapshot().rules[0].counter == 600.0
+
+
+def test_budget_advisory_includes_configured_thresholds() -> None:
+    rule = BudgetRule(
+        scope="session",
+        usd_limit=Decimal("1.00"),
+        thresholds=[0.5, 0.8, 0.95],
+    )
+    evaluator = _evaluator(BudgetConfig(rules=[rule]))
+    check = evaluator.on_usage(_record(cost_usd=Decimal("0.80")))
+    assert check.advisories
+    advisory = check.advisories[0]
+    assert "80% used" in advisory
+    assert "configured thresholds: 50%, 80%, 95%" in advisory

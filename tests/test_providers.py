@@ -398,3 +398,64 @@ def test_providers_models_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
         },
     ]
     assert seen_flags == [False, True]
+
+
+def test_openrouter_anthropic_prompt_caching_injects_cache_control() -> None:
+    """OpenRouter + Anthropic models get ephemeral cache_control on system and prefix."""
+    from pydantic import SecretStr
+
+    from seamus.providers.chat_model import ReasoningChatOpenAI
+
+    llm = ReasoningChatOpenAI(
+        model="anthropic/claude-haiku-5.5",
+        api_key=SecretStr("test-key"),
+        base_url="https://openrouter.ai/api/v1",
+    )
+    llm._provider_format = InferenceFormat.OPENROUTER
+
+    payload = llm._get_request_payload(
+        [
+            {"role": "system", "content": "You are a helpful agent."},
+            {"role": "user", "content": "First question"},
+            {"role": "assistant", "content": "First answer"},
+            {"role": "user", "content": "Second question"},
+        ]
+    )
+    msgs = payload["messages"]
+    assert msgs[0]["content"] == [
+        {
+            "type": "text",
+            "text": "You are a helpful agent.",
+            "cache_control": {"type": "ephemeral"},
+        }
+    ]
+    assert msgs[2]["content"] == [
+        {
+            "type": "text",
+            "text": "First answer",
+            "cache_control": {"type": "ephemeral"},
+        }
+    ]
+    assert msgs[3]["content"] == "Second question"
+
+
+def test_openrouter_non_anthropic_skips_cache_control() -> None:
+    """Non-Anthropic models on OpenRouter do not receive Anthropic cache_control blocks."""
+    from pydantic import SecretStr
+
+    from seamus.providers.chat_model import ReasoningChatOpenAI
+
+    llm = ReasoningChatOpenAI(
+        model="openai/gpt-oss-120b",
+        api_key=SecretStr("test-key"),
+        base_url="https://openrouter.ai/api/v1",
+    )
+    llm._provider_format = InferenceFormat.OPENROUTER
+
+    payload = llm._get_request_payload(
+        [
+            {"role": "system", "content": "System prompt"},
+            {"role": "user", "content": "Hello"},
+        ]
+    )
+    assert payload["messages"][0]["content"] == "System prompt"

@@ -121,6 +121,7 @@ from seamus.harness.daemon_messages import (
     daemon_info_from_event,
 )
 from seamus.harness.daemons.formatter import format_thread_history
+from seamus.harness.edit_file_middleware import MultiHunkEditMiddleware
 from seamus.harness.execution_context import (
     collect_repo_git_snapshot,
     format_ground_truth_summary,
@@ -1315,6 +1316,7 @@ class SessionAgentRunner:
         )
         runner_middleware: list[Any] = [
             dynamic_prompt_middleware,
+            MultiHunkEditMiddleware(backend=sandbox_backend),
             health_middleware,
             budget_middleware,
             plan_discuss_supervision,

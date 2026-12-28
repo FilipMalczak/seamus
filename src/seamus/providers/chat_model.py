@@ -69,6 +69,54 @@ def _normalize_wire_messages(messages: list[dict[str, Any]]) -> list[dict[str, A
     return normalized
 
 
+def _is_anthropic_model(model_name: str | None) -> bool:
+    """Return True if ``model_name`` targets an Anthropic Claude model."""
+    normalized = (model_name or "").strip().lower()
+    if not normalized:
+        return False
+    return normalized.startswith("anthropic/") or "claude" in normalized
+
+
+def _with_ephemeral_cache_control(message: Mapping[str, Any]) -> dict[str, Any]:
+    """Return a shallow-copied wire message with Anthropic ephemeral ``cache_control``."""
+    updated = dict(message)
+    content = updated.get("content")
+    if isinstance(content, str):
+        if content:
+            updated["content"] = [
+                {"type": "text", "text": content, "cache_control": {"type": "ephemeral"}}
+            ]
+        return updated
+    if isinstance(content, list) and content:
+        blocks = [dict(b) if isinstance(b, Mapping) else b for b in content]
+        for idx in range(len(blocks) - 1, -1, -1):
+            if isinstance(blocks[idx], dict):
+                blocks[idx]["cache_control"] = {"type": "ephemeral"}
+                break
+        updated["content"] = blocks
+    return updated
+
+
+def _apply_openrouter_anthropic_caching(
+    messages: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Attach ``cache_control`` breakpoints to system prompt and penultimate turn."""
+    if not messages:
+        return messages
+    result = [dict(m) for m in messages]
+    breakpoints = 0
+    for idx, msg in enumerate(result):
+        if msg.get("role") in ("system", "developer") and breakpoints < 2:
+            result[idx] = _with_ephemeral_cache_control(msg)
+            breakpoints += 1
+    if len(result) >= 2 and breakpoints < 4:
+        # Cache the growing conversation prefix up to the turn before the latest message.
+        target_idx = len(result) - 2
+        if result[target_idx].get("role") not in ("system", "developer"):
+            result[target_idx] = _with_ephemeral_cache_control(result[target_idx])
+    return result
+
+
 class ReasoningChatOpenAI(ChatOpenAI):
     """ChatOpenAI subclass preserving reasoning fields, usage capture, and OpenRouter context."""
 
@@ -88,7 +136,12 @@ class ReasoningChatOpenAI(ChatOpenAI):
         payload: dict[str, Any] = super()._get_request_payload(input_, stop=stop, **kwargs)
         wire_msgs = payload.get("messages")
         if isinstance(wire_msgs, list):
-            payload["messages"] = _normalize_wire_messages(wire_msgs)
+            normalized = _normalize_wire_messages(wire_msgs)
+            if self._provider_format == InferenceFormat.OPENROUTER and _is_anthropic_model(
+                self.model_name
+            ):
+                normalized = _apply_openrouter_anthropic_caching(normalized)
+            payload["messages"] = normalized
         if (
             self._seed_enabled
             and self._seed_value is not None

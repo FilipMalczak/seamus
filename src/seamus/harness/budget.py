@@ -501,15 +501,19 @@ class BudgetEvaluator:
     ) -> str:
         percent = max(0, min(999, int(round(fraction * 100))))
         scope = self._describe_scope(rule)
+        thresholds_note = ""
+        if rule.thresholds:
+            formatted = ", ".join(f"{int(round(t * 100))}%" for t in sorted(rule.thresholds))
+            thresholds_note = f" (configured thresholds: {formatted})"
         if rule_unit(rule) == USD_METRIC:
             # Model-facing text never carries monetary amounts (decision 0122).
-            return f"- {scope} cost allowance: {percent}% used."
+            return f"- {scope} cost allowance: {percent}% used{thresholds_note}."
         remaining = limit - enforced
         if remaining < 0:
             remaining = Decimal(0)
         unit = str(rule.token_kind).replace("_", " ")
         return (
-            f"- {scope} {unit} token allowance: {percent}% used, "
+            f"- {scope} {unit} token allowance: {percent}% used{thresholds_note}, "
             f"about {int(remaining):,} tokens remain."
         )
 
@@ -525,8 +529,9 @@ class BudgetEvaluator:
             "Budget status:\n"
             f"{body}\n\n"
             f"{directive}\n"
-            "The allowance is enforced: you may be paused when it is exhausted, so report "
-            "partial progress rather than starting new scope."
+            "Use the configured thresholds to gauge remaining runway: prioritize core planned "
+            "deliverables over unrequested scope, and when near or at exhaustion, verify "
+            "completed work and report partial progress."
         )
 
     def before_inference(self) -> BudgetCheck:

@@ -283,7 +283,9 @@ def build_operating_environment(
         "installs are container-ephemeral; persist needed versions in the session toolchain "
         "manifest. OCI commands (`docker`, `docker build`, `docker compose`) target an isolated "
         "session-scoped Docker daemon sharing this sandbox's `localhost` network and "
-        f"`{workdir}` / `/projects` mounts, with persistent `/var/lib/docker` state."
+        f"`{workdir}` / `/projects` mounts, with persistent `/var/lib/docker` state. "
+        "Check `toolchain_catalog` or `python --version` before referencing versioned "
+        "site-packages paths."
     )
 
     return OperatingEnvironment(
@@ -478,6 +480,11 @@ def build_operational_mode_section(
             make_objectives = [
                 make_exploration_cap,
                 (
+                    "Cross-layer completeness: For changes spanning multiple layers or external "
+                    "APIs, verify and name exact entry-point/adapter symbols and external payload "
+                    "contracts in the plan before finalizing so Execute does not re-explore them."
+                ),
+                (
                     "CRITICAL BOUNDARY: Do NOT edit project code or implement any part of the plan "
                     "during Make."
                 ),
@@ -501,6 +508,11 @@ def build_operational_mode_section(
             )
             make_objectives = [
                 make_exploration_cap,
+                (
+                    "Cross-layer completeness: For changes spanning multiple layers or external "
+                    "APIs, verify and name exact entry-point/adapter symbols and external payload "
+                    "contracts in the plan before finalizing so Execute does not re-explore them."
+                ),
                 (
                     "CRITICAL BOUNDARY: MUST NOT perform any implementation work, edit project "
                     "code, or run implementation steps during Make—even after user approval. On "
@@ -577,6 +589,17 @@ def build_operational_mode_section(
                 f"Exploration cap: Follow the approved plan directly—do NOT re-explore parts of "
                 f"{codebase_ref} already covered by the plan. Read only files you are modifying "
                 "(plus immediate call-sites/tests if an edit or test failure reveals a mismatch)."
+            ),
+            (
+                "Intermediate refactor failures: Expected compile, import, or type errors in "
+                "un-migrated callers or tests during a multi-file change are normal intermediate "
+                "states—continue through the planned edits before running full verification, and "
+                "stop only for genuine blockers or unresolvable ambiguity."
+            ),
+            (
+                "Clean inline probes: When running quick one-off probes via package-manager "
+                "runners (e.g. `uv run --no-sync`), suppress sync/build output or invoke the "
+                "active environment binary directly so build logs do not obscure probe output."
             ),
         ],
         phase_workflow=[
@@ -681,7 +704,9 @@ def build_tool_usage(
     rules = [
         (
             "Dedicated tools first: Use `read_file`, `edit_file`, `write_file`, `ls`, `glob`, "
-            "`grep` instead of shell equivalents (`cat`, `sed`, `awk`, `echo >`)."
+            "`grep` instead of shell equivalents (`cat`, `sed`, `awk`, `echo >`). Note that "
+            "`grep` matches literal text (not regex; run separate calls for alternatives), and "
+            "`edit_file` accepts multi-hunk `edits` on a single file in one call."
         ),
         (
             "Reserve shell execution: Use `execute` strictly for builds, package managers, "
