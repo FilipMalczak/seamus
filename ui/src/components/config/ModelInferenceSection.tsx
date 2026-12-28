@@ -1,8 +1,14 @@
 import { useEffect, useState } from "react";
-import { listProviderModels } from "../../api/client";
-import type { AgentConfig, ProviderModelInfo } from "../../api/types";
+import { getProviderInfo, listProviderModels } from "../../api/client";
+import type { AgentConfig, ProviderModelInfo, ProviderModelModalities } from "../../api/types";
 import { ModalityBreakdown } from "../ModalityBreakdown";
 import { InferenceProviderFields } from "./InferenceProviderFields";
+
+const STEERABLE_FALLBACK_MODALITIES: ProviderModelModalities = {
+  input: ["text", "image", "audio", "video", "file"],
+  output: ["text"],
+  tool_result: ["text", "image", "audio", "video", "file"],
+};
 
 interface ModelInferenceSectionProps {
   draft: Record<string, any>;
@@ -35,20 +41,36 @@ export function ModelInferenceSection({
     initialConfig.inference?.openrouter_session_tracking ??
     true;
 
-  const isSteerable = currentFormat === "steerable";
-  const isOllama = currentFormat === "ollama";
+  const providerKey =
+    currentFormat === "ollama" || currentFormat === "steerable" ? currentFormat : "openrouter";
+  const isOllama = providerKey === "ollama";
+  const isSteerable = providerKey === "steerable";
 
+  const [requiresModelIdentifier, setRequiresModelIdentifier] = useState(!isSteerable);
   const [showAllOllamaModels, setShowAllOllamaModels] = useState(false);
   const [providerModels, setProviderModels] = useState<ProviderModelInfo[]>([]);
   const [modelsLoading, setModelsLoading] = useState(false);
 
   useEffect(() => {
-    if (isSteerable) {
-      setProviderModels([]);
-      setModelsLoading(false);
-      return;
-    }
-    const providerKey = isOllama ? "ollama" : "openrouter";
+    let cancelled = false;
+    setRequiresModelIdentifier(!isSteerable);
+    getProviderInfo(providerKey)
+      .then((info) => {
+        if (!cancelled && typeof info?.requires_model_identifier === "boolean") {
+          setRequiresModelIdentifier(info.requires_model_identifier);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setRequiresModelIdentifier(!isSteerable);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isSteerable, providerKey]);
+
+  useEffect(() => {
     let cancelled = false;
     setModelsLoading(true);
     listProviderModels(providerKey, isOllama ? { includeRemote: showAllOllamaModels } : undefined)
@@ -70,14 +92,17 @@ export function ModelInferenceSection({
     return () => {
       cancelled = true;
     };
-  }, [currentFormat, isOllama, isSteerable, showAllOllamaModels]);
+  }, [isOllama, providerKey, showAllOllamaModels]);
 
   const selectedModelInfo = providerModels.find((m) => m.name === currentModel);
   const isListedModel = Boolean(selectedModelInfo);
+  const displayedModalities = isSteerable
+    ? providerModels[0]?.modalities ?? STEERABLE_FALLBACK_MODALITIES
+    : selectedModelInfo?.modalities;
 
   return (
     <div className="config-form">
-      {!isSteerable && (
+      {requiresModelIdentifier && (
         <div className="config-form-row">
           <div className="config-field">
             <label className="config-label">
@@ -159,12 +184,10 @@ export function ModelInferenceSection({
         </div>
       )}
 
-      {!isSteerable && (
-        <div className="config-field">
-          <label className="config-label">Model Modalities</label>
-          <ModalityBreakdown modalities={selectedModelInfo?.modalities} />
-        </div>
-      )}
+      <div className="config-field">
+        <label className="config-label">Model Modalities</label>
+        <ModalityBreakdown modalities={displayedModalities} />
+      </div>
 
       <InferenceProviderFields
         format={currentFormat}

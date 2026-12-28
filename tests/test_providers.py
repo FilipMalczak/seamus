@@ -43,6 +43,7 @@ def test_get_provider_resolves_supported_providers() -> None:
     assert isinstance(or_provider, OpenRouterProvider)
     assert or_provider.kind == InferenceFormat.OPENROUTER
     assert or_provider.requires_api_key() is True
+    assert or_provider.requires_model_identifier() is True
 
     ol_provider = get_provider(
         InferenceConfig(provider=InferenceFormat.OLLAMA, base_url="http://localhost:11434/v1")
@@ -50,11 +51,13 @@ def test_get_provider_resolves_supported_providers() -> None:
     assert isinstance(ol_provider, OllamaProvider)
     assert ol_provider.kind == InferenceFormat.OLLAMA
     assert ol_provider.requires_api_key() is False
+    assert ol_provider.requires_model_identifier() is True
 
     st_provider = get_provider(InferenceConfig(provider=InferenceFormat.STEERABLE))
     assert isinstance(st_provider, SteerableProvider)
     assert st_provider.kind == InferenceFormat.STEERABLE
     assert st_provider.requires_api_key() is False
+    assert st_provider.requires_model_identifier() is False
 
 
 def test_inference_config_legacy_format_alias_and_migration() -> None:
@@ -330,6 +333,21 @@ def test_providers_models_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
 
     app = create_app()
     client = TestClient(app)
+    info_steerable = client.get("/api/v-alpha/providers/steerable")
+    assert info_steerable.status_code == 200
+    assert info_steerable.json() == {
+        "provider": "steerable",
+        "requires_api_key": False,
+        "requires_model_identifier": False,
+    }
+    info_openrouter = client.get("/api/v-alpha/providers/openrouter")
+    assert info_openrouter.status_code == 200
+    assert info_openrouter.json() == {
+        "provider": "openrouter",
+        "requires_api_key": True,
+        "requires_model_identifier": True,
+    }
+
     res = client.get("/api/v-alpha/providers/steerable/models")
     assert res.status_code == 200
     assert res.json() == [

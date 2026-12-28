@@ -231,6 +231,7 @@ class InferenceInspectInfo(BaseModel):
     provider: str = ""
     format: str
     base_url: str
+    requires_model_identifier: bool = True
     credential: CredentialInspectInfo | None = None
     modalities: ModelModalities = Field(default_factory=ModelModalities)
 
@@ -1289,7 +1290,8 @@ def build_inspect_report(
                 tool_result=[Modality.TEXT],
             )
 
-    model_url = get_provider(session.config.inference).get_model_link(session.config.model_name)
+    provider_impl = get_provider(session.config.inference)
+    model_url = provider_impl.get_model_link(session.config.model_name)
 
     inference_info = InferenceInspectInfo(
         model_name=session.config.model_name,
@@ -1297,6 +1299,7 @@ def build_inspect_report(
         provider=session.config.inference.provider.value,
         format=session.config.inference.provider.value,
         base_url=session.config.inference.base_url,
+        requires_model_identifier=provider_impl.requires_model_identifier(),
         credential=cred_info,
         modalities=modalities,
     )

@@ -11,6 +11,7 @@ from seamus.providers.base import (
     ModelInfo,
     ModelModalities,
     ModelPricing,
+    ProviderInfo,
 )
 from seamus.providers.chat_model import (
     ReasoningChatOpenAI,
@@ -46,6 +47,7 @@ __all__ = [
     "ModelPricing",
     "OllamaProvider",
     "OpenRouterProvider",
+    "ProviderInfo",
     "ReasoningChatOpenAI",
     "SteerableProvider",
     "_extract_reasoning_text",

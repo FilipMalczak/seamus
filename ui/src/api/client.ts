@@ -24,6 +24,7 @@ import type {
   MountedRepoPullRequestInfo,
   OciInspectReport,
   PaginatedMessagesResponse,
+  ProviderInfo,
   ProviderModelInfo,
   RetryAttemptRequest,
   RunErrorInfo,
@@ -83,6 +84,13 @@ async function handleResponse<T>(res: Response): Promise<T> {
 export async function getConfigTemplate(): Promise<ConfigTemplateResponse> {
   const res = await fetch(`${BASE_URL}/config-template`);
   return handleResponse<ConfigTemplateResponse>(res);
+}
+
+export async function getProviderInfo(
+  provider: "openrouter" | "ollama" | "steerable"
+): Promise<ProviderInfo> {
+  const res = await fetch(`${BASE_URL}/providers/${encodeURIComponent(provider)}`);
+  return handleResponse<ProviderInfo>(res);
 }
 
 export async function listProviderModels(

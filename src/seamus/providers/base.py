@@ -57,6 +57,14 @@ class ModelInfo(BaseModel):
     modalities: ModelModalities = Field(default_factory=ModelModalities)
 
 
+class ProviderInfo(BaseModel):
+    """Capability descriptor for an inference provider."""
+
+    provider: InferenceFormat
+    requires_api_key: bool
+    requires_model_identifier: bool
+
+
 @dataclass(frozen=True)
 class ModelBuildOptions:
     """Per-call options passed to ``InferenceProvider.get_model``."""
@@ -98,6 +106,10 @@ class InferenceProvider(ABC):
     @abstractmethod
     def requires_api_key(self) -> bool:
         """Return True if this provider requires an API token credential."""
+
+    @abstractmethod
+    def requires_model_identifier(self) -> bool:
+        """Return True if callers must supply a model identifier."""
 
     async def ensure_ready(self) -> None:
         """Perform any optional async preparation (e.g. warming pricing catalogs)."""

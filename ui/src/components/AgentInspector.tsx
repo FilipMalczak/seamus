@@ -1187,24 +1187,27 @@ export function AgentInspector({
                   <h4>Language Model</h4>
                 </div>
                 <div className="card-body">
-                  <div className="property-row">
-                    <span className="prop-name">Model Identifier</span>
-                    <span className="prop-val highlight">
-                      {report.inference.model_name}
-                      {report.inference.model_url && (
-                        <a
-                          href={report.inference.model_url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center ml-1.5 opacity-75 hover:opacity-100"
-                          title={`Open ${report.inference.model_name} on provider`}
-                          aria-label={`Open ${report.inference.model_name} on provider`}
-                        >
-                          <ExternalLink className="size-3.5" />
-                        </a>
-                      )}
-                    </span>
-                  </div>
+                  {(report.inference.requires_model_identifier ??
+                    (report.inference.provider ?? report.inference.format) !== "steerable") && (
+                    <div className="property-row">
+                      <span className="prop-name">Model Identifier</span>
+                      <span className="prop-val highlight">
+                        {report.inference.model_name}
+                        {report.inference.model_url && (
+                          <a
+                            href={report.inference.model_url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center ml-1.5 opacity-75 hover:opacity-100"
+                            title={`Open ${report.inference.model_name} on provider`}
+                            aria-label={`Open ${report.inference.model_name} on provider`}
+                          >
+                            <ExternalLink className="size-3.5" />
+                          </a>
+                        )}
+                      </span>
+                    </div>
+                  )}
                   <div className="property-row">
                     <span className="prop-name">Provider</span>
                     <span className="prop-val">

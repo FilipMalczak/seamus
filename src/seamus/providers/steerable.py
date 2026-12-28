@@ -38,6 +38,10 @@ class SteerableProvider(InferenceProvider):
         """Steerable models do not require an API key."""
         return False
 
+    def requires_model_identifier(self) -> bool:
+        """Steerable models do not require a model identifier."""
+        return False
+
     async def list_models(self) -> list[ModelInfo]:
         """Return the canonical steerable model descriptor."""
         return [

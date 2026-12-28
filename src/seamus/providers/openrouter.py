@@ -85,6 +85,10 @@ class OpenRouterProvider(InferenceProvider):
         """OpenRouter requires an API token credential."""
         return True
 
+    def requires_model_identifier(self) -> bool:
+        """OpenRouter requires an explicit model identifier."""
+        return True
+
     def effective_base_url(self) -> str:
         """Return the configured OpenRouter base URL, falling back to the public default."""
         raw = (self._config.base_url or "").strip()

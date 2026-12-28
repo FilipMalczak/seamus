@@ -169,6 +169,10 @@ class OllamaProvider(InferenceProvider):
         """Local Ollama does not require an API key."""
         return False
 
+    def requires_model_identifier(self) -> bool:
+        """Ollama requires a model identifier."""
+        return True
+
     def effective_base_url(self) -> str:
         """Return the configured Ollama base URL, falling back to localhost."""
         raw = (self._config.base_url or "").strip()

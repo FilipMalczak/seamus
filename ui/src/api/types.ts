@@ -33,6 +33,12 @@ export type ProviderModelInfo = {
   modalities?: ProviderModelModalities;
 };
 
+export type ProviderInfo = {
+  provider: "openrouter" | "ollama" | "steerable";
+  requires_api_key: boolean;
+  requires_model_identifier: boolean;
+};
+
 export type InferenceConfig = {
   provider: "openrouter" | "ollama" | "steerable";
   format?: "openrouter" | "ollama" | "steerable";
@@ -986,6 +992,7 @@ export interface InferenceInspectInfo {
   provider?: string;
   format: string;
   base_url?: string;
+  requires_model_identifier?: boolean;
   credential?: CredentialInspectInfo | null;
   modalities?: ProviderModelModalities;
 }
