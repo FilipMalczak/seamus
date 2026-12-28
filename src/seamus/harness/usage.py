@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID
+from weakref import WeakKeyDictionary
 
 import httpx
 from pydantic import BaseModel, Field
@@ -312,7 +313,17 @@ class PricingCatalog:
         self._modalities: dict[str, dict[str, list[str]]] = {}
         self._model_ids: list[str] = []
         self._fetched_at: datetime | None = None
-        self._lock = asyncio.Lock()
+        self._locks: WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = (
+            WeakKeyDictionary()
+        )
+
+    def _get_loop_lock(self) -> asyncio.Lock:
+        loop = asyncio.get_running_loop()
+        lock = self._locks.get(loop)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._locks[loop] = lock
+        return lock
 
     def _is_fresh(self, now: datetime) -> bool:
         if self._fetched_at is None or not (self._models or self._model_ids):
@@ -388,7 +399,7 @@ class PricingCatalog:
         if self._is_fresh(now):
             return
 
-        async with self._lock:
+        async with self._get_loop_lock():
             now = datetime.now(UTC)
             if self._is_fresh(now):
                 return
