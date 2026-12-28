@@ -704,14 +704,29 @@ export async function postUserInput(
   agentId: string,
   sessionId: string,
   message: string,
-  messageId?: string
+  messageId?: string,
+  attachments: File[] = []
 ): Promise<{ status: string; thread_id: string; message_id?: string }> {
+  if (attachments.length === 0) {
+    const res = await fetch(
+      `${BASE_URL}/agent/${encodeURIComponent(agentId)}/session/${encodeURIComponent(sessionId)}/input`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message, message_id: messageId }),
+      }
+    );
+    return handleResponse<{ status: string; thread_id: string; message_id?: string }>(res);
+  }
+  const body = new FormData();
+  if (message) body.set("message", message);
+  if (messageId) body.set("message_id", messageId);
+  for (const attachment of attachments) body.append("attachments", attachment, attachment.name);
   const res = await fetch(
     `${BASE_URL}/agent/${encodeURIComponent(agentId)}/session/${encodeURIComponent(sessionId)}/input`,
     {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ message, message_id: messageId }),
+      body,
     }
   );
   return handleResponse<{ status: string; thread_id: string; message_id?: string }>(res);

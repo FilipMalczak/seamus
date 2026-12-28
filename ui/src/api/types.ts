@@ -671,10 +671,17 @@ export type HiddenContentSummary = {
   pixelKinds: HiddenContentPixelKind[];
 };
 
+export type ChatImageAttachment = {
+  filename: string;
+  content_type: string;
+  data: string;
+};
+
 export type ChatMessage = {
   id: string;
   role: "user" | "assistant" | "system";
   text: string;
+  attachments?: ChatImageAttachment[];
   reasoning?: string;
   isReasoning?: boolean;
   toolCalls?: ToolCallRecord[];
