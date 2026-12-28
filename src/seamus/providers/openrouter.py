@@ -156,3 +156,13 @@ class OpenRouterProvider(InferenceProvider):
             output_tokens=output_tokens,
             cached_input_tokens=cached_input_tokens,
         )
+
+    def get_model_link(self, model_name: str) -> str | None:
+        """Return the OpenRouter model page URL for ``model_name``."""
+        cleaned = model_name.strip().lstrip("~")
+        if not cleaned:
+            return None
+        canonical = cleaned.split(":", 1)[0]
+        if not canonical:
+            return None
+        return f"https://openrouter.ai/{canonical}"

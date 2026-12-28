@@ -982,6 +982,7 @@ export interface CredentialInspectInfo {
 
 export interface InferenceInspectInfo {
   model_name: string;
+  model_url?: string | null;
   provider?: string;
   format: string;
   base_url?: string;

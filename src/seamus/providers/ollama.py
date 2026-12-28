@@ -292,3 +292,13 @@ class OllamaProvider(InferenceProvider):
     ) -> Decimal | None:
         """Local Ollama inference has no monetary price estimate."""
         return None
+
+    def get_model_link(self, model_name: str) -> str | None:
+        """Return the upstream Ollama library URL for ``model_name``."""
+        cleaned = model_name.strip()
+        if not cleaned:
+            return None
+        canonical = cleaned.split(":", 1)[0]
+        if not canonical:
+            return None
+        return f"https://ollama.com/library/{canonical}"

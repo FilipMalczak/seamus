@@ -272,8 +272,40 @@ async def test_steerable_provider_list_models_and_get_model() -> None:
     reset_steerable_registry()
     provider = SteerableProvider(InferenceConfig(provider=InferenceFormat.STEERABLE))
     models = await provider.list_models()
-    assert models == [ModelInfo(name="steerable")]
+    assert len(models) == 1
+    assert models[0].name == "steerable"
+    assert models[0].pricing is None
+    assert models[0].modalities == ModelModalities(
+        input=list(Modality),
+        output=[Modality.TEXT],
+        tool_result=list(Modality),
+    )
     assert provider.estimate_price("steerable", input_tokens=100, output_tokens=50) is None
+    assert provider.get_model_link("steerable") is None
+    assert (
+        OpenRouterProvider(InferenceConfig(provider=InferenceFormat.OPENROUTER)).get_model_link(
+            "tencent/hy4.1-flash"
+        )
+        == "https://openrouter.ai/tencent/hy4.1-flash"
+    )
+    assert (
+        OpenRouterProvider(InferenceConfig(provider=InferenceFormat.OPENROUTER)).get_model_link(
+            "~tencent/hy4.1-flash:free"
+        )
+        == "https://openrouter.ai/tencent/hy4.1-flash"
+    )
+    assert (
+        OllamaProvider(InferenceConfig(provider=InferenceFormat.OLLAMA)).get_model_link(
+            "glm-5.3-flash"
+        )
+        == "https://ollama.com/library/glm-5.3-flash"
+    )
+    assert (
+        OllamaProvider(InferenceConfig(provider=InferenceFormat.OLLAMA)).get_model_link(
+            "gemma4:e4b"
+        )
+        == "https://ollama.com/library/gemma4"
+    )
 
     emitted: list[RawUsage] = []
     llm = provider.get_model(
@@ -305,9 +337,9 @@ def test_providers_models_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
             "name": "steerable",
             "pricing": None,
             "modalities": {
-                "input": ["text"],
+                "input": ["text", "image", "audio", "video", "file"],
                 "output": ["text"],
-                "tool_result": ["text"],
+                "tool_result": ["text", "image", "audio", "video", "file"],
             },
         }
     ]

@@ -126,3 +126,7 @@ class InferenceProvider(ABC):
         cached_input_tokens: int = 0,
     ) -> Decimal | None:
         """Estimate monetary USD cost for a call when provider usage cost is absent."""
+
+    @abstractmethod
+    def get_model_link(self, model_name: str) -> str | None:
+        """Return an external URL for ``model_name`` on the provider, or None."""

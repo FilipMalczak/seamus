@@ -11,7 +11,19 @@ from seamus.harness.steerable import (
     build_steerable_model,
     daemon_instance_id,
 )
-from seamus.providers.base import InferenceProvider, ModelBuildOptions, ModelInfo, ModelModalities
+from seamus.providers.base import (
+    InferenceProvider,
+    Modality,
+    ModelBuildOptions,
+    ModelInfo,
+    ModelModalities,
+)
+
+STEERABLE_MODALITIES = ModelModalities(
+    input=list(Modality),
+    output=[Modality.TEXT],
+    tool_result=list(Modality),
+)
 
 
 class SteerableProvider(InferenceProvider):
@@ -32,7 +44,7 @@ class SteerableProvider(InferenceProvider):
             ModelInfo(
                 name=DEFAULT_STEERABLE_MODEL_NAME,
                 pricing=None,
-                modalities=ModelModalities(),
+                modalities=STEERABLE_MODALITIES.model_copy(deep=True),
             )
         ]
 
@@ -64,4 +76,8 @@ class SteerableProvider(InferenceProvider):
         cached_input_tokens: int = 0,
     ) -> Decimal | None:
         """Steerable scripted responses have no monetary price estimate."""
+        return None
+
+    def get_model_link(self, model_name: str) -> str | None:
+        """Steerable models have no external provider page."""
         return None

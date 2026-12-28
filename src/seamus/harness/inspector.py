@@ -59,8 +59,9 @@ from seamus.persistence import (
     get_external_repo_manager,
     get_workspace_manager,
 )
-from seamus.providers import Modality, ModelModalities
+from seamus.providers import Modality, ModelModalities, get_provider
 from seamus.providers.openrouter import _parse_modalities
+from seamus.providers.steerable import STEERABLE_MODALITIES
 
 logger = logging.getLogger(__name__)
 
@@ -226,6 +227,7 @@ class InferenceInspectInfo(BaseModel):
     """Model and inference runtime configuration."""
 
     model_name: str
+    model_url: str | None = None
     provider: str = ""
     format: str
     base_url: str
@@ -1274,7 +1276,9 @@ def build_inspect_report(
                 reason=cred_reason,
             )
     modalities = ModelModalities()
-    if session.config.inference.provider == InferenceFormat.OPENROUTER:
+    if session.config.inference.provider == InferenceFormat.STEERABLE:
+        modalities = STEERABLE_MODALITIES.model_copy(deep=True)
+    elif session.config.inference.provider == InferenceFormat.OPENROUTER:
         from seamus.harness.usage import get_pricing_catalog
 
         mod_entry = get_pricing_catalog().get_model_modalities_entry(session.config.model_name)
@@ -1285,8 +1289,11 @@ def build_inspect_report(
                 tool_result=[Modality.TEXT],
             )
 
+    model_url = get_provider(session.config.inference).get_model_link(session.config.model_name)
+
     inference_info = InferenceInspectInfo(
         model_name=session.config.model_name,
+        model_url=model_url,
         provider=session.config.inference.provider.value,
         format=session.config.inference.provider.value,
         base_url=session.config.inference.base_url,
