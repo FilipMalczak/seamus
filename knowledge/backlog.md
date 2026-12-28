@@ -38,11 +38,11 @@ Persistent record of work intentionally left outstanding across the project, mai
 - **Revisit Trigger**: When direct first-party API access to OpenAI, Anthropic, or Gemini (outside OpenRouter) is needed.
 - **Provenance**: [0148-provider-abstraction.md](../decisions/0148-provider-abstraction.md), `src/seamus/providers/`, `src/seamus/config/models.py`.
 
-### Multimodal Request & Tool-Result Routing Using `ModelModalities`
-- **Description**: Wire `ModelInfo.modalities` (`input`, `output`, `tool_result`) into runtime multimodal message/tool-result construction and capability checks, and populate non-text `tool_result` modalities if OpenRouter or future providers expose them.
-- **Why Deferred**: `ModelInfo` now defines the authoritative 3-dimension `ModelModalities` shape ([0148-provider-abstraction.md](../decisions/0148-provider-abstraction.md)), while runtime multimodal request handling and provider-side `tool_result` modality discovery are separate upcoming work.
-- **Revisit Trigger**: When implementing multimodal user prompts or non-text tool responses.
-- **Provenance**: [0148-provider-abstraction.md](../decisions/0148-provider-abstraction.md), `src/seamus/providers/base.py`.
+### Audio, Video, File Input and Non-Text Tool-Result Routing
+- **Description**: Extend user multimodal input beyond images to audio, video, and custom files, and route non-text tool results according to `ModelModalities.tool_result` when providers expose those capabilities.
+- **Why Deferred**: Image-only input is implemented in [0149-image-attachments.md](../decisions/0149-image-attachments.md). The remaining modalities need their own transport, payload normalization, persistence, and provider-compatibility contracts; non-text tool-result capability remains undiscovered for current providers.
+- **Revisit Trigger**: When a concrete workflow requires audio/video/file prompts or a provider advertises usable non-text tool-result types.
+- **Provenance**: [0148-provider-abstraction.md](../decisions/0148-provider-abstraction.md), [0149-image-attachments.md](../decisions/0149-image-attachments.md), `src/seamus/providers/base.py`.
 
 ### Per-Sandbox KVM MicroVMs with Native Docker Daemons and CoW Snapshots
 - **Description**: Replace the per-sandbox privileged DinD sidecar and host Docker socket dependency ([0145-per-sandbox-dind-oci-support.md](../decisions/0145-per-sandbox-dind-oci-support.md)) with lightweight per-sandbox KVM microVMs (e.g., QEMU/KVM or Firecracker/Kata Containers), each running its own isolated kernel and native `dockerd` instance backed by `qcow2` Copy-on-Write overlay disks for instant snapshotting and branching of OCI state.

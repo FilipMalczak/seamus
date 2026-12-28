@@ -687,6 +687,8 @@ class AgentConfig(BaseModel):
     subagents: SubagentsImplementation = SubagentsImplementation.DEEPAGENTS
     web_search: WebSearchImplementation = WebSearchImplementation.DUCKDUCKGO
     thread_message_overlap: int = 5
+    max_image_attachments: int = 5
+    max_image_attachment_bytes: int = 20 * 1024 * 1024
     plan_supervision_interval: int | None = 10
     repositories: list[ExternalRepositoryConfig] = Field(default_factory=list)
     rules_patterns: list[str] = Field(default_factory=lambda: ["AGENTS.md", ".seamus/rules/**"])
@@ -724,6 +726,7 @@ class AgentConfig(BaseModel):
 - `subagents`: DeepAgents subagent delegation surface (`deepagents` [default] exposes the `task` tool with attributed `SUBAGENT_*` visibility; `none` removes `task` entirely). Changes the tool surface, so it participates in `execution_fingerprint()`.
 - `web_search`: Web search and page extraction implementation (`duckduckgo` [default] or `none`). Powered by DuckDuckGo with zero API keys or external credentials required.
 - `thread_message_overlap`: Number of prior thread messages retained when branching or switching modes (default: `5`).
+- `max_image_attachments` / `max_image_attachment_bytes`: Per-message image count and aggregate original-byte limits (defaults: `5` and `20971520` bytes). Image input is shown only for catalog-listed models advertising image input; images are stored unchanged with the user event and converted to PNG for inference.
 - `plan_supervision_interval`: Periodic supervision checkpoint cadence (in completed main-agent inferences, omitting inference `0`) shared by `plan/discuss` and `plan/make` phases via `SupervisionMiddleware` (`PlanDiscussSupervisor` / `PlanMakeSupervisor`) and inherited as the default base interval by `plan_execute_supervision`; set to `null` to disable (default: `10`, excluded from `execution_fingerprint()`).
 - `plan_execute_supervision`: Configuration for dynamic, plan-aware `plan/execute` supervision (`PlanExecuteSupervisionConfig`: `enabled` defaulting to `true`, `model` defaulting to `"openai/gpt-oss-120b"`, optional custom `provider`, and optional `interval` override; excluded from `execution_fingerprint()`, [0105](./decisions/0105-plan-execute-supervision-and-health.md)).
 - `chat_supervision`: Configuration for two-daemon Chat-mode intent supervision (`ChatSupervisionConfig`: `enabled` defaulting to `true`, `model` defaulting to `"openai/gpt-oss-120b"`, optional custom `provider`, `interval` / `prep_interval` defaulting to `10`, and `max_adjustment_pct` defaulting to `10` bounded to `0..50`; excluded from `execution_fingerprint()`, [0110](./decisions/0110-chat-mode-supervision.md)).

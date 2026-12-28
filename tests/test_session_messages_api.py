@@ -124,6 +124,100 @@ def test_session_and_thread_messages_pagination(client: TestClient) -> None:
     assert data_older["oldest_bubble_id"] == f"transition-{t1.id}"
 
 
+def test_user_image_message_projects_original_attachment_in_history(client: TestClient) -> None:
+    store = get_harness_store()
+    agent = store.create_agent(
+        config=AgentConfig(
+            inference=InferenceConfig(provider=InferenceFormat.STEERABLE),
+            model_name="steerable",
+        ),
+        name="image-agent",
+    )
+    session = store.create_session(str(agent.id), name="image-session")
+    thread = session.get_open_thread()
+    thread.append_event(
+        {
+            "type": "USER_MESSAGE",
+            "id": "image-user-1",
+            "role": "user",
+            "content": "",
+            "attachments": [
+                {"filename": "photo.jpg", "content_type": "image/jpeg", "data": "b3JpZ2luYWw="}
+            ],
+        }
+    )
+
+    response = client.get(
+        f"/api/v-alpha/agent/{agent.id}/session/{session.id}/thread/{thread.id}/messages"
+    )
+
+    assert response.status_code == 200
+    message = response.json()["messages"][0]
+    assert message["id"] == "image-user-1"
+    assert message["text"] == ""
+    assert message["attachments"][0] == {
+        "filename": "photo.jpg",
+        "content_type": "image/jpeg",
+        "data": "b3JpZ2luYWw=",
+    }
+
+
+def test_multipart_image_limits_and_animation_validation(client: TestClient) -> None:
+    from io import BytesIO
+
+    from PIL import Image
+
+    store = get_harness_store()
+    config = AgentConfig(
+        inference=InferenceConfig(provider=InferenceFormat.STEERABLE),
+        model_name="steerable",
+        max_image_attachments=1,
+        max_image_attachment_bytes=1,
+    )
+    agent = store.create_agent(config=config, name="image-upload-agent")
+    session = store.create_session(str(agent.id), name="image-upload-session")
+
+    still = BytesIO()
+    Image.new("RGB", (2, 2), "red").save(still, format="PNG")
+    animated = BytesIO()
+    Image.new("RGB", (2, 2), "red").save(
+        animated,
+        format="GIF",
+        save_all=True,
+        append_images=[Image.new("RGB", (2, 2), "blue")],
+        duration=100,
+        loop=0,
+    )
+    endpoint = f"/api/v-alpha/agent/{agent.id}/session/{session.id}/input"
+
+    too_many = client.post(
+        endpoint,
+        files=[
+            ("attachments", ("one.png", still.getvalue(), "image/png")),
+            ("attachments", ("two.png", still.getvalue(), "image/png")),
+        ],
+    )
+    assert too_many.status_code == 400
+    assert "At most 1 images" in too_many.json()["detail"]
+
+    too_large = client.post(
+        endpoint,
+        files=[("attachments", ("large.png", still.getvalue(), "image/png"))],
+    )
+    assert too_large.status_code == 400
+    assert "total limit" in too_large.json()["detail"]
+
+    rejected_animation = client.post(
+        endpoint,
+        files=[("attachments", ("animation.gif", animated.getvalue(), "image/gif"))],
+    )
+    assert rejected_animation.status_code == 400
+    assert "Animated image" in rejected_animation.json()["detail"]
+
+    thread = session.get_open_thread()
+    assert thread.events == []
+
+
 def test_session_stream_replay_false(client: TestClient) -> None:
     store = get_harness_store()
     cfg = AgentConfig(

@@ -990,7 +990,7 @@ class GitCheckpointSaver(MemorySaver):
                     mid not in seed_human_ids
                 ):
                     allowed_user_count += 1
-                in_user_msg = True
+                in_user_msg = ev_type not in ("USER_MESSAGE", "USER_INPUT")
             elif ev_type == "TEXT_MESSAGE_END" and in_user_msg:
                 in_user_msg = False
             elif ev_type == "TOOL_CALL_START":

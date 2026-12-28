@@ -239,6 +239,33 @@ def test_api_kill_and_branch_endpoints() -> None:
     assert "not active" in input_res.json()["detail"]
 
 
+def test_branch_image_user_message_remains_one_complete_bubble() -> None:
+    from seamus.harness.messages import extract_branchable_bubbles
+
+    attachment_event = {
+        "type": "USER_MESSAGE",
+        "id": "user-image-1",
+        "role": "user",
+        "content": "Describe this",
+        "attachments": [
+            {"filename": "photo.jpg", "content_type": "image/jpeg", "data": "b3JpZ2luYWw="}
+        ],
+    }
+    events = [
+        attachment_event,
+        {"type": "RUN_STARTED", "run_id": "run-1"},
+        {"type": "RUN_FINISHED", "run_id": "run-1"},
+    ]
+
+    bubbles = extract_branchable_bubbles(events)
+
+    assert len(bubbles) == 1
+    assert bubbles[0].item_type == "user_message"
+    assert bubbles[0].user_text == "Describe this"
+    assert events[bubbles[0].start_idx] == attachment_event
+    assert events[bubbles[0].end_idx] == attachment_event
+
+
 def test_branch_with_synthetic_and_tool_call_ids() -> None:
     store = HarnessStore()
     config = make_complete_config()

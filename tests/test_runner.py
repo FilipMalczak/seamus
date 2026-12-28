@@ -1,6 +1,7 @@
 """Unit tests for SessionAgentRunner, EventBroadcaster, and status lifecycle."""
 
 import asyncio
+import base64
 import gc
 from collections.abc import AsyncGenerator
 from pathlib import Path
@@ -22,7 +23,13 @@ from ag_ui.core.events import (
     ToolCallResultEvent,
     ToolCallStartEvent,
 )
-from ag_ui.core.types import RunAgentInput, TextInputContent, UserMessage
+from ag_ui.core.types import (
+    DataSource,
+    ImageInputContent,
+    RunAgentInput,
+    TextInputContent,
+    UserMessage,
+)
 from ag_ui_langgraph.utils import resolve_reasoning_content
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage
 from pydantic import SecretStr
@@ -53,11 +60,13 @@ class FakeAgent:
 
     def __init__(self, delay: float = 0.01) -> None:
         self.delay = delay
+        self.last_input: RunAgentInput | None = None
 
     def clone(self) -> "FakeAgent":
         return self
 
     async def run(self, input_data: RunAgentInput) -> AsyncGenerator[Any, None]:
+        self.last_input = input_data
         yield RunStartedEvent(
             type=EventType.RUN_STARTED,
             thread_id=input_data.thread_id,
@@ -132,6 +141,85 @@ async def test_session_agent_runner_execution_and_status() -> None:
     assert getattr(open_thread.events[1], "delta", None) == "Hello, agent"
     assert open_thread.events[2].type == EventType.TEXT_MESSAGE_END
     assert runner.is_awaiting_user() is True
+
+
+@pytest.mark.asyncio
+async def test_animated_image_rejected_before_dispatch_mutates_thread() -> None:
+    from io import BytesIO
+
+    from PIL import Image
+
+    config = AgentConfig(
+        inference=InferenceConfig(credential="mock-key"),
+        model_name="mock-model",
+        todo_implementation=TodoImplementation.DEEPAGENTS,
+    )
+    agent = Agent(config=config, name="agent")
+    session = agent.create_session(name="session")
+    runner = SessionAgentRunner(session=session, agent=FakeAgent())
+
+    animated = BytesIO()
+    Image.new("RGB", (2, 2), "red").save(
+        animated,
+        format="GIF",
+        save_all=True,
+        append_images=[Image.new("RGB", (2, 2), "blue")],
+        duration=100,
+        loop=0,
+    )
+    thread = session.get_open_thread()
+    original_status = thread.status
+
+    with pytest.raises(ValueError, match="Animated image"):
+        await runner.dispatch_user_input(
+            "", attachments=[("animation.gif", "image/gif", animated.getvalue())]
+        )
+
+    assert thread.status == original_status
+    assert thread.events == []
+    assert runner._active_task is None
+
+
+@pytest.mark.asyncio
+async def test_still_image_is_converted_to_png_for_inference_and_original_is_persisted() -> None:
+    from io import BytesIO
+
+    from PIL import Image
+
+    config = AgentConfig(
+        inference=InferenceConfig(credential="mock-key"),
+        model_name="mock-model",
+        todo_implementation=TodoImplementation.DEEPAGENTS,
+    )
+    agent = Agent(config=config, name="agent")
+    session = agent.create_session(name="session")
+    fake_agent = FakeAgent()
+    runner = SessionAgentRunner(session=session, agent=fake_agent)
+
+    original = BytesIO()
+    Image.new("RGB", (2, 2), "red").save(original, format="JPEG")
+    original_bytes = original.getvalue()
+
+    await runner.dispatch_user_input("", attachments=[("photo.jpg", "image/jpeg", original_bytes)])
+    assert runner._active_task is not None
+    await runner._active_task
+
+    assert fake_agent.last_input is not None
+    user_message = fake_agent.last_input.messages[-1]
+    assert isinstance(user_message, UserMessage)
+    image_part = user_message.content[0]
+    assert isinstance(image_part, ImageInputContent)
+    assert isinstance(image_part.source, DataSource)
+    assert image_part.source.mime_type == "image/png"
+    assert image_part.source.value.startswith("data:image/png;base64,")
+    attachment_event = next(
+        ev
+        for ev in session.get_open_thread().events
+        if isinstance(ev, dict) and ev.get("type") == "USER_MESSAGE"
+    )
+    assert attachment_event["attachments"][0]["data"] == base64.b64encode(original_bytes).decode(
+        "ascii"
+    )
 
 
 def test_reasoning_chat_openai_extracts_reasoning_fields() -> None:

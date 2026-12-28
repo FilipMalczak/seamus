@@ -12,6 +12,7 @@ from seamus.domain.artifacts import SUPERVISORY_MESSAGE_INDICATOR, SYNTHETIC_MES
 from seamus.harness.daemon_messages import daemon_info_from_event
 from seamus.server.schemas import (
     AttemptTransitionInfoSchema,
+    ChatImageAttachmentSchema,
     ChatMessageResponse,
     CommentInfoSchema,
     ConversationMapItemSchema,
@@ -538,12 +539,24 @@ def aggregate_events_to_chat_messages(
             if not text and ev.get("text"):
                 text = str(ev.get("text"))
 
-            if not any(m.id == msg_id for m in messages):
+            attachment_payload = ev.get("attachments")
+            attachments = (
+                [ChatImageAttachmentSchema(**item) for item in attachment_payload]
+                if isinstance(attachment_payload, list)
+                else []
+            )
+            existing_message = next((m for m in messages if m.id == msg_id), None)
+            if existing_message is not None:
+                existing_message.attachments = attachments
+                if not existing_message.text and text:
+                    existing_message.text = text
+            else:
                 messages.append(
                     ChatMessageResponse(
                         id=msg_id,
                         role="user",
                         text=text,
+                        attachments=attachments,
                         timestamp=ev_time,
                     )
                 )

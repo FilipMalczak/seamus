@@ -60,6 +60,35 @@ def test_aggregate_events_user_and_assistant_turn() -> None:
     assert [b[0] for b in bubbles] == ["u1", "r1", "c1", "t1"]
 
 
+def test_aggregate_user_image_attachments_with_split_text_events() -> None:
+    messages = aggregate_events_to_chat_messages(
+        [
+            {"type": "TEXT_MESSAGE_START", "message_id": "user-1", "role": "user"},
+            {"type": "TEXT_MESSAGE_CONTENT", "message_id": "user-1", "delta": "Describe this"},
+            {"type": "TEXT_MESSAGE_END", "message_id": "user-1"},
+            {
+                "type": "USER_MESSAGE",
+                "id": "user-1",
+                "role": "user",
+                "content": "",
+                "attachments": [
+                    {
+                        "filename": "photo.jpg",
+                        "content_type": "image/jpeg",
+                        "data": "b3JpZ2luYWw=",
+                    }
+                ],
+            },
+        ]
+    )
+
+    assert len(messages) == 1
+    assert messages[0].id == "user-1"
+    assert messages[0].text == "Describe this"
+    assert messages[0].attachments[0].filename == "photo.jpg"
+    assert messages[0].attachments[0].data == "b3JpZ2luYWw="
+
+
 def test_pagination_tail_and_cursors() -> None:
     # Build 100 simple user messages (100 bubbles)
     events = [

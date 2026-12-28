@@ -32,6 +32,7 @@ import {
   type ArtifactInfo,
   type AttemptSummary,
   type ChatMessage,
+  type ImageAttachment,
   type AgentConfig,
   type HealthInspectInfo,
   type HealthMode,
@@ -1027,13 +1028,18 @@ export function ChatArea({
     }
     const textToSend = inputText;
     const imagesToSend = stagedImages;
+    const attachments: ImageAttachment[] = imagesToSend.map((file) => ({
+      filename: file.name,
+      content_type: file.type || "application/octet-stream",
+      file,
+    }));
     setInputText("");
     setStagedImages([]);
     isAtBottomRef.current = true;
     setIsAtBottom(true);
     scrollToBottom("smooth");
     try {
-      await sendMessage(textToSend, imagesToSend);
+      await sendMessage(textToSend, attachments);
     } catch {
       // Stream error will display in the alert banner
       setInputText(textToSend);

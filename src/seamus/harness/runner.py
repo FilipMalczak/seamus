@@ -1,6 +1,7 @@
 """Session agent execution runner, DeepAgent lifecycle, and AG-UI event broadcasting."""
 
 import asyncio
+import base64
 import contextlib
 import gc
 import hashlib
@@ -22,7 +23,7 @@ from ag_ui.core.events import (
     TextMessageEndEvent,
     TextMessageStartEvent,
 )
-from ag_ui.core.types import RunAgentInput, TextInputContent, UserMessage
+from ag_ui.core.types import DataSource, ImagePart, RunAgentInput, TextInputContent, UserMessage
 from ag_ui.encoder import EventEncoder
 from ag_ui_langgraph import LangGraphAgent
 from deepagents import create_deep_agent
@@ -4754,6 +4755,7 @@ class SessionAgentRunner:
         text: str,
         message_id: str | None = None,
         is_synthetic: bool = False,
+        attachments: list[tuple[str, str, bytes]] | None = None,
     ) -> str:
         """Dispatch a user message to the active thread and start execution."""
         active_task = self._active_task
@@ -4803,6 +4805,38 @@ class SessionAgentRunner:
                 )
                 raise SessionBusyError(msg)
 
+            user_msg_id = message_id or uuid4().hex
+            message_content: list[Any] = []
+            if text:
+                message_content.append(TextInputContent(text=text))
+            for filename, _mime_type, original_bytes in attachments or []:
+                from io import BytesIO
+
+                from PIL import Image
+
+                try:
+                    with Image.open(BytesIO(original_bytes)) as image:
+                        if getattr(image, "n_frames", 1) > 1:
+                            raise ValueError(
+                                f"Animated image '{filename}' cannot be used for inference."
+                            )
+                        image.seek(0)
+                        image.convert("RGB").save(png_buffer := BytesIO(), format="PNG")
+                except ValueError:
+                    raise
+                except Exception as exc:
+                    raise ValueError(f"Image '{filename}' is not a valid supported image.") from exc
+                encoded_image = base64.b64encode(png_buffer.getvalue()).decode("ascii")
+                data_url = f"data:image/png;base64,{encoded_image}"
+                message_content.append(
+                    ImagePart(source=DataSource(value=data_url, mime_type="image/png"))
+                )
+            inference_message = UserMessage(
+                id=user_msg_id,
+                role="user",
+                content=message_content,
+            )
+
             if self.session.paused:
                 await self._cancel_pending_tool_calls_for_interruption(thread)
                 self.session.paused = False
@@ -4841,26 +4875,38 @@ class SessionAgentRunner:
             thread.touch()
             self.session.touch()
 
-            user_msg_id = message_id or uuid4().hex
-            user_msg = UserMessage(
-                id=user_msg_id,
-                role="user",
-                content=[TextInputContent(text=text)],
-            )
-
-            # Record user message as AG-UI events in thread history so they replay on reconnect
-            user_start = TextMessageStartEvent(message_id=user_msg_id, role="user")
-            user_content = TextMessageContentEvent(message_id=user_msg_id, delta=text)
-            user_end = TextMessageEndEvent(message_id=user_msg_id)
-
-            thread.append_event(user_start)
-            thread.append_event(user_content)
-            thread.append_event(user_end)
+            if attachments:
+                user_event = {
+                    "type": "USER_MESSAGE",
+                    "id": user_msg_id,
+                    "role": "user",
+                    "content": text,
+                    "text": text,
+                    "attachments": [
+                        {
+                            "filename": name,
+                            "content_type": mime,
+                            "data": base64.b64encode(data).decode("ascii"),
+                        }
+                        for name, mime, data in attachments
+                    ],
+                }
+                thread.append_event(user_event)
+            else:
+                user_start = TextMessageStartEvent(message_id=user_msg_id, role="user")
+                user_content = TextMessageContentEvent(message_id=user_msg_id, delta=text)
+                user_end = TextMessageEndEvent(message_id=user_msg_id)
+                thread.append_event(user_start)
+                thread.append_event(user_content)
+                thread.append_event(user_end)
             self._record_naming_message(thread)
             await self._flush_unpersisted_events_to_sql(thread)
-            await self.broadcaster.broadcast(user_start)
-            await self.broadcaster.broadcast(user_content)
-            await self.broadcaster.broadcast(user_end)
+            if attachments:
+                await self.broadcaster.broadcast(user_event)
+            else:
+                await self.broadcaster.broadcast(user_start)
+                await self.broadcaster.broadcast(user_content)
+                await self.broadcaster.broadcast(user_end)
 
             logfire.info(
                 "Dispatched user input to thread {thread_id} in session {session_id}",
@@ -4871,7 +4917,7 @@ class SessionAgentRunner:
 
             # Start execution task in the background
             self._active_task = asyncio.create_task(
-                self._run_loop(thread=thread, user_message=user_msg)
+                self._run_loop(thread=thread, user_message=inference_message)
             )
 
             return user_msg_id

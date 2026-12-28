@@ -23,6 +23,7 @@ import type {
   HealthEventInfo,
   HealthInspectInfo,
   HiddenContentSummary,
+  ImageAttachment,
   MessagePart,
   SubagentRun,
   ToolCallRecord,
@@ -2277,16 +2278,27 @@ export function useThreadStream(
           activeToolGroupId = null;
           // Replayed user message
           const eventTime = getEventTimestamp(event);
-          const text = event.content?.[0]?.text || event.text || "";
+          const text =
+            (typeof event.content === "string" ? event.content : event.content?.[0]?.text) ||
+            event.text ||
+            "";
           const msgId = event.id || `user-${Date.now()}`;
           setMessages((prev) => {
-            if (prev.some((m) => m.id === msgId)) return prev;
+            const existing = prev.find((m) => m.id === msgId);
+            if (existing) {
+              return prev.map((message) =>
+                message.id === msgId
+                  ? { ...message, attachments: event.attachments || message.attachments }
+                  : message
+              );
+            }
             return [
               ...prev,
               {
                 id: msgId,
                 role: "user",
                 text,
+                attachments: event.attachments || [],
                 timestamp: eventTime,
               },
             ];
@@ -2953,9 +2965,9 @@ export function useThreadStream(
   );
 
   const sendMessage = useCallback(
-    async (text: string) => {
+    async (text: string, attachments: ImageAttachment[] = []) => {
       if (archived) return;
-      if (!agentId || !sessionId || !text.trim()) return;
+      if (!agentId || !sessionId || (!text.trim() && attachments.length === 0)) return;
 
       if (status !== "AWAITING_USER") {
         throw new Error(
@@ -2967,21 +2979,42 @@ export function useThreadStream(
       setStreamError(null);
       setStreamErrorDetails(null);
 
-      // Optimistically append user message to chat UI with deterministic messageId
       const userMsgId = `user-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-      const userMsg: ChatMessage = {
-        id: userMsgId,
-        role: "user",
-        text: text.trim(),
-        timestamp: new Date().toISOString(),
-      };
-      setMessages((prev) => [...prev, userMsg]);
-      setStatus("AWAITING_LLM");
-
       try {
-        await postUserInput(agentId, sessionId, text.trim(), userMsgId);
-      } catch (err: any) {
+        const attachmentData = await Promise.all(
+          attachments.map(
+            ({ file }) =>
+              new Promise<string>((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = () => {
+                  const result = String(reader.result ?? "");
+                  resolve(result.slice(result.indexOf(",") + 1));
+                };
+                reader.onerror = () => reject(reader.error ?? new Error("Could not read image."));
+                reader.readAsDataURL(file);
+              })
+          )
+        );
+
+        // Optimistically append user message to chat UI with deterministic messageId
+        const userMsg: ChatMessage = {
+          id: userMsgId,
+          role: "user",
+          text: text.trim(),
+          attachments: attachments.map((attachment, index) => ({
+            filename: attachment.filename,
+            content_type: attachment.content_type || "application/octet-stream",
+            data: attachmentData[index],
+          })),
+          timestamp: new Date().toISOString(),
+        };
+        setMessages((prev) => [...prev, userMsg]);
+        setStatus("AWAITING_LLM");
+
+        await postUserInput(agentId, sessionId, text.trim(), userMsgId, attachments);
+      } catch (err: unknown) {
         setStatus("AWAITING_USER");
+        setMessages((prev) => prev.filter((message) => message.id !== userMsgId));
         const errMsg = err instanceof Error ? err.message : String(err);
         setStreamError(errMsg);
         setStreamErrorDetails({

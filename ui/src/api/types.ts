@@ -671,6 +671,12 @@ export type HiddenContentSummary = {
   pixelKinds: HiddenContentPixelKind[];
 };
 
+export type ImageAttachment = {
+  filename: string;
+  content_type: string;
+  file: File;
+};
+
 export type ChatImageAttachment = {
   filename: string;
   content_type: string;
