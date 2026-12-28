@@ -13,9 +13,11 @@ Seamus runs LLM agents in disposable sandbox containers, records their work in G
 ## Quick start
 
 ```bash
-cp .env.template .env   # set OPENROUTER_API_KEY, or configure Ollama / steerable provider
+cp .env.template .env
 ./run.sh                # builds and starts the stack, opens http://localhost:3000
 ```
+
+Then configure everything else in the UI: inference provider and API key (Settings → Credentials), agents, skills, and the rest. Environment variables are only needed for infrastructure and bootstrap; see [FEATURES.md → Configuration & Reference](./FEATURES.md#configuration--reference) if you need them.
 
 | Requirement | Needed for |
 | :--- | :--- |
@@ -30,7 +32,7 @@ cp .env.template .env   # set OPENROUTER_API_KEY, or configure Ollama / steerabl
 | :--- | :--- |
 | **Agent** | A configured identity (persona, model, tools, daemons). Owns a Gitea organization. |
 | **Session** | One user intent. Owns its own Git repository and Sync PR. |
-| **Attempt** | An execution epoch inside a session (initial, retry, reconfigure, recovery). |
+| **Attempt** | A runtime attempt inside a session (initial, retry, reconfigure, recovery). |
 | **Thread** | A segment of a session in one mode or phase (`chat`, `plan/discuss`, `plan/make`, `plan/execute`). |
 
 Full feature list: [FEATURES.md](./FEATURES.md). Architectural decisions: [decisions/](./decisions/). Durable implementation knowledge: [knowledge/](./knowledge/).

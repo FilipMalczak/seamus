@@ -59,20 +59,38 @@ Seamus is an open, self-hosted, deep agent execution harness and developer works
 | **Interactive artifacts** | A2UI questionnaires, forms, and plans rendered in the UI. |
 | **Secrets** | OpenBao KV v2, referenced symbolically from agent config. |
 | **Skills** | `SKILL.md` files, discovered from bundled, workspace, project, and system directories. |
+| **Swappable components** | Todo, skills, subagents, and artifacts each offer `none`, `deepagents` (upstream), or `seamus` (custom) variants where applicable. |
 | **Inspection** | Agent Inspector and LMXML prompt views in the UI. |
 
 ### Architecture
 
 ```text
-React SPA (Nginx :3000)
-   │  REST + SSE  (/api/v-alpha/)
-   ▼
-FastAPI backend (:8000)
-   ├── SessionAgentRunner (DeepAgent runtime, Steerable/OpenRouter/Ollama providers)
-   ├── SQL store (SQLite or PostgreSQL): agents, sessions, attempts, threads, events, checkpoints
-   ├── Git persistence (Gitea): agent org → `agent` baseline, `session-{id}` repos, Sync PRs, mirrors
-   ├── OpenBao client: symbolic secret resolution, in memory only
-   └── OpenSandbox client → per-session container: /workspace (rw), /projects/* (rw), /artifacts (ro), skills (ro)
+┌──────────────────────────────────────────────────────────────────────────────────┐
+│ React SPA (Nginx :3000)                                                          │
+│ Chat · Plan tabs · Sidebar · Inspector · Changes                                 │
+└──────────────────────────────────────────────────────────────────────────────────┘
+                                          │ REST + SSE (/api/v-alpha/)
+                                          ▼
+┌──────────────────────────────────────────────────────────────────────────────────┐
+│ FastAPI backend (:8000)                                                          │
+│ SessionAgentRunner (DeepAgent runtime)                                           │
+│ Steerable · OpenRouter · Ollama providers                                        │
+└──────────────────────────────────────────────────────────────────────────────────┘
+                                          │
+                                          ▼
+┌────────────────────────────────────┐ ┌────────────────────────────────────┐ ┌────────────────────────────────────┐
+│ SQL store                          │ │ Gitea (:3001)                      │ │ OpenBao (:8200)                    │
+│ SQLite or PostgreSQL               │ │ agent org, session repos           │ │ KV v2 secrets                      │
+│ agents, sessions, attempts         │ │ Sync PRs, mirrors                  │ │ symbolic refs, resolved            │
+│ threads, events, checkpoints       │ │ checkpoint refs                    │ │ in memory only                     │
+└────────────────────────────────────┘ └────────────────────────────────────┘ └────────────────────────────────────┘
+                                          │
+                                          ▼
+┌──────────────────────────────────────────────────────────────────────────────────┐
+│ OpenSandbox → per-session container                                              │
+│ /workspace (rw)   /projects/* (rw)                                               │
+│ /artifacts (ro)   skills (ro)                                                    │
+└──────────────────────────────────────────────────────────────────────────────────┘
 ```
 
 ---
@@ -81,14 +99,23 @@ FastAPI backend (:8000)
 
 ### 1. Agent, Session, Attempt & Thread Architecture
 
-Seamus organizes work into a clean four-tiered entity hierarchy governed by the **Discrimination Rule** (*"A change of intent creates a Session. A change of execution epoch creates an Attempt. A change of operational mode/phase or Sync PR acceptance creates a Thread"*):
+Seamus organizes work into a clean four-tiered entity hierarchy governed by the **Discrimination Rule** (*"A change of intent creates a Session. A change of runtime attempt (retry, reconfigure, recovery) creates an Attempt. A change of operational mode/phase or Sync PR acceptance creates a Thread"*):
 
 - **Agent**: An autonomous software identity configured with a baseline **Persona** (such as `Coder`), inference configuration, custom system prompts, and tools. Each agent owns a dedicated Gitea organization (`agent-{agent_id.hex}`) isolating its baseline repository (`agent`) and session repositories.
 - **Session (Conversation)**: An isolated user-intent task and conversational context. A session creates a dedicated Git repository (`session-{session_id}`) within the agent organization, forked from the baseline `agent` repository (or from a parent session repository during session branching), executing on `main`, with its own cross-fork Sync PR, mounted external repo forks, and OpenSandbox mount key. Sessions support lifecycle states (`ACTIVE`, `KILLED`, `FAILED`), a single-session **Pause** toggle (blue **Pause** button next to **Kill Session** that lets currently executing tools finish and checkpoint before suspending new tools, inference requests, and daemons, renders queued tools as **Paused**, permits live reconfiguration, and lets a user message cancel pending tools and auto-resume), and **Granular Bidirectional Session Branching**, allowing you to fork a new child **intent** `Session` from any historical item either *before* or *after* the item with commit-level provenance.
-- **Attempt (Execution Epoch)**: An ordered, parent-linked execution epoch inside a `Session` (`trigger` in `initial`, `retry`, `reconfigure`, `recovery`). An `Attempt` owns the runtime config snapshot, `active_plan_id`, `AttemptStatus` (`ACTIVE`, `FAILED`, `SUPERSEDED`), and parent DAG provenance (`AttemptProvenance`), separating *what the user is trying to do* (`Session`) from *how the runtime executes it right now*. Autocontinue recovery, manual **Retry from here**, and execution-relevant config edits fork a new `Attempt` inside the same `Session` (using monotonic `rewind:` commits on `main` and `refs/seamus/attempts/{id}/tip` ref pinning) instead of multiplying `FAILED` sibling sessions or closing the Sync PR.
+- **Attempt**: An ordered, parent-linked attempt inside a `Session` (`trigger` in `initial`, `retry`, `reconfigure`, `recovery`). An `Attempt` owns the runtime config snapshot, `active_plan_id`, `AttemptStatus` (`ACTIVE`, `FAILED`, `SUPERSEDED`), and parent DAG provenance (`AttemptProvenance`), separating *what the user is trying to do* (`Session`) from *how the runtime executes it right now*. Autocontinue recovery, manual **Retry from here**, and execution-relevant config edits fork a new `Attempt` inside the same `Session` (using monotonic `rewind:` commits on `main` and `refs/seamus/attempts/{id}/tip` ref pinning) instead of multiplying `FAILED` sibling sessions or closing the Sync PR.
 - **Thread**: A sequential execution segment inside an `Attempt` (`attempt_id`) representing a discrete operational mode or plan phase. Only the most recent thread in the active head Attempt is open; earlier threads are sealed. Mode switches automatically close the active thread and spawn a fresh thread, reusing empty threads to eliminate clutter.
 - **Manual Session Ordering & Cross-Agent Session Moves**: The sidebar lists each agent's sessions in a persisted, operator-owned order. Drag a session onto a sibling to reorder it, drag it onto another agent's header (or use the **Move to agent…** action) to hand it to that agent, and the move carries the session's workspace directory, Gitea `session-{id}` repository and every `project-*` mount fork, usage-ledger rows, and sync state with it — the Sync PR is reopened in the target organization and the session's own config, attempts, threads and history are untouched. Busy sessions are refused with "Session is busy — pause or kill it first."; idle and paused sessions move, and a name clash in the target agent is resolved with a numeric suffix instead of being rejected.
 - **Collapsed Row Actions in the Sidebar**: Agent, session, and thread row actions (edit name, archive, delete, move, config) are collapsed behind a single rightmost sliders trigger (`Row actions`) in every tree node. Hovering, focusing, or tapping the trigger unfolds the action group inline to its left, pushing row content (including status pills and `+ New Session`) left; clicking any action folds it immediately, and the inline-edit accept tick stays visible beside the trigger. The agent row's `+ New Session` button remains outside the group ([0116](./decisions/0116-collapsed-row-action-group.md)).
+- **Agents as Flexible Session Containers**: An agent is a configuration plus a set of sessions, not a single task. Choose what each agent maps to to organize your work, for example:
+  - one agent per task;
+  - one agent per epic or group of related tasks;
+  - one agent per driving LLM;
+  - one agent per set of mounted repositories;
+  - one agent per persona.
+
+  New sessions start from the agent's configuration, and the agent's avatar and name make each group recognizable in the sidebar.
+- **Triple Naming**: Every agent has three identifiers: an immutable UUID (`id`), a generated slug (`generated_name`, created automatically when the agent is made), and an assigned slug (`custom_name`, set by you). Sessions and threads have no generated slug. They have an assigned slug (`custom_name`) and a naming-daemon slug (`daemon_name`) as the fallback. The display name uses the assigned slug first, then the generated or daemon slug. All slugs are lowercase `[a-z0-9]+(-[a-z0-9]+)*`.
 - **Dual Identifier Resolution**: Every Agent, Session, Attempt (UUID or 1-based index), and Thread can be addressed by its canonical identifier or by a human-readable URL-safe slug (e.g. `agent/frontend-bot/session/auth-refactor/thread/discuss-requirements`).
 
 ### 2. Multi-Container Execution & Filesystem Sandboxing
@@ -220,7 +247,7 @@ No more API keys leaked in git commits or environment logs:
 A desktop-grade React 19 single-page application built with Vite and TypeScript:
 
 - **Persisted Chat Focus Mode**: An icon-only toggle persists its browser-local preference across reloads (off by default when unset) and presents the Chat surface without changing the selected tab or URL, preserving mounted Chat and Terminal state. In standard mode the toggle sits beside the Chat tab; in focus mode it moves immediately before the coordinates in the chat header. Focus mode hides navigation controls and diagnostic transcript content, showing only ordinary user bubbles and assistant response text; focus history fetches page only eligible text for active and archived sessions/threads, and older eligible messages remain reachable. Toggling focus reloads history without reconnecting the shared live stream; leaving focus restores ordinary transcript pagination. In focused session view (`focusMode && isSessionView`), a session-wide **Conversation Map** rail sits to the right of the chat viewport (left of the focus right panel), summarizing normal user/assistant messages, thread-switch boundaries, and inline comments with viewport range highlighting and click/drag navigation across loaded and unloaded history. Its compact header keeps coordinates on the left and mode, budget, cost, and activity controls on the right of one row. Active paused sessions can be resumed directly from focus mode through the existing pause control. See [0127-03](./decisions/0127-03-SUPERSEDED-chat-focus-mode.md), [0129-02](./decisions/0129-02-chat-focus-mode-preference-and-header.md), [0130](./decisions/0130-focus-header-and-paused-resume.md), [0132](./decisions/0132-03-chat-focus-aware-pagination.md), and [0141](./decisions/0141-focused-session-conversation-map.md).
-- **Stable Agent Avatars**: Each agent has a locally generated SVG identity derived only from its immutable UUID. The same avatar appears in active/archived sidebar trees, assistant chat messages, and the corresponding Gitea organization logo. User and Seamus/bot chat messages use bundled local SVGs; daemon, supervisory, and synthetic messages retain role icons. No external image service or generated-avatar persistence is used. Team and Git-user avatars remain out of scope until those identities exist. See [0127-02](./decisions/0127-02-agent-avatars.md).
+- **Stable Agent Avatars**: Each agent has a locally generated SVG identity derived only from its immutable UUID, so the avatar stays the same across renames. Its distinct visual mnemonic lets you recognize which group of sessions you are looking at, which helps organize work by your own rules. The same avatar appears in active/archived sidebar trees, assistant chat messages, and the corresponding Gitea organization logo. User and Seamus/bot chat messages use bundled local SVGs; daemon, supervisory, and synthetic messages retain role icons. No external image service or generated-avatar persistence is used. Team and Git-user avatars remain out of scope until those identities exist. See [0127-02](./decisions/0127-02-agent-avatars.md).
 - **Portable Session Export & Import (`.seamus.tar.gz`)**: A gray **Export Session Archive** icon inside each session's `RowActionGroup` in the sidebar downloads a complete `.seamus.tar.gz` archive (`GET /api/v-alpha/agent/{agent}/session/{session}/export`, plus `/archive/.../export` for archived sessions) containing all session/attempt/thread state, events (including daemon answers and health/supervisory records), comments, external-repo checkpoints, mounted-PR metadata, LLM usage rows, LangGraph checkpoints/blobs, un-resolved configs, referenced `Credential` definitions (never resolving `${secret(...)}` values), and the workspace Git repository (`workspace.bundle` + uncommitted overlay), while excluding external `/projects/*` clones. An **Import Session Archive** icon inside each agent's `RowActionGroup` opens `ImportSessionModal` (`POST /api/v-alpha/agent/{agent}/sessions/import`) to upload an archive under a chosen landing agent, preserving unused UUIDs or minting fresh ones on collision while recording provenance in `Session.past_ids`, preserving existing target credentials, and surfacing any external-repo provisioning failure as a recoverable `FAILED` session. See [0143](./decisions/0143-session-export-import.md).
 - **Opt-In Session Status Grouping**: The navigation tree can group sessions under non-empty `IDLE`, `WORKING`, `FINISHED`, and `ERROR` headings without changing their persisted manual order within each group. Each heading is a collapsible toggle: clicking its chevron hides or reveals that agent's sessions in the group, persisted per agent and per Active/Archived mode in browser `localStorage` with the same mechanism as agent/session expansion (absent state renders expanded, corrupt state is ignored). Grouping is off by default; cross-agent moves remain available while same-agent sibling reordering is disabled in grouped mode. See [0117](./decisions/0117-session-status-grouping.md) and [0120](./decisions/0120-collapsible-status-groups.md).
 - **Awaiting-Interaction Emphasis in the Navigation Tree**: Open thread nodes whose status is `AWAITING_USER` render their green `OPEN` pill with a bold label, while running (`AWAITING_LLM`, `EXECUTING_TOOL`), error, and closed nodes keep the normal weight. See [0108](./decisions/0108-awaiting-thread-open-pill-emphasis.md).
@@ -274,7 +301,7 @@ Inspect exactly what the language model sees and executes via the UI `[Inspector
 - **Decomposed Composite Prompt Layers**: View the exact LMXML system prompt generated for the active turn, split cleanly into Scaffolding, Dynamic Runtime Context (paths, IDs, dates), and Custom Instructions, with one-click copy.
 - **Registered Tool Schemas, Semantic Label Badges & Interactive Disabling**: Interactive accordion displaying formatted JSON Schema parameter definitions for every tool exposed to the agent, augmented by semantic colored badges (`opensandbox`, `harness`, `planning`, `web`, `skills`) loaded from `tool_labeling.json` with interactive category filtering and a per-tool enable/disable checkbox in each card header persisted to `AgentConfig.disabled_tools`.
 - **Planning Tab**: Three stacked sections — the planning-implementation header, a collapsible **Todos** section (compact task cards for the active planning middleware), and a collapsible **Plan Document** section. Each collapsible section starts expanded when populated and collapsed when empty, and both show their item count / source path without expanding. The plan document is rendered in full with no inner scroll viewport, so it scrolls with the inspector page: `/workspace/plan.md` as Markdown wins, then `/workspace/plan.txt` verbatim, then the session's active plan artifact (`/artifacts/plans/<id>/plan.md (<title>)`) when artifacts are enabled. Plans above 2 MB are not truncated or clipped; the section shows an explicit "too large to display" notice with the document size instead of a partial body.
-- **Runtime Inference Parameters & Attempt Summaries**: Model identifier, base URL, sampling parameters, masked credential references, and per-session `attempts` execution-epoch history (`head_attempt_id`, `attempt_count`).
+- **Runtime Inference Parameters & Attempt Summaries**: Model identifier, base URL, sampling parameters, masked credential references, and per-session `attempts` history (`head_attempt_id`, `attempt_count`).
 - **Subagent Delegation Surface**: The Inspector reports the effective `subagents` mode plus the configured subagent roster (stock `general-purpose` when `deepagents`), so the delegated tool surface is visible next to the tool schemas.
 
 ### 10. Telemetry & Observability (Pydantic Logfire & OpenTelemetry)
@@ -588,6 +615,20 @@ Seamus reads environment variables from the host environment and your local `.en
 
 ---
 
+### Configurable Implementations
+
+Several agent components are swappable. Each variant is a value of an `AgentConfig` field, and `none` turns the component off:
+
+| Field | Options | Default | Component |
+| :--- | :--- | :--- | :--- |
+| `todo_implementation` | `none`, `deepagents`, `seamus` | `seamus` | Task list and planning middleware |
+| `skills_implementation` | `none`, `deepagents`, `seamus` | `seamus` | Skills discovery and disclosure |
+| `subagents` | `none`, `deepagents` | `deepagents` | Subagent delegation |
+| `web_search` | `none`, `duckduckgo` | `duckduckgo` | Web search tool |
+| `artifacts_implementation` | `none`, `seamus` | `seamus` | A2UI artifacts and interactive UI middleware |
+
+`deepagents` is the generic upstream implementation, usually close to unmodified. `seamus` is the custom LMXML-and-Seamus-aware implementation. Not every component offers every variant.
+
 ### Agent & Inference Configuration Schema (`AgentConfig` & `InferenceConfig`)
 
 The authoritative field definitions live in `src/seamus/config/models.py`. Key classes and their line numbers at the time of writing:
@@ -768,7 +809,7 @@ The backend exposes a clean, typed REST API under prefix `/api/v-alpha/`:
 - `POST /api/v-alpha/agent/{agent_id}/sessions/order`: Persists the agent's manual session order (`{"session_ids": [...]}`), requiring exactly the current non-archived session set; returns 204.
 - `POST /api/v-alpha/agent/{agent_id}/session/{session_id}/archive`: Checkpoints uncommitted changes, marks session repo and mount forks as archived in Gitea, and cleans up local clone.
 - `DELETE /api/v-alpha/agent/{agent_id}/session/{session_id}`: Hard-deletes session repo and external mount forks from Gitea and purges local clone.
-- `GET /api/v-alpha/agent/{agent_id}/session/{session_id}/attempts`: Lists all execution-epoch `Attempt` records for the session with status, trigger, index, and provenance.
+- `GET /api/v-alpha/agent/{agent_id}/session/{session_id}/attempts`: Lists all `Attempt` records for the session with status, trigger, index, and provenance.
 - `POST /api/v-alpha/agent/{agent_id}/session/{session_id}/attempts/retry`: Manually forks a new `RETRY` `Attempt` within the same session (optionally from `attempt_id`, `thread_id`, `target_id`, `position`), preserving sandbox/PR and reviving `FAILED` sessions if needed.
 - `GET /api/v-alpha/agent/{agent_id}/session/{session_id}/attempts/{attempt_id}`: Retrieves detailed `Attempt` metadata and constituent threads (addressed by UUID or 1-based index).
 - `GET /api/v-alpha/agents/{agent_id}/sessions/{session_id}/diff`: Returns live unified git diff of `data/` deliverables.
