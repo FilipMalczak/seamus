@@ -10,7 +10,7 @@ from pydantic import SecretStr
 
 from seamus.config.models import InferenceConfig, InferenceFormat, ReasoningEffort
 from seamus.harness.usage import PricingCatalog, get_pricing_catalog
-from seamus.providers.base import InferenceProvider, ModelBuildOptions
+from seamus.providers.base import InferenceProvider, ModelBuildOptions, ModelInfo
 from seamus.providers.chat_model import ReasoningChatOpenAI
 
 DEFAULT_OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
@@ -52,10 +52,10 @@ class OpenRouterProvider(InferenceProvider):
         """Warm the OpenRouter ``/models`` pricing and model catalog."""
         await self._catalog.ensure_loaded(base_url=self.effective_base_url())
 
-    async def list_models(self) -> list[str]:
-        """Return available OpenRouter model keys from the ``/models`` catalog."""
+    async def list_models(self) -> list[ModelInfo]:
+        """Return available OpenRouter models from the ``/models`` catalog."""
         await self._catalog.ensure_loaded(base_url=self.effective_base_url())
-        return self._catalog.list_models()
+        return [ModelInfo(name=name) for name in self._catalog.list_models()]
 
     def get_model(
         self,

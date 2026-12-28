@@ -11,7 +11,7 @@ from seamus.harness.steerable import (
     build_steerable_model,
     daemon_instance_id,
 )
-from seamus.providers.base import InferenceProvider, ModelBuildOptions
+from seamus.providers.base import InferenceProvider, ModelBuildOptions, ModelInfo
 
 
 class SteerableProvider(InferenceProvider):
@@ -26,9 +26,9 @@ class SteerableProvider(InferenceProvider):
         """Steerable models do not require an API key."""
         return False
 
-    async def list_models(self) -> list[str]:
-        """Return the canonical steerable model key."""
-        return [DEFAULT_STEERABLE_MODEL_NAME]
+    async def list_models(self) -> list[ModelInfo]:
+        """Return the canonical steerable model descriptor."""
+        return [ModelInfo(name=DEFAULT_STEERABLE_MODEL_NAME)]
 
     def get_model(
         self,

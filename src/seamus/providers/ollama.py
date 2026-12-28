@@ -14,12 +14,13 @@ import httpx
 from pydantic import SecretStr
 
 from seamus.config.models import InferenceConfig, InferenceFormat, ReasoningEffort
-from seamus.providers.base import InferenceProvider, ModelBuildOptions
+from seamus.providers.base import InferenceProvider, ModelBuildOptions, ModelInfo
 from seamus.providers.chat_model import ReasoningChatOpenAI
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_OLLAMA_BASE_URL = "http://localhost:11434/v1"
+OLLAMA_UPSTREAM_TAGS_URL = "https://ollama.com/api/tags"
 
 
 def _candidate_ollama_urls(base_url: str) -> list[str]:
@@ -167,35 +168,53 @@ class OllamaProvider(InferenceProvider):
         raw = (self._config.base_url or "").strip()
         return raw or DEFAULT_OLLAMA_BASE_URL
 
-    async def list_models(self) -> list[str]:
-        """List locally available models via Ollama's ``/api/tags`` endpoint."""
-        candidates = _candidate_ollama_urls(self.effective_base_url())
-        for cand in candidates:
-            tags_url = f"{_strip_v1(cand)}/api/tags"
-            try:
-                if self._http_client is not None:
-                    resp = await self._http_client.get(tags_url)
+    async def _fetch_tags(self, tags_url: str) -> list[str] | None:
+        try:
+            if self._http_client is not None:
+                resp = await self._http_client.get(tags_url)
+                resp.raise_for_status()
+                payload = resp.json()
+            else:
+                async with httpx.AsyncClient(timeout=5.0) as client:
+                    resp = await client.get(tags_url)
                     resp.raise_for_status()
                     payload = resp.json()
-                else:
-                    async with httpx.AsyncClient(timeout=5.0) as client:
-                        resp = await client.get(tags_url)
-                        resp.raise_for_status()
-                        payload = resp.json()
-                models_raw = payload.get("models") if isinstance(payload, Mapping) else None
-                if isinstance(models_raw, list):
-                    names = [
-                        item["name"]
-                        for item in models_raw
-                        if isinstance(item, Mapping)
-                        and isinstance(item.get("name"), str)
-                        and item["name"].strip()
-                    ]
-                    return names
-            except Exception:
-                logger.debug("Failed to query Ollama tags at %s", tags_url, exc_info=True)
-                continue
-        return []
+            models_raw = payload.get("models") if isinstance(payload, Mapping) else None
+            if isinstance(models_raw, list):
+                return [
+                    item["name"]
+                    for item in models_raw
+                    if isinstance(item, Mapping)
+                    and isinstance(item.get("name"), str)
+                    and item["name"].strip()
+                ]
+        except Exception:
+            logger.debug("Failed to query Ollama tags at %s", tags_url, exc_info=True)
+        return None
+
+    async def list_models(self, *, include_remote: bool = False) -> list[ModelInfo]:
+        """List locally pulled Ollama models, optionally including upstream library models."""
+        seen: set[str] = set()
+        names: list[str] = []
+
+        for cand in _candidate_ollama_urls(self.effective_base_url()):
+            local_names = await self._fetch_tags(f"{_strip_v1(cand)}/api/tags")
+            if local_names is not None:
+                for name in local_names:
+                    if name not in seen:
+                        seen.add(name)
+                        names.append(name)
+                break
+
+        if include_remote:
+            remote_names = await self._fetch_tags(OLLAMA_UPSTREAM_TAGS_URL)
+            if remote_names is not None:
+                for name in remote_names:
+                    if name not in seen:
+                        seen.add(name)
+                        names.append(name)
+
+        return [ModelInfo(name=name) for name in names]
 
     def get_model(
         self,

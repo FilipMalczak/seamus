@@ -13,10 +13,14 @@ export type SteerableConfig = {
   wait_timeout?: number;
 };
 
+export type ProviderModelInfo = {
+  name: string;
+};
+
 export type InferenceConfig = {
   provider: "openrouter" | "ollama" | "steerable";
   format?: "openrouter" | "ollama" | "steerable";
-  base_url: string;
+  base_url?: string;
   credential?: string | null;
   reasoning_effort?: ReasoningEffort;
   openrouter_session_tracking?: boolean;

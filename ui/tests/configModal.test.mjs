@@ -46,8 +46,7 @@ function makeConfig(overrides = {}) {
     artifacts_implementation: "seamus",
     system_prompt: null,
     inference: {
-      format: "openai",
-      base_url: "https://openrouter.ai/api/v1",
+      provider: "openrouter",
       credential: "openrouter",
       reasoning_effort: "default",
     },

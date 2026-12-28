@@ -120,7 +120,6 @@ export function ConfigModal({
     if (!base.inference || typeof base.inference !== "object") {
       base.inference = {
         provider: "openrouter",
-        base_url: "https://openrouter.ai/api/v1",
         credential: "openrouter",
       };
     }

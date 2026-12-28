@@ -24,6 +24,7 @@ import type {
   MountedRepoPullRequestInfo,
   OciInspectReport,
   PaginatedMessagesResponse,
+  ProviderModelInfo,
   RetryAttemptRequest,
   RunErrorInfo,
   SessionDetail,
@@ -82,6 +83,19 @@ async function handleResponse<T>(res: Response): Promise<T> {
 export async function getConfigTemplate(): Promise<ConfigTemplateResponse> {
   const res = await fetch(`${BASE_URL}/config-template`);
   return handleResponse<ConfigTemplateResponse>(res);
+}
+
+export async function listProviderModels(
+  provider: "openrouter" | "ollama" | "steerable",
+  options?: { includeRemote?: boolean }
+): Promise<ProviderModelInfo[]> {
+  const params = new URLSearchParams();
+  if (options?.includeRemote) {
+    params.set("include_remote", "true");
+  }
+  const qs = params.toString() ? `?${params.toString()}` : "";
+  const res = await fetch(`${BASE_URL}/providers/${encodeURIComponent(provider)}/models${qs}`);
+  return handleResponse<ProviderModelInfo[]>(res);
 }
 
 export async function getSystemInfo(): Promise<SystemInfoResponse> {

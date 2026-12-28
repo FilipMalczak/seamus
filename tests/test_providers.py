@@ -26,6 +26,7 @@ from seamus.harness.usage import (
 )
 from seamus.providers import (
     ModelBuildOptions,
+    ModelInfo,
     OllamaProvider,
     OpenRouterProvider,
     ReasoningChatOpenAI,
@@ -105,7 +106,10 @@ async def test_openrouter_provider_list_models_and_estimate_price() -> None:
             pricing_catalog=catalog,
         )
         models = await provider.list_models()
-        assert models == ["anthropic/claude-sonnet-4", "openrouter/unpriced-model"]
+        assert models == [
+            ModelInfo(name="anthropic/claude-sonnet-4"),
+            ModelInfo(name="openrouter/unpriced-model"),
+        ]
 
         # 500 uncached + 500 cached + 100 output
         price = provider.estimate_price(
@@ -178,6 +182,11 @@ async def test_ollama_provider_list_models_and_get_model(monkeypatch: pytest.Mon
                 200,
                 json={"models": [{"name": "llama3.2:3b"}, {"name": "gemma4:e4b"}]},
             )
+        if str(request.url) == "https://ollama.com/api/tags":
+            return httpx.Response(
+                200,
+                json={"models": [{"name": "gemma4:e4b"}, {"name": "gpt-oss:20b"}]},
+            )
         return httpx.Response(404)
 
     transport = httpx.MockTransport(_handler)
@@ -187,7 +196,14 @@ async def test_ollama_provider_list_models_and_get_model(monkeypatch: pytest.Mon
             http_client=client,
         )
         models = await provider.list_models()
-        assert models == ["llama3.2:3b", "gemma4:e4b"]
+        assert models == [ModelInfo(name="llama3.2:3b"), ModelInfo(name="gemma4:e4b")]
+
+        all_models = await provider.list_models(include_remote=True)
+        assert all_models == [
+            ModelInfo(name="llama3.2:3b"),
+            ModelInfo(name="gemma4:e4b"),
+            ModelInfo(name="gpt-oss:20b"),
+        ]
         assert provider.estimate_price("llama3.2:3b", input_tokens=100, output_tokens=50) is None
 
     class FakeResp:
@@ -220,7 +236,7 @@ async def test_steerable_provider_list_models_and_get_model() -> None:
     reset_steerable_registry()
     provider = SteerableProvider(InferenceConfig(provider=InferenceFormat.STEERABLE))
     models = await provider.list_models()
-    assert models == ["steerable"]
+    assert models == [ModelInfo(name="steerable")]
     assert provider.estimate_price("steerable", input_tokens=100, output_tokens=50) is None
 
     emitted: list[RawUsage] = []
@@ -236,3 +252,36 @@ async def test_steerable_provider_list_models_and_get_model() -> None:
     assert llm._usage_sink is not None
     assert get_steerable_registry().get("session:test:agent") is not None
     reset_steerable_registry()
+
+
+def test_providers_models_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
+    from fastapi.testclient import TestClient
+
+    from seamus.providers.ollama import OllamaProvider
+    from seamus.server.app import create_app
+
+    app = create_app()
+    client = TestClient(app)
+    res = client.get("/api/v-alpha/providers/steerable/models")
+    assert res.status_code == 200
+    assert res.json() == [{"name": "steerable"}]
+
+    seen_flags: list[bool] = []
+
+    async def _fake_list_models(
+        self: OllamaProvider, *, include_remote: bool = False
+    ) -> list[ModelInfo]:
+        seen_flags.append(include_remote)
+        if include_remote:
+            return [ModelInfo(name="llama3.2:3b"), ModelInfo(name="gpt-oss:20b")]
+        return [ModelInfo(name="llama3.2:3b")]
+
+    monkeypatch.setattr(OllamaProvider, "list_models", _fake_list_models)
+    res_local = client.get("/api/v-alpha/providers/ollama/models")
+    assert res_local.status_code == 200
+    assert res_local.json() == [{"name": "llama3.2:3b"}]
+
+    res_all = client.get("/api/v-alpha/providers/ollama/models?include_remote=true")
+    assert res_all.status_code == 200
+    assert res_all.json() == [{"name": "llama3.2:3b"}, {"name": "gpt-oss:20b"}]
+    assert seen_flags == [False, True]

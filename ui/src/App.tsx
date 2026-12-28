@@ -270,7 +270,6 @@ export function App() {
   const [modalConfig, setModalConfig] = useState<AgentConfig>({
     inference: {
       provider: "openrouter",
-      base_url: "https://openrouter.ai/api/v1",
       credential: "openrouter",
     },
     model_name: "openai/gpt-oss-120b",
@@ -658,7 +657,6 @@ export function App() {
       configTemplate || {
         inference: {
           provider: "openrouter",
-          base_url: "https://openrouter.ai/api/v1",
           credential: "openrouter",
         },
         model_name: "openai/gpt-oss-120b",

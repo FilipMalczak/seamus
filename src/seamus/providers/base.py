@@ -9,11 +9,18 @@ from decimal import Decimal
 from typing import TYPE_CHECKING
 
 from langchain_core.language_models.chat_models import BaseChatModel
+from pydantic import BaseModel
 
 from seamus.config.models import InferenceConfig, InferenceFormat
 
 if TYPE_CHECKING:
     from seamus.harness.usage import OpenRouterRequestContext, RawUsage
+
+
+class ModelInfo(BaseModel):
+    """Descriptor of a model exposed by an inference provider."""
+
+    name: str
 
 
 @dataclass(frozen=True)
@@ -63,8 +70,8 @@ class InferenceProvider(ABC):
         return None
 
     @abstractmethod
-    async def list_models(self) -> list[str]:
-        """Return the list of available model names/keys for this provider."""
+    async def list_models(self) -> list[ModelInfo]:
+        """Return the list of available models for this provider."""
 
     @abstractmethod
     def get_model(

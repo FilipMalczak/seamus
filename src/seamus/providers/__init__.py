@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from seamus.config.models import InferenceConfig, InferenceFormat
 from seamus.harness.usage import PricingCatalog
-from seamus.providers.base import InferenceProvider, ModelBuildOptions
+from seamus.providers.base import InferenceProvider, ModelBuildOptions, ModelInfo
 from seamus.providers.chat_model import (
     ReasoningChatOpenAI,
     _extract_reasoning_text,
@@ -33,6 +33,7 @@ def get_provider(
 __all__ = [
     "InferenceProvider",
     "ModelBuildOptions",
+    "ModelInfo",
     "OllamaProvider",
     "OpenRouterProvider",
     "ReasoningChatOpenAI",

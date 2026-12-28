@@ -132,7 +132,6 @@ export function DaemonsSection({
                   ensureDaemonField(d, "naming");
                   d.daemons.naming.provider = {
                     provider: "openrouter",
-                    base_url: "https://openrouter.ai/api/v1",
                     credential: "openrouter",
                   };
                 })
@@ -150,11 +149,9 @@ export function DaemonsSection({
       {hasCustomDaemonProvider && (
         <InferenceProviderFields
           format={namingProvider?.provider ?? namingProvider?.format ?? "openrouter"}
-          baseUrl={namingProvider?.base_url ?? ""}
           credential={namingProvider?.credential ?? null}
           labels={{
             format: "Daemon Provider",
-            baseUrl: "Daemon Base URL",
             credential: "Daemon API Token Credential",
             clearBtn: "Clear",
             credentialPlaceholder: "-- Inherit from agent --",
@@ -164,12 +161,7 @@ export function DaemonsSection({
               ensureDaemonField(d, "naming", true);
               d.daemons.naming.provider.provider = val;
               delete d.daemons.naming.provider.format;
-            })
-          }
-          onChangeBaseUrl={(val) =>
-            updateDraft((d) => {
-              ensureDaemonField(d, "naming", true);
-              d.daemons.naming.provider.base_url = val;
+              delete d.daemons.naming.provider.base_url;
             })
           }
           onChangeCredential={(val) =>
@@ -276,7 +268,6 @@ export function DaemonsSection({
                   ensureDaemonField(d, "pr_description");
                   d.daemons.pr_description.provider = {
                     provider: "openrouter",
-                    base_url: "https://openrouter.ai/api/v1",
                     credential: "openrouter",
                   };
                 })
@@ -291,11 +282,9 @@ export function DaemonsSection({
       {hasCustomPrProvider && (
         <InferenceProviderFields
           format={prProvider?.provider ?? prProvider?.format ?? "openrouter"}
-          baseUrl={prProvider?.base_url ?? ""}
           credential={prProvider?.credential ?? null}
           labels={{
             format: "PR Daemon Provider",
-            baseUrl: "PR Daemon Base URL",
             credential: "PR Daemon API Token Credential",
             clearBtn: "Clear",
             credentialPlaceholder: "-- Inherit from agent --",
@@ -305,12 +294,7 @@ export function DaemonsSection({
               ensureDaemonField(d, "pr_description", true);
               d.daemons.pr_description.provider.provider = val;
               delete d.daemons.pr_description.provider.format;
-            })
-          }
-          onChangeBaseUrl={(val) =>
-            updateDraft((d) => {
-              ensureDaemonField(d, "pr_description", true);
-              d.daemons.pr_description.provider.base_url = val;
+              delete d.daemons.pr_description.provider.base_url;
             })
           }
           onChangeCredential={(val) =>

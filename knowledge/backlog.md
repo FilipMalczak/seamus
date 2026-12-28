@@ -38,10 +38,10 @@ Persistent record of work intentionally left outstanding across the project, mai
 - **Revisit Trigger**: When direct first-party API access to OpenAI, Anthropic, or Gemini (outside OpenRouter) is needed.
 - **Provenance**: [0148-provider-abstraction.md](../decisions/0148-provider-abstraction.md), `src/seamus/providers/`, `src/seamus/config/models.py`.
 
-### Model Modalities Metadata on `InferenceProvider`
-- **Description**: Extend `InferenceProvider` so each provider documents the input/output modalities supported by its models (e.g., text, vision/image, audio, tool use) alongside `list_models()`.
-- **Why Deferred**: Explicitly out of scope for the initial provider extraction ([0148-provider-abstraction.md](../decisions/0148-provider-abstraction.md)), which covers model listing, LangChain model construction, and price estimation.
-- **Revisit Trigger**: When multimodal inputs/outputs or capability-gated UI/agent features require querying model modalities from the provider.
+### Model Details (Modalities & Pricing) on `ModelInfo` and `InferenceProvider`
+- **Description**: Extend `ModelInfo` (currently `{name: str}`) and `InferenceProvider.list_models()` so each provider returns richer model metadata such as supported input/output modalities (e.g., text, vision/image, audio, tool use) and pricing details alongside the model name.
+- **Why Deferred**: Explicitly out of scope for the initial provider extraction ([0148-provider-abstraction.md](../decisions/0148-provider-abstraction.md)), which keeps `list_models()` as minimal `{name}` objects while establishing model listing, LangChain model construction, and fallback price estimation.
+- **Revisit Trigger**: When multimodal inputs/outputs, UI model-detail badges, or capability-gated agent features require querying model modalities or pricing from `list_models()`.
 - **Provenance**: [0148-provider-abstraction.md](../decisions/0148-provider-abstraction.md), `src/seamus/providers/base.py`.
 
 ### Per-Sandbox KVM MicroVMs with Native Docker Daemons and CoW Snapshots

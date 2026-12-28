@@ -1,6 +1,7 @@
-import type { AgentConfig } from "../../api/types";
+import { useEffect, useState } from "react";
+import { listProviderModels } from "../../api/client";
+import type { AgentConfig, ProviderModelInfo } from "../../api/types";
 import { InferenceProviderFields } from "./InferenceProviderFields";
-import { MODEL_PRESETS } from "./presets";
 
 interface ModelInferenceSectionProps {
   draft: Record<string, any>;
@@ -20,8 +21,6 @@ export function ModelInferenceSection({
     initialConfig.inference?.provider ??
     initialConfig.inference?.format ??
     "openrouter";
-  const currentBaseUrl =
-    draft.inference?.base_url ?? initialConfig.inference?.base_url ?? "";
   const currentCredential =
     draft.inference?.credential !== undefined
       ? draft.inference.credential
@@ -34,74 +33,132 @@ export function ModelInferenceSection({
     draft.inference?.openrouter_session_tracking ??
     initialConfig.inference?.openrouter_session_tracking ??
     true;
-  const isPresetModel = MODEL_PRESETS.includes(currentModel);
+
+  const isSteerable = currentFormat === "steerable";
+  const isOllama = currentFormat === "ollama";
+
+  const [showAllOllamaModels, setShowAllOllamaModels] = useState(false);
+  const [providerModels, setProviderModels] = useState<ProviderModelInfo[]>([]);
+  const [modelsLoading, setModelsLoading] = useState(false);
+
+  useEffect(() => {
+    if (isSteerable) {
+      setProviderModels([]);
+      setModelsLoading(false);
+      return;
+    }
+    const providerKey = isOllama ? "ollama" : "openrouter";
+    let cancelled = false;
+    setModelsLoading(true);
+    listProviderModels(providerKey, isOllama ? { includeRemote: showAllOllamaModels } : undefined)
+      .then((models) => {
+        if (!cancelled) {
+          setProviderModels(Array.isArray(models) ? models : []);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setProviderModels([]);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setModelsLoading(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [currentFormat, isOllama, isSteerable, showAllOllamaModels]);
+
+  const isListedModel = providerModels.some((m) => m.name === currentModel);
 
   return (
     <div className="config-form">
-      <div className="config-form-row">
-        <div className="config-field">
-          <label className="config-label">Model Preset / Catalog</label>
-          <select
-            className="config-select"
-            value={isPresetModel ? currentModel : "__custom__"}
-            onChange={(e) => {
-              const val = e.target.value;
-              if (val !== "__custom__") {
-                updateDraft((d) => {
-                  d.model_name = val;
-                });
-              }
-            }}
-          >
-            {MODEL_PRESETS.map((preset) => (
-              <option key={preset} value={preset}>
-                {preset}
+      {!isSteerable && (
+        <div className="config-form-row">
+          <div className="config-field">
+            <label className="config-label">
+              Provider Models {modelsLoading ? "(Loading...)" : ""}
+            </label>
+            <select
+              className="config-select"
+              value={isListedModel ? currentModel : "__custom__"}
+              onChange={(e) => {
+                const val = e.target.value;
+                if (val !== "__custom__") {
+                  updateDraft((d) => {
+                    d.model_name = val;
+                  });
+                }
+              }}
+            >
+              {providerModels.map((m) => (
+                <option key={m.name} value={m.name}>
+                  {m.name}
+                </option>
+              ))}
+              <option value="__custom__">
+                {providerModels.length === 0 && !modelsLoading
+                  ? "Custom model identifier (no catalog models)..."
+                  : "Custom model identifier..."}
               </option>
-            ))}
-            <option value="__custom__">Custom model identifier...</option>
-          </select>
-        </div>
+            </select>
+            {isOllama && (
+              <label className="config-checkbox-label" style={{ marginTop: "6px" }}>
+                <input
+                  type="checkbox"
+                  checked={showAllOllamaModels}
+                  onChange={(e) => setShowAllOllamaModels(e.target.checked)}
+                />
+                <span>
+                  Show all Ollama library models (uncheck to list pulled local models only)
+                </span>
+              </label>
+            )}
+          </div>
 
-        <div className="config-field">
-          <label className="config-label">Model Identifier</label>
-          <input
-            type="text"
-            className="config-input"
-            value={currentModel}
-            placeholder="e.g. openai/gpt-oss-120b"
-            onChange={(e) =>
-              updateDraft((d) => {
-                d.model_name = e.target.value;
-              })
-            }
-          />
-        </div>
+          <div className="config-field">
+            <label className="config-label">Model Identifier</label>
+            <input
+              type="text"
+              className="config-input"
+              value={currentModel}
+              placeholder="e.g. openai/gpt-oss-120b"
+              onChange={(e) =>
+                updateDraft((d) => {
+                  d.model_name = e.target.value;
+                })
+              }
+            />
+          </div>
 
-        <div className="config-field">
-          <label className="config-label">Reasoning Effort</label>
-          <select
-            className="config-select"
-            value={currentReasoningEffort}
-            onChange={(e) =>
-              updateDraft((d) => {
-                d.inference.reasoning_effort = e.target.value;
-              })
-            }
-          >
-            <option value="default">Default (Provider Decides)</option>
-            <option value="none">none (Reasoning Disabled)</option>
-            <option value="minimal">minimal</option>
-            <option value="low">low</option>
-            <option value="medium">medium</option>
-            <option value="high">high</option>
-            <option value="xhigh">xhigh</option>
-          </select>
+          <div className="config-field">
+            <label className="config-label">Reasoning Effort</label>
+            <select
+              className="config-select"
+              value={currentReasoningEffort}
+              onChange={(e) =>
+                updateDraft((d) => {
+                  if (!d.inference) d.inference = {};
+                  d.inference.reasoning_effort = e.target.value;
+                })
+              }
+            >
+              <option value="default">Default (Provider Decides)</option>
+              <option value="none">none (Reasoning Disabled)</option>
+              <option value="minimal">minimal</option>
+              <option value="low">low</option>
+              <option value="medium">medium</option>
+              <option value="high">high</option>
+              <option value="xhigh">xhigh</option>
+            </select>
+          </div>
         </div>
-      </div>
+      )}
 
       <InferenceProviderFields
         format={currentFormat}
-        baseUrl={currentBaseUrl}
         credential={currentCredential}
         sessionTracking={currentSessionTracking}
         onChangeFormat={(val) =>
@@ -109,12 +166,7 @@ export function ModelInferenceSection({
             if (!d.inference) d.inference = {};
             d.inference.provider = val;
             delete d.inference.format;
-          })
-        }
-        onChangeBaseUrl={(val) =>
-          updateDraft((d) => {
-            if (!d.inference) d.inference = {};
-            d.inference.base_url = val;
+            delete d.inference.base_url;
           })
         }
         onChangeCredential={(val) =>
