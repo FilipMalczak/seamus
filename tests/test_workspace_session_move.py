@@ -18,7 +18,7 @@ from seamus.persistence.workspace import GitWorkspaceError, GitWorkspaceManager
 def agent_config() -> AgentConfig:
     return AgentConfig(
         inference=InferenceConfig(
-            format=InferenceFormat.OPENAI,
+            provider=InferenceFormat.OPENROUTER,
             base_url="https://openrouter.ai/api/v1",
             credential="sk-test-key",
         ),

@@ -15,7 +15,11 @@ export function ModelInferenceSection({
 }: ModelInferenceSectionProps) {
   const currentModel = draft.model_name ?? initialConfig.model_name ?? "";
   const currentFormat =
-    draft.inference?.format ?? initialConfig.inference?.format ?? "openrouter";
+    draft.inference?.provider ??
+    draft.inference?.format ??
+    initialConfig.inference?.provider ??
+    initialConfig.inference?.format ??
+    "openrouter";
   const currentBaseUrl =
     draft.inference?.base_url ?? initialConfig.inference?.base_url ?? "";
   const currentCredential =
@@ -103,7 +107,8 @@ export function ModelInferenceSection({
         onChangeFormat={(val) =>
           updateDraft((d) => {
             if (!d.inference) d.inference = {};
-            d.inference.format = val;
+            d.inference.provider = val;
+            delete d.inference.format;
           })
         }
         onChangeBaseUrl={(val) =>

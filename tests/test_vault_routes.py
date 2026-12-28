@@ -26,7 +26,7 @@ def reset_globals() -> None:
     """Ensure clean isolation between tests."""
     template = AgentConfig(
         inference=InferenceConfig(
-            format=InferenceFormat.OPENAI,
+            provider=InferenceFormat.OPENROUTER,
             base_url="https://openrouter.ai/api/v1",
             credential="test-api-key",
         ),

@@ -262,7 +262,7 @@ class TestPrDescriptionDaemon:
             id=session_id,
             agent_id=agent_id,
             config=AgentConfig(
-                inference=InferenceConfig(format=InferenceFormat.STEERABLE),
+                inference=InferenceConfig(provider=InferenceFormat.STEERABLE),
                 model_name="steerable",
             ),
             threads={thread_id: thread},
@@ -296,7 +296,7 @@ class TestPrDescriptionDaemon:
         session = Session(
             agent_id=uuid4(),
             config=AgentConfig(
-                inference=InferenceConfig(format=InferenceFormat.STEERABLE),
+                inference=InferenceConfig(provider=InferenceFormat.STEERABLE),
                 model_name="steerable",
             ),
         )
@@ -323,7 +323,7 @@ class TestPrDescriptionDaemon:
         session = Session(
             agent_id=uuid4(),
             config=AgentConfig(
-                inference=InferenceConfig(format=InferenceFormat.STEERABLE),
+                inference=InferenceConfig(provider=InferenceFormat.STEERABLE),
                 model_name="steerable",
             ),
         )
@@ -367,7 +367,7 @@ class TestMountedRepoPrPersistenceAndManager:
         session_id = uuid4()
         now = datetime.now(UTC)
         cfg_json = AgentConfig(
-            inference=InferenceConfig(format=InferenceFormat.STEERABLE),
+            inference=InferenceConfig(provider=InferenceFormat.STEERABLE),
             model_name="steerable",
         ).model_dump(mode="json")
 
@@ -673,7 +673,7 @@ class TestSessionPrUsageSummary:
         thread_id = uuid4()
         now = datetime.now(UTC)
         cfg_json = AgentConfig(
-            inference=InferenceConfig(format=InferenceFormat.STEERABLE),
+            inference=InferenceConfig(provider=InferenceFormat.STEERABLE),
             model_name="steerable",
         ).model_dump(mode="json")
 

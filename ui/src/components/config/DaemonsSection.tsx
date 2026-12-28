@@ -131,7 +131,7 @@ export function DaemonsSection({
                 updateDraft((d) => {
                   ensureDaemonField(d, "naming");
                   d.daemons.naming.provider = {
-                    format: "openrouter",
+                    provider: "openrouter",
                     base_url: "https://openrouter.ai/api/v1",
                     credential: "openrouter",
                   };
@@ -149,11 +149,11 @@ export function DaemonsSection({
 
       {hasCustomDaemonProvider && (
         <InferenceProviderFields
-          format={namingProvider?.format ?? "openrouter"}
+          format={namingProvider?.provider ?? namingProvider?.format ?? "openrouter"}
           baseUrl={namingProvider?.base_url ?? ""}
           credential={namingProvider?.credential ?? null}
           labels={{
-            format: "Daemon Provider Format",
+            format: "Daemon Provider",
             baseUrl: "Daemon Base URL",
             credential: "Daemon API Token Credential",
             clearBtn: "Clear",
@@ -162,7 +162,8 @@ export function DaemonsSection({
           onChangeFormat={(val) =>
             updateDraft((d) => {
               ensureDaemonField(d, "naming", true);
-              d.daemons.naming.provider.format = val;
+              d.daemons.naming.provider.provider = val;
+              delete d.daemons.naming.provider.format;
             })
           }
           onChangeBaseUrl={(val) =>
@@ -274,7 +275,7 @@ export function DaemonsSection({
                 updateDraft((d) => {
                   ensureDaemonField(d, "pr_description");
                   d.daemons.pr_description.provider = {
-                    format: "openrouter",
+                    provider: "openrouter",
                     base_url: "https://openrouter.ai/api/v1",
                     credential: "openrouter",
                   };
@@ -289,11 +290,11 @@ export function DaemonsSection({
 
       {hasCustomPrProvider && (
         <InferenceProviderFields
-          format={prProvider?.format ?? "openrouter"}
+          format={prProvider?.provider ?? prProvider?.format ?? "openrouter"}
           baseUrl={prProvider?.base_url ?? ""}
           credential={prProvider?.credential ?? null}
           labels={{
-            format: "PR Daemon Provider Format",
+            format: "PR Daemon Provider",
             baseUrl: "PR Daemon Base URL",
             credential: "PR Daemon API Token Credential",
             clearBtn: "Clear",
@@ -302,7 +303,8 @@ export function DaemonsSection({
           onChangeFormat={(val) =>
             updateDraft((d) => {
               ensureDaemonField(d, "pr_description", true);
-              d.daemons.pr_description.provider.format = val;
+              d.daemons.pr_description.provider.provider = val;
+              delete d.daemons.pr_description.provider.format;
             })
           }
           onChangeBaseUrl={(val) =>

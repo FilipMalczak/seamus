@@ -1482,7 +1482,7 @@ def _steerable_to_inspect(instance: Any) -> SteerableInspectInfo:
 
 def _ensure_steerable_runner_initialized(agent: Any, session: Any) -> None:
     """Ensure the SessionAgentRunner is constructed so hydrated steerable instances exist."""
-    if session.config.inference.format == InferenceFormat.STEERABLE:
+    if session.config.inference.provider == InferenceFormat.STEERABLE:
         try:
             get_runner_registry().get_runner(session, agent=agent)
         except Exception:

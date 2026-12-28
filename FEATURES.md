@@ -635,7 +635,7 @@ class SteerableConfig(BaseModel):
 
 
 class InferenceConfig(BaseModel):
-    format: InferenceFormat = InferenceFormat.OPENROUTER
+    provider: InferenceFormat = InferenceFormat.OPENROUTER
     base_url: str = "https://openrouter.ai/api/v1"
     credential: str | None = None
     reasoning_effort: ReasoningEffort = ReasoningEffort.DEFAULT
@@ -700,10 +700,10 @@ class AgentConfig(BaseModel):
 
 #### Field Details
 
-- `inference.format`: Format of inference API (`openrouter` [default], `openai`, `ollama`, or `steerable`).
+- `inference.provider`: Inference provider (`openrouter` [default], `ollama`, or `steerable`; legacy `format` is accepted as an alias, and legacy `openai` + `openrouter.ai` configs auto-migrate to `openrouter`).
 - `inference.openrouter_session_tracking`: Sends UUID `session_id` in OpenRouter `extra_body` for sticky provider routing and prompt-cache affinity (default: `true`; applies only to `openrouter`).
-- `inference.base_url`: Target endpoint URL for inference API requests (presets: OpenRouter, OpenAI, and local Ollama `http://localhost:11434/v1`).
-- `inference.api_key`: API key or symbolic vault reference (`${secret('/path')}`). Optional when using Ollama (`ollama` format or port `11434`) and when using the steerable provider.
+- `inference.base_url`: Target endpoint URL for inference API requests (presets: OpenRouter and local Ollama `http://localhost:11434/v1`).
+- `inference.credential`: Credential ID for API token authentication. Optional when using Ollama or the steerable provider.
 - `inference.reasoning_effort`: Reasoning token tier for reasoning models (`default`, `none`, `minimal`, `low`, `medium`, `high`, `xhigh`). `"default"` leaves provider parameters untouched.
 - `inference.steerable.empty_queue_strategy`: Behaviour of a steerable model when its queue is empty (`wait` — the default —, `error`, or `repeat`).
 - `inference.steerable.default_response`: Text returned by the `repeat` strategy when the queue is empty (default: `"No scripted response available."`). Editable at runtime from the Inspector.

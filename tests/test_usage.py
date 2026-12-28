@@ -73,8 +73,8 @@ def test_normalize_raw_usage_openrouter_vs_openai() -> None:
     # Non-OpenRouter providers must NEVER claim provider cost even if a cost field is present.
     oai_usage = normalize_raw_usage(
         raw,
-        provider_format=InferenceFormat.OPENAI,
-        model="gpt-4o",
+        provider_format=InferenceFormat.OLLAMA,
+        model="llama3.2:3b",
         usage_source="response",
         generation_id="chatcmpl-1",
     )
@@ -169,15 +169,15 @@ def test_resolve_usage_cost_precedence_and_sentinels() -> None:
     assert cost is None
     assert src == "unavailable"
 
-    # 6. Plain OpenAI never uses OpenRouter catalog estimation.
-    raw_openai = RawUsage(
+    # 6. Non-OpenRouter never uses OpenRouter catalog estimation.
+    raw_ollama = RawUsage(
         model="anthropic/claude-sonnet-4",
-        provider_format=InferenceFormat.OPENAI,
+        provider_format=InferenceFormat.OLLAMA,
         input_tokens=1000,
         output_tokens=200,
         usage_source="response",
     )
-    cost, src = resolve_usage_cost(raw_openai, catalog=catalog)
+    cost, src = resolve_usage_cost(raw_ollama, catalog=catalog)
     assert cost is None
     assert src == "unavailable"
 
@@ -298,14 +298,14 @@ def test_reasoning_chat_openai_request_payload_openrouter_vs_openai() -> None:
     assert payload_no_track["extra_body"]["trace"]["trace_id"] == session_id.hex
     assert payload_no_track["extra_body"]["metadata"]["session_id"] == session_id.hex
 
-    # 3. Generic OpenAI -> completely untouched (even if context was accidentally set)
+    # 3. Non-OpenRouter -> completely untouched (even if context was accidentally set)
     llm_oai = ReasoningChatOpenAI(
-        model="gpt-4o",
-        api_key=SecretStr("sk-oai"),
-        base_url="https://api.openai.com/v1",
+        model="llama3.2:3b",
+        api_key=SecretStr("ollama"),
+        base_url="http://localhost:11434/v1",
         stream_usage=True,
     )
-    llm_oai._provider_format = InferenceFormat.OPENAI
+    llm_oai._provider_format = InferenceFormat.OLLAMA
     llm_oai._openrouter_request_context = llm_or._openrouter_request_context
     payload_oai = llm_oai._get_request_payload("hello")
     assert "user" not in payload_oai
@@ -413,7 +413,7 @@ async def test_daemons_flush_usage_even_on_null_or_no_retry(
 
     cfg = AgentConfig(
         inference=InferenceConfig(
-            format=InferenceFormat.STEERABLE,
+            provider=InferenceFormat.STEERABLE,
             base_url="https://openrouter.ai/api/v1",
         ),
         model_name="steerable",
@@ -422,7 +422,7 @@ async def test_daemons_flush_usage_even_on_null_or_no_retry(
                 enabled=True,
                 model="openai/gpt-oss-20b",
                 provider=InferenceConfig(
-                    format=InferenceFormat.OPENROUTER,
+                    provider=InferenceFormat.OPENROUTER,
                     base_url="https://openrouter.ai/api/v1",
                     credential="cred",
                 ),
@@ -433,7 +433,7 @@ async def test_daemons_flush_usage_even_on_null_or_no_retry(
                 enabled=True,
                 model="openai/gpt-oss-120b",
                 provider=InferenceConfig(
-                    format=InferenceFormat.OPENROUTER,
+                    provider=InferenceFormat.OPENROUTER,
                     base_url="https://openrouter.ai/api/v1",
                     credential="cred",
                 ),

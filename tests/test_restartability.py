@@ -51,7 +51,7 @@ from seamus.vault.models import VaultSettings
 def _test_agent_config() -> AgentConfig:
     return AgentConfig(
         inference=InferenceConfig(
-            format=InferenceFormat.OPENAI,
+            provider=InferenceFormat.OPENROUTER,
             base_url="https://openrouter.ai/api/v1",
             credential="sk-test-key",
         ),

@@ -119,7 +119,7 @@ export function ConfigModal({
       : JSON.parse(JSON.stringify(initialConfig));
     if (!base.inference || typeof base.inference !== "object") {
       base.inference = {
-        format: "openai",
+        provider: "openrouter",
         base_url: "https://openrouter.ai/api/v1",
         credential: "openrouter",
       };
@@ -212,7 +212,12 @@ export function ConfigModal({
 
   const draft = parsedDraft ?? initialConfig;
   const currentModel = draft.model_name ?? initialConfig.model_name ?? "";
-  const currentFormat = draft.inference?.format ?? initialConfig.inference?.format ?? "openai";
+  const currentFormat =
+    draft.inference?.provider ??
+    draft.inference?.format ??
+    initialConfig.inference?.provider ??
+    initialConfig.inference?.format ??
+    "openrouter";
   const currentMode = draft.mode ?? initialConfig.mode ?? "plan";
   const repoCount = Array.isArray(draft.repositories) ? draft.repositories.length : 0;
   const rulesCount = Array.isArray(draft.rules_patterns) ? draft.rules_patterns.length : 0;

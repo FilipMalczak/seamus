@@ -106,7 +106,7 @@ def test_reasoning_effort_is_not_forwarded_to_the_steerable_provider() -> None:
 
     config = AgentConfig(
         inference=InferenceConfig(
-            format=InferenceFormat.STEERABLE,
+            provider=InferenceFormat.STEERABLE,
             base_url="http://localhost:1/v1",
             reasoning_effort=ReasoningEffort.HIGH,
         ),

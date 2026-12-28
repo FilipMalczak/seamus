@@ -30,7 +30,7 @@ export function InferenceProviderFields({
   onChangeCredential,
   onChangeSessionTracking,
 }: InferenceProviderFieldsProps) {
-  const formatLabel = labels?.format ?? "Inference Format";
+  const formatLabel = labels?.format ?? "Provider";
   const baseUrlLabel = labels?.baseUrl ?? "Base URL";
   const credentialLabel = labels?.credential ?? "API Token Credential";
   const clearBtnLabel = labels?.clearBtn ?? "Clear (set null)";
@@ -48,7 +48,6 @@ export function InferenceProviderFields({
             onChange={(e) => onChangeFormat(e.target.value)}
           >
             <option value="openrouter">openrouter (OpenRouter)</option>
-            <option value="openai">openai (OpenAI-compatible)</option>
             <option value="ollama">ollama (Local Ollama)</option>
             <option value="steerable">steerable (Scripted Responses)</option>
           </select>
@@ -65,7 +64,7 @@ export function InferenceProviderFields({
                   className={`config-preset-pill ${baseUrl === p.url ? "active" : ""}`}
                   onClick={() => {
                     onChangeBaseUrl(p.url);
-                    onChangeFormat(p.format);
+                    onChangeFormat(p.provider);
                   }}
                 >
                   {p.label}

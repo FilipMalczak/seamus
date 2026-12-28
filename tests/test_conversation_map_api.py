@@ -32,7 +32,7 @@ from seamus.server.schemas import (
 def reset_globals() -> None:
     template = AgentConfig(
         inference=InferenceConfig(
-            format=InferenceFormat.OPENAI,
+            provider=InferenceFormat.OPENROUTER,
             base_url="https://openrouter.ai/api/v1",
             credential="test-api-key",
         ),
@@ -156,7 +156,7 @@ def test_session_conversation_map_endpoint_spans_threads_and_comments(
     store = get_harness_store()
     cfg = AgentConfig(
         inference=InferenceConfig(
-            format=InferenceFormat.OPENAI,
+            provider=InferenceFormat.OPENROUTER,
             base_url="https://openrouter.ai/api/v1",
             credential="test-api-key",
         ),

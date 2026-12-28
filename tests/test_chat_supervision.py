@@ -613,7 +613,7 @@ async def test_invoke_daemon_does_not_leak_parent_langgraph_callbacks() -> None:
     inst.push(SteerableResponse(text='{"status": "needs_more_context"}'))
 
     provider = InferenceConfig(
-        format=InferenceFormat.STEERABLE,
+        provider=InferenceFormat.STEERABLE,
         base_url="https://openrouter.ai/api/v1",
         steerable=cfg,
     )

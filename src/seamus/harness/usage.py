@@ -9,13 +9,16 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID
 
 import httpx
 from pydantic import BaseModel, Field
 
 from seamus.config.models import InferenceFormat
+
+if TYPE_CHECKING:
+    from seamus.providers.base import InferenceProvider
 
 logger = logging.getLogger(__name__)
 
@@ -230,21 +233,30 @@ def normalize_raw_usage(
 def resolve_usage_cost(
     raw: RawUsage,
     *,
+    provider: InferenceProvider | None = None,
     catalog: PricingCatalog | None = None,
 ) -> tuple[Decimal | None, CostSource]:
     """Resolve monetary USD cost and provenance following provider > estimated > unavailable."""
-    if raw.provider_format == InferenceFormat.OPENROUTER:
-        if raw.provider_cost_usd is not None:
-            return raw.provider_cost_usd, "provider"
-        if catalog is not None:
-            estimated = catalog.estimate(
-                raw.model,
-                input_tokens=raw.input_tokens,
-                output_tokens=raw.output_tokens,
-                cached_input_tokens=raw.cached_input_tokens,
-            )
-            if estimated is not None:
-                return estimated, "estimated"
+    if raw.provider_format == InferenceFormat.OPENROUTER and raw.provider_cost_usd is not None:
+        return raw.provider_cost_usd, "provider"
+    if provider is not None:
+        estimated = provider.estimate_price(
+            raw.model,
+            input_tokens=raw.input_tokens,
+            output_tokens=raw.output_tokens,
+            cached_input_tokens=raw.cached_input_tokens,
+        )
+        if estimated is not None:
+            return estimated, "estimated"
+    elif raw.provider_format == InferenceFormat.OPENROUTER and catalog is not None:
+        estimated = catalog.estimate(
+            raw.model,
+            input_tokens=raw.input_tokens,
+            output_tokens=raw.output_tokens,
+            cached_input_tokens=raw.cached_input_tokens,
+        )
+        if estimated is not None:
+            return estimated, "estimated"
     return None, "unavailable"
 
 
@@ -297,15 +309,28 @@ class PricingCatalog:
         self._ttl_seconds = max(0.0, ttl_seconds)
         self._http_client = http_client
         self._models: dict[str, dict[str, str]] = {}
+        self._model_ids: list[str] = []
         self._fetched_at: datetime | None = None
         self._lock = asyncio.Lock()
 
     def _is_fresh(self, now: datetime) -> bool:
-        if self._fetched_at is None or not self._models:
+        if self._fetched_at is None or not (self._models or self._model_ids):
             return False
         return (now - self._fetched_at).total_seconds() < self._ttl_seconds
 
-    def _hydrate_from_payload(self, models: Mapping[str, Any], fetched_at: datetime) -> None:
+    def list_models(self) -> list[str]:
+        """Return known OpenRouter model IDs from the cached catalog."""
+        if self._model_ids:
+            return list(self._model_ids)
+        return sorted(self._models.keys())
+
+    def _hydrate_from_payload(
+        self,
+        models: Mapping[str, Any],
+        fetched_at: datetime,
+        *,
+        model_ids: list[str] | None = None,
+    ) -> None:
         normalized: dict[str, dict[str, str]] = {}
         for model_id, entry in models.items():
             if not isinstance(model_id, str) or not isinstance(entry, Mapping):
@@ -320,6 +345,10 @@ class PricingCatalog:
         if normalized:
             self._models = normalized
             self._fetched_at = fetched_at
+        if model_ids:
+            self._model_ids = list(model_ids)
+        elif normalized and not self._model_ids:
+            self._model_ids = sorted(normalized.keys())
 
     async def ensure_loaded(
         self,
@@ -363,6 +392,7 @@ class PricingCatalog:
 
             models_url = f"{base_url.rstrip('/')}/models"
             fetched_models: dict[str, dict[str, str]] = {}
+            fetched_model_ids: list[str] = []
             try:
                 if self._http_client is not None:
                     resp = await self._http_client.get(models_url)
@@ -380,6 +410,8 @@ class PricingCatalog:
                         if not isinstance(item, Mapping):
                             continue
                         model_id = item.get("id")
+                        if isinstance(model_id, str) and model_id.strip():
+                            fetched_model_ids.append(model_id)
                         pricing = item.get("pricing")
                         if not isinstance(model_id, str) or not isinstance(pricing, Mapping):
                             continue
@@ -398,10 +430,14 @@ class PricingCatalog:
                 )
                 return
 
-            if not fetched_models:
+            if not fetched_models and not fetched_model_ids:
                 return
 
-            self._hydrate_from_payload(fetched_models, now)
+            self._hydrate_from_payload(
+                fetched_models,
+                now,
+                model_ids=fetched_model_ids,
+            )
             if repo is not None:
                 try:
                     async with repo.db.transaction() as conn:

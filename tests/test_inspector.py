@@ -33,7 +33,7 @@ def reset_globals() -> None:
     """Ensure clean isolation between tests."""
     template = AgentConfig(
         inference=InferenceConfig(
-            format=InferenceFormat.OPENAI,
+            provider=InferenceFormat.OPENROUTER,
             base_url="https://openrouter.ai/api/v1",
             credential="test-api-key",
         ),
@@ -102,7 +102,7 @@ def test_budget_block_present_live_and_none_for_read_only() -> None:
     reset_harness_store(store)
     config = AgentConfig(
         inference=InferenceConfig(
-            format=InferenceFormat.OPENAI,
+            provider=InferenceFormat.OPENROUTER,
             base_url="https://openrouter.ai/api/v1",
             credential="sk-secret-key-12345",
         ),
@@ -151,7 +151,7 @@ def test_build_agent_inspect_report(tmp_path: pytest.MonkeyPatch) -> None:
 
     config = AgentConfig(
         inference=InferenceConfig(
-            format=InferenceFormat.OPENAI,
+            provider=InferenceFormat.OPENROUTER,
             base_url="https://openrouter.ai/api/v1",
             credential="sk-secret-key-12345",
         ),
@@ -202,7 +202,7 @@ def _write_plan_file(data_dir: Path, name: str, content: str) -> None:
 def _plan_test_config() -> AgentConfig:
     return AgentConfig(
         inference=InferenceConfig(
-            format=InferenceFormat.OPENAI,
+            provider=InferenceFormat.OPENROUTER,
             base_url="https://openrouter.ai/api/v1",
             credential="sk-secret-key-12345",
         ),
@@ -487,7 +487,7 @@ def test_inspect_extracts_todos_from_workspace() -> None:
 
     config = AgentConfig(
         inference=InferenceConfig(
-            format=InferenceFormat.OPENAI,
+            provider=InferenceFormat.OPENROUTER,
             base_url="https://openrouter.ai/api/v1",
             credential="sk-secret-key-12345",
         ),
@@ -532,7 +532,7 @@ def test_extract_thread_todos_from_jsonplus_checkpoints() -> None:
 
     config = AgentConfig(
         inference=InferenceConfig(
-            format=InferenceFormat.OPENAI,
+            provider=InferenceFormat.OPENROUTER,
             base_url="https://openrouter.ai/api/v1",
             credential="sk-secret-key-12345",
         ),
@@ -889,7 +889,7 @@ def test_inspector_web_search_filtering() -> None:
 
     config_enabled = AgentConfig(
         inference=InferenceConfig(
-            format=InferenceFormat.OPENAI,
+            provider=InferenceFormat.OPENROUTER,
             base_url="https://openrouter.ai/api/v1",
             credential="sk-secret-key-12345",
         ),
@@ -913,7 +913,7 @@ def test_inspector_web_search_filtering() -> None:
         str(agent.id),
         config=AgentConfig(
             inference=InferenceConfig(
-                format=InferenceFormat.OPENAI,
+                provider=InferenceFormat.OPENROUTER,
                 base_url="https://openrouter.ai/api/v1",
                 credential="sk-secret-key-12345",
             ),
@@ -964,7 +964,7 @@ def test_inspector_snapshot_includes_attempts_metadata() -> None:
 
     cfg = AgentConfig(
         inference=InferenceConfig(
-            format=InferenceFormat.OPENAI,
+            provider=InferenceFormat.OPENROUTER,
             base_url="https://openrouter.ai/api/v1",
             credential="sk-secret-key-12345",
         ),

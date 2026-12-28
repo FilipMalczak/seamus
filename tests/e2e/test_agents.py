@@ -29,7 +29,7 @@ async def test_agent_creation_derives_its_config_from_the_template(
     body = res.json()
     assert body["name"] == "derived-agent"
     assert body["config"]["model_name"] == "steerable-model"
-    assert body["config"]["inference"]["format"] == InferenceFormat.STEERABLE.value
+    assert body["config"]["inference"]["provider"] == InferenceFormat.STEERABLE.value
 
 
 @pytest.mark.asyncio

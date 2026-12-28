@@ -79,7 +79,7 @@ def test_system_settings_recursion_limit_default_and_runner_resolution() -> None
     try:
         cfg = AgentConfig(
             inference=InferenceConfig(
-                format=InferenceFormat.STEERABLE, base_url="http://steerable"
+                provider=InferenceFormat.STEERABLE, base_url="http://steerable"
             ),
             model_name="test-model",
         )

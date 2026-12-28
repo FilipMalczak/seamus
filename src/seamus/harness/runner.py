@@ -9,8 +9,6 @@ import logging
 import os
 import time
 import traceback
-import urllib.error
-import urllib.request
 from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -36,15 +34,14 @@ from langchain.agents.middleware.todo import (
 )
 from langchain.agents.middleware.types import AgentMiddleware, ContextT, ResponseT
 from langchain.tools import ToolRuntime
+from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import HumanMessage, ToolMessage
-from langchain_core.outputs import ChatGenerationChunk, ChatResult
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import StructuredTool
-from langchain_openai import ChatOpenAI
 from langgraph.errors import GraphDrained, GraphRecursionError
 from langgraph.runtime import RunControl
 from langgraph.types import Command
-from pydantic import BaseModel, Field, PrivateAttr, SecretStr, model_validator
+from pydantic import BaseModel, Field, SecretStr, model_validator
 
 from seamus.config.models import (
     AgentConfig,
@@ -174,7 +171,6 @@ from seamus.harness.skills import (
 from seamus.harness.steerable import (
     SteerableChatModel,
     agent_instance_id,
-    build_steerable_model,
     daemon_instance_id,
     get_steerable_registry,
 )
@@ -190,10 +186,7 @@ from seamus.harness.usage import (
     UsageBuffer,
     UsageRecord,
     UsageRole,
-    UsageSource,
     get_pricing_catalog,
-    has_meaningful_usage,
-    normalize_raw_usage,
     resolve_usage_cost,
 )
 from seamus.harness.web_search import (
@@ -211,7 +204,23 @@ from seamus.persistence import (
     serialize_event_for_storage,
     subagent_run_id_of,
 )
+from seamus.providers import (
+    ModelBuildOptions,
+    get_provider,
+)
+from seamus.providers import (
+    ReasoningChatOpenAI as ReasoningChatOpenAI,
+)
+from seamus.providers import (
+    _extract_reasoning_text as _extract_reasoning_text,  # noqa: F401
+)
+from seamus.providers import (
+    _normalize_wire_messages as _normalize_wire_messages,  # noqa: F401
+)
+from seamus.providers.ollama import ensure_ollama_model
 from seamus.vault import get_default_vault_client
+
+_ensure_ollama_model = ensure_ollama_model
 
 logger = logging.getLogger(__name__)
 
@@ -283,255 +292,6 @@ def _find_pending_tool_calls_from_events(events: Sequence[Any]) -> list[tuple[st
         seen.add(tc_id)
         pending.append((tc_id, tc_name))
     return pending
-
-
-def _extract_reasoning_text(payload: Mapping[str, Any]) -> str | None:
-    """Extract reasoning text from OpenAI-compatible or OpenRouter message/delta payloads."""
-    for key in ("reasoning", "reasoning_content"):
-        val = payload.get(key)
-        if isinstance(val, str) and val:
-            return val
-
-    details = payload.get("reasoning_details")
-    if isinstance(details, list):
-        parts: list[str] = []
-        for item in details:
-            if isinstance(item, Mapping):
-                text = item.get("text") or item.get("summary")
-                if isinstance(text, str) and text:
-                    parts.append(text)
-        if parts:
-            return "".join(parts)
-
-    return None
-
-
-def _ensure_ollama_model(base_url: str, model_name: str) -> str:
-    """Perform healthcheck on Ollama and ensure model is running / loaded into memory.
-
-    Returns the effective base URL (auto-resolving localhost to host.docker.internal
-    if running inside a container and localhost refuses connection).
-    Returns the effective base URL (auto-resolving localhost to internal docker
-    service 'ollama' or 'host.docker.internal' if running in a container).
-    """
-    candidates = [base_url]
-    parsed_base = base_url.strip().rstrip("/")
-    if "localhost" in parsed_base or "127.0.0.1" in parsed_base:
-        docker_service_url = parsed_base.replace("localhost", "ollama").replace(
-            "127.0.0.1", "ollama"
-        )
-        if docker_service_url not in candidates:
-            candidates.append(docker_service_url)
-        docker_host_url = parsed_base.replace("localhost", "host.docker.internal").replace(
-            "127.0.0.1", "host.docker.internal"
-        )
-        if docker_host_url not in candidates:
-            candidates.append(docker_host_url)
-
-    last_exc: Exception | None = None
-    for cand in candidates:
-        ollama_base = cand.strip().rstrip("/").removesuffix("/v1").rstrip("/")
-        try:
-            req = urllib.request.Request(
-                f"{ollama_base}/api/generate",
-                data=json.dumps({"model": model_name}).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-            )
-            with urllib.request.urlopen(req, timeout=30) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-                if isinstance(data, dict) and "error" in data:
-                    err_msg = str(data["error"])
-                    if "not found" in err_msg.lower():
-                        # Auto-pull model if missing
-                        try:
-                            pull_req = urllib.request.Request(
-                                f"{ollama_base}/api/pull",
-                                data=json.dumps({"model": model_name, "stream": False}).encode(
-                                    "utf-8"
-                                ),
-                                headers={"Content-Type": "application/json"},
-                            )
-                            with urllib.request.urlopen(pull_req, timeout=600):
-                                pass
-                            # Retry generate to load model into memory
-                            with urllib.request.urlopen(req, timeout=60) as retry_resp:
-                                retry_data = json.loads(retry_resp.read().decode("utf-8"))
-                                if isinstance(retry_data, dict) and "error" in retry_data:
-                                    raise RuntimeError(
-                                        f"Failed to run model '{model_name}' on Ollama after pull: "
-                                        f"{retry_data['error']}"
-                                    )
-                                return cand
-                        except Exception as pull_exc:
-                            raise RuntimeError(
-                                f"Failed to pull and run model '{model_name}' on Ollama: {pull_exc}"
-                            ) from pull_exc
-                    raise RuntimeError(
-                        f"Failed to run model '{model_name}' on Ollama: {data['error']}"
-                    )
-            return cand
-        except urllib.error.HTTPError as exc:
-            err_msg = ""
-            try:
-                err_data = json.loads(exc.read().decode("utf-8"))
-                if isinstance(err_data, dict):
-                    err_msg = str(err_data.get("error", ""))
-            except Exception:
-                err_msg = str(exc)
-
-            if exc.code == 404 and "not found" in err_msg.lower():
-                try:
-                    pull_req = urllib.request.Request(
-                        f"{ollama_base}/api/pull",
-                        data=json.dumps({"model": model_name, "stream": False}).encode("utf-8"),
-                        headers={"Content-Type": "application/json"},
-                    )
-                    with urllib.request.urlopen(pull_req, timeout=600):
-                        pass
-                    with urllib.request.urlopen(req, timeout=60) as retry_resp:
-                        retry_data = json.loads(retry_resp.read().decode("utf-8"))
-                        if isinstance(retry_data, dict) and "error" in retry_data:
-                            raise RuntimeError(
-                                f"Failed to run model '{model_name}' on Ollama after pull: "
-                                f"{retry_data['error']}"
-                            )
-                        return cand
-                except Exception as pull_exc:
-                    raise RuntimeError(
-                        f"Failed to pull and run model '{model_name}' on Ollama: {pull_exc}"
-                    ) from pull_exc
-
-            raise RuntimeError(
-                f"Failed to run model '{model_name}' on Ollama: {err_msg or exc}"
-            ) from exc
-        except urllib.error.URLError as exc:
-            last_exc = exc
-            continue
-
-    ollama_base = base_url.strip().rstrip("/").removesuffix("/v1").rstrip("/")
-    raise RuntimeError(
-        f"Ollama healthcheck failed at {ollama_base}. "
-        f"Ensure Ollama is running in background. If Seamus backend is running inside Docker "
-        f"and Ollama is on the host, ensure Ollama is listening on all interfaces "
-        f"(set OLLAMA_HOST=0.0.0.0): {last_exc}"
-        f"Ensure Ollama is running (e.g. docker-compose 'ollama' service "
-        f"or local daemon): {last_exc}"
-    ) from last_exc
-
-
-class ReasoningChatOpenAI(ChatOpenAI):
-    """ChatOpenAI subclass preserving reasoning fields, usage capture, and OpenRouter context."""
-
-    _usage_sink: Callable[[RawUsage], None] | None = PrivateAttr(default=None)
-    _provider_format: InferenceFormat = PrivateAttr(default=InferenceFormat.OPENAI)
-    _openrouter_request_context: OpenRouterRequestContext | None = PrivateAttr(default=None)
-    _seed_value: int | None = PrivateAttr(default=None)
-    _seed_enabled: bool = PrivateAttr(default=False)
-
-    def _get_request_payload(
-        self,
-        input_: Any,
-        *,
-        stop: list[str] | None = None,
-        **kwargs: Any,
-    ) -> dict[str, Any]:
-        payload: dict[str, Any] = super()._get_request_payload(input_, stop=stop, **kwargs)
-        wire_msgs = payload.get("messages")
-        if isinstance(wire_msgs, list):
-            payload["messages"] = _normalize_wire_messages(wire_msgs)
-        if (
-            self._seed_enabled
-            and self._seed_value is not None
-            and self._provider_format in (InferenceFormat.OPENROUTER, InferenceFormat.OPENAI)
-        ):
-            payload["seed"] = self._seed_value
-        if (
-            self._provider_format == InferenceFormat.OPENROUTER
-            and self._openrouter_request_context is not None
-        ):
-            user_id, extra = self._openrouter_request_context.to_request_fields()
-            payload["user"] = user_id
-            existing_extra = payload.get("extra_body")
-            merged_extra = dict(existing_extra) if isinstance(existing_extra, Mapping) else {}
-            merged_extra.update(extra)
-            payload["extra_body"] = merged_extra
-        return payload
-
-    def _emit_raw_usage(
-        self,
-        raw_usage: Any,
-        *,
-        usage_source: UsageSource,
-        generation_id: Any,
-    ) -> None:
-        if self._usage_sink is None or not has_meaningful_usage(raw_usage):
-            return
-        try:
-            normalized = normalize_raw_usage(
-                raw_usage,
-                provider_format=self._provider_format,
-                model=self.model_name or "",
-                usage_source=usage_source,
-                generation_id=str(generation_id) if generation_id else None,
-            )
-            self._usage_sink(normalized)
-        except Exception:
-            logger.debug("Failed to emit normalized LLM usage", exc_info=True)
-
-    def _convert_chunk_to_generation_chunk(
-        self,
-        chunk: dict[str, Any],
-        default_chunk_class: type,
-        base_generation_info: dict[str, Any] | None,
-    ) -> ChatGenerationChunk | None:
-        gen_chunk = super()._convert_chunk_to_generation_chunk(
-            chunk, default_chunk_class, base_generation_info
-        )
-        nested = chunk.get("chunk")
-        nested_map = nested if isinstance(nested, Mapping) else {}
-        raw_usage = chunk.get("usage") or nested_map.get("usage")
-        gen_id = chunk.get("id") or nested_map.get("id")
-        self._emit_raw_usage(raw_usage, usage_source="stream", generation_id=gen_id)
-        if gen_chunk is not None:
-            choices = chunk.get("choices") or nested_map.get("choices") or []
-            if choices and isinstance(choices[0], Mapping):
-                delta = choices[0].get("delta")
-                if isinstance(delta, Mapping):
-                    reasoning_text = _extract_reasoning_text(delta)
-                    if reasoning_text:
-                        gen_chunk.message.additional_kwargs["reasoning_content"] = reasoning_text
-        return gen_chunk
-
-    def _create_chat_result(
-        self,
-        response: dict[str, Any] | Any,
-        generation_info: dict[str, Any] | None = None,
-    ) -> ChatResult:
-        result = super()._create_chat_result(response, generation_info)
-        response_dict: Mapping[str, Any] = (
-            response
-            if isinstance(response, Mapping)
-            else response.model_dump(
-                exclude={"choices": {"__all__": {"message": {"parsed"}}}},
-                warnings=False,
-            )
-            if hasattr(response, "model_dump")
-            else {}
-        )
-        self._emit_raw_usage(
-            response_dict.get("usage"),
-            usage_source="response",
-            generation_id=response_dict.get("id"),
-        )
-        choices = response_dict.get("choices") or []
-        for choice, gen in zip(choices, result.generations, strict=False):
-            if isinstance(choice, Mapping):
-                msg_dict = choice.get("message")
-                if isinstance(msg_dict, Mapping):
-                    reasoning_text = _extract_reasoning_text(msg_dict)
-                    if reasoning_text:
-                        gen.message.additional_kwargs["reasoning_content"] = reasoning_text
-        return result
 
 
 class SeamusLangGraphAgent(LangGraphAgent):  # type: ignore[misc]
@@ -711,32 +471,6 @@ class SeamusLangGraphAgent(LangGraphAgent):  # type: ignore[misc]
             combined.extend(m for m in delta_messages if getattr(m, "id", None) not in existing_ids)
             merged["messages"] = combined
         return merged
-
-
-def _normalize_wire_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Ensure wire messages start with a user turn (after system) and never end on assistant."""
-    if not messages:
-        return [{"role": "user", "content": "Continue."}]
-
-    normalized = [dict(m) for m in messages]
-    sys_end = 0
-    while sys_end < len(normalized) and normalized[sys_end].get("role") in ("system", "developer"):
-        sys_end += 1
-
-    if sys_end >= len(normalized):
-        normalized.append({"role": "user", "content": "Continue."})
-        return normalized
-
-    if normalized[sys_end].get("role") != "user":
-        normalized.insert(
-            sys_end,
-            {"role": "user", "content": "Continue from the previous phase context."},
-        )
-
-    if normalized[-1].get("role") == "assistant":
-        normalized.append({"role": "user", "content": "Continue."})
-
-    return normalized
 
 
 def select_message_overlap(messages: list[Any], max_count: int) -> list[Any]:
@@ -1182,7 +916,7 @@ class SessionAgentRunner:
         }
         self._blocked_error: CredentialResolutionError | None = None
         self._resolved_system_prompt: str | None = None
-        self._llm: ReasoningChatOpenAI | SteerableChatModel | None = None
+        self._llm: BaseChatModel | None = None
         self._usage_buffer = UsageBuffer()
         self._active_usage_thread_id: UUID | None = None
         self._sql_flushed_seq: dict[UUID, int] = {
@@ -1336,43 +1070,32 @@ class SessionAgentRunner:
             f"{k[0]}:{k[1]}": v for k, v in self._loaded_secret_versions.items()
         }
         self._resolved_system_prompt = resolved_config.system_prompt
-        base_url = resolved_config.inference.base_url
-
-        if resolved_config.inference.format == InferenceFormat.OLLAMA or "11434" in base_url:
-            base_url = _ensure_ollama_model(base_url, resolved_config.model_name)
-            if not api_key:
-                api_key = "ollama"
-            if not base_url.rstrip("/").endswith("/v1"):
-                base_url = f"{base_url.rstrip('/')}/v1"
-
         reasoning_effort = (
             resolved_config.inference.reasoning_effort.value
             if resolved_config.inference.reasoning_effort != ReasoningEffort.DEFAULT
             else None
         )
-        if resolved_config.inference.format == InferenceFormat.STEERABLE:
-            steerable_llm = build_steerable_model(
-                instance_id=agent_instance_id(self.session.id),
-                role="agent",
-                config=resolved_config.inference.steerable,
-                model_name=resolved_config.model_name,
-            )
-            self._attach_steerable_usage_hooks(steerable_llm)
-            llm: ReasoningChatOpenAI | SteerableChatModel = steerable_llm
-        else:
-            use_health_backoff = (
-                resolved_config.health.mode == HealthMode.ACTIVE
-                and resolved_config.health.transient_backoff
-            )
-            llm = ReasoningChatOpenAI(
-                model=resolved_config.model_name,
-                api_key=SecretStr(api_key),
-                base_url=base_url,
+        use_health_backoff = (
+            resolved_config.health.mode == HealthMode.ACTIVE
+            and resolved_config.health.transient_backoff
+        )
+        provider = get_provider(resolved_config.inference)
+        llm = provider.get_model(
+            resolved_config.model_name,
+            options=ModelBuildOptions(
+                api_key=api_key,
                 reasoning_effort=reasoning_effort,
                 stream_usage=True,
                 max_retries=0 if use_health_backoff else 2,
-            )
-            self._attach_llm_usage_hooks(llm, resolved_config)
+                usage_sink=self._on_agent_raw_usage,
+                openrouter_context=self.build_openrouter_context(
+                    role="agent",
+                    provider=resolved_config.inference,
+                ),
+                steerable_instance_id=agent_instance_id(self.session.id),
+                steerable_role="agent",
+            ),
+        )
         self._llm = llm
         self._sync_llm_health_params()
         # The daemon may be steerable independently of the agent model, so its
@@ -1795,7 +1518,7 @@ class SessionAgentRunner:
         naming_cfg = resolved_config.daemons.naming
         if naming_cfg.enabled:
             provider = naming_cfg.provider or resolved_config.inference
-            if provider.format == InferenceFormat.STEERABLE:
+            if provider.provider == InferenceFormat.STEERABLE:
                 get_steerable_registry().get_or_create(
                     daemon_instance_id(self.session.id, "naming"),
                     "daemon",
@@ -1805,7 +1528,7 @@ class SessionAgentRunner:
         judge_cfg = resolved_config.health.judge
         if judge_cfg.enabled:
             provider = judge_cfg.provider or resolved_config.inference
-            if provider.format == InferenceFormat.STEERABLE:
+            if provider.provider == InferenceFormat.STEERABLE:
                 get_steerable_registry().get_or_create(
                     daemon_instance_id(self.session.id, "health_judge"),
                     "daemon",
@@ -1814,7 +1537,7 @@ class SessionAgentRunner:
         exec_sup_cfg = resolved_config.plan_execute_supervision
         if exec_sup_cfg.enabled:
             provider = exec_sup_cfg.provider or resolved_config.inference
-            if provider.format == InferenceFormat.STEERABLE:
+            if provider.provider == InferenceFormat.STEERABLE:
                 get_steerable_registry().get_or_create(
                     daemon_instance_id(self.session.id, "plan_execute_supervisor"),
                     "daemon",
@@ -1824,7 +1547,7 @@ class SessionAgentRunner:
         chat_sup_cfg = resolved_config.chat_supervision
         if chat_sup_cfg.enabled:
             provider = chat_sup_cfg.provider or resolved_config.inference
-            if provider.format == InferenceFormat.STEERABLE:
+            if provider.provider == InferenceFormat.STEERABLE:
                 for chat_daemon in ("chat_prompt_prep", "chat_supervisor"):
                     get_steerable_registry().get_or_create(
                         daemon_instance_id(self.session.id, chat_daemon),
@@ -2053,44 +1776,52 @@ class SessionAgentRunner:
             # keeps scripted token declarations flowing into accounting after a config swap.
             self._attach_steerable_usage_hooks(self._llm)
             return
+        if not isinstance(self._llm, ReasoningChatOpenAI):
+            return
         new_api_key = resolved_api_key
-        new_base_url = resolved_config.inference.base_url
         new_model = resolved_config.model_name
-
-        if resolved_config.inference.format == InferenceFormat.OLLAMA or "11434" in new_base_url:
-            new_base_url = _ensure_ollama_model(new_base_url, new_model)
-            if not new_api_key:
-                new_api_key = "ollama"
-            if not new_base_url.rstrip("/").endswith("/v1"):
-                new_base_url = f"{new_base_url.rstrip('/')}/v1"
+        provider = get_provider(resolved_config.inference)
+        reasoning_effort = (
+            self.session.config.inference.reasoning_effort.value
+            if self.session.config.inference.reasoning_effort != ReasoningEffort.DEFAULT
+            else None
+        )
+        use_health_backoff = (
+            resolved_config.health.mode == HealthMode.ACTIVE
+            and resolved_config.health.transient_backoff
+        )
+        fresh_llm = provider.get_model(
+            new_model,
+            options=ModelBuildOptions(
+                api_key=new_api_key,
+                reasoning_effort=reasoning_effort,
+                stream_usage=True,
+                max_retries=0 if use_health_backoff else 2,
+                usage_sink=self._on_agent_raw_usage,
+                openrouter_context=self.build_openrouter_context(
+                    role="agent",
+                    provider=resolved_config.inference,
+                ),
+            ),
+        )
+        if not isinstance(fresh_llm, ReasoningChatOpenAI):
+            return
 
         current_key = (
             self._llm.openai_api_key.get_secret_value()
             if isinstance(self._llm.openai_api_key, SecretStr)
             else str(self._llm.openai_api_key or "")
         )
+        fresh_key = (
+            fresh_llm.openai_api_key.get_secret_value()
+            if isinstance(fresh_llm.openai_api_key, SecretStr)
+            else str(fresh_llm.openai_api_key or "")
+        )
         if (
-            current_key != new_api_key
-            or self._llm.openai_api_base != new_base_url
-            or self._llm.model_name != new_model
+            current_key != fresh_key
+            or self._llm.openai_api_base != fresh_llm.openai_api_base
+            or self._llm.model_name != fresh_llm.model_name
         ):
-            reasoning_effort = (
-                self.session.config.inference.reasoning_effort.value
-                if self.session.config.inference.reasoning_effort != ReasoningEffort.DEFAULT
-                else None
-            )
-            use_health_backoff = (
-                resolved_config.health.mode == HealthMode.ACTIVE
-                and resolved_config.health.transient_backoff
-            )
-            fresh_llm = ReasoningChatOpenAI(
-                model=new_model,
-                api_key=SecretStr(new_api_key),
-                base_url=new_base_url,
-                reasoning_effort=reasoning_effort,
-                stream_usage=True,
-                max_retries=0 if use_health_backoff else 2,
-            )
             self._llm.openai_api_key = fresh_llm.openai_api_key
             self._llm.openai_api_base = fresh_llm.openai_api_base
             self._llm.model_name = fresh_llm.model_name
@@ -2659,7 +2390,7 @@ class SessionAgentRunner:
     ) -> OpenRouterRequestContext | None:
         """Build UUID-only OpenRouter request correlation context when format is OPENROUTER."""
         eff_provider = provider or self.session.config.inference
-        if eff_provider.format != InferenceFormat.OPENROUTER:
+        if eff_provider.provider != InferenceFormat.OPENROUTER:
             return None
         resolved_thread_id = thread_id if thread_id is not None else self._active_usage_thread_id
         if role == "daemon" and thread_id is None:
@@ -2680,7 +2411,7 @@ class SessionAgentRunner:
         config: AgentConfig,
     ) -> None:
         """Attach usage sink, provider format, and OpenRouter context onto a chat model."""
-        llm._provider_format = config.inference.format
+        llm._provider_format = config.inference.provider
         llm._usage_sink = self._on_agent_raw_usage
         llm._openrouter_request_context = self.build_openrouter_context(
             role="agent",
@@ -2730,7 +2461,16 @@ class SessionAgentRunner:
         daemon_kind: DaemonKind | None,
         thread_id: UUID | None,
     ) -> None:
-        cost_usd, cost_source = resolve_usage_cost(raw, catalog=get_pricing_catalog())
+        usage_provider_cfg = (
+            self.session.config.inference
+            if raw.provider_format == self.session.config.inference.provider
+            else InferenceConfig(provider=raw.provider_format)
+        )
+        cost_usd, cost_source = resolve_usage_cost(
+            raw,
+            provider=get_provider(usage_provider_cfg),
+            catalog=get_pricing_catalog(),
+        )
         record = UsageRecord(
             agent_id=self.session.agent_id,
             session_id=self.session.id,
@@ -5359,10 +5099,7 @@ class SessionAgentRunner:
                 role="agent",
                 thread_id=thread.id,
             )
-        if self.session.config.inference.format == InferenceFormat.OPENROUTER:
-            await get_pricing_catalog().ensure_loaded(
-                base_url=self.session.config.inference.base_url
-            )
+        await get_provider(self.session.config.inference).ensure_ready()
         self._seed_thread_overlap(thread)
         input_data = RunAgentInput(
             thread_id=thread.id.hex,

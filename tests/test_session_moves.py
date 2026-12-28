@@ -26,7 +26,7 @@ from seamus.persistence.workspace import get_workspace_manager, reset_workspace_
 def _config() -> AgentConfig:
     return AgentConfig(
         inference=InferenceConfig(
-            format=InferenceFormat.STEERABLE,
+            provider=InferenceFormat.STEERABLE,
             base_url="http://steerable",
             credential="sk-test-key",
         ),

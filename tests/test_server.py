@@ -55,7 +55,7 @@ def reset_globals() -> None:
 
     template = AgentConfig(
         inference=InferenceConfig(
-            format=InferenceFormat.OPENAI,
+            provider=InferenceFormat.OPENROUTER,
             base_url="https://openrouter.ai/api/v1",
             credential="test-api-key",
         ),
@@ -161,7 +161,7 @@ def test_config_template_endpoints(client: TestClient) -> None:
     # 2. POST template with full object and clearing credential to null
     update_payload = {
         "inference": {
-            "format": "openai",
+            "provider": "openrouter",
             "base_url": "https://custom-openrouter.org/v1",
             "credential": None,
         },
