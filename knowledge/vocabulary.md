@@ -260,7 +260,7 @@ The `/workspace/past-plans/` directory holding plan files archived when a sessio
 A core harness platform skill maintained directly in repository source (`src/seamus/skills/bundled/`), mounted into OpenSandbox at `/skills/bundled` with highest precedence over session and system skills, and surfaced in the Agent Inspector.
 
 ### Steerable Model
-A distinct inference provider format (`inference.format = "steerable"`) that replaces the live LLM with a queue of scripted assistant turns, each carrying optional text, optional reasoning, and optional tool calls. Requires no credentials and no network access, making agent behaviour deterministic and reproducible for local testing. See [0056-steerable-model-provider.md](../decisions/0056-steerable-model-provider.md).
+A distinct inference provider (`inference.provider = "steerable"`) that replaces the live LLM with a queue of scripted assistant turns, each carrying optional text, optional reasoning, and optional tool calls. Requires no credentials and no network access, making agent behaviour deterministic and reproducible for local testing. See [0056-steerable-model-provider.md](../decisions/0056-steerable-model-provider.md).
 
 ### Steerable Instance
 One steerable model within a session, addressed by a session-scoped id: `session:{session_id}:agent` for the session's main model and `session:{session_id}:daemon:{daemon}` for a daemon. Each instance owns an independent response queue, so the agent model and a daemon model are steered separately. Queued responses are consumed in order, one per model turn.
