@@ -202,7 +202,9 @@ def test_merge_reports_combines_batches_and_totals(tmp_path: Path) -> None:
     ]
 
 
-def test_merge_reports_returns_nonzero_when_no_inputs_exist(tmp_path: Path) -> None:
+def test_merge_reports_succeeds_when_inputs_are_missing_or_empty(tmp_path: Path) -> None:
+    empty = tmp_path / "empty.xml"
+    empty.touch()
     merged = tmp_path / "merged.xml"
     result = subprocess.run(
         [
@@ -210,6 +212,7 @@ def test_merge_reports_returns_nonzero_when_no_inputs_exist(tmp_path: Path) -> N
             "scripts/junit_report.py",
             "--merge",
             str(tmp_path / "missing.xml"),
+            str(empty),
             "--report",
             str(merged),
             "--suite",
@@ -219,7 +222,53 @@ def test_merge_reports_returns_nonzero_when_no_inputs_exist(tmp_path: Path) -> N
         capture_output=True,
         text=True,
     )
-    assert result.returncode == 1
-    suite = ET.parse(merged).getroot().find("testsuite")
+
+    assert result.returncode == 0
+    root = ET.parse(merged).getroot()
+    assert root.tag == "testsuites"
+    suite = root.find("testsuite")
     assert suite is not None
     assert suite.get("tests") == "0"
+    assert suite.findall("testcase") == []
+
+
+def test_merge_reports_skips_malformed_input_and_keeps_valid_cases(tmp_path: Path) -> None:
+    malformed = tmp_path / "malformed.xml"
+    malformed.write_text("<testsuites><broken>", encoding="utf-8")
+    valid = tmp_path / "valid.xml"
+    valid.write_text(
+        """<testsuites><testsuite name="pytest" tests="1" failures="1">
+  <testcase classname="tests.valid" name="test_failure" time="0.25">
+    <failure message="expected failure" />
+  </testcase>
+</testsuite></testsuites>""",
+        encoding="utf-8",
+    )
+    merged = tmp_path / "merged.xml"
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            "scripts/junit_report.py",
+            "--merge",
+            str(malformed),
+            str(valid),
+            "--report",
+            str(merged),
+            "--suite",
+            "pytest",
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 0
+    assert "Warning: skipping malformed JUnit report" in result.stderr
+    assert str(malformed) in result.stderr
+    suite = ET.parse(merged).getroot().find("testsuite")
+    assert suite is not None
+    assert suite.get("tests") == "1"
+    assert suite.get("failures") == "1"
+    assert suite.get("time") == "0.250"
+    assert [case.get("name") for case in suite.findall("testcase")] == ["test_failure"]

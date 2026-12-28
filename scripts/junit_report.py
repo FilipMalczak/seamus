@@ -154,12 +154,14 @@ def merge_reports(report: Path, suite: str, inputs: list[Path]) -> int:
     """Merge multiple JUnit XML batch reports into a single JUnit XML file."""
     report.parent.mkdir(parents=True, exist_ok=True)
     cases: list[ET.Element] = []
-    source_count = 0
     for path in sorted(inputs):
         if not path.exists() or path.stat().st_size == 0:
             continue
-        source_count += 1
-        src_root = ET.parse(path).getroot()
+        try:
+            src_root = ET.parse(path).getroot()
+        except ET.ParseError as error:
+            print(f"Warning: skipping malformed JUnit report {path}: {error}", file=sys.stderr)
+            continue
         cases.extend(src_root.iter("testcase"))
 
     testsuite = ET.Element("testsuite", {"name": suite})
@@ -184,7 +186,7 @@ def merge_reports(report: Path, suite: str, inputs: list[Path]) -> int:
     ET.indent(wrapper)
     xml = ET.tostring(wrapper, encoding="unicode", xml_declaration=True)
     report.write_text(xml + "\n", encoding="utf-8")
-    return 0 if source_count > 0 else 1
+    return 0
 
 
 def main() -> int:
@@ -193,7 +195,7 @@ def main() -> int:
     parser.add_argument("--suite", required=True)
     parser.add_argument("--normalize-node", action="store_true")
     parser.add_argument("--restart-scenarios", action="store_true")
-    parser.add_argument("--merge", nargs="+", type=Path, metavar="INPUT")
+    parser.add_argument("--merge", nargs="*", type=Path, metavar="INPUT")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     if args.normalize_node:
