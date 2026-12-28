@@ -36,6 +36,12 @@ export function HarnessBehaviorSection({
     draft.subagents ?? initialConfig.subagents ?? "deepagents";
   const currentOverlap =
     draft.thread_message_overlap ?? initialConfig.thread_message_overlap ?? 5;
+  const currentMaxImageAttachments =
+    draft.max_image_attachments ?? initialConfig.max_image_attachments ?? 5;
+  const currentMaxImageAttachmentBytes =
+    draft.max_image_attachment_bytes ??
+    initialConfig.max_image_attachment_bytes ??
+    20 * 1024 * 1024;
   const currentPlanSupervisionInterval =
     draft.plan_supervision_interval !== undefined
       ? draft.plan_supervision_interval
@@ -252,6 +258,45 @@ export function HarnessBehaviorSection({
               const parsed = parseInt(raw, 10);
               updateDraft((d) => {
                 d.plan_supervision_interval = Number.isNaN(parsed) ? null : Math.max(1, parsed);
+              });
+            }}
+          />
+        </div>
+      </div>
+
+      <div className="config-section-title">Image Attachments</div>
+
+      <div className="config-form-row">
+        <div className="config-field">
+          <label className="config-label">Maximum Images per Message</label>
+          <input
+            type="number"
+            min={0}
+            className="config-input"
+            value={currentMaxImageAttachments}
+            onChange={(e) => {
+              const parsed = parseInt(e.target.value, 10);
+              updateDraft((d) => {
+                d.max_image_attachments = Number.isNaN(parsed) ? 0 : Math.max(0, parsed);
+              });
+            }}
+          />
+        </div>
+
+        <div className="config-field">
+          <label className="config-label">Maximum Total Image Size (MB)</label>
+          <input
+            type="number"
+            min={0}
+            step={0.1}
+            className="config-input"
+            value={currentMaxImageAttachmentBytes / (1024 * 1024)}
+            onChange={(e) => {
+              const parsed = parseFloat(e.target.value);
+              updateDraft((d) => {
+                d.max_image_attachment_bytes = Number.isNaN(parsed)
+                  ? 0
+                  : Math.round(Math.max(0, parsed) * 1024 * 1024);
               });
             }}
           />

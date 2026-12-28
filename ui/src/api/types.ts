@@ -236,6 +236,8 @@ export type AgentConfig = {
   artifacts_implementation?: ArtifactsImplementation;
   subagents?: SubagentsImplementation;
   thread_message_overlap?: number;
+  max_image_attachments?: number;
+  max_image_attachment_bytes?: number;
   plan_supervision_interval?: number | null;
   plan_execute_supervision?: PlanExecuteSupervisionConfig;
   chat_supervision?: ChatSupervisionConfig;
