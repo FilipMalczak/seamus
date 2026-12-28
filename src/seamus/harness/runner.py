@@ -91,6 +91,7 @@ from seamus.domain.modes import (
     resolve_available_harness_tools,
 )
 from seamus.domain.resolution import resolve_attempt
+from seamus.domain.tool_events import EARLY_TOOL_RESULT_EVENT, TOOL_OUTPUT_CHUNK_EVENT
 from seamus.harness.artifacts import (
     ArtifactBuilder,
     ArtifactResolver,
@@ -535,6 +536,26 @@ class ReasoningChatOpenAI(ChatOpenAI):
 
 class SeamusLangGraphAgent(LangGraphAgent):  # type: ignore[misc]
     """LangGraphAgent subclass that preserves checkpoint history and pending-node resumption."""
+
+    async def _handle_single_event(self, event: Any, state: Any) -> AsyncGenerator[Any, None]:
+        if (
+            isinstance(event, Mapping)
+            and event.get("event") == "on_custom_event"
+            and event.get("name") in {EARLY_TOOL_RESULT_EVENT, TOOL_OUTPUT_CHUNK_EVENT}
+        ):
+            data = event.get("data")
+            if isinstance(data, Mapping) and data.get("tool_call_id"):
+                event = {
+                    **event,
+                    "data": {
+                        **data,
+                        "tool_call_id": self._resolve_public_tool_call_id(
+                            str(data["tool_call_id"])
+                        ),
+                    },
+                }
+        async for processed in super()._handle_single_event(event, state):
+            yield processed
 
     async def _handle_stream_events(self, input: RunAgentInput) -> AsyncGenerator[Any, None]:
         """Capture exception type and traceback before LangGraphAgent converts it."""

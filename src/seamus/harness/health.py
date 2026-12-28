@@ -17,12 +17,14 @@ from uuid import UUID, uuid4
 
 from langchain.agents.middleware import AgentMiddleware, ModelRequest, ModelResponse
 from langchain.agents.middleware.types import AgentState, ToolCallRequest
+from langchain_core.callbacks.manager import adispatch_custom_event
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 from langgraph.runtime import Runtime
 from langgraph.types import Command
 from pydantic import BaseModel, Field
 
 from seamus.config.models import HealthMode, SessionHealthConfig
+from seamus.domain.tool_events import ACTIVE_TOOL_EXECUTION, EARLY_TOOL_RESULT_EVENT
 from seamus.harness.supervision import (
     SUPERVISION_DIRECTIVE_KWARG,
     format_supervisory_directive,
@@ -1603,49 +1605,63 @@ class SessionHealthMiddleware(AgentMiddleware):
         request: ToolCallRequest,
         handler: Callable[[ToolCallRequest], Awaitable[ToolMessage | Command[Any]]],
     ) -> ToolMessage | Command[Any]:
-        tool_result = await handler(request)
+        raw_tc = getattr(request, "tool_call", None)
+        tool_call: Mapping[str, Any] = raw_tc if isinstance(raw_tc, Mapping) else {}
+        raw_id = tool_call.get("id") or getattr(request.runtime, "tool_call_id", None)
+        tc_id = str(raw_id) if raw_id else None
+        execution_token = (
+            ACTIVE_TOOL_EXECUTION.set((tc_id, request.runtime.config)) if tc_id else None
+        )
+        try:
+            tool_result = await handler(request)
+        finally:
+            if execution_token is not None:
+                ACTIVE_TOOL_EXECUTION.reset(execution_token)
+
+        res_text = ""
+        is_err = False
+        if isinstance(tool_result, ToolMessage):
+            res_text = str(tool_result.content)
+            is_err = getattr(tool_result, "status", None) == "error" or (
+                infer_tool_result_is_error(tool_result, res_text)
+            )
+        elif isinstance(tool_result, Command):
+            update = tool_result.update
+            picked_msg: ToolMessage | None = None
+            if isinstance(update, Mapping):
+                msgs = update.get("messages")
+                if isinstance(msgs, Sequence) and not isinstance(msgs, str | bytes):
+                    for msg in reversed(msgs):
+                        if isinstance(msg, ToolMessage):
+                            picked_msg = msg
+                            break
+            if picked_msg is not None:
+                res_text = str(picked_msg.content)
+                is_err = getattr(picked_msg, "status", None) == "error" or (
+                    infer_tool_result_is_error(picked_msg, res_text)
+                )
+            else:
+                res_text = str(tool_result)
+                is_err = infer_tool_result_is_error(tool_result, res_text)
+        else:
+            res_text = str(tool_result)
+            is_err = infer_tool_result_is_error(tool_result, res_text)
+
+        if tc_id:
+            await adispatch_custom_event(
+                EARLY_TOOL_RESULT_EVENT,
+                {"tool_call_id": tc_id, "result": res_text, "is_error": is_err},
+                config=request.runtime.config,
+            )
+
         if (
             self._on_tool_completed is not None
             and self._get_supervisor().config.mode != HealthMode.OFF
         ):
-            raw_tc = getattr(request, "tool_call", None)
-            tool_call: Mapping[str, Any] = raw_tc if isinstance(raw_tc, Mapping) else {}
             tool_name = str(tool_call.get("name") or "tool")
             args: Any = tool_call.get("args")
             if args is None:
                 args = {}
-            raw_id = tool_call.get("id")
-            tc_id = str(raw_id) if raw_id else None
-
-            res_text = ""
-            is_err = False
-            if isinstance(tool_result, ToolMessage):
-                res_text = str(tool_result.content)
-                is_err = getattr(tool_result, "status", None) == "error" or (
-                    infer_tool_result_is_error(tool_result, res_text)
-                )
-            elif isinstance(tool_result, Command):
-                update = tool_result.update
-                picked_msg: ToolMessage | None = None
-                if isinstance(update, Mapping):
-                    msgs = update.get("messages")
-                    if isinstance(msgs, Sequence) and not isinstance(msgs, str | bytes):
-                        for msg in reversed(msgs):
-                            if isinstance(msg, ToolMessage):
-                                picked_msg = msg
-                                break
-                if picked_msg is not None:
-                    res_text = str(picked_msg.content)
-                    is_err = getattr(picked_msg, "status", None) == "error" or (
-                        infer_tool_result_is_error(picked_msg, res_text)
-                    )
-                else:
-                    res_text = str(tool_result)
-                    is_err = infer_tool_result_is_error(tool_result, res_text)
-            else:
-                res_text = str(tool_result)
-                is_err = infer_tool_result_is_error(tool_result, res_text)
-
             await self._on_tool_completed(tool_name, args, res_text, is_err, tc_id)
         return tool_result
 

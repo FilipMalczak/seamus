@@ -275,6 +275,22 @@ export function ToolCallItem({
               </pre>
             </div>
           )}
+          {toolCall.outputProgress && (toolCall.outputProgress.stdout || toolCall.outputProgress.stderr) && (
+            <>
+              {toolCall.outputProgress.stdout && (
+                <div className="tool-block">
+                  <span className="tool-label">Live stdout:</span>
+                  <pre className="code-block">{toolCall.outputProgress.stdout}</pre>
+                </div>
+              )}
+              {toolCall.outputProgress.stderr && (
+                <div className="tool-block">
+                  <span className="tool-label">Live stderr:</span>
+                  <pre className="code-block">{toolCall.outputProgress.stderr}</pre>
+                </div>
+              )}
+            </>
+          )}
           {hasResult && (
             <div className="tool-block">
               <span className="tool-label">Result Output:</span>

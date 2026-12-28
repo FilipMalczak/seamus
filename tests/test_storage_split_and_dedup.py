@@ -40,6 +40,7 @@ from seamus.domain.entities import (
     Session,
     Thread,
 )
+from seamus.domain.tool_events import TOOL_OUTPUT_CHUNK_EVENT
 from seamus.harness.messages import build_attempt_chat_messages
 from seamus.harness.store import HarnessStore, reset_harness_store
 from seamus.persistence.backfill import (
@@ -182,7 +183,16 @@ async def _seed_session_in_sql(
 
 def test_event_filtering_and_delta_coalescing() -> None:
     """Non-persisted transport events are dropped and streaming deltas coalesce cleanly."""
+    from seamus.domain.tool_events import EARLY_TOOL_RESULT_EVENT
+
     assert not is_persisted_event(RawEvent(event={"kind": "on_chat_model_stream"}))
+    assert not is_persisted_event(
+        {"type": "CUSTOM", "name": EARLY_TOOL_RESULT_EVENT, "value": {"result": "ok"}}
+    )
+    assert not is_persisted_event(
+        {"type": "CUSTOM", "name": TOOL_OUTPUT_CHUNK_EVENT, "value": {"text": "chunk"}}
+    )
+    assert is_persisted_event({"type": "CUSTOM", "name": "other-custom", "value": {}})
     assert not is_persisted_event(StateSnapshotEvent(snapshot={"foo": "bar"}))
     assert not is_persisted_event({"type": "MESSAGES_SNAPSHOT", "messages": []})
     assert is_persisted_event(TextMessageContentEvent(message_id="m1", delta="hi"))

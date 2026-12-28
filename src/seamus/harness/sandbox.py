@@ -8,6 +8,7 @@ import shutil
 import threading
 import time
 from collections.abc import Callable
+from contextvars import copy_context
 from datetime import timedelta
 from functools import lru_cache
 from pathlib import Path
@@ -20,10 +21,13 @@ from deepagents.backends.protocol import (
     FileDownloadResponse,
     FileUploadResponse,
 )
+from langchain_core.callbacks.manager import dispatch_custom_event
 from langchain_opensandbox import OpenSandboxBackend
 from opensandbox import SandboxSync
 from opensandbox.config.connection_sync import ConnectionConfigSync
 from opensandbox.exceptions.sandbox import SandboxApiException
+from opensandbox.models.execd import RunCommandOpts
+from opensandbox.models.execd_sync import ExecutionHandlersSync
 from opensandbox.models.sandboxes import PVC, Host, Volume
 from pydantic import BaseModel, Field
 
@@ -33,6 +37,11 @@ from seamus.config.models import (
     ToolchainManifest,
 )
 from seamus.config.settings import resolve_skill_path
+from seamus.domain.tool_events import (
+    ACTIVE_TOOL_EXECUTION,
+    TOOL_OUTPUT_CHUNK_EVENT,
+    tool_output_chunk_payload,
+)
 from seamus.harness.prompt import build_scaffold_prompt
 from seamus.harness.toolchains import (
     TOOLCHAIN_DESCRIBE_TIMEOUT,
@@ -828,13 +837,43 @@ class SeamusOpenSandboxBackend(OpenSandboxBackend):  # type: ignore[misc]
         *,
         timeout: int | None = None,
     ) -> ExecuteResponse:
-        """Execute a shell command, recovering once if the remote sandbox vanished."""
-        return cast(
-            ExecuteResponse,
-            self.run_with_recovery(
-                lambda: super(SeamusOpenSandboxBackend, self).execute(command, timeout=timeout)
-            ),
-        )
+        """Execute a shell command, streaming progress and recovering stale sandboxes."""
+
+        callback_context = copy_context()
+
+        def run() -> ExecuteResponse:
+            effective_timeout = timeout if timeout is not None else self._default_timeout
+            opts = RunCommandOpts(
+                timeout=timedelta(seconds=effective_timeout) if effective_timeout else None,
+            )
+            active_tool = callback_context.get(ACTIVE_TOOL_EXECUTION)
+
+            def emit(stream: str, message: Any) -> None:
+                if active_tool is None:
+                    return
+                text = getattr(message, "text", None)
+                if not isinstance(text, str) or not text:
+                    return
+                tool_call_id, config = active_tool
+                dispatch_custom_event(
+                    TOOL_OUTPUT_CHUNK_EVENT,
+                    tool_output_chunk_payload(tool_call_id, stream, f"{text}\n"),
+                    config=config,
+                )
+
+            handlers = ExecutionHandlersSync(
+                on_stdout=lambda message: emit("stdout", message),
+                on_stderr=lambda message: emit("stderr", message),
+            )
+            execution = self._sandbox.commands.run(command, opts=opts, handlers=handlers)
+            stdout = "\n".join(msg.text for msg in execution.logs.stdout)
+            stderr = "\n".join(msg.text for msg in execution.logs.stderr)
+            output = stdout
+            if stderr.strip():
+                output += f"\n<stderr>{stderr.strip()}</stderr>"
+            return ExecuteResponse(output=output, exit_code=execution.exit_code, truncated=False)
+
+        return self.run_with_recovery(run)
 
     def upload_files(self, files: list[tuple[str, bytes]]) -> list[FileUploadResponse]:
         """Upload files into the sandbox, recovering once if the remote sandbox vanished."""

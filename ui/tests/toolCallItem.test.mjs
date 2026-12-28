@@ -154,6 +154,21 @@ test("REQ-020: the collapsed card can be expanded on demand", async () => {
   await unmount();
 });
 
+test("REQ-020: provisional stdout/stderr are separately labeled from final output", async () => {
+  const { container, unmount } = await renderToolCall({
+    id: "tc-progress-card",
+    name: "execute",
+    status: "wip",
+    outputProgress: { stdout: "stdout chunk", stderr: "stderr chunk" },
+  });
+
+  const labels = Array.from(container.querySelectorAll(".tool-label")).map((el) => el.textContent);
+  assert.deepEqual(labels, ["Live stdout:", "Live stderr:"]);
+  assert.match(container.textContent, /stdout chunk/);
+  assert.match(container.textContent, /stderr chunk/);
+  await unmount();
+});
+
 test("REQ-020: the arguments and the result are separate labelled blocks", async () => {
   const { container, unmount } = await renderToolCall({
     id: "tc-7",
