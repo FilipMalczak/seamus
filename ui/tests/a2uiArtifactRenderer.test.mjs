@@ -251,6 +251,101 @@ test("REQ-033: the submitting overlay is absent when nothing is in flight", asyn
   await unmount();
 });
 
+test("REQ-033: a plan artifact root carries the plan styling hook", async () => {
+  const { container, unmount } = await renderArtifact({
+    artifact: makeArtifact({
+      family: "plans",
+      manifest: {
+        name: "My Plan",
+        exposition: "tabbed",
+        blocking: false,
+        commentable: false,
+        buttons: [],
+      },
+    }),
+  });
+  await settle();
+
+  assert.ok(container.querySelector(".artifact-card.artifact-kind-plans"));
+
+  await unmount();
+});
+
+test("REQ-033: a non-plan artifact root has no plan styling hook", async () => {
+  const { container, unmount } = await renderArtifact();
+  await settle();
+
+  assert.equal(container.querySelector(".artifact-kind-plans"), null);
+
+  await unmount();
+});
+
+test("REQ-033: a structured plan body exposes split section ids under the plan hook", async () => {
+  const structuredBody = [
+    {
+      id: "root",
+      component: "Column",
+      children: ["plan_header", "plan_sections", "plan_actions"],
+    },
+    { id: "plan_header", component: "Text", text: "Plan document", variant: "caption" },
+    {
+      id: "plan_sections",
+      component: "Column",
+      children: ["plan_content", "plan_content_2", "plan_content_3"],
+    },
+    { id: "plan_content", component: "Text", text: "Intro without a heading" },
+    { id: "plan_content_2", component: "Text", text: "## Context & Goal\n\nWhy this" },
+    { id: "plan_content_3", component: "Text", text: "## Proposed Changes\n\n- a" },
+    { id: "plan_actions", component: "Row", children: ["review_btn", "proceed_btn"] },
+    {
+      id: "review_btn",
+      component: "Button",
+      child: "review_label",
+      variant: "default",
+      action: { comments: "push", event: { name: "review_plan" } },
+    },
+    { id: "review_label", component: "Text", text: "Review" },
+    {
+      id: "proceed_btn",
+      component: "Button",
+      child: "proceed_label",
+      variant: "primary",
+      action: { event: { name: "proceed_plan", context: { approved: true } } },
+    },
+    { id: "proceed_label", component: "Text", text: "Proceed to Execution" },
+  ];
+
+  const normalized = normalizeComponents(structuredBody);
+  const ids = normalized.map((c) => c.id);
+  assert.ok(ids.includes("plan_content"));
+  assert.ok(ids.includes("plan_content_2"));
+  assert.ok(ids.includes("plan_content_3"));
+
+  const { container, unmount } = await renderArtifact({
+    artifact: makeArtifact({
+      family: "plans",
+      manifest: {
+        name: "My Plan",
+        exposition: "tabbed",
+        blocking: false,
+        commentable: false,
+        buttons: [],
+      },
+      body: structuredBody,
+    }),
+  });
+  await settle();
+
+  assert.ok(container.querySelector(".artifact-card.artifact-kind-plans"));
+  const textBlocks = container.querySelectorAll("a2ui-basic-text");
+  assert.ok(
+    textBlocks.length >= 4,
+    `expected header + 3 section text blocks, saw ${textBlocks.length}`
+  );
+
+  await unmount();
+});
+
 test("REQ-033: a plan artifact is titled after its family when unnamed", async () => {
   const { container, unmount } = await renderArtifact({
     artifact: makeArtifact({
