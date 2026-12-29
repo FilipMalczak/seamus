@@ -6221,44 +6221,78 @@ a.changes-pr-badge:hover {
   margin-bottom: 0.85rem;
 }
 
-/* Dedicated styling for Plan document container */
-.artifact-plan-card {
+/* Dedicated styling for Plan document container.
+   Plan artifacts render through A2UIArtifactRenderer, whose root carries
+   `.artifact-kind-plans` for the `plans` family. The A2UI web components
+   (`a2ui-basic-column/row/text/button`) do NOT forward component ids to the
+   DOM, so selectors target element order, not `#plan_header`-style ids. */
+.artifact-kind-plans {
   background: #09090b;
   border-color: #27272a;
 }
 
-.artifact-plan-card.artifact-open {
-  border-color: rgba(56, 189, 248, 0.35);
+.artifact-kind-plans.artifact-open {
+  border-color: rgba(52, 211, 153, 0.3);
   box-shadow: 0 4px 20px rgba(0, 0, 0, 0.45);
 }
 
-.artifact-plan-card .artifact-card-header {
+.artifact-kind-plans .artifact-card-header {
   background: #18181b;
   border-bottom: 1px solid #27272a;
 }
 
-.artifact-plan-content .ac-container#plan_header {
-  background-color: transparent !important;
-  border: none !important;
-  padding: 0.25rem 0 0.75rem 0 !important;
-  margin-bottom: 0.5rem;
-  border-bottom: 1px solid #27272a !important;
-  border-radius: 0;
+/* Section rhythm: each plan section is an a2ui-basic-text; separate them. */
+.artifact-kind-plans a2ui-basic-column a2ui-basic-text {
+  display: block;
+  margin-bottom: 0.9rem;
 }
 
-.artifact-plan-content .ac-container#plan_content {
-  background-color: #121215 !important;
+.artifact-kind-plans a2ui-basic-column a2ui-basic-text:last-child {
+  margin-bottom: 0;
+}
+
+/* Document kicker (plan_header): single muted line above the divider, and it
+   is the ONLY in-surface title — the card header stays the plan title. */
+.artifact-kind-plans .a2ui-surface-host > a2ui-basic-column > a2ui-basic-text:first-child .a2ui-text {
+  color: #a1a1aa !important;
+  font-size: 0.75rem !important;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+.artifact-kind-plans .a2ui-surface-host > a2ui-basic-column > a2ui-basic-column {
+  background-color: #121215;
   border: 1px solid #27272a;
   border-radius: 0.625rem;
-  padding: 1.25rem 1.5rem !important;
-  margin-bottom: 1rem;
+  padding: 1.25rem 1.5rem;
+  margin: 0.75rem 0 1rem;
 }
 
-.artifact-plan-content .ac-container#plan_comments {
-  background-color: rgba(24, 24, 27, 0.5) !important;
+/* Keep section headings tight against their own body text. */
+.artifact-kind-plans a2ui-basic-text .a2ui-text h2 {
+  margin-top: 0;
+  padding-bottom: 0.4rem;
+  border-bottom: 1px solid #27272a;
+}
+
+/* Footer action hierarchy: divider above, right-aligned, primary emphasis. */
+.artifact-kind-plans .a2ui-surface-host > a2ui-basic-column > a2ui-basic-row {
+  display: block;
+  border-top: 1px solid #27272a;
+  padding-top: 0.9rem;
+  margin-top: 0.25rem;
+  text-align: right;
+}
+
+.artifact-kind-plans a2ui-basic-row a2ui-basic-button + a2ui-basic-button {
+  margin-left: 0.6rem;
+}
+
+.artifact-kind-plans .artifact-comments-section {
+  background-color: rgba(24, 24, 27, 0.5);
   border: 1px dashed #3f3f46;
   border-radius: 0.5rem;
-  padding: 0.75rem 1rem !important;
+  padding: 0.75rem 1rem;
   margin-bottom: 1rem;
 }
 

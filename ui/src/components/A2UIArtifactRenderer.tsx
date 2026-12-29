@@ -964,7 +964,9 @@ function collectInputSnapshot(container: HTMLElement | null): Record<string, unk
     <div
       className={`artifact-card a2ui-dark ${
         artifact.is_closed ? "artifact-closed" : "artifact-open"
-      } ${artifact.is_closed && !expanded ? "artifact-collapsed" : ""}`}
+      } ${artifact.is_closed && !expanded ? "artifact-collapsed" : ""}${
+        artifact.family === "plans" ? " artifact-kind-plans" : ""
+      }`}
     >
       {/* Header bar */}
       <div className="artifact-card-header">

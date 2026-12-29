@@ -1864,7 +1864,7 @@ class PlanBuilder:
                         index = 1
                     elif comp_id.startswith("plan_content_"):
                         try:
-                            index = int(comp_id[len("plan_content_"):])
+                            index = int(comp_id[len("plan_content_") :])
                         except ValueError:
                             continue
                     else:
