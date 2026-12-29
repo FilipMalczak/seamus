@@ -210,6 +210,7 @@ async def test_still_image_is_converted_to_png_for_inference_and_original_is_per
     image_part = user_message.content[0]
     assert isinstance(image_part, ImageInputContent)
     assert image_part.id == "photo.jpg"
+    assert image_part.metadata == {"filename": "photo.jpg"}
     assert isinstance(image_part.source, DataSource)
     assert image_part.source.mime_type == "image/png"
     inference_image_bytes = base64.b64decode(image_part.source.value, validate=True)
@@ -264,6 +265,12 @@ async def test_uploaded_image_ids_suffix_duplicate_original_filenames() -> None:
         "photo-3.jpg",
         "photo-1.jpg",
         "other.png",
+    ]
+    assert [part.metadata for part in image_parts] == [
+        {"filename": "photo.jpg"},
+        {"filename": "photo.jpg"},
+        {"filename": "photo-1.jpg"},
+        {"filename": "other.png"},
     ]
 
 
