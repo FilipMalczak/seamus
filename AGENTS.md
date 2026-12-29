@@ -112,7 +112,7 @@ Use:
 - `./decisions/` for architectural and project-direction decisions.
 - `./knowledge/` for durable implementation knowledge.
 
-Maintain these knowledge files:
+Maintain at least these knowledge files. Add focused files beyond this list when a concept does not fit an existing one, and cross-link them like the rest:
 
 - `vocabulary.md` — canonical terms, definitions, and distinctions.
 - `requirements.md` — requirements, rationale, provenance, and stable IDs (e.g. `REQ-001`).
@@ -121,11 +121,11 @@ Maintain these knowledge files:
 - `abstractions.md` — interfaces, protocols, ABCs, implementations, package boundaries, and extension points.
 - `conventions.md` — project-specific implementation conventions not already enforced by tooling.
 - `design.md` — the UI design-rule contract (`UI-NNN` rules) that applies to new and changed UI.
-- `backlog.md` — outstanding work, classified under the three sections and maintained according to the rules below.
+- `backlog.md` — outstanding work, with at least the three sections below and maintained according to the rules below.
 
 ### Backlog Maintenance
 
-`./knowledge/backlog.md` is the persistent record of work intentionally left outstanding. It must contain these three top-level sections, in this order, even when one or more sections are empty:
+`./knowledge/backlog.md` is the persistent record of work intentionally left outstanding. It must contain at least these three top-level sections, and may contain additional sections when work does not fit them. Keep the three below even when empty:
 
 1. **Deferred** — concrete work or scope that has deliberately been postponed. Record why it was deferred and, when known, what condition or event should trigger revisiting it. Do not use this section for every feature that has not yet been implemented.
 2. **Technical debt** — known implementation or design compromises that are acceptable for now but make the system worse to maintain, change, operate, or reason about. Describe the current problem and the improvement worth making. Do not use this section for ordinary unimplemented features.
