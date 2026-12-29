@@ -37,6 +37,7 @@ import { ArtifactRenderer } from "./components/ArtifactRenderer";
 import { AgentInspector, type InspectorSubTab } from "./components/AgentInspector";
 import { ChangesViewer } from "./components/ChangesViewer";
 import { ChatArea } from "./components/ChatArea";
+import { supportsImageInput } from "./utils/modelCapabilities";
 import { ChatStreamToggles } from "./components/ChatStreamToggles";
 import { ConfigModal } from "./components/ConfigModal";
 import { GitDetailsView } from "./components/GitDetailsView";
@@ -408,13 +409,7 @@ export function App() {
     void listProviderModels(provider)
       .then((models: ProviderModelInfo[]) => {
         if (current) {
-          setImageCapability(
-            models.some(
-              (model) =>
-                (provider === "steerable" || model.name === modelName) &&
-                model.modalities?.input?.includes("image")
-            )
-          );
+          setImageCapability(supportsImageInput(provider, modelName, models));
         }
       })
       .catch(() => {
