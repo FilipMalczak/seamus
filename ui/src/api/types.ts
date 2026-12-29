@@ -414,6 +414,8 @@ export type SessionDetail = {
   last_touched_at: string;
   mode?: OperationalMode;
   config?: AgentConfig | null;
+  model_name?: string;
+  inference_provider?: InferenceConfig["provider"];
   status: SessionStatus;
   paused?: boolean;
   pinned?: boolean;

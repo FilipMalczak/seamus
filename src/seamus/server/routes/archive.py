@@ -168,6 +168,8 @@ async def get_archive_tree() -> list[AgentTreeResponse]:
                     last_touched_at=s.last_touched_at,
                     mode=s.config.mode,
                     config=None,
+                    model_name=s.config.model_name,
+                    inference_provider=s.config.inference.provider,
                     status=s.status,
                     paused=s.paused,
                     pinned=s.pinned,

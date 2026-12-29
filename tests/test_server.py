@@ -816,6 +816,9 @@ def test_agents_tree_endpoint(client: TestClient) -> None:
     assert len(sess_node["threads"]) >= 1
     assert sess_node["head_attempt_id"] == session["head_attempt_id"]
     assert sess_node["attempt_count"] == 1
+    assert sess_node["config"] is None
+    assert sess_node["inference_provider"] == "openrouter"
+    assert sess_node["model_name"] == "openai/gpt-oss-120b"
 
 
 @pytest.mark.asyncio

@@ -7,7 +7,13 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from seamus.config.models import AgentConfig, HealthMode, OperationalMode, SessionHealthConfig
+from seamus.config.models import (
+    AgentConfig,
+    HealthMode,
+    InferenceFormat,
+    OperationalMode,
+    SessionHealthConfig,
+)
 from seamus.config.settings import SystemSettings
 from seamus.credentials.models import RunnabilityStatus
 from seamus.domain.entities import (
@@ -511,6 +517,8 @@ class TreeSessionResponse(BaseModel):
     last_touched_at: datetime
     mode: OperationalMode | str = OperationalMode.PLAN
     config: AgentConfig | None = None
+    model_name: str | None = None
+    inference_provider: InferenceFormat | None = None
     status: SessionStatus = SessionStatus.ACTIVE
     paused: bool = False
     pinned: bool = False

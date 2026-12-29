@@ -37,7 +37,10 @@ import { ArtifactRenderer } from "./components/ArtifactRenderer";
 import { AgentInspector, type InspectorSubTab } from "./components/AgentInspector";
 import { ChangesViewer } from "./components/ChangesViewer";
 import { ChatArea } from "./components/ChatArea";
-import { supportsImageInput } from "./utils/modelCapabilities";
+import {
+  imageCapabilityModelName,
+  supportsImageInput,
+} from "./utils/modelCapabilities";
 import { ChatStreamToggles } from "./components/ChatStreamToggles";
 import { ConfigModal } from "./components/ConfigModal";
 import { GitDetailsView } from "./components/GitDetailsView";
@@ -403,8 +406,13 @@ export function App() {
   useEffect(() => {
     let current = true;
     setImageCapability(false);
-    const provider = activeSession?.config?.inference?.provider;
-    const modelName = activeSession?.config?.model_name;
+    const provider =
+      activeSession?.config?.inference?.provider ?? activeSession?.inference_provider;
+    const configuredModelName =
+      activeSession?.config?.model_name ?? activeSession?.model_name;
+    const modelName = provider
+      ? imageCapabilityModelName(provider, configuredModelName)
+      : null;
     if (!provider || !modelName || archiveMode) return () => { current = false; };
     void listProviderModels(provider)
       .then((models: ProviderModelInfo[]) => {
@@ -416,7 +424,14 @@ export function App() {
         if (current) setImageCapability(false);
       });
     return () => { current = false; };
-  }, [activeSession?.id, activeSession?.config?.inference?.provider, activeSession?.config?.model_name, archiveMode]);
+  }, [
+    activeSession?.id,
+    activeSession?.config?.inference?.provider,
+    activeSession?.config?.model_name,
+    activeSession?.inference_provider,
+    activeSession?.model_name,
+    archiveMode,
+  ]);
 
   const [liveCostDeltas, setLiveCostDeltas] = useState<{
     agents: Record<string, number>;

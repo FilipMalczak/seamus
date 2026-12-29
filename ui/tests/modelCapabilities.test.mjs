@@ -20,6 +20,12 @@ test("image capability matches catalog model names for named providers", () => {
 
   assert.equal(supportsImageInput("openrouter", "some-model", models), true);
   assert.equal(supportsImageInput("openrouter", "other-model", models), false);
+  assert.equal(
+    supportsImageInput("openrouter", "gpt-6-luna", [
+      { name: "openai/gpt-6-luna", modalities: { input: ["text", "image"] } },
+    ]),
+    true
+  );
 });
 
 test("image capability uses Steerable's canonical advertised catalog model", () => {

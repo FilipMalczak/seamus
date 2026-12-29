@@ -57,6 +57,7 @@ async function pushEvent(stream, event) {
 let cleanupDom;
 let React;
 let ChatArea;
+let supportsImageInput;
 let booleanStorage;
 
 const AGENT_ID = "11111111-1111-4111-8111-111111111111";
@@ -237,6 +238,7 @@ before(async () => {
   cleanupDom = setupClientDom();
   React = (await import("react")).default;
   ({ ChatArea } = await loadModule("components/ChatArea.tsx"));
+  ({ supportsImageInput } = await loadModule("utils/modelCapabilities.ts"));
   booleanStorage = await loadModule("utils/booleanStorage.ts");
 });
 
@@ -250,6 +252,26 @@ beforeEach(() => {
   // persisted in localStorage, so state would otherwise leak between cases.
   localStorage.clear();
   globalThis.alert = () => {};
+});
+
+test("tree model metadata resolves advertised capability and renders the image picker", async () => {
+  const treeSession = {
+    model_name: "gpt-6-luna",
+    inference_provider: "openrouter",
+    config: null,
+  };
+  const models = [
+    { name: "openai/gpt-6-luna", modalities: { input: ["text", "image"] } },
+  ];
+  const capability = supportsImageInput(
+    treeSession.inference_provider,
+    treeSession.model_name,
+    models
+  );
+  const handle = await renderChatArea({ imageCapability: capability });
+
+  assert.ok(attachButton(handle.container));
+  await handle.unmount();
 });
 
 test("image picker is capability-gated and staged files can be removed", async () => {

@@ -344,7 +344,10 @@ async def test_archive_tree_scopes_archived_entities(
 
     archived_sessions = {s["id"]: s for s in by_id[str(fixture.archived_agent_id)]["sessions"]}
     assert set(archived_sessions) == {str(fixture.archived_session_id)}
-    assert archived_sessions[str(fixture.archived_session_id)]["archived"] is True
+    archived_session = archived_sessions[str(fixture.archived_session_id)]
+    assert archived_session["archived"] is True
+    assert archived_session["inference_provider"] == "openrouter"
+    assert archived_session["model_name"] == "test-model"
 
     live_sessions = {s["id"]: s for s in by_id[str(fixture.live_agent_id)]["sessions"]}
     assert set(live_sessions) == {str(fixture.live_session_id)}
