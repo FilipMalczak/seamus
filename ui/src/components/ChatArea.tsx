@@ -2030,26 +2030,21 @@ export function ChatArea({
       )}
 
       <div className="composer-container">
+        {stagedImages.length > 0 && (
+          <div className="composer-staged-images" aria-label="Staged images">
+            {stagedImagePreviews.map(({ file: image, url }, index) => (
+              <div key={`${image.name}-${index}`} className="composer-staged-image">
+                <img src={url} alt={image.name || `Image ${index + 1}`} />
+                <button
+                  type="button"
+                  aria-label={`Remove ${image.name || `image ${index + 1}`}`}
+                  onClick={() => setStagedImages((prev) => prev.filter((_, i) => i !== index))}
+                >×</button>
+              </div>
+            ))}
+          </div>
+        )}
         <div className="composer-box">
-          {stagedImages.length > 0 && (
-            <div className="flex flex-wrap gap-2 px-2 pt-2" aria-label="Staged images">
-              {stagedImagePreviews.map(({ file: image, url }, index) => (
-                <div key={`${image.name}-${index}`} className="relative">
-                  <img
-                    src={url}
-                    alt={image.name || `Image ${index + 1}`}
-                    className="h-16 w-16 rounded object-cover"
-                  />
-                  <button
-                    type="button"
-                    className="absolute -right-1 -top-1 rounded-full bg-zinc-800 px-1 text-xs"
-                    aria-label={`Remove ${image.name || `image ${index + 1}`}`}
-                    onClick={() => setStagedImages((prev) => prev.filter((_, i) => i !== index))}
-                  >×</button>
-                </div>
-              ))}
-            </div>
-          )}
           <textarea
             ref={textareaRef}
             className="composer-textarea"

@@ -211,7 +211,9 @@ async def test_still_image_is_converted_to_png_for_inference_and_original_is_per
     assert isinstance(image_part, ImageInputContent)
     assert isinstance(image_part.source, DataSource)
     assert image_part.source.mime_type == "image/png"
-    assert image_part.source.value.startswith("data:image/png;base64,")
+    inference_image_bytes = base64.b64decode(image_part.source.value, validate=True)
+    assert inference_image_bytes.startswith(b"\x89PNG\r\n\x1a\n")
+    assert not image_part.source.value.startswith("data:")
     attachment_event = next(
         ev
         for ev in session.get_open_thread().events

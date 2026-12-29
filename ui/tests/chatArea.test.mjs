@@ -287,7 +287,13 @@ test("image picker is capability-gated and staged files can be removed", async (
   Object.defineProperty(fileInput, "files", { configurable: true, value: [image] });
   const { act } = await import("react");
   await act(() => fileInput.dispatchEvent(new Event("change", { bubbles: true })));
-  assert.equal(shown.container.querySelectorAll("[aria-label='Staged images'] img").length, 1);
+  const stagedPreview = shown.container.querySelector("[aria-label='Staged images'] img");
+  assert.ok(stagedPreview);
+  assert.equal(stagedPreview.parentElement.className, "composer-staged-image");
+  assert.equal(
+    shown.container.querySelector("[aria-label='Staged images']").className,
+    "composer-staged-images"
+  );
   const remove = shown.container.querySelector("button[aria-label='Remove photo.png']");
   assert.ok(remove);
   await act(() => remove.click());

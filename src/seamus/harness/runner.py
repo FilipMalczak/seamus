@@ -4827,9 +4827,8 @@ class SessionAgentRunner:
                 except Exception as exc:
                     raise ValueError(f"Image '{filename}' is not a valid supported image.") from exc
                 encoded_image = base64.b64encode(png_buffer.getvalue()).decode("ascii")
-                data_url = f"data:image/png;base64,{encoded_image}"
                 message_content.append(
-                    ImagePart(source=DataSource(value=data_url, mime_type="image/png"))
+                    ImagePart(source=DataSource(value=encoded_image, mime_type="image/png"))
                 )
             inference_message = UserMessage(
                 id=user_msg_id,
