@@ -814,6 +814,15 @@ Persistent record of work intentionally left outstanding across the project, mai
 
 ## Not formalized
 
+MULTIMODALITY UNFINISHED (some might be duplicated above):
+- other modalities than images
+- tools for binary reads (and synthetic responses when model doesnt support modal tools)
+- file IDs/path/filenames in metadata (currently the images are sent as base64, no filename etc)
+- non-text output modalities (maybe a dedicated model to produce images or stuff like that? daemon? tool encapsulation? hard to tell rn)
+
+- [CRITICAL] agent can push directly to the upstream from the sandbox (unclear how)
+- plan/execute suprvisor is great for tracking the plan, but counterproductive when working on follow ups
+
 - [HIGH] I think that the exact context (the inference-level message stream) is incorrect after branching off; it happened a bunch of times that after the error, when branched to retry, the agent asked for clarifications on what its supposed to do now (well, more like a confirmation) ; put lots of work here, unclear if still occurs, so keeping this entry for a while [not sure if still happening]
 
 - UI around compact mode: instead of `[...] | [A] [B]` make two dropdowns: `[...] [<eye icon>]` which list bubble types and have checkboxes; whats checked in ... gets compacted, whats checked in the eye one gets shown normally; we should add the [...] to the bottom of map panel too to enable compacted sections in focused mode
