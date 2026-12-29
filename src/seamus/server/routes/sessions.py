@@ -2,11 +2,13 @@
 
 import asyncio
 import logging
+from io import BytesIO
 from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, Body, HTTPException, Query, Request, status
 from fastapi.responses import Response, StreamingResponse
+from starlette.datastructures import UploadFile
 
 from seamus.config.models import InferenceFormat, SteerableEmptyQueueStrategy
 from seamus.config.settings import get_system_settings_store
@@ -85,11 +87,25 @@ from seamus.server.schemas import (
     ThreadCommentSchema,
     ThreadCommentUpdateRequest,
     ThreadResponse,
-    UserInputRequest,
 )
 
 router = APIRouter(prefix="/agent/{agent_identifier}/session", tags=["sessions"])
 logger = logging.getLogger(__name__)
+
+
+def _validate_still_image(filename: str, data: bytes) -> None:
+    """Reject invalid and animated image uploads before dispatch changes session state."""
+    from PIL import Image
+
+    try:
+        with Image.open(BytesIO(data)) as image:
+            if getattr(image, "n_frames", 1) > 1:
+                raise ValueError(f"Animated image '{filename}' is not supported.")
+            image.verify()
+    except ValueError:
+        raise
+    except Exception as exc:
+        raise ValueError(f"Image '{filename}' is not a valid supported image.") from exc
 
 
 def thread_to_response(
@@ -1222,7 +1238,7 @@ async def branch_session(
 async def post_user_input(
     agent_identifier: str,
     session_identifier: str,
-    payload: UserInputRequest,
+    request: Request,
 ) -> dict[str, str]:
     """Post user message input to the session's active thread."""
     store = get_harness_store()
@@ -1232,10 +1248,63 @@ async def post_user_input(
     except EntityNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
-    try:
-        text = payload.get_text()
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    message: str | None = None
+    text: str | None = None
+    message_id: str | None = None
+    attachments: list[UploadFile] = []
+    content_type = request.headers.get("content-type", "")
+    if "application/json" in content_type:
+        try:
+            payload = await request.json()
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Invalid JSON request body.") from exc
+        if isinstance(payload, dict):
+            message = payload.get("message")
+            text = payload.get("text")
+            message_id = payload.get("message_id")
+    elif "multipart/form-data" in content_type:
+        try:
+            form = await request.form()
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail="Invalid multipart request body.") from exc
+        message_value = form.get("message")
+        text_value = form.get("text")
+        id_value = form.get("message_id")
+        message = message_value if isinstance(message_value, str) else None
+        text = text_value if isinstance(text_value, str) else None
+        message_id = id_value if isinstance(id_value, str) else None
+        attachments = [item for item in form.getlist("attachments") if isinstance(item, UploadFile)]
+
+    user_text = (message if message is not None else text) or ""
+    if attachments and any(not upload.filename for upload in attachments):
+        raise HTTPException(status_code=400, detail="Every image attachment must have a filename.")
+    if not user_text.strip() and not attachments:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="A message or at least one image attachment is required.",
+        )
+    max_count = session.config.max_image_attachments
+    max_bytes = session.config.max_image_attachment_bytes
+    if len(attachments) > max_count:
+        raise HTTPException(status_code=400, detail=f"At most {max_count} images are allowed.")
+    total_bytes = 0
+    image_data: list[tuple[str, str, bytes]] = []
+    for upload in attachments:
+        data = await upload.read()
+        total_bytes += len(data)
+        if not (upload.content_type or "").startswith("image/"):
+            raise HTTPException(status_code=400, detail="Attachments must be image files.")
+        filename = upload.filename or "image"
+        try:
+            _validate_still_image(filename, data)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        image_data.append((filename, upload.content_type or "image/png", data))
+    if total_bytes > max_bytes:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Images exceed the {max_bytes} byte total limit.",
+        )
 
     runnability = await get_credential_resolver().evaluate_config_runnability_async(
         session.config, force=True
@@ -1255,12 +1324,16 @@ async def post_user_input(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
     try:
-        user_msg_id = await runner.dispatch_user_input(text, message_id=payload.message_id)
+        user_msg_id = await runner.dispatch_user_input(
+            user_text.strip(), message_id=message_id, attachments=image_data
+        )
     except SessionBusyError as exc:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=str(exc),
         ) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
     open_thread = session.get_open_thread()
     return {

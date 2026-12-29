@@ -236,6 +236,8 @@ export type AgentConfig = {
   artifacts_implementation?: ArtifactsImplementation;
   subagents?: SubagentsImplementation;
   thread_message_overlap?: number;
+  max_image_attachments?: number;
+  max_image_attachment_bytes?: number;
   plan_supervision_interval?: number | null;
   plan_execute_supervision?: PlanExecuteSupervisionConfig;
   chat_supervision?: ChatSupervisionConfig;
@@ -412,6 +414,8 @@ export type SessionDetail = {
   last_touched_at: string;
   mode?: OperationalMode;
   config?: AgentConfig | null;
+  model_name?: string;
+  inference_provider?: InferenceConfig["provider"];
   status: SessionStatus;
   paused?: boolean;
   pinned?: boolean;
@@ -669,10 +673,23 @@ export type HiddenContentSummary = {
   pixelKinds: HiddenContentPixelKind[];
 };
 
+export type ImageAttachment = {
+  filename: string;
+  content_type: string;
+  file: File;
+};
+
+export type ChatImageAttachment = {
+  filename: string;
+  content_type: string;
+  data: string;
+};
+
 export type ChatMessage = {
   id: string;
   role: "user" | "assistant" | "system";
   text: string;
+  attachments?: ChatImageAttachment[];
   reasoning?: string;
   isReasoning?: boolean;
   toolCalls?: ToolCallRecord[];

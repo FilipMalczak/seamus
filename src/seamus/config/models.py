@@ -530,6 +530,8 @@ class AgentConfig(BaseModel):
     artifacts_implementation: ArtifactsImplementation = ArtifactsImplementation.SEAMUS
     subagents: SubagentsImplementation = SubagentsImplementation.DEEPAGENTS
     thread_message_overlap: int = 5
+    max_image_attachments: int = Field(default=5, ge=0)
+    max_image_attachment_bytes: int = Field(default=20 * 1024 * 1024, ge=0)
     plan_supervision_interval: int | None = Field(default=10, ge=1)
     plan_execute_supervision: PlanExecuteSupervisionConfig = Field(
         default_factory=PlanExecuteSupervisionConfig
@@ -742,6 +744,16 @@ class AgentConfig(BaseModel):
                     overrides.thread_message_overlap
                     if "thread_message_overlap" in overrides.model_fields_set
                     else self.thread_message_overlap
+                ),
+                "max_image_attachments": (
+                    overrides.max_image_attachments
+                    if "max_image_attachments" in overrides.model_fields_set
+                    else self.max_image_attachments
+                ),
+                "max_image_attachment_bytes": (
+                    overrides.max_image_attachment_bytes
+                    if "max_image_attachment_bytes" in overrides.model_fields_set
+                    else self.max_image_attachment_bytes
                 ),
                 "plan_supervision_interval": (
                     overrides.plan_supervision_interval

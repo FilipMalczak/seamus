@@ -57,6 +57,7 @@ async function pushEvent(stream, event) {
 let cleanupDom;
 let React;
 let ChatArea;
+let supportsImageInput;
 let booleanStorage;
 
 const AGENT_ID = "11111111-1111-4111-8111-111111111111";
@@ -191,6 +192,8 @@ async function renderChatArea(options = {}) {
       agentName: "agent",
       sessionId: SESSION_ID,
       sessionName: "session",
+      imageCapability: options.imageCapability ?? false,
+      sessionConfig: options.sessionConfig ?? null,
       focusMode: options.focusMode ?? false,
       sessionStatus: options.sessionStatus ?? "ACTIVE",
       sessionPaused: options.sessionPaused ?? false,
@@ -227,10 +230,15 @@ function sendButton(container) {
   return container.querySelector(".composer-send-btn");
 }
 
+function attachButton(container) {
+  return container.querySelector("[aria-label='Attach images']");
+}
+
 before(async () => {
   cleanupDom = setupClientDom();
   React = (await import("react")).default;
   ({ ChatArea } = await loadModule("components/ChatArea.tsx"));
+  ({ supportsImageInput } = await loadModule("utils/modelCapabilities.ts"));
   booleanStorage = await loadModule("utils/booleanStorage.ts");
 });
 
@@ -244,6 +252,76 @@ beforeEach(() => {
   // persisted in localStorage, so state would otherwise leak between cases.
   localStorage.clear();
   globalThis.alert = () => {};
+});
+
+test("tree model metadata resolves advertised capability and renders the image picker", async () => {
+  const treeSession = {
+    model_name: "gpt-6-luna",
+    inference_provider: "openrouter",
+    config: null,
+  };
+  const models = [
+    { name: "openai/gpt-6-luna", modalities: { input: ["text", "image"] } },
+  ];
+  const capability = supportsImageInput(
+    treeSession.inference_provider,
+    treeSession.model_name,
+    models
+  );
+  const handle = await renderChatArea({ imageCapability: capability });
+
+  assert.ok(attachButton(handle.container));
+  await handle.unmount();
+});
+
+test("image picker is capability-gated and staged files can be removed", async () => {
+  const hidden = await renderChatArea();
+  assert.equal(attachButton(hidden.container), null);
+  await hidden.unmount();
+
+  const shown = await renderChatArea({ imageCapability: true });
+  assert.ok(attachButton(shown.container));
+  const fileInput = shown.container.querySelector("input[type='file'][accept='image/*']");
+  assert.ok(fileInput);
+  const image = new File([new Uint8Array([1, 2, 3])], "photo.png", { type: "image/png" });
+  Object.defineProperty(fileInput, "files", { configurable: true, value: [image] });
+  const { act } = await import("react");
+  await act(() => fileInput.dispatchEvent(new Event("change", { bubbles: true })));
+  const stagedPreview = shown.container.querySelector("[aria-label='Staged images'] img");
+  assert.ok(stagedPreview);
+  assert.equal(stagedPreview.parentElement.className, "composer-staged-image");
+  assert.equal(
+    shown.container.querySelector("[aria-label='Staged images']").className,
+    "composer-staged-images"
+  );
+  const remove = shown.container.querySelector("button[aria-label='Remove photo.png']");
+  assert.ok(remove);
+  await act(() => remove.click());
+  assert.equal(shown.container.querySelectorAll("[aria-label='Staged images'] img").length, 0);
+  await shown.unmount();
+});
+
+test("image picker enforces the configured image count and aggregate byte limit", async () => {
+  const handle = await renderChatArea({
+    imageCapability: true,
+    sessionConfig: { max_image_attachments: 1, max_image_attachment_bytes: 2 },
+  });
+  const fileInput = handle.container.querySelector("input[type='file'][accept='image/*']");
+  const { act } = await import("react");
+  const first = new File([new Uint8Array([1, 2])], "first.png", { type: "image/png" });
+  const extra = new File([new Uint8Array([3])], "extra.png", { type: "image/png" });
+  Object.defineProperty(fileInput, "files", { configurable: true, value: [first] });
+  await act(() => fileInput.dispatchEvent(new Event("change", { bubbles: true })));
+  Object.defineProperty(fileInput, "files", { configurable: true, value: [extra] });
+  await act(() => fileInput.dispatchEvent(new Event("change", { bubbles: true })));
+  assert.equal(handle.container.querySelectorAll("[aria-label='Staged images'] img").length, 1);
+  assert.equal(sendButton(handle.container).disabled, false);
+  await act(() => handle.container.querySelector("button[aria-label='Remove first.png']").click());
+  const oversized = new File([new Uint8Array([1, 2, 3])], "large.png", { type: "image/png" });
+  Object.defineProperty(fileInput, "files", { configurable: true, value: [oversized] });
+  await act(() => fileInput.dispatchEvent(new Event("change", { bubbles: true })));
+  assert.equal(handle.container.querySelectorAll("[aria-label='Staged images'] img").length, 0);
+  await handle.unmount();
 });
 
 test("compact stream shows a fetched trailing summary immediately", async () => {

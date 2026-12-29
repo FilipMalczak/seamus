@@ -8,6 +8,7 @@ import tarfile
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -101,7 +102,7 @@ async def _seed_agent_and_session(
     thread_id = uuid4()
 
     now = datetime.now(UTC)
-    events = [
+    events: list[dict[str, Any]] = [
         {
             "type": EventType.TEXT_MESSAGE_START.value,
             "messageId": "m-user-1",
@@ -115,6 +116,19 @@ async def _seed_agent_and_session(
         {
             "type": EventType.TEXT_MESSAGE_END.value,
             "messageId": "m-user-1",
+        },
+        {
+            "type": "USER_MESSAGE",
+            "id": "m-user-1",
+            "role": "user",
+            "content": "Hello Seamus!",
+            "attachments": [
+                {
+                    "filename": "photo.jpg",
+                    "content_type": "image/jpeg",
+                    "data": "b3JpZ2luYWwgZGF0YQ==",
+                }
+            ],
         },
         *[
             serialize_event_for_storage(ev)[1]
@@ -374,6 +388,13 @@ async def test_export_import_roundtrip_and_collision_provenance(tmp_path: Path) 
         assert res2.uuid_remapped is False
         assert res2.session.id == src_session.id
         assert res2.session.past_ids == []
+        restored_thread = res2.session.get_open_thread()
+        restored_attachment_event = next(
+            event
+            for event in restored_thread.events
+            if isinstance(event, dict) and event.get("type") == "USER_MESSAGE"
+        )
+        assert restored_attachment_event["attachments"][0]["data"] == "b3JpZ2luYWwgZGF0YQ=="
     finally:
         await db.close()
 

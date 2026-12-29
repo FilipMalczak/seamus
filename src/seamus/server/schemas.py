@@ -7,7 +7,13 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from seamus.config.models import AgentConfig, HealthMode, OperationalMode, SessionHealthConfig
+from seamus.config.models import (
+    AgentConfig,
+    HealthMode,
+    InferenceFormat,
+    OperationalMode,
+    SessionHealthConfig,
+)
 from seamus.config.settings import SystemSettings
 from seamus.credentials.models import RunnabilityStatus
 from seamus.domain.entities import (
@@ -217,12 +223,21 @@ class ThreadUpdateRequest(BaseModel):
     name: str | None = None
 
 
+class UserInputAttachmentRequest(BaseModel):
+    """Metadata for an image attachment in a user input request."""
+
+    filename: str
+    content_type: str
+    size: int = Field(ge=0)
+
+
 class UserInputRequest(BaseModel):
     """Request payload for posting user input to a session."""
 
     message: str | None = None
     text: str | None = None
     message_id: str | None = None
+    attachments: list[UserInputAttachmentRequest] = Field(default_factory=list)
 
     def get_text(self) -> str:
         """Return the user message text from either 'message' or 'text'."""
@@ -502,6 +517,8 @@ class TreeSessionResponse(BaseModel):
     last_touched_at: datetime
     mode: OperationalMode | str = OperationalMode.PLAN
     config: AgentConfig | None = None
+    model_name: str | None = None
+    inference_provider: InferenceFormat | None = None
     status: SessionStatus = SessionStatus.ACTIVE
     paused: bool = False
     pinned: bool = False
@@ -1013,12 +1030,21 @@ class BudgetExtendRequest(BaseModel):
     token_limit: int | None = None
 
 
+class ChatImageAttachmentSchema(BaseModel):
+    """Original image payload attached to a user message."""
+
+    filename: str
+    content_type: str
+    data: str
+
+
 class ChatMessageResponse(BaseModel):
     """Single conversational turn or delimiter containing one or more visual bubbles."""
 
     id: str
     role: Literal["user", "assistant", "system"]
     text: str = ""
+    attachments: list[ChatImageAttachmentSchema] = Field(default_factory=list)
     reasoning: str | None = None
     isReasoning: bool | None = None
     toolCalls: list[ToolCallRecordSchema] | None = None

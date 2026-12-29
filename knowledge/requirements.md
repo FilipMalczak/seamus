@@ -522,6 +522,12 @@ Requirements, rationale, provenance, and stable IDs.
 - **Linked Invariants**: [INV-098](./invariants.md#inv-098-session-archive-integrity-secret-non-resolution-and-import-provenance).
 
 
+### REQ-085: Capability-Gated User Image Attachments
+- **Description**: Chat permits users to attach images only when the active session's selected model is listed by its provider and advertises image input. A message may contain text, up to the configured image count (default 5), or both; the aggregate original bytes are limited by the configured per-message total (default 20 MiB). Preserve each image's original filename, MIME type, and bytes in the user-message event so history, replay, branches, and session archives retain it. Convert valid still images to PNG only for inference and reject invalid or animated images before dispatch.
+- **Rationale**: Lets users provide visual context while keeping model capability explicit, enforcing transport limits, and preserving source fidelity independently of provider inference encoding.
+- **Provenance**: [0149-image-attachments.md](../decisions/0149-image-attachments.md), `src/seamus/server/routes/sessions.py`, `src/seamus/harness/runner.py`, `src/seamus/harness/messages.py`, `ui/src/components/ChatArea.tsx`, `tests/test_runner.py`, `tests/test_session_export_import.py`.
+- **Linked Invariants**: [INV-100](./invariants.md#inv-100-image-attachment-message-durability-and-inference-separation).
+
 ### REQ-084: Per-Sandbox OCI Container Building, Execution, and Persistent/Versioned State
 - **Description**: Agents executing shell commands inside a sandbox must have access to standard, Docker-compatible OCI CLI tooling (`docker`, `docker buildx`, `docker compose` v2) announced in `<toolchain_catalog>` and the sandbox system prompt. Every sandbox must talk to an isolated, session-scoped daemon rather than the Seamus host daemon, preserving `localhost` port-binding parity (`-p`), bind-mount parity (`/workspace`, `/projects/*`), and `docker compose` isolation across concurrent sessions. Session OCI state (`/var/lib/docker`) must persist across sandbox restarts and hardware moves, and be cloned independently when a session is branched.
 - **Rationale**: Automated build/test scripts invoke `docker` and `docker compose` directly via shell commands rather than custom agent tools; isolating each sandbox's daemon prevents cross-agent collisions and host port leaks while keeping session state durable across restarts and branches.

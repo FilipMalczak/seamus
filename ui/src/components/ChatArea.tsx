@@ -18,6 +18,7 @@ import {
   Maximize2,
   Minimize2,
   Pause,
+  Paperclip,
   Play,
   Sparkles,
   Square,
@@ -31,6 +32,8 @@ import {
   type ArtifactInfo,
   type AttemptSummary,
   type ChatMessage,
+  type ImageAttachment,
+  type AgentConfig,
   type HealthInspectInfo,
   type HealthMode,
   type SessionBranchProvenance,
@@ -77,6 +80,8 @@ interface ChatAreaProps {
   sessionId: string | null;
   sessionName: string | null;
   sessionMode?: string;
+  sessionConfig?: AgentConfig | null;
+  imageCapability?: boolean;
   sessionStatus?: SessionStatus;
   sessionPaused?: boolean;
   sessionProvenance?: SessionBranchProvenance | null;
@@ -155,6 +160,8 @@ export function ChatArea({
   sessionId,
   sessionName,
   sessionMode,
+  sessionConfig = null,
+  imageCapability = false,
   sessionStatus = "ACTIVE",
   sessionPaused = false,
   sessionProvenance,
@@ -207,6 +214,12 @@ export function ChatArea({
     isSessionView,
   });
   const [inputText, setInputText] = useState<string>(() => readComposerDraft(draftKey));
+  const [stagedImages, setStagedImages] = useState<File[]>([]);
+  const imageInputRef = useRef<HTMLInputElement>(null);
+  const stagedImagePreviews = useMemo(
+    () => stagedImages.map((file) => ({ file, url: URL.createObjectURL(file) })),
+    [stagedImages]
+  );
   const draftKeyRef = useRef<string | null>(draftKey);
   // Swapping the draft during render (React's adjust-state-on-prop-change
   // pattern) keeps the single ChatArea mount intact, unlike a `key` remount
@@ -215,6 +228,11 @@ export function ChatArea({
     draftKeyRef.current = draftKey;
     setInputText(readComposerDraft(draftKey));
   }
+  useEffect(() => {
+    return () => stagedImagePreviews.forEach(({ url }) => URL.revokeObjectURL(url));
+  }, [stagedImagePreviews]);
+  useEffect(() => setStagedImages([]), [draftKey]);
+
   const [composerExpanded, setComposerExpanded] = useState<boolean>(false);
   const [commentDraft, setCommentDraft] = useState<{
     anchor: { afterBubbleId?: string; beforeBubbleId?: string; afterCommentId?: string };
@@ -994,7 +1012,13 @@ export function ChatArea({
   }, [thread?.id, isOpen, isBusy, sending]);
 
   const handleSend = async () => {
-    if (!inputText.trim() || isBusy || !isOpen || sending || hasOpenBlockingArtifact) return;
+    if (
+      (!inputText.trim() && stagedImages.length === 0) ||
+      isBusy ||
+      !isOpen ||
+      sending ||
+      hasOpenBlockingArtifact
+    ) return;
     if (
       inputText.startsWith(SYNTHETIC_MESSAGE_INDICATOR) ||
       inputText.startsWith(SUPERVISORY_MESSAGE_INDICATOR)
@@ -1003,15 +1027,23 @@ export function ChatArea({
       return;
     }
     const textToSend = inputText;
+    const imagesToSend = stagedImages;
+    const attachments: ImageAttachment[] = imagesToSend.map((file) => ({
+      filename: file.name,
+      content_type: file.type || "application/octet-stream",
+      file,
+    }));
     setInputText("");
+    setStagedImages([]);
     isAtBottomRef.current = true;
     setIsAtBottom(true);
     scrollToBottom("smooth");
     try {
-      await sendMessage(textToSend);
+      await sendMessage(textToSend, attachments);
     } catch {
       // Stream error will display in the alert banner
       setInputText(textToSend);
+      setStagedImages(imagesToSend);
     }
   };
 
@@ -1998,6 +2030,20 @@ export function ChatArea({
       )}
 
       <div className="composer-container">
+        {stagedImages.length > 0 && (
+          <div className="composer-staged-images" aria-label="Staged images">
+            {stagedImagePreviews.map(({ file: image, url }, index) => (
+              <div key={`${image.name}-${index}`} className="composer-staged-image">
+                <img src={url} alt={image.name || `Image ${index + 1}`} />
+                <button
+                  type="button"
+                  aria-label={`Remove ${image.name || `image ${index + 1}`}`}
+                  onClick={() => setStagedImages((prev) => prev.filter((_, i) => i !== index))}
+                >×</button>
+              </div>
+            ))}
+          </div>
+        )}
         <div className="composer-box">
           <textarea
             ref={textareaRef}
@@ -2050,11 +2096,47 @@ export function ChatArea({
             )}
           </button>
 
+          {imageCapability && (
+            <>
+              <input
+                ref={imageInputRef}
+                type="file"
+                accept="image/*"
+                multiple
+                hidden
+                onChange={(event) => {
+                  const selected = Array.from(event.currentTarget.files ?? []);
+                  const maxImages = sessionConfig?.max_image_attachments ?? 5;
+                  const maxBytes = sessionConfig?.max_image_attachment_bytes ?? 20 * 1024 * 1024;
+                  const candidate = [...stagedImages, ...selected];
+                  if (candidate.length > maxImages) {
+                    alert(`You can attach at most ${maxImages} images per message.`);
+                  } else if (candidate.reduce((total, file) => total + file.size, 0) > maxBytes) {
+                    alert(`Images exceed the ${Math.ceil(maxBytes / (1024 * 1024))} MB total limit.`);
+                  } else {
+                    setStagedImages(candidate);
+                  }
+                  event.currentTarget.value = "";
+                }}
+              />
+              <button
+                type="button"
+                className="composer-expand-btn"
+                onClick={() => imageInputRef.current?.click()}
+                disabled={!isOpen || isBusy || sending}
+                title="Attach images"
+                aria-label="Attach images"
+              >
+                <Paperclip className="size-4" />
+              </button>
+            </>
+          )}
+
           <button
             type="button"
             className="composer-send-btn"
             onClick={handleSend}
-            disabled={!inputText.trim() || !isOpen || isBusy || sending || hasOpenBlockingArtifact}
+            disabled={(!inputText.trim() && stagedImages.length === 0) || !isOpen || isBusy || sending || hasOpenBlockingArtifact}
             title={
               hasOpenBlockingArtifact
                 ? "Questionnaire in progress"

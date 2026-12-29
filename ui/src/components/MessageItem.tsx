@@ -1666,7 +1666,7 @@ export function MessageItem({
               })()
             )}
 
-            {message.text && (
+            {(message.text || (isUser && message.attachments?.length)) && (
               (() => {
                 const textProvs = getProvsFor([message.id]);
                 const textBefore = textProvs.filter(
@@ -1714,10 +1714,20 @@ export function MessageItem({
                           </div>
                         )}
                         <div className="bubble-content">
-                          <MarkdownRenderer
-                            content={message.text}
-                            variant={isUser ? "user" : "assistant"}
-                          />
+                          {isUser && message.attachments?.map((attachment, index) => (
+                            <img
+                              key={`${attachment.filename}-${index}`}
+                              src={`data:${attachment.content_type};base64,${attachment.data}`}
+                              alt={attachment.filename || `Attached image ${index + 1}`}
+                              className="mb-2 max-h-64 max-w-full rounded object-contain"
+                            />
+                          ))}
+                          {message.text && (
+                            <MarkdownRenderer
+                              content={message.text}
+                              variant={isUser ? "user" : "assistant"}
+                            />
+                          )}
                         </div>
                         <div className="bubble-footer">
                           <CopyBubbleButton text={message.text} />

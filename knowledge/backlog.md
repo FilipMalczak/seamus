@@ -38,11 +38,11 @@ Persistent record of work intentionally left outstanding across the project, mai
 - **Revisit Trigger**: When direct first-party API access to OpenAI, Anthropic, or Gemini (outside OpenRouter) is needed.
 - **Provenance**: [0148-provider-abstraction.md](../decisions/0148-provider-abstraction.md), `src/seamus/providers/`, `src/seamus/config/models.py`.
 
-### Multimodal Request & Tool-Result Routing Using `ModelModalities`
-- **Description**: Wire `ModelInfo.modalities` (`input`, `output`, `tool_result`) into runtime multimodal message/tool-result construction and capability checks, and populate non-text `tool_result` modalities if OpenRouter or future providers expose them.
-- **Why Deferred**: `ModelInfo` now defines the authoritative 3-dimension `ModelModalities` shape ([0148-provider-abstraction.md](../decisions/0148-provider-abstraction.md)), while runtime multimodal request handling and provider-side `tool_result` modality discovery are separate upcoming work.
-- **Revisit Trigger**: When implementing multimodal user prompts or non-text tool responses.
-- **Provenance**: [0148-provider-abstraction.md](../decisions/0148-provider-abstraction.md), `src/seamus/providers/base.py`.
+### Audio, Video, File Input and Non-Text Tool-Result Routing
+- **Description**: Extend user multimodal input beyond images to audio, video, and custom files, and route non-text tool results according to `ModelModalities.tool_result` when providers expose those capabilities.
+- **Why Deferred**: Image-only input is implemented in [0149-image-attachments.md](../decisions/0149-image-attachments.md). The remaining modalities need their own transport, payload normalization, persistence, and provider-compatibility contracts; non-text tool-result capability remains undiscovered for current providers.
+- **Revisit Trigger**: When a concrete workflow requires audio/video/file prompts or a provider advertises usable non-text tool-result types.
+- **Provenance**: [0148-provider-abstraction.md](../decisions/0148-provider-abstraction.md), [0149-image-attachments.md](../decisions/0149-image-attachments.md), `src/seamus/providers/base.py`.
 
 ### Per-Sandbox KVM MicroVMs with Native Docker Daemons and CoW Snapshots
 - **Description**: Replace the per-sandbox privileged DinD sidecar and host Docker socket dependency ([0145-per-sandbox-dind-oci-support.md](../decisions/0145-per-sandbox-dind-oci-support.md)) with lightweight per-sandbox KVM microVMs (e.g., QEMU/KVM or Firecracker/Kata Containers), each running its own isolated kernel and native `dockerd` instance backed by `qcow2` Copy-on-Write overlay disks for instant snapshotting and branching of OCI state.
@@ -813,6 +813,15 @@ Persistent record of work intentionally left outstanding across the project, mai
 - **Provenance**: [0138-01-forges-and-pull-requests.md](../decisions/0138-01-forges-and-pull-requests.md), [0097-llm-usage-and-cost-tracking.md](../decisions/0097-llm-usage-and-cost-tracking.md), `src/seamus/forges/`, `src/seamus/harness/usage.py`.
 
 ## Not formalized
+
+MULTIMODALITY UNFINISHED (some might be duplicated above):
+- other modalities than images
+- tools for binary reads (and synthetic responses when model doesnt support modal tools)
+- file IDs/path/filenames in metadata (currently the images are sent as base64, no filename etc)
+- non-text output modalities (maybe a dedicated model to produce images or stuff like that? daemon? tool encapsulation? hard to tell rn)
+
+- [CRITICAL] agent can push directly to the upstream from the sandbox (unclear how)
+- plan/execute suprvisor is great for tracking the plan, but counterproductive when working on follow ups
 
 - [HIGH] I think that the exact context (the inference-level message stream) is incorrect after branching off; it happened a bunch of times that after the error, when branched to retry, the agent asked for clarifications on what its supposed to do now (well, more like a confirmation) ; put lots of work here, unclear if still occurs, so keeping this entry for a while [not sure if still happening]
 

@@ -139,6 +139,30 @@ def test_agent_config_thread_message_overlap() -> None:
     assert custom.thread_message_overlap == 12
 
 
+def test_agent_config_image_attachment_limits_defaults_and_serialization() -> None:
+    config = AgentConfig()
+
+    assert config.max_image_attachments == 5
+    assert config.max_image_attachment_bytes == 20 * 1024 * 1024
+
+    restored = AgentConfig.model_validate(config.model_dump(mode="json"))
+    assert restored.max_image_attachments == 5
+    assert restored.max_image_attachment_bytes == 20 * 1024 * 1024
+
+
+def test_agent_config_image_attachment_limits_validate_and_override() -> None:
+    with pytest.raises(ValueError):
+        AgentConfig(max_image_attachments=-1)
+    with pytest.raises(ValueError):
+        AgentConfig(max_image_attachment_bytes=-1)
+
+    base = AgentConfig()
+    override = AgentConfig(max_image_attachments=3, max_image_attachment_bytes=8 * 1024 * 1024)
+    derived = base.copy_with_overrides(override)
+    assert derived.max_image_attachments == 3
+    assert derived.max_image_attachment_bytes == 8 * 1024 * 1024
+
+
 def test_agent_config_web_search_defaults_and_overrides() -> None:
     cfg = AgentConfig()
     assert cfg.web_search == WebSearchImplementation.DUCKDUCKGO
