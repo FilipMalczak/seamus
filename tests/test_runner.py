@@ -209,6 +209,7 @@ async def test_still_image_is_converted_to_png_for_inference_and_original_is_per
     assert isinstance(user_message, UserMessage)
     image_part = user_message.content[0]
     assert isinstance(image_part, ImageInputContent)
+    assert image_part.id == "photo.jpg"
     assert isinstance(image_part.source, DataSource)
     assert image_part.source.mime_type == "image/png"
     inference_image_bytes = base64.b64decode(image_part.source.value, validate=True)
@@ -222,6 +223,48 @@ async def test_still_image_is_converted_to_png_for_inference_and_original_is_per
     assert attachment_event["attachments"][0]["data"] == base64.b64encode(original_bytes).decode(
         "ascii"
     )
+
+
+@pytest.mark.asyncio
+async def test_uploaded_image_ids_suffix_duplicate_original_filenames() -> None:
+    from io import BytesIO
+
+    from PIL import Image
+
+    config = AgentConfig(
+        inference=InferenceConfig(credential="mock-key"),
+        model_name="mock-model",
+        todo_implementation=TodoImplementation.DEEPAGENTS,
+    )
+    agent = Agent(config=config, name="agent")
+    session = agent.create_session(name="session")
+    fake_agent = FakeAgent()
+    runner = SessionAgentRunner(session=session, agent=fake_agent)
+
+    image = BytesIO()
+    Image.new("RGB", (2, 2), "blue").save(image, format="JPEG")
+    image_bytes = image.getvalue()
+    attachments = [
+        ("/upload/photo.jpg", "image/jpeg", image_bytes),
+        ("photo.jpg", "image/jpeg", image_bytes),
+        ("photo-1.jpg", "image/jpeg", image_bytes),
+        ("other.png", "image/png", image_bytes),
+    ]
+
+    await runner.dispatch_user_input("", attachments=attachments)
+    assert runner._active_task is not None
+    await runner._active_task
+
+    assert fake_agent.last_input is not None
+    user_message = fake_agent.last_input.messages[-1]
+    assert isinstance(user_message, UserMessage)
+    image_parts = [part for part in user_message.content if isinstance(part, ImageInputContent)]
+    assert [part.id for part in image_parts] == [
+        "photo-2.jpg",
+        "photo-3.jpg",
+        "photo-1.jpg",
+        "other.png",
+    ]
 
 
 def test_reasoning_chat_openai_extracts_reasoning_fields() -> None:

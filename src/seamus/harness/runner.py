@@ -4809,7 +4809,35 @@ class SessionAgentRunner:
             message_content: list[Any] = []
             if text:
                 message_content.append(TextInputContent(text=text))
-            for filename, _mime_type, original_bytes in attachments or []:
+            uploaded_attachments = attachments or []
+            filenames = [
+                filename.replace("\\", "/").rsplit("/", 1)[-1]
+                for filename, _, _ in uploaded_attachments
+            ]
+            filename_counts = {filename: filenames.count(filename) for filename in set(filenames)}
+            filename_occurrences: dict[str, int] = {}
+            unique_filenames = {
+                filename for filename, count in filename_counts.items() if count == 1
+            }
+            used_image_ids = set(unique_filenames)
+            image_ids: list[str] = []
+            for filename in filenames:
+                if filename_counts[filename] == 1:
+                    image_ids.append(filename)
+                    continue
+                stem, extension = os.path.splitext(filename)
+                suffix = filename_occurrences.get(filename, 0) + 1
+                image_id = f"{stem}-{suffix}{extension}"
+                while image_id in used_image_ids:
+                    suffix += 1
+                    image_id = f"{stem}-{suffix}{extension}"
+                filename_occurrences[filename] = suffix
+                used_image_ids.add(image_id)
+                image_ids.append(image_id)
+
+            for (filename, _mime_type, original_bytes), image_id in zip(
+                uploaded_attachments, image_ids, strict=True
+            ):
                 from io import BytesIO
 
                 from PIL import Image
@@ -4828,7 +4856,10 @@ class SessionAgentRunner:
                     raise ValueError(f"Image '{filename}' is not a valid supported image.") from exc
                 encoded_image = base64.b64encode(png_buffer.getvalue()).decode("ascii")
                 message_content.append(
-                    ImagePart(source=DataSource(value=encoded_image, mime_type="image/png"))
+                    ImagePart(
+                        id=image_id,
+                        source=DataSource(value=encoded_image, mime_type="image/png"),
+                    )
                 )
             inference_message = UserMessage(
                 id=user_msg_id,
